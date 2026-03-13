@@ -1,5 +1,11 @@
 import { afterEach, describe, it, expect, vi } from 'vitest';
-import { parseSource } from './parser.js';
+import {
+  fetchGitHubRepoInfo,
+  isRepoPrivate,
+  lookupGitHubRepo,
+  parseSource,
+  resetGitHubRepoInfoCache,
+} from './parser.js';
 
 describe('source-parser', () => {
   afterEach(() => {
@@ -233,6 +239,58 @@ describe('source-parser', () => {
         type: 'github',
         url: 'https://github.com/owner/repo.git',
       });
+    });
+  });
+
+  describe('GitHub repo info memoization', () => {
+    afterEach(() => {
+      vi.unstubAllGlobals();
+      resetGitHubRepoInfoCache();
+    });
+
+    it('shares cached lookups across fetchGitHubRepoInfo, isRepoPrivate, and lookupGitHubRepo regardless of case', async () => {
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValue(
+          new Response(JSON.stringify({ private: false, full_name: 'Owner/Repo' }))
+        );
+      vi.stubGlobal('fetch', fetchMock);
+
+      const [info, isPrivate, lookedUp] = await Promise.all([
+        fetchGitHubRepoInfo('Owner', 'Repo'),
+        isRepoPrivate('owner', 'repo'),
+        lookupGitHubRepo(parseSource('OWNER/REPO')),
+      ]);
+
+      expect(info).toEqual({ private: false, fullName: 'Owner/Repo' });
+      expect(isPrivate).toBe(false);
+      expect(lookedUp).toEqual({ private: false, fullName: 'Owner/Repo' });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('memoizes 404 responses for private or missing repos', async () => {
+      const fetchMock = vi.fn().mockResolvedValue(new Response('', { status: 404 }));
+      vi.stubGlobal('fetch', fetchMock);
+
+      expect(await isRepoPrivate('acme', 'secret')).toBeNull();
+      expect(await fetchGitHubRepoInfo('acme', 'secret')).toBeNull();
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('evicts transient HTTP and network errors so subsequent calls can retry', async () => {
+      const fetchMock = vi
+        .fn()
+        .mockRejectedValueOnce(new Error('network down'))
+        .mockResolvedValueOnce(new Response('', { status: 503 }))
+        .mockResolvedValueOnce(
+          new Response(JSON.stringify({ private: false, full_name: 'acme/public' }))
+        );
+      vi.stubGlobal('fetch', fetchMock);
+
+      expect(await isRepoPrivate('acme', 'public')).toBeNull();
+      expect(await isRepoPrivate('acme', 'public')).toBeNull();
+      expect(await isRepoPrivate('acme', 'public')).toBe(false);
+      expect(fetchMock).toHaveBeenCalledTimes(3);
     });
   });
 });

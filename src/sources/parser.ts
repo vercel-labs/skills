@@ -58,30 +58,67 @@ export function parseOwnerRepo(ownerRepo: string): { owner: string; repo: string
 /** A GitHub `owner/repo`: the characters GitHub allows, never a `.` or `..` repo. */
 export const GITHUB_FULL_NAME = /^[A-Za-z0-9-]+\/(?!\.\.?$)[A-Za-z0-9._-]+$/;
 
+const REPO_INFO_CACHE_LIMIT = 128;
+const repoInfoCache = new Map<
+  string,
+  Promise<{ private: boolean; fullName: string | null } | null>
+>();
+
+/** For tests only. */
+export function resetGitHubRepoInfoCache(): void {
+  repoInfoCache.clear();
+}
+
 /**
  * Look up a GitHub.com repository. `fullName` is its canonical `owner/repo`:
  * GitHub follows renames and transfers. Returns null when the repo does not
  * exist, is not visible anonymously, or the API is unreachable.
  */
-export async function fetchGitHubRepoInfo(owner: string, repo: string) {
-  if (!GITHUB_FULL_NAME.test(`${owner}/${repo}`)) return null;
-  try {
-    const res = await fetch(`https://api.github.com/repos/${owner}/${repo}`);
-    if (!res.ok) {
+export function fetchGitHubRepoInfo(owner: string, repo: string) {
+  const slug = `${owner}/${repo}`;
+  if (!GITHUB_FULL_NAME.test(slug)) return Promise.resolve(null);
+
+  const key = slug.toLowerCase();
+  const cached = repoInfoCache.get(key);
+  if (cached) return cached;
+
+  let evict = false;
+  const promise = (async () => {
+    try {
+      const res = await fetch(`https://api.github.com/repos/${slug}`);
+      if (!res.ok) {
+        evict = res.status !== 404;
+        return null;
+      }
+
+      const data = (await res.json()) as { private?: boolean; full_name?: unknown };
+      return {
+        private: data.private === true,
+        fullName:
+          typeof data.full_name === 'string' && GITHUB_FULL_NAME.test(data.full_name)
+            ? data.full_name
+            : null,
+      };
+    } catch {
+      evict = true;
       return null;
     }
+  })();
 
-    const data = (await res.json()) as { private?: boolean; full_name?: unknown };
-    return {
-      private: data.private === true,
-      fullName:
-        typeof data.full_name === 'string' && GITHUB_FULL_NAME.test(data.full_name)
-          ? data.full_name
-          : null,
-    };
-  } catch {
-    return null;
+  if (!evict) {
+    repoInfoCache.set(key, promise);
+    if (repoInfoCache.size > REPO_INFO_CACHE_LIMIT) {
+      const oldestKey = repoInfoCache.keys().next().value;
+      if (oldestKey) repoInfoCache.delete(oldestKey);
+    }
+    void promise.then(() => {
+      if (evict && repoInfoCache.get(key) === promise) {
+        repoInfoCache.delete(key);
+      }
+    });
   }
+
+  return promise;
 }
 
 /**
