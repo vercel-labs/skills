@@ -285,9 +285,11 @@ export async function promptForInstallScope(onCancel?: () => Promise<void>): Pro
  * Shows universal agents as locked (always selected), and other agents as selectable.
  * In global mode, universal agents that do not read ~/.agents/skills (e.g. Antigravity)
  * need their own global directory, so they are offered as selectable agents instead.
+ * On first run (no prior history), pre-selects detected selectable agents.
  */
 export async function selectAgentsInteractive(options: {
   global?: boolean;
+  installedAgents?: AgentType[];
 }): Promise<AgentType[] | symbol> {
   // Filter out agents that don't support global installation when --global is used
   const supportsGlobalFilter = (a: AgentType) => !options.global || agents[a].globalSkillsDir;
@@ -326,9 +328,11 @@ export async function selectAgentsInteractive(options: {
     // Silently ignore errors
   }
 
-  const initialSelected = lastSelected
-    ? (lastSelected.filter((a) => otherAgents.includes(a as AgentType)) as AgentType[])
-    : [];
+  // Respect prior selection when history exists; on first run, pre-select
+  // detected selectable agents instead of leaving them unchecked.
+  const initialSelected = (lastSelected ?? options.installedAgents ?? []).filter((a) =>
+    otherAgents.includes(a as AgentType)
+  ) as AgentType[];
 
   const selected = await searchMultiselect({
     message: 'Which agents do you want to install to?',
@@ -408,10 +412,10 @@ export async function chooseTargetAgents(
     await onCancel?.();
     exitInstallationCancelled();
   };
-  const pickInteractively = async () => {
+  const pickInteractively = async (installedAgents: AgentType[]) => {
     // Ask the scope first: a global prompt offers agents with their own global dir.
     scope ??= await promptForInstallScope(onCancel);
-    const selected = await selectAgentsInteractive({ global: scope });
+    const selected = await selectAgentsInteractive({ global: scope, installedAgents });
     if (isCancelled(selected)) await cancel();
     return { agents: selected as AgentType[], scope, explicit: true };
   };
@@ -438,7 +442,7 @@ export async function chooseTargetAgents(
       ? true
       : await p.confirm({ message: eve.promptMessage, initialValue: true });
     if (p.isCancel(useEve)) await cancel();
-    if (!useEve) return pickInteractively();
+    if (!useEve) return pickInteractively(installedAgents);
     p.log.info(`Installing to: ${pc.cyan(EVE_AGENT_LABEL)}`);
     return { agents: ['eve'], scope, explicit: !options.yes };
   }
@@ -471,5 +475,5 @@ export async function chooseTargetAgents(
     };
   }
 
-  return pickInteractively();
+  return pickInteractively(installedAgents);
 }
