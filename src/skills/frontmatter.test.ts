@@ -30,6 +30,36 @@ describe('parseFrontmatter', () => {
     const raw = '\uFEFF# Body\n';
     expect(parseFrontmatter(raw)).toEqual({ data: {}, content: raw });
   });
+
+  it.each([
+    ['single-line HTML comment', '<!-- Absorbed from upstream/repo (MIT). -->\n'],
+    ['multi-line HTML comment', '<!--\n  Provenance header.\n-->\n'],
+    ['stacked comments and blank lines', '<!-- A -->\n<!-- B -->\n\n'],
+    ['BOM and HTML comment', '\uFEFF<!-- License -->\r\n'],
+    ['leading blank lines', '\n\n\n'],
+  ])('tolerates %s before frontmatter', (_label, prefix) => {
+    const raw = `${prefix}---\nname: my-skill\ndescription: A skill.\n---\n# Body\n`;
+    expect(parseFrontmatter(raw)).toEqual({
+      data: { name: 'my-skill', description: 'A skill.' },
+      content: '# Body\n',
+    });
+  });
+
+  it('keeps original raw content when leading comments have no frontmatter', () => {
+    const raw = '<!-- Only a comment -->\n\n# Body\n';
+    expect(parseFrontmatter(raw)).toEqual({ data: {}, content: raw });
+  });
+
+  it('rejects indented or same-line delimiters and unclosed comments in linear time', () => {
+    for (const raw of [
+      '  ---\nname: indented\n---\n',
+      '<!-- comment -->---\nname: inline\n---\n',
+      '<!-- unclosed\n---\nname: hidden\n---\n',
+      ' '.repeat(50_000) + '<!-- unclosed',
+    ]) {
+      expect(parseFrontmatter(raw)).toEqual({ data: {}, content: raw });
+    }
+  });
 });
 
 describe('parseSkillMd', () => {
@@ -91,5 +121,12 @@ describe('setFrontmatterName', () => {
 
   it('leaves content without frontmatter unchanged', () => {
     expect(setFrontmatterName('# Just markdown\n', 'beta')).toBe('# Just markdown\n');
+  });
+
+  it('preserves leading HTML comments and blank lines byte for byte', () => {
+    const raw = '<!-- License (MIT) -->\n\n---\nname: alpha\ndescription: d\n---\n# Body\n';
+    expect(setFrontmatterName(raw, 'beta')).toBe(
+      '<!-- License (MIT) -->\n\n---\nname: beta\ndescription: d\n---\n# Body\n'
+    );
   });
 });
