@@ -4,12 +4,12 @@ import { existsSync } from 'fs';
 import { isAbsolute, join, relative, resolve, sep } from 'path';
 import { isDeepStrictEqual } from 'util';
 import { diagnostics } from '../diagnostics.ts';
-import { computeSkillFolderHash } from '../skills/hash.ts';
+import { computeSkillFileHash, computeSkillFolderHash } from '../skills/hash.ts';
 import { sanitizeName } from '../skills/sanitize.ts';
 import { AGENTS_DIR, SKILLS_SUBDIR } from '../utils/constants.ts';
 import { readLockFile, withFileLock, writeLockFile } from './file.ts';
 
-export { computeSkillFolderHash };
+export { computeSkillFileHash, computeSkillFolderHash };
 
 const LOCAL_LOCK_FILE = 'skills-lock.json';
 /** v2: computedHash is the portable hash from skills/hash.ts. v1 used a locale-dependent one. */
@@ -61,6 +61,12 @@ export interface LocalSkillLockEntry {
    * longer matched the v1 hash: there is nothing trusted to verify against.
    */
   computedHash: string;
+  /**
+   * Narrows the hash to the root SKILL.md for blob installs that intentionally
+   * exclude the rest of a root-level repository. Omitted means the whole skill
+   * folder is hashed.
+   */
+  computedHashScope?: 'skill-file';
   /**
    * Eve subagent targets this skill was installed into, so `update` can
    * restore the same placement. Each entry is an Eve subagent directory name;

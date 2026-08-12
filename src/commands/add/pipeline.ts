@@ -1,5 +1,6 @@
 import { p, isQuiet, silentSpinner, diagnosticDetail } from '../../ui/prompts.ts';
 import { pc } from '../../ui/color.ts';
+import { readFile } from 'fs/promises';
 import { sep, join, dirname, relative, isAbsolute } from 'path';
 import { getOwnerRepo, parseOwnerRepo, isRepoPrivate } from '../../sources/parser.ts';
 import { stripTerminalEscapes } from '../../skills/sanitize.ts';
@@ -33,6 +34,7 @@ import { mapConcurrent } from '../../utils/concurrency.ts';
 import { addSkillToLock, getGitHubToken } from '../../lock/global.ts';
 import {
   addSkillToLocalLock,
+  computeSkillFileHash,
   computeSkillFolderHash,
   frozenLockfileError,
   lockChangeReason,
@@ -636,7 +638,8 @@ export function projectLockEntry(
   parsed: ParsedSource,
   skillPath: string | undefined,
   computedHash: string,
-  commit: string | undefined
+  commit: string | undefined,
+  isBlobInstall: boolean
 ): LocalSkillLockEntry {
   const sourceUrl = getProjectLockSourceUrl(parsed.type, parsed.url);
   return {
@@ -647,6 +650,9 @@ export function projectLockEntry(
     sourceType: parsed.type,
     ...(skillPath && { skillPath }),
     computedHash,
+    ...(isBlobInstall &&
+      skillPath &&
+      !skillPath.includes('/') && { computedHashScope: 'skill-file' as const }),
   };
 }
 
@@ -924,7 +930,13 @@ export async function recordProjectLock(
     } else if (isWellKnownSourceSkill(skill)) {
       entry = wellKnownLockEntry(parsed.url, skill.wellKnown, hash);
     } else {
-      entry = projectLockEntry(parsed, repoPaths[skill.name], hash, resolved.commit);
+      entry = projectLockEntry(
+        parsed,
+        repoPaths[skill.name],
+        hash,
+        resolved.commit,
+        resolved.blobResult !== null
+      );
     }
     await addSkillToLocalLock(
       skill.name,
@@ -1102,20 +1114,25 @@ export async function trackSourceInstall(
  * hashed with the new name in its SKILL.md, as the installer writes it, so the
  * installed copy verifies against the lock.
  */
-export async function sourceSkillHash(skill: Skill): Promise<string> {
+export async function sourceSkillHash(skill: Skill, skillFileName?: string): Promise<string> {
   // snapshotHash and files are only present on BlobSkill
   const blob = 'snapshotHash' in skill ? (skill as BlobSkill) : null;
   if (!skill.renamedFrom) {
-    return blob ? blob.snapshotHash : computeSkillFolderHash(skill.path);
+    if (blob) return blob.snapshotHash;
+    return skillFileName
+      ? computeSkillFileHash(skill.path, skillFileName)
+      : computeSkillFolderHash(skill.path);
   }
   const files: HashedFile[] = blob
     ? blob.files
         .filter((file) => !isExcludedPath(file.path))
         .map((file) => ({ path: file.path, content: file.contents }))
-    : await collectSkillFolderFiles(skill.path);
+    : skillFileName
+      ? [{ path: skillFileName, content: await readFile(join(skill.path, skillFileName)) }]
+      : await collectSkillFolderFiles(skill.path);
   return hashSkillFiles(
     files.map((file) =>
-      file.path === 'SKILL.md'
+      file.path.toLowerCase() === 'skill.md'
         ? { ...file, content: setFrontmatterName(file.content.toString(), skill.name) }
         : file
     )
