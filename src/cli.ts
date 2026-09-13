@@ -17,6 +17,7 @@ import { isRunningInAgent } from './agents/detect.ts';
 import { runUpdate } from './commands/update/update.ts';
 import { runUse, parseUseOptions } from './commands/use.ts';
 import { BOLD, DIM, GRAYS, RESET, TEXT } from './ui/color.ts';
+import { configurePromptKeybindings } from './ui/prompts.ts';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -396,6 +397,8 @@ async function main(): Promise<void> {
   }
 }
 
+const cleanupKeybindings = process.stdin.isTTY ? configurePromptKeybindings() : undefined;
+
 // Exit by draining the event loop rather than process.exit(): on Windows,
 // forcing exit while a telemetry fetch's socket teardown is still in flight
 // aborts the process with a libuv UV_HANDLE_CLOSING assertion.
@@ -412,4 +415,7 @@ main()
     console.error(`Error: ${formatError(error)}`);
     process.exitCode = 1;
   })
-  .finally(() => flushTelemetry());
+  .finally(() => {
+    cleanupKeybindings?.();
+    return flushTelemetry();
+  });
