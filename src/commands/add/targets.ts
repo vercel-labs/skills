@@ -6,6 +6,7 @@ import { getAgentBaseDir, type InstallMode } from '../../agents/installer.ts';
 import {
   detectInstalledAgents,
   agents,
+  getEveSubagents,
   getUniversalAgents,
   getVisibleUniversalAgents,
   isUniversalAgent,
@@ -13,6 +14,7 @@ import {
 } from '../../agents/definitions.ts';
 import { detectAgent, getAgentType } from '../../agents/detect.ts';
 import { getLastSelectedAgents, saveSelectedAgents } from '../../lock/global.ts';
+import { stripTerminalEscapes } from '../../skills/sanitize.ts';
 import type { AgentType, Spinner } from '../../types.ts';
 
 // Helper to check if a value is a cancel symbol (works with both clack and our custom prompts)
@@ -32,7 +34,7 @@ export interface InstallTarget {
 /** Human-readable label for an install target, e.g. "Eve (research)". */
 export function targetDisplayName(target: InstallTarget): string {
   const base = agents[target.agent].displayName;
-  return target.subagent ? `${base} (${target.subagent})` : base;
+  return target.subagent ? `${base} (${stripTerminalEscapes(target.subagent)})` : base;
 }
 
 /** Stable key used to deduplicate / index per-target state. */
@@ -217,27 +219,71 @@ interface AgentSelection {
   automatic?: 'all' | 'detected';
 }
 
-/** Resolve the install scope before filtering and reporting automatic targets. */
+/**
+ * Choose which Eve destinations (root = `undefined` and/or named subagents) to
+ * install into. Global installs never prompt for project-scoped subagents.
+ */
+async function selectEveSubagentTargets(
+  options: { subagent?: string[]; yes?: boolean },
+  { global, onCancel }: { global: boolean; onCancel?: () => Promise<void> }
+): Promise<Array<string | undefined>> {
+  if (options.subagent?.length) {
+    // Non-interactive: 'root' or '.' selects the root agent.
+    return [...new Set(options.subagent.map((s) => (s === 'root' || s === '.' ? undefined : s)))];
+  }
+  if (global || options.yes) return [undefined];
+  const availableSubagents = getEveSubagents(process.cwd());
+  if (availableSubagents.length === 0) return [undefined];
+
+  const selected = await p.multiselect<string>({
+    message: 'Where should Eve skills be installed?',
+    options: [
+      { value: '', label: 'Root agent', hint: 'agent/skills' },
+      ...availableSubagents.map((name) => {
+        const safe = stripTerminalEscapes(name);
+        return { value: name, label: safe, hint: `agent/subagents/${safe}/skills` };
+      }),
+    ],
+    initialValues: [''],
+    required: true,
+  });
+  if (isCancelled(selected)) {
+    await onCancel?.();
+    exitInstallationCancelled();
+  }
+  return selected.map((s) => (s === '' ? undefined : s));
+}
+
+/** Resolve the install scope, filter automatic targets, and expand Eve subagents. */
 export async function finalizeTargetAgents(
   chosen: AgentSelection,
   options: {
     yes?: boolean;
+    subagent?: string[];
     explicitlySelected: ReadonlySet<AgentType>;
     onCancel?: () => Promise<void>;
   }
-): Promise<{ targetAgents: AgentType[]; installGlobally: boolean }> {
+): Promise<{
+  targetAgents: AgentType[];
+  installTargets: InstallTarget[];
+  installGlobally: boolean;
+}> {
+  const agentsWithSubagent =
+    options.subagent?.length && !chosen.agents.includes('eve')
+      ? [...chosen.agents, 'eve' as const]
+      : chosen.agents;
   let scope = chosen.scope;
   if (
     scope === undefined &&
     !options.yes &&
-    chosen.agents.some((a) => agents[a].globalSkillsDir !== undefined)
+    agentsWithSubagent.some((a) => agents[a].globalSkillsDir !== undefined)
   ) {
     scope = await promptForInstallScope(options.onCancel);
   }
   const installGlobally = scope ?? false;
   const targetAgents = chosen.explicit
-    ? chosen.agents
-    : skipAgentsWithoutGlobalDir(chosen.agents, {
+    ? agentsWithSubagent
+    : skipAgentsWithoutGlobalDir(agentsWithSubagent, {
         global: installGlobally,
         explicitlySelected: options.explicitlySelected,
       });
@@ -248,7 +294,17 @@ export async function finalizeTargetAgents(
       `Installing to: ${targetAgents.map((a) => pc.cyan(agents[a].displayName)).join(', ')}`
     );
   }
-  return { targetAgents, installGlobally };
+  const eveSubagentTargets = targetAgents.includes('eve')
+    ? await selectEveSubagentTargets(options, {
+        global: installGlobally,
+        onCancel: options.onCancel,
+      })
+    : [undefined];
+  return {
+    targetAgents,
+    installTargets: buildInstallTargets(targetAgents, eveSubagentTargets),
+    installGlobally,
+  };
 }
 
 /**

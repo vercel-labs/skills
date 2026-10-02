@@ -55,33 +55,6 @@ function splitAgentsByType(
   return { universal, symlinked };
 }
 
-/**
- * Builds summary lines showing universal vs symlinked agents
- */
-export function buildAgentSummaryLines(
-  targetAgents: AgentType[],
-  installMode: InstallMode,
-  global: boolean
-): string[] {
-  const lines: string[] = [];
-  const { universal, symlinked } = splitAgentsByType(targetAgents, global);
-
-  if (installMode === 'symlink') {
-    if (universal.length > 0) {
-      lines.push(`  ${pc.green('universal:')} ${formatList(universal)}`);
-    }
-    if (symlinked.length > 0) {
-      lines.push(`  ${pc.dim('symlink →')} ${formatList(symlinked)}`);
-    }
-  } else {
-    // Copy mode - all agents get copies
-    const allNames = targetAgents.map((a) => agents[a].displayName);
-    lines.push(`  ${pc.dim('copy →')} ${formatList(allNames)}`);
-  }
-
-  return lines;
-}
-
 /** An agent category directory (#1723) at a planned install path, with its nested skills. */
 export interface CategoryConflict {
   path: string;
