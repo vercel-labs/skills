@@ -451,6 +451,11 @@ function looksLikeGitSource(input: string): boolean {
         return /^\/.+?\/[^/]+(?:\.git)?(?:\/-\/tree\/[^/]+(?:\/.*)?)?\/?$/.test(pathname);
       }
 
+      // Self-hosted GitLab tree URLs have the same distinctive /-/tree/ marker.
+      if (/^\/.+?\/-\/tree\/[^/]+(?:\/.*)?$/.test(pathname)) {
+        return true;
+      }
+
       if (matchMirroredRepoPath(pathname)) {
         return true;
       }
@@ -640,6 +645,7 @@ export function parseSource(
       url: `git@${host}:${owner}/${repo}.git`,
       ref,
       ...(subpath ? { subpath: sanitizeSubpath(subpath) } : {}),
+      ...(fragmentSkillFilter ? { skillFilter: fragmentSkillFilter } : {}),
     };
   }
 
@@ -739,6 +745,7 @@ export function parseSource(
     type: 'git',
     url: input,
     ...(fragmentRef ? { ref: fragmentRef } : {}),
+    ...(fragmentSkillFilter ? { skillFilter: fragmentSkillFilter } : {}),
   };
 }
 
