@@ -1,12 +1,11 @@
 import { p, logInfo, confirmationNote } from '../../ui/prompts.ts';
 import { pc } from '../../ui/color.ts';
-import { formatList, shortenPath } from '../../ui/format.ts';
+import { formatList } from '../../ui/format.ts';
 import { parseSource } from '../../sources/parser.ts';
 import { searchMultiselect } from '../../ui/search-multiselect.ts';
 import { diagnostics, formatError } from '../../diagnostics.ts';
 import { getSkillDisplayName, isSkillGlob, matchSkillGlob } from '../../skills/discovery.ts';
 import {
-  getCanonicalPath,
   installWellKnownSkillForAgent,
   setInstalledSkillName,
   type InstallMode,
@@ -50,6 +49,7 @@ import {
 import type { AddOptions } from './add.ts';
 import {
   buildAgentSummaryLines,
+  buildSummaryPathLines,
   reportInstallResults,
   printDone,
   categoryConflictLine,
@@ -462,9 +462,15 @@ export async function handleWellKnownSkills(
   for (const skill of selectedSkills) {
     if (summaryLines.length > 0) summaryLines.push('');
 
-    const canonicalPath = getCanonicalPath(skill.installName, { global: installGlobally });
-    const shortCanonical = shortenPath(canonicalPath, cwd);
-    summaryLines.push(`${pc.cyan(shortCanonical)}`);
+    summaryLines.push(
+      ...buildSummaryPathLines(
+        skill.installName,
+        targetAgents.map((agent) => ({ agent })),
+        installMode,
+        installGlobally,
+        cwd
+      )
+    );
     const skillConflicts = categoryConflicts.get(skill.installName);
     const plannedAgents = targetAgents.filter((a) => !skillConflicts?.has(a));
     if (plannedAgents.length > 0) {
