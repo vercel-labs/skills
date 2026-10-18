@@ -10,7 +10,15 @@ import { getSkillsShSearchDirs } from '../sources/skills-sh.ts';
 import { getLocalLockPath, readLocalLock } from '../lock/local.ts';
 import { DEFAULT_SKILL_CONTAINER_DEPTH } from '../utils/constants.ts';
 
-const SKIP_DIRS = ['node_modules', '.git', 'dist', 'build', '__pycache__'];
+// Skipped when walking known skill containers. `build` and `dist` are not
+// included because they can be real categories there (`skills/build/<skill>`).
+export const CONTAINER_SKIP_DIRS: ReadonlySet<string> = new Set([
+  'node_modules',
+  '.git',
+  '__pycache__',
+]);
+// The repo-wide recursive search also skips likely build output.
+const SKIP_DIRS = new Set([...CONTAINER_SKIP_DIRS, 'dist', 'build']);
 
 function normalizeSkillName(name: string): string {
   return name.toLowerCase().replace(/[\s_]+/g, '-');
@@ -141,7 +149,7 @@ async function findSkillDirs(dir: string, depth = 0, maxDepth = 5): Promise<stri
     // Search subdirectories in parallel
     const subDirResults = await Promise.all(
       entries
-        .filter((entry) => entry.isDirectory() && !SKIP_DIRS.includes(entry.name))
+        .filter((entry) => entry.isDirectory() && !SKIP_DIRS.has(entry.name))
         .map((entry) => findSkillDirs(join(dir, entry.name), depth + 1, maxDepth))
     );
 
@@ -299,7 +307,15 @@ export async function discoverSkills(
   // existing depth-1 behavior to avoid surfacing unrelated `SKILL.md`
   // files (e.g. `examples/foo/SKILL.md`), and plugin-manifest-declared
   // dirs (appended below) stay at depth-1 to honor the manifest spec.
-  const deepContainerDirs = new Set(prioritySearchDirs.slice(1));
+  // A search path that is itself a `skills` dir (e.g. `skills add ./skills`)
+  // is a container rather than a repo root, so it is walked like one, unless
+  // it has its own `skills/` subdir (e.g. a checkout of a repo named `skills`).
+  const searchPathIsContainer =
+    basename(resolve(searchPath)) === 'skills' &&
+    !(await stat(join(searchPath, 'skills'))
+      .then((stats) => stats.isDirectory())
+      .catch(() => false));
+  const deepContainerDirs = new Set(prioritySearchDirs.slice(searchPathIsContainer ? 0 : 1));
 
   // Add skill paths declared in plugin manifests
   prioritySearchDirs.push(...(await getPluginSkillPaths(searchPath)));
@@ -327,7 +343,7 @@ export async function discoverSkills(
 
         // Preserve flat-layout semantics by stopping below a discovered
         // skill, and never descend through ignored directories.
-        if (foundAtChild || depth >= maxDepth || SKIP_DIRS.includes(entry.name)) continue;
+        if (foundAtChild || depth >= maxDepth || CONTAINER_SKIP_DIRS.has(entry.name)) continue;
 
         await walkSkillDirs(childDir, maxDepth, depth + 1);
       }
