@@ -372,8 +372,6 @@ interface InstallSource {
   writeTo(dir: string): Promise<void>;
   /** The skill's directory on disk; in-memory skills (well-known, blob) have none. */
   path?: string;
-  /** Honor the "don't create a missing agent project dir" rule (#2058). */
-  skipMissingAgentRoot: boolean;
 }
 
 /**
@@ -410,7 +408,6 @@ async function installForAgent(
     // In symlink mode the skill is still available in .agents/skills/. Asked again
     // after the canonical write, which can create that directory (Eve's is inside it).
     const skipsAgentDir = () =>
-      source.skipMissingAgentRoot &&
       shouldSkipProjectAgentDir(agentType, isGlobal, cwd, options.createMissingAgentRoot ?? false);
 
     // For copy mode, skip canonical directory and copy directly to agent location
@@ -463,7 +460,6 @@ export function installSkillForAgent(
     {
       path: skill.path,
       writeTo: (dir) => replaceWithSkillCopy(skill.path, dir, agentType),
-      skipMissingAgentRoot: true,
     },
     agentType,
     options
@@ -780,14 +776,13 @@ function installFilesForAgent(
   files: () => Iterable<SkillFile>,
   executables: ReadonlySet<string> | undefined,
   agentType: AgentType,
-  options: InstallOptions,
-  skipMissingAgentRoot: boolean
+  options: InstallOptions
 ): Promise<InstallResult> {
   const writeTo = async (dir: string) => {
     await cleanAndCreateDirectory(dir);
     await writeSkillFiles(dir, files(), agentType, executables);
   };
-  return installForAgent(installName, { writeTo, skipMissingAgentRoot }, agentType, options);
+  return installForAgent(installName, { writeTo }, agentType, options);
 }
 
 /**
@@ -797,15 +792,14 @@ function installFilesForAgent(
 export function installWellKnownSkillForAgent(
   skill: WellKnownSkill,
   agentType: AgentType,
-  options: { global?: boolean; cwd?: string; mode?: InstallMode; eveSubagent?: string } = {}
+  options: InstallOptions = {}
 ): Promise<InstallResult> {
   return installFilesForAgent(
     skill.installName,
     () => skill.files,
     skill.executables,
     agentType,
-    options,
-    false
+    options
   );
 }
 
@@ -857,8 +851,7 @@ export async function installBlobSkillForAgent(
         .map((file) => [file.path, file.contents] as const),
     skill.executables,
     agentType,
-    options,
-    true
+    options
   );
 }
 
