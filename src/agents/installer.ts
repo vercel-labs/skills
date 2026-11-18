@@ -685,11 +685,12 @@ export async function isSkillInstalled(
     return false;
   }
 
-  const targetBase = options.global
-    ? agent.globalSkillsDir!
-    : agentType === 'eve' && options.eveSubagent
-      ? getEveSubagentSkillsDir(options.eveSubagent, options.cwd)
-      : join(options.cwd || process.cwd(), agent.skillsDir);
+  const targetBase = getAgentBaseDir(
+    agentType,
+    options.global ?? false,
+    options.cwd,
+    options.eveSubagent
+  );
 
   const skillDir = join(targetBase, sanitized);
 
