@@ -2,6 +2,8 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { defineDiagnostics, Diagnostic, type InferDiagnosticCodes } from 'nostics';
 import { ansiFormatter } from 'nostics/formatters/ansi';
 import { pc } from './ui/color.ts';
+import type { HiddenContentKind } from './skills/hidden-content.ts';
+import { sanitizeMetadata } from './skills/sanitize.ts';
 
 // An empty fix is omitted from the output.
 const availableSkills = (names: string[]) =>
@@ -40,6 +42,31 @@ const closestAgents = (name: string, valid: string[]) => {
   }
   return matches.length <= 3 ? matches : [];
 };
+
+const HIDDEN_CONTENT_LABELS: Record<string, string> = {
+  'html-comment': 'HTML comment',
+  'markdown-comment': 'Markdown comment',
+  'unicode-tags': 'invisible tag characters',
+  'variation-selectors': 'text in variation selectors',
+  'bidi-controls': 'characters that reorder text',
+  'invisible-characters': 'invisible characters',
+} satisfies Record<HiddenContentKind, string>;
+
+type HiddenContentFound = Array<{ path: string; line: number; kind: string; text: string }>;
+
+const hiddenContentLines = (found: HiddenContentFound) =>
+  found
+    .slice(0, 8)
+    .map(({ path, line, kind, text }) => {
+      const chars = [...sanitizeMetadata(text)];
+      const shown = chars.length > 100 ? `${chars.slice(0, 99).join('')}…` : chars.join('');
+      // These two list code points; the other kinds show the hidden text itself.
+      const codePoints = kind === 'bidi-controls' || kind === 'invisible-characters';
+      const value = codePoints ? shown : `"${shown}"`;
+      return `  ${sanitizeMetadata(path)}:${line} ${HIDDEN_CONTENT_LABELS[kind]}: ${value}`;
+    })
+    .concat(found.length > 8 ? [`  ...and ${found.length - 8} more`] : [])
+    .join('\n');
 
 /**
  * Codes are `SKILLS_<WHAT_WENT_WRONG>` and permanent: never rename or reuse
@@ -294,6 +321,19 @@ const baseDiagnostics = defineDiagnostics({
     SKILLS_SKILL_MD_NOT_COPYABLE: {
       why: (p: { reason: string }) => `${p.reason}, so the installed skill would have no SKILL.md`,
       fix: 'Install from the folder that SKILL.md links to, or make SKILL.md a real file in the skill folder',
+    },
+    SKILLS_HIDDEN_CONTENT: {
+      why: (p: {
+        skill: string;
+        found: Array<{ path: string; line: number; kind: string; text: string }>;
+      }) =>
+        `${sanitizeMetadata(p.skill)} has text that agents read but that is hidden when the file is viewed:\n` +
+        hiddenContentLines(p.found),
+      fix: 'Make sure you trust this text before an agent uses the skill.',
+      data: (p: {
+        skill: string;
+        found: Array<{ path: string; line: number; kind: string; text: string }>;
+      }) => ({ skill: p.skill, found: p.found }),
     },
 
     SKILLS_PACKAGE_SKILLS_NOT_ARRAY: {

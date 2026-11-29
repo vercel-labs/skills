@@ -46,6 +46,7 @@ import {
   type HashedFile,
 } from '../../skills/hash.ts';
 import { setFrontmatterName } from '../../skills/frontmatter.ts';
+import { warnHiddenContent } from '../../skills/hidden-content.ts';
 import type { Skill, AgentType, ParsedSource, Spinner } from '../../types.ts';
 import {
   tryBlobInstall,
@@ -517,12 +518,39 @@ export interface InstallPlacement {
   skip?: (skill: Skill, target: InstallTarget) => boolean;
 }
 
+export function wellKnownFiles(files: WellKnownSkill['files']): HashedFile[] {
+  return [...files].map(([path, content]) => ({
+    path,
+    content: typeof content === 'string' ? content : Buffer.from(content),
+  }));
+}
+
+// runAdd checks skills before asking to install them, then installs the same objects.
+const checkedSkills = new WeakSet<Skill>();
+
+/**
+ * Warn about text in `skills` that a reader cannot see but an agent reads
+ * (#599). Each skill is checked once, however often it is installed.
+ */
+export async function checkHiddenContent(skills: Skill[]): Promise<void> {
+  for (const skill of skills) {
+    if (checkedSkills.has(skill)) continue;
+    checkedSkills.add(skill);
+    const files = isWellKnownSourceSkill(skill)
+      ? wellKnownFiles(skill.wellKnown.files)
+      : // A folder that cannot be read fails the install itself, with its own error.
+        await sourceSkillFiles(skill).catch(() => []);
+    warnHiddenContent(getSkillDisplayName(skill), files);
+  }
+}
+
 /** Install every skill into every target. Failures are returned per skill × target. */
 export async function installToTargets(
   resolved: ResolvedSkills,
   skills: Skill[],
   placement: InstallPlacement
 ): Promise<TargetInstallResult[]> {
+  await checkHiddenContent(skills);
   const results: TargetInstallResult[] = [];
   const createsRoot = (agent: AgentType) => placement.createMissingAgentRoot?.(agent) ?? false;
   const cwd = placement.cwd || process.cwd();
@@ -1108,11 +1136,7 @@ export async function sourceSkillHash(skill: Skill): Promise<string> {
   if (!skill.renamedFrom) {
     return blob ? blob.snapshotHash : computeSkillFolderHash(skill.path);
   }
-  const files: HashedFile[] = blob
-    ? blob.files
-        .filter((file) => !isExcludedPath(file.path))
-        .map((file) => ({ path: file.path, content: file.contents }))
-    : await collectSkillFolderFiles(skill.path);
+  const files = await sourceSkillFiles(skill);
   return hashSkillFiles(
     files.map((file) =>
       file.path === 'SKILL.md'
@@ -1120,6 +1144,17 @@ export async function sourceSkillHash(skill: Skill): Promise<string> {
         : file
     )
   );
+}
+
+/** The files the installer writes for a blob or folder `skill`, as they are in the source. */
+async function sourceSkillFiles(skill: Skill): Promise<HashedFile[]> {
+  // snapshotHash and files are only present on BlobSkill
+  const blob = 'snapshotHash' in skill ? (skill as BlobSkill) : null;
+  return blob
+    ? blob.files
+        .filter((file) => !isExcludedPath(file.path))
+        .map((file) => ({ path: file.path, content: file.contents }))
+    : collectSkillFolderFiles(skill.path);
 }
 
 /** Well-known skills have no source folder, so hash the installed copy like runAdd does. */

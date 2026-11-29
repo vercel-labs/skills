@@ -60,6 +60,7 @@ src/
 ├── skills/
 │   ├── discovery.ts   # Skill discovery and SKILL.md parsing
 │   ├── frontmatter.ts, hash.ts, sanitize.ts
+│   ├── hidden-content.ts  # Text in a skill that readers cannot see (#599)
 │   ├── plugin-manifest.ts # Plugin manifest discovery support
 │   └── package-field.ts   # The `skills` field of package.json
 ├── sources/

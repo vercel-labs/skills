@@ -249,7 +249,10 @@ so handle unknown codes generically.
 `SKILL.md` was not discovered) and `SKILLS_BROKEN_SYMLINK`,
 `SKILLS_SYMLINK_OUTSIDE_SKILL`, `SKILLS_SYMLINK_CYCLE` (an unsafe symlink
 inside a skill was not copied). Their `data.path` is the file concerned, which
-may be inside a temporary clone.
+may be inside a temporary clone. `SKILLS_HIDDEN_CONTENT` means an installed
+skill has text a reader cannot see but an agent reads, such as an HTML comment
+or invisible Unicode. Its `data.found` lists each one's `path`, `line`, `kind`
+and `text`.
 
 ## Stability
 

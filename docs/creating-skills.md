@@ -46,6 +46,14 @@ metadata:
 ---
 ```
 
+### Hidden Text
+
+Keep everything an agent reads visible to the people who review the skill. `skills add`, `skills update` and
+`skills use` warn about text that is hidden when a file is viewed but still read by agents: HTML comments and
+`[//]: # (...)` comments in Markdown outside code, invisible Unicode tag characters, text carried by variation
+selectors, characters that reorder text, and runs of invisible characters. Write notes for maintainers as visible
+text, or keep them out of the skill folder.
+
 ### Skill Discovery
 
 The CLI searches for skills in these locations within a repository. Each
