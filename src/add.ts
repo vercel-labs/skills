@@ -20,7 +20,7 @@ import {
 import { stripTerminalEscapes } from './sanitize.ts';
 import { searchMultiselect } from './prompts/search-multiselect.ts';
 import type { Diagnostic } from 'nostics';
-import { diagnostics, formatError, isDiagnostic } from './diagnostics.ts';
+import { diagnostics, formatError, gitCloneDiagnostics } from './diagnostics.ts';
 import { cloneRepo, cleanupTempDir, getHeadCommit } from './git.ts';
 import { discoverSkills, getSkillDisplayName, filterSkills } from './skills.ts';
 import {
@@ -33,6 +33,7 @@ import {
   installWellKnownSkillForAgent,
   sanitizeName,
   setInstalledSkillName,
+  shouldSkipProjectAgentDir,
   type InstallMode,
 } from './installer.ts';
 import {
@@ -91,6 +92,7 @@ import { setFrontmatterName } from './frontmatter.ts';
 import type { Skill, AgentType, ParsedSource } from './types.ts';
 import {
   tryBlobInstall,
+  type BlobFallback,
   BLOB_ALLOWED_REPOS,
   getSkillFolderHashFromTree,
   fetchRepoTree,
@@ -495,6 +497,37 @@ export function defaultInstallMode(targets: InstallTarget[]): InstallMode {
 }
 
 /**
+ * Builds result lines for a copied skill: one line per distinct path, then the
+ * agents skipped because their project directory doesn't exist.
+ */
+function buildCopyResultLines(
+  skillName: string,
+  results: Array<{ agent: string; path: string; skipReason?: string }>,
+  cwd: string
+): string[] {
+  const lines = [`${pc.green('✓')} ${skillName} ${pc.dim('(copied)')}`];
+  const shortPaths = new Set<string>();
+  const skipped: string[] = [];
+  for (const r of results) {
+    if (r.skipReason === 'missing-agent-project-directory') {
+      skipped.push(r.agent);
+      continue;
+    }
+    const shortPath = shortenPath(r.path, cwd);
+    if (!shortPaths.has(shortPath)) {
+      shortPaths.add(shortPath);
+      lines.push(`  ${pc.dim('→')} ${shortPath}`);
+    }
+  }
+  if (skipped.length > 0) {
+    lines.push(
+      `  ${pc.yellow('skipped:')} ${formatList(skipped)} ${pc.dim('(project directory not found)')}`
+    );
+  }
+  return lines;
+}
+
+/**
  * Builds result lines from installation results, splitting by universal vs symlinked
  */
 function buildResultLines(
@@ -747,6 +780,8 @@ interface AddJsonResult {
   } | null;
   reason?: string;
   error?: string;
+  /** Present when the blob fast path failed and the install fell back to a git clone. */
+  fallback?: BlobFallback;
 }
 
 /** Build the `security` field for a JSON entry from partner audit data. */
@@ -984,12 +1019,12 @@ async function handleWellKnownSkills(
       ),
     });
   } catch (error) {
-    if (isDiagnostic(error, 'SKILLS_WELLKNOWN_DIGEST_MISMATCH')) {
+    if (diagnostics.SKILLS_WELLKNOWN_DIGEST_MISMATCH.is(error)) {
       spinner.stop(pc.red('Integrity check failed'));
       p.log.error(formatError(error));
       process.exit(1);
     }
-    if (isDiagnostic(error, 'SKILLS_WELLKNOWN_SCOPE_NOT_FOUND')) {
+    if (diagnostics.SKILLS_WELLKNOWN_SCOPE_NOT_FOUND.is(error)) {
       spinner.stop(pc.red('No matching skills'));
       p.log.error(formatError(error));
       process.exit(1);
@@ -1092,7 +1127,7 @@ async function handleWellKnownSkills(
     selectedSkills = await Promise.all(selectedEntries.map((skill) => skill.load()));
     spinner.stop('Downloaded skill files');
   } catch (error) {
-    if (isDiagnostic(error, 'SKILLS_WELLKNOWN_FILE_FETCH_FAILED')) {
+    if (diagnostics.SKILLS_WELLKNOWN_FILE_FETCH_FAILED.is(error)) {
       spinner.stop(pc.red('Failed to download skill files'));
       p.log.error(formatError(error));
       process.exit(1);
@@ -1471,15 +1506,7 @@ async function handleWellKnownSkills(
 
       if (firstResult.mode === 'copy') {
         // Copy mode: show skill name and list all agent paths
-        resultLines.push(`${pc.green('✓')} ${skillName} ${pc.dim('(copied)')}`);
-        const shortPathsSet = new Set<string>();
-        for (const r of skillResults) {
-          const shortPath = shortenPath(r.path, cwd);
-          if (!shortPathsSet.has(shortPath)) {
-            shortPathsSet.add(shortPath);
-            resultLines.push(`  ${pc.dim('→')} ${shortPath}`);
-          }
-        }
+        resultLines.push(...buildCopyResultLines(skillName, skillResults, cwd));
       } else {
         // Symlink mode: show canonical path and universal/symlinked agents
         if (firstResult.canonicalPath) {
@@ -1541,6 +1568,8 @@ export interface ResolvedSkills {
   /** Clone or download root; the caller removes it with cleanup(). */
   tempDir: string | null;
   blobResult: BlobInstallResult | null;
+  /** Set when the blob fast path was tried and the repo tree could not be read. */
+  blobFallback?: BlobFallback;
   /** Directory skills were discovered in (the source root); unset for blob and well-known. */
   rootDir?: string;
   /** Git commit the skills were read from, for Git sources when it is known. */
@@ -1654,6 +1683,7 @@ async function resolveSkills(
   const { includeInternal } = options;
   let skills: Skill[];
   let blobResult: BlobInstallResult | null = null;
+  let blobFallback: BlobFallback | undefined;
   let tempDir: string | null = null;
   let discoveredRoot: string | undefined;
   let downloads: DownloadRoot[] | undefined;
@@ -1707,6 +1737,9 @@ async function resolveSkills(
           ref: parsed.ref,
           getToken: getGitHubToken,
           includeInternal,
+          onFallback: (fallback) => {
+            blobFallback = fallback;
+          },
         });
       }
 
@@ -1719,7 +1752,18 @@ async function resolveSkills(
         spinner.stop(`Found ${pc.green(skills.length)} skill${skills.length > 1 ? 's' : ''}`);
       } else {
         // Blob failed — fall back to git clone
-        if (attemptedBlobInstall) {
+        if (blobFallback?.reason === 'rate-limited') {
+          spinner.stop(
+            pc.yellow('GitHub API rate limit reached, falling back to git clone (slower)')
+          );
+          // With a token already set, the authenticated retry failed too; the tip would not help.
+          if (!getGitHubToken()) {
+            p.log.message(
+              pc.dim('Tip: run `gh auth login` or set GITHUB_TOKEN to use the fast path.')
+            );
+          }
+          spinner.start('Cloning repository…');
+        } else if (attemptedBlobInstall) {
           spinner.message('Cloning repository…');
         } else {
           spinner.start('Cloning repository…');
@@ -1750,6 +1794,7 @@ async function resolveSkills(
     skills,
     tempDir,
     blobResult,
+    ...(blobFallback && { blobFallback }),
     ...(discoveredRoot && { rootDir: discoveredRoot }),
     ...(downloads && { downloads }),
     ...(commit && { commit }),
@@ -1902,16 +1947,26 @@ export async function installToTargets(
   placement: InstallPlacement
 ): Promise<TargetInstallResult[]> {
   const results: TargetInstallResult[] = [];
+  const createsRoot = (agent: AgentType) => placement.createMissingAgentRoot?.(agent) ?? false;
+  const cwd = placement.cwd || process.cwd();
   for (const skill of skills) {
-    for (const target of placement.targets) {
-      if (placement.skip?.(skill, target)) continue;
+    const targets = placement.targets.filter((target) => !placement.skip?.(skill, target));
+    // Copy mode has no shared .agents/skills copy to fall back on, so when every
+    // target would be skipped for a missing project directory, create them
+    // instead of installing nowhere (#2058).
+    const createAllRoots =
+      placement.mode === 'copy' &&
+      targets.every(({ agent }) =>
+        shouldSkipProjectAgentDir(agent, placement.global, cwd, createsRoot(agent))
+      );
+    for (const target of targets) {
       const { agent, subagent } = target;
       const installOptions = {
         global: placement.global,
         cwd: placement.cwd,
         mode: placement.mode,
         eveSubagent: subagent,
-        createMissingAgentRoot: placement.createMissingAgentRoot?.(agent) ?? false,
+        createMissingAgentRoot: createAllRoots || createsRoot(agent),
       };
       let result;
       if (isWellKnownSourceSkill(skill)) {
@@ -3489,17 +3544,22 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
           });
           continue;
         }
+        // A skipped copy target has no files at its path; report one that was written.
+        const writtenResult =
+          skillResults.find((r) => r.skipReason !== 'missing-agent-project-directory') ??
+          skillResults[0];
         jsonResults.push({
           name,
           status: 'installed',
           source: jsonSource,
           ref: parsed.ref ?? null,
           hash: installedSkillHashes.get(name) ?? null,
-          path: skillResults[0]?.canonicalPath ?? skillResults[0]?.path,
+          path: writtenResult?.canonicalPath ?? writtenResult?.path,
           scope: installGlobally ? 'global' : 'project',
           agents: skillResults.filter((r) => !r.skipped).map((r) => r.agent),
-          mode: skillResults[0]?.mode ?? installMode,
+          mode: writtenResult?.mode ?? installMode,
           security: buildJsonSecurity(auditDataForJson, name, ownerRepoForAudit),
+          ...(resolved.blobFallback && { fallback: resolved.blobFallback }),
         });
       }
       emitJson();
@@ -3546,15 +3606,7 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
 
           if (firstResult.mode === 'copy') {
             // Copy mode: show skill name and list all agent paths
-            resultLines.push(`${pc.green('✓')} ${entry.skill} ${pc.dim('(copied)')}`);
-            const shortPathsSet = new Set<string>();
-            for (const r of skillResults) {
-              const shortPath = shortenPath(r.path, cwd);
-              if (!shortPathsSet.has(shortPath)) {
-                shortPathsSet.add(shortPath);
-                resultLines.push(`  ${pc.dim('→')} ${shortPath}`);
-              }
-            }
+            resultLines.push(...buildCopyResultLines(entry.skill, skillResults, cwd));
           } else {
             // Symlink mode: show canonical path and universal/symlinked agents
             if (firstResult.canonicalPath) {
@@ -3623,14 +3675,7 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
     // Prompt for find-skills after successful install
     await promptForFindSkills(options, targetAgents);
   } catch (error) {
-    const isCloneError = isDiagnostic(
-      error,
-      'SKILLS_UNSUPPORTED_GIT_TRANSPORT',
-      'SKILLS_GIT_CLONE_TIMEOUT',
-      'SKILLS_GIT_AUTH_FAILED',
-      'SKILLS_GIT_SAML_SSO_BLOCKED',
-      'SKILLS_GIT_CLONE_FAILED'
-    );
+    const isCloneError = gitCloneDiagnostics.is(error);
     if (isCloneError) {
       p.log.error(pc.red('Failed to clone repository'));
       // Print each line of the error message separately for better formatting
