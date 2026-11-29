@@ -41,6 +41,7 @@ import {
   recordGlobalWellKnownLock,
   recordProjectLock,
   releaseSource,
+  warnFlaggedAudits,
   type InstallPlacement,
   type ResolvedSkills,
   type TargetInstallResult,
@@ -59,7 +60,7 @@ import { removeCommand } from './remove.ts';
 import { sanitizeMetadata, sanitizeName } from './sanitize.ts';
 import { track } from './telemetry.ts';
 import { agents, isUniversalAgent } from './agents.ts';
-import type { AgentType, Skill } from './types.ts';
+import type { AgentType, ParsedSource, Skill } from './types.ts';
 import { BOLD, CLEAR_LINE, DIM, RESET, TEXT, pc } from './color.ts';
 
 function printFetching(sourceCount: number): void {
@@ -990,6 +991,7 @@ export async function updateGlobalSkills(
     }))
   );
   const placementFor = placementResolver(true);
+  const updated: Array<{ parsed: ParsedSource; skills: Skill[] }> = [];
 
   for (const [index, { name, entry, skillFolderHash }] of installable.entries()) {
     console.log(`${TEXT}Updating ${sanitizeMetadata(name)}…${RESET}`);
@@ -1005,9 +1007,11 @@ export async function updateGlobalSkills(
       // Drop a stale commit when the new one is unknown
       await addSkillToLock(name, { ...entry, skillFolderHash, commit: source.resolved?.commit });
     }
+    updated.push({ parsed: source.parsed, skills: outcome.installed.map(({ skill }) => skill) });
     if (reportInstall(name, { ok: outcome.installed.length > 0, ...outcome })) successCount++;
     else failCount++;
   }
+  await warnFlaggedAudits(updated);
 
   printSkippedSkills(skipped);
   return { successCount, failCount, checkedCount };
@@ -1182,6 +1186,7 @@ export async function updateProjectSkills(
       : cloneRepo(cloneSource, skillsForSource[0]!.entry.ref).catch(() => null)
   );
 
+  const updated: Array<{ parsed: ParsedSource; skills: Skill[] }> = [];
   for (const [index, { skillsForSource, cloneSource }] of groups.entries()) {
     const firstEntry = skillsForSource[0]!.entry;
     const source = firstEntry.sourceUrl || firstEntry.source;
@@ -1276,6 +1281,7 @@ export async function updateProjectSkills(
           await placementFor(skill.entry.subagents, skill.entry.installMode)
         );
         const outcome = targetOutcome(results);
+        if (outcome.ok) updated.push({ parsed: parseSource(cloneSource), skills: [locked] });
         if (outcome.ok && computedHash) {
           await addSkillToLocalLock(skill.name, {
             ...skill.entry,
@@ -1295,6 +1301,7 @@ export async function updateProjectSkills(
       await cleanupTempDir(tempDir);
     }
   }
+  await warnFlaggedAudits(updated);
 
   if (upToDateCount > 0) {
     if (

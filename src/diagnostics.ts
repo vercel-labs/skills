@@ -200,6 +200,16 @@ const baseDiagnostics = defineDiagnostics({
       fix: 'Move or rename the category directory, then install again.',
       data: (p: { path: string; skills: string[] }) => ({ path: p.path, skills: p.skills }),
     },
+    SKILLS_AUDIT_FLAGGED: {
+      why: (p: { skill: string; flagged: string[]; url: string }) =>
+        `Security audits on skills.sh flag ${p.skill}: ${p.flagged.join(', ')}`,
+      fix: (p: { url: string }) => `Review the findings before an agent uses it: ${p.url}`,
+      data: (p: { skill: string; flagged: string[]; url: string }) => ({
+        skill: p.skill,
+        flagged: p.flagged,
+        url: p.url,
+      }),
+    },
     SKILLS_CLEANUP_OUTSIDE_TEMP_DIR: {
       why: 'Attempted to clean up directory outside of temp directory',
     },

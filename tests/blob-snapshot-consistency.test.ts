@@ -22,6 +22,7 @@ vi.mock('../src/telemetry.ts', () => ({
   setVersion: vi.fn(),
   setDetectedAgent: vi.fn(),
   fetchAuditData: vi.fn().mockResolvedValue(null),
+  isEnabled: vi.fn(() => false),
 }));
 vi.mock('../src/detect-agent.ts', () => ({
   detectAgent: vi.fn().mockResolvedValue({ isAgent: false, agent: { name: 'none' } }),
