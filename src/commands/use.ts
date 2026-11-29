@@ -3,6 +3,7 @@ import { existsSync } from 'fs';
 import { mkdir, mkdtemp, readdir, readFile, writeFile } from 'fs/promises';
 import { dirname, join, normalize, relative, resolve, sep } from 'path';
 import { tmpdir } from 'os';
+import { warnFlaggedAudits } from './add/pipeline.ts';
 import { agents } from '../agents/definitions.ts';
 import { tryBlobInstall, type BlobInstallResult, type BlobSkill } from '../sources/blob.ts';
 import type { Diagnostic } from 'nostics';
@@ -265,6 +266,8 @@ export async function runUse(
       }
 
       const selected = selectSkill(skills, selector, source);
+      // Before the skill reaches an agent, as add shows them before installing.
+      await warnFlaggedAudits([{ parsed, skills: [selected] }]);
       if (blobResult && isBlobSkill(selected)) {
         selectedSkill = {
           kind: 'blob',

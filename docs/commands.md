@@ -155,6 +155,8 @@ npx skills use vercel-labs/agent-skills --skill web-design-guidelines --agent cl
 
 `skills use` resolves sources the same way as `skills add`, writes the selected skill files to a temporary directory, and prints only the generated prompt to stdout unless `--agent` is provided. With `--agent`, it starts one supported agent interactively with the generated prompt.
 
+Before that, a skill from a public GitHub repository that the security audits on [skills.sh](https://skills.sh) flag is reported on stderr with a link to its audit page, as `skills update` does.
+
 ## `skills list`
 
 List all installed skills. Similar to `npm ls`.
