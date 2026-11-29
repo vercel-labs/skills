@@ -62,6 +62,7 @@ export type AgentType =
   | 'reasonix'
   | 'roo'
   | 'rovodev'
+  | 'san'
   | 'sarvam-code'
   | 'tabnine-cli'
   | 'terramind'
