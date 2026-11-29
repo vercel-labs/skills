@@ -60,6 +60,12 @@ its transitive dependencies. This is a CLI extension, not a standard Agent Skill
 field. Names must match exactly, separated by whitespace; an empty string means
 none. Paths, URLs and version constraints are not supported.
 
+The value is a string rather than a YAML list because the
+[Agent Skills specification](https://agentskills.io/specification#metadata-field)
+defines `metadata` as a map from string keys to string values. Spaces separate
+the names, as in the spec's `allowed-tools` field; spec-compliant skill names
+cannot contain spaces. A YAML list is rejected.
+
 Git sources resolve from one checkout at the requested reference, including
 siblings outside a selected subpath. Local sources stay inside the supplied
 directory: pass the collection container with `--skill` to include siblings.
