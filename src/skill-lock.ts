@@ -3,7 +3,7 @@ import { join, dirname } from 'path';
 import { homedir } from 'os';
 import { createHash } from 'crypto';
 import { diagnostics } from './diagnostics.ts';
-import { isNodeErrorCode, writeFileAtomic } from './local-lock.ts';
+import { isNodeErrorCode, withFileLock, writeFileAtomic } from './local-lock.ts';
 import { warn } from './warnings.ts';
 
 const AGENTS_DIR = '.agents';
@@ -82,6 +82,19 @@ export function getSkillLockPath(): string {
     return join(xdgStateHome, 'skills', LOCK_FILE);
   }
   return join(homedir(), AGENTS_DIR, LOCK_FILE);
+}
+
+/**
+ * Serialize global lock mutations within one process and across processes,
+ * using a companion lock file next to the resolved lock path.
+ */
+async function withSkillLock<T>(fn: () => Promise<T>): Promise<T> {
+  const lockPath = getSkillLockPath();
+  await mkdir(dirname(lockPath), { recursive: true });
+  const target = await realpath(lockPath).catch(() => lockPath);
+  return withFileLock(target, fn, (path, cause) =>
+    diagnostics.SKILLS_GLOBAL_LOCK_BUSY({ path, cause })
+  );
 }
 
 export async function readSkillLock(): Promise<SkillLockFile> {
@@ -193,33 +206,37 @@ export async function addSkillToLock(
   skillName: string,
   entry: Omit<SkillLockEntry, 'installedAt' | 'updatedAt'>
 ): Promise<void> {
-  const lock = await readSkillLock();
-  const now = new Date().toISOString();
+  await withSkillLock(async () => {
+    const lock = await readSkillLock();
+    const now = new Date().toISOString();
 
-  const existingEntry = lock.skills[skillName];
+    const existingEntry = lock.skills[skillName];
 
-  lock.skills[skillName] = {
-    ...entry,
-    installedAt: existingEntry?.installedAt ?? now,
-    updatedAt: now,
-  };
+    lock.skills[skillName] = {
+      ...entry,
+      installedAt: existingEntry?.installedAt ?? now,
+      updatedAt: now,
+    };
 
-  await writeSkillLock(lock);
+    await writeSkillLock(lock);
+  });
 }
 
 /**
  * Remove a skill from the lock file.
  */
 export async function removeSkillFromLock(skillName: string): Promise<boolean> {
-  const lock = await readSkillLock();
+  return withSkillLock(async () => {
+    const lock = await readSkillLock();
 
-  if (!(skillName in lock.skills)) {
-    return false;
-  }
+    if (!(skillName in lock.skills)) {
+      return false;
+    }
 
-  delete lock.skills[skillName];
-  await writeSkillLock(lock);
-  return true;
+    delete lock.skills[skillName];
+    await writeSkillLock(lock);
+    return true;
+  });
 }
 
 /**
@@ -297,14 +314,16 @@ export async function saveSelectedAgents(agents: string[]): Promise<void> {
 }
 
 async function updatePreferences(change: (lock: SkillLockFile) => void): Promise<void> {
-  let lock: SkillLockFile;
-  try {
-    lock = await readSkillLock();
-  } catch (error) {
-    if (!diagnostics.SKILLS_INVALID_GLOBAL_LOCK.is(error)) throw error;
-    warn(error);
-    return;
-  }
-  change(lock);
-  await writeSkillLock(lock);
+  await withSkillLock(async () => {
+    let lock: SkillLockFile;
+    try {
+      lock = await readSkillLock();
+    } catch (error) {
+      if (!diagnostics.SKILLS_INVALID_GLOBAL_LOCK.is(error)) throw error;
+      warn(error);
+      return;
+    }
+    change(lock);
+    await writeSkillLock(lock);
+  });
 }

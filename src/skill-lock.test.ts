@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'fs/promises';
+import { spawn } from 'node:child_process';
 import { tmpdir } from 'os';
 import { join } from 'path';
+import { pathToFileURL } from 'node:url';
 
 import { diagnostics } from './diagnostics.ts';
 import {
@@ -127,6 +129,62 @@ describe('global skill lock', () => {
     await addSkillToLock('gamma', entry);
 
     expect(Object.keys((await readSkillLock()).skills)).toEqual(['alpha', 'gamma']);
+    expect(await readdir(join(stateDir, 'skills'))).toEqual(['.skill-lock.json']);
+  });
+
+  it('retains every entry when global lock writes run concurrently', async () => {
+    const names = ['alpha', 'bravo', 'charlie', 'delta'];
+    await Promise.all(
+      names.map((name) =>
+        addSkillToLock(name, {
+          source: `x/${name}`,
+          sourceType: 'github',
+          sourceUrl: '',
+          skillFolderHash: `hash-${name}`,
+        })
+      )
+    );
+
+    const lock = JSON.parse(await readFile(lockPath, 'utf-8'));
+    expect(Object.keys(lock.skills).sort()).toEqual(names);
+    expect(await readdir(join(stateDir, 'skills'))).toEqual(['.skill-lock.json']);
+  });
+
+  it('retains a skill entry when a preference write runs concurrently', async () => {
+    await Promise.all([addSkillToLock('gamma', entry), saveSelectedAgents(['cursor'])]);
+
+    const lock = await readSkillLock();
+    expect(lock.skills).toHaveProperty('gamma');
+    expect(lock.lastSelectedAgents).toEqual(['cursor']);
+  });
+
+  it('retains every entry across concurrent OS processes', async () => {
+    const names = ['alpha', 'bravo', 'charlie', 'delta'];
+    const moduleUrl = pathToFileURL(join(import.meta.dirname, 'skill-lock.ts')).href;
+    await Promise.all(
+      names.map(
+        (name) =>
+          new Promise<void>((resolve, reject) => {
+            const script = `import { addSkillToLock } from ${JSON.stringify(moduleUrl)}; await addSkillToLock(${JSON.stringify(name)}, { source: ${JSON.stringify(`x/${name}`)}, sourceType: 'github', sourceUrl: '', skillFolderHash: ${JSON.stringify(`hash-${name}`)} });`;
+            const child = spawn(process.execPath, ['--input-type=module', '-e', script], {
+              stdio: 'pipe',
+              env: { ...process.env, XDG_STATE_HOME: stateDir },
+            });
+            let stderr = '';
+            child.stderr.on('data', (chunk) => {
+              stderr += String(chunk);
+            });
+            child.on('exit', (code) => {
+              if (code === 0) resolve();
+              else reject(new Error(`child ${name} exited ${code}: ${stderr}`));
+            });
+            child.on('error', reject);
+          })
+      )
+    );
+
+    const lock = JSON.parse(await readFile(lockPath, 'utf-8'));
+    expect(Object.keys(lock.skills).sort()).toEqual(names);
     expect(await readdir(join(stateDir, 'skills'))).toEqual(['.skill-lock.json']);
   });
 

@@ -286,10 +286,15 @@ async function breakStaleLock(mutexPath: string, stale: Stats): Promise<void> {
 }
 
 /**
- * Serialize local lock mutations both in-process and across OS processes using
- * an exclusive companion lock file.
+ * Serialize lock mutations both in-process and across OS processes using an
+ * exclusive companion lock file.
  */
-async function withLocalLock<T>(lockPath: string, fn: () => Promise<T>): Promise<T> {
+export async function withFileLock<T>(
+  lockPath: string,
+  fn: () => Promise<T>,
+  busyError: (path: string, cause: unknown) => Error = (path, cause) =>
+    diagnostics.SKILLS_LOCAL_LOCK_BUSY({ path, cause })
+): Promise<T> {
   const mutexPath = `${resolve(lockPath)}.lock`;
   const deadline = Date.now() + LOCK_ACQUIRE_TIMEOUT_MS;
 
@@ -386,7 +391,7 @@ export async function writeFileAtomic(path: string, content: string): Promise<vo
 export async function writeLocalLock(lock: LocalSkillLockFile, cwd?: string): Promise<void> {
   const lockDir = cwd || process.cwd();
   const lockPath = getLocalLockPath(lockDir);
-  await withLocalLock(lockPath, () => writeLocalLockUnlocked(lock, lockDir, lockPath));
+  await withFileLock(lockPath, () => writeLocalLockUnlocked(lock, lockDir, lockPath));
 }
 
 function getPortableLocalSource(source: string, lockDir: string): string {
@@ -414,7 +419,7 @@ export async function addSkillToLocalLock(
 ): Promise<void> {
   const lockDir = cwd || process.cwd();
   const lockPath = getLocalLockPath(lockDir);
-  await withLocalLock(lockPath, async () => {
+  await withFileLock(lockPath, async () => {
     const lock = await readLocalLock(lockDir);
     lock.skills = { ...lock.skills, [skillName]: entry };
     await writeLocalLockUnlocked(lock, lockDir, lockPath);
@@ -458,7 +463,7 @@ export function frozenLockfileError(changes: string[]): string {
 export async function removeSkillFromLocalLock(skillName: string, cwd?: string): Promise<boolean> {
   const lockDir = cwd || process.cwd();
   const lockPath = getLocalLockPath(lockDir);
-  return withLocalLock(lockPath, async () => {
+  return withFileLock(lockPath, async () => {
     const lock = await readLocalLock(lockDir);
 
     if (!Object.hasOwn(lock.skills, skillName)) {
