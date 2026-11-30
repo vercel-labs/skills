@@ -3,7 +3,7 @@ import { join, dirname } from 'path';
 import { homedir } from 'os';
 import { createHash } from 'crypto';
 import { diagnostics } from './diagnostics.ts';
-import { isNodeErrorCode, writeFileAtomic } from './local-lock.ts';
+import { isNodeErrorCode, stringifyLock, writeFileAtomic } from './local-lock.ts';
 import { warn } from './warnings.ts';
 
 const AGENTS_DIR = '.agents';
@@ -129,13 +129,7 @@ export async function writeSkillLock(lock: SkillLockFile): Promise<void> {
   const lockPath = getSkillLockPath();
   await mkdir(dirname(lockPath), { recursive: true });
   const target = await realpath(lockPath).catch(() => lockPath);
-  // Sort skills alphabetically for deterministic output / clean diffs
-  const skills = Object.fromEntries(
-    Object.keys(lock.skills)
-      .sort()
-      .map((key) => [key, lock.skills[key]!])
-  );
-  await writeFileAtomic(target, JSON.stringify({ ...lock, skills }, null, 2));
+  await writeFileAtomic(target, stringifyLock(lock));
 }
 
 /**

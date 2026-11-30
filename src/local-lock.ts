@@ -340,23 +340,30 @@ async function writeLocalLockUnlocked(
   lockDir: string,
   lockPath: string
 ): Promise<void> {
-  // Sort skills alphabetically for deterministic output / clean diffs
-  const sortedSkills = Object.fromEntries(
-    Object.keys(lock.skills)
-      .sort()
-      .map((key): [string, LocalSkillLockEntry] => {
-        const entry = lock.skills[key]!;
-        return [
-          key,
-          entry.sourceType === 'local'
-            ? { ...entry, source: getPortableLocalSource(entry.source, lockDir) }
-            : entry,
-        ];
-      })
+  const skills = Object.fromEntries(
+    Object.entries(lock.skills).map(([key, entry]): [string, LocalSkillLockEntry] => [
+      key,
+      entry.sourceType === 'local'
+        ? { ...entry, source: getPortableLocalSource(entry.source, lockDir) }
+        : entry,
+    ])
   );
+  await writeFileAtomic(lockPath, stringifyLock({ version: lock.version, skills }) + '\n');
+}
 
-  const sorted: LocalSkillLockFile = { version: lock.version, skills: sortedSkills };
-  await writeFileAtomic(lockPath, JSON.stringify(sorted, null, 2) + '\n');
+/**
+ * Serialize a lock file with object keys sorted at every level, so the output
+ * only depends on its content and diffs stay clean. Array order is kept.
+ */
+export function stringifyLock(lock: unknown): string {
+  return JSON.stringify(
+    lock,
+    (_, value: unknown) =>
+      value && typeof value === 'object' && !Array.isArray(value)
+        ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
+        : value,
+    2
+  );
 }
 
 export async function writeFileAtomic(path: string, content: string): Promise<void> {
@@ -381,7 +388,7 @@ export async function writeFileAtomic(path: string, content: string): Promise<vo
 
 /**
  * Write the local skill lock file.
- * Skills are sorted alphabetically by name for deterministic output.
+ * Keys are sorted at every level for deterministic output.
  */
 export async function writeLocalLock(lock: LocalSkillLockFile, cwd?: string): Promise<void> {
   const lockDir = cwd || process.cwd();
