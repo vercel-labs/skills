@@ -96,6 +96,7 @@ import {
 import { collectSkillsShFiles, computeSkillsShTreeHash } from './skills-sh-hash.ts';
 import packageJson from '../package.json' with { type: 'json' };
 import { parseCliArgs } from './cli-args.ts';
+import { getUpdateNotice } from './update-notice.ts';
 import {
   downloadNotionUrl,
   isNotionPackUrl,
@@ -1246,6 +1247,7 @@ async function handleWellKnownSkills(
 
   // Surface an unusable lock before touching disk rather than after installing.
   if (!installGlobally) await readLocalLock();
+  const updateNotice = startUpdateNotice(installGlobally, selectedSkills);
 
   // Determine install mode (symlink vs copy)
   let installMode: InstallMode = options.copy ? 'copy' : 'symlink';
@@ -1359,6 +1361,7 @@ async function handleWellKnownSkills(
     });
     selectedSkills = selectedSkills.filter((skill) => !fromSource.has(skill));
     if (selectedSkills.length === 0) {
+      await printUpdateNotice(updateNotice);
       console.log();
       p.outro(
         pc.green('Done!') +
@@ -1534,6 +1537,7 @@ async function handleWellKnownSkills(
   }
 
   warnCategoryConflicts(categoryConflicts);
+  await printUpdateNotice(updateNotice);
 
   console.log();
   p.outro(
@@ -3099,6 +3103,9 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
 
     // Surface an unusable lock before touching disk rather than after installing.
     if (!installGlobally) await readLocalLock();
+    const updateNotice = jsonMode
+      ? Promise.resolve(null)
+      : startUpdateNotice(installGlobally, selectedSkills);
 
     // Only prompt for install mode when a symlink would actually mean something.
     let installMode: InstallMode = options.copy ? 'copy' : defaultInstallMode(installTargets);
@@ -3556,6 +3563,7 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
     }
 
     warnCategoryConflicts(categoryConflicts);
+    await printUpdateNotice(updateNotice);
 
     console.log();
     p.outro(
@@ -3589,6 +3597,24 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
     restoreStdout();
     await cleanup(tempDir);
   }
+}
+
+/**
+ * Start checking whether the other skills in the scope being installed into
+ * have upstream updates. It runs while the install does; the skills being
+ * installed are left out because their lock entries are about to be rewritten.
+ */
+function startUpdateNotice(
+  global: boolean,
+  installing: Array<{ name: string; installName?: string }>
+): Promise<string | null> {
+  const exclude = installing.flatMap((skill) => [skill.name, skill.installName ?? skill.name]);
+  return getUpdateNotice(global, { exclude }).catch(() => null);
+}
+
+async function printUpdateNotice(pending: Promise<string | null>): Promise<void> {
+  const notice = await pending;
+  if (notice) p.log.info(notice);
 }
 
 // Cleanup helper
