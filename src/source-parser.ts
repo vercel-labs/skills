@@ -640,7 +640,7 @@ export function parseSource(
   }
 
   // GitLab URL with branch only (any GitLab instance): https://gitlab.com/owner/repo/-/tree/branch
-  const gitlabTreeMatch = gitlabTreeUrl.match(/^(https?):\/\/([^/]+)\/(.+?)\/-\/tree\/([^/]+)$/);
+  const gitlabTreeMatch = gitlabTreeUrl.match(/^(https?):\/\/([^/]+)\/(.+?)\/-\/tree\/([^/]+)\/?$/);
   if (gitlabTreeMatch) {
     const [, protocol, hostname, repoPath, ref] = gitlabTreeMatch;
     if (hostname !== 'github.com' && repoPath) {

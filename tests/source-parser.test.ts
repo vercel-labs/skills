@@ -151,6 +151,10 @@ describe('parseSource', () => {
         { type: 'gitlab', url: 'https://gitlab.com/owner/repo.git', ref: 'develop' },
       ],
       [
+        'https://gitlab.com/owner/repo/-/tree/develop/?ref_type=heads',
+        { type: 'gitlab', url: 'https://gitlab.com/owner/repo.git', ref: 'develop' },
+      ],
+      [
         'https://gitlab.com/owner/repo/-/tree/main/src/skills?ref_type=heads',
         {
           type: 'gitlab',
