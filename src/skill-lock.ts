@@ -129,7 +129,13 @@ export async function writeSkillLock(lock: SkillLockFile): Promise<void> {
   const lockPath = getSkillLockPath();
   await mkdir(dirname(lockPath), { recursive: true });
   const target = await realpath(lockPath).catch(() => lockPath);
-  await writeFileAtomic(target, JSON.stringify(lock, null, 2));
+  // Sort skills alphabetically for deterministic output / clean diffs
+  const skills = Object.fromEntries(
+    Object.keys(lock.skills)
+      .sort()
+      .map((key) => [key, lock.skills[key]!])
+  );
+  await writeFileAtomic(target, JSON.stringify({ ...lock, skills }, null, 2));
 }
 
 /**

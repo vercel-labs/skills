@@ -130,6 +130,15 @@ describe('global skill lock', () => {
     expect(await readdir(join(stateDir, 'skills'))).toEqual(['.skill-lock.json']);
   });
 
+  it('writes skills sorted by name', async () => {
+    await writeFile(lockPath, JSON.stringify({ version: 3, skills: { zeta: entry, beta: entry } }));
+
+    await addSkillToLock('alpha', entry);
+
+    const written = JSON.parse(await readFile(lockPath, 'utf-8'));
+    expect(Object.keys(written.skills)).toEqual(['alpha', 'beta', 'zeta']);
+  });
+
   it.skipIf(process.platform === 'win32')('writes through a symlinked lock', async () => {
     const target = join(stateDir, 'dotfiles-lock.json');
     await writeFile(target, JSON.stringify({ version: 3, skills: {} }));
