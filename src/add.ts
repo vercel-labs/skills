@@ -1160,10 +1160,7 @@ async function handleWellKnownSkills(
     // Already validated by runAdd, the only caller.
     targetAgents = options.agent as AgentType[];
   } else {
-    spinner.start('Loading agents…');
-    const installedAgents = await detectInstalledAgents();
-    const totalAgents = Object.keys(agents).length;
-    spinner.stop(`${totalAgents} agents`);
+    const installedAgents = await detectAgentsWithSpinner(spinner);
 
     if (installedAgents.length === 0) {
       if (options.yes) {
@@ -1551,12 +1548,26 @@ async function handleWellKnownSkills(
 
 type Spinner = ReturnType<typeof p.spinner>;
 
+async function detectAgentsWithSpinner(spinner: Spinner): Promise<AgentType[]> {
+  spinner.start('Loading agents…');
+  const installedAgents = await detectInstalledAgents();
+  if (installedAgents.length > 1) {
+    const names = installedAgents.map((agent) => agents[agent].displayName).join(', ');
+    const totalAgents = Object.keys(agents).length;
+    spinner.stop(`Detected ${installedAgents.length} of ${totalAgents} supported agents: ${names}`);
+  } else {
+    spinner.clear();
+  }
+  return installedAgents;
+}
+
 // Clack spinners poll the terminal and write frames/cursor sequences; use this
 // when stdout is reserved (--json) or another spinner already owns the line.
 const silentSpinner = {
   start: () => {},
   stop: () => {},
   message: () => {},
+  clear: () => {},
 } as unknown as Spinner;
 
 export interface ResolvedSkills {
@@ -2936,10 +2947,7 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
       // Already validated at the start of runAdd.
       targetAgents = options.agent as AgentType[];
     } else {
-      spinner.start('Loading agents…');
-      const installedAgents = await detectInstalledAgents();
-      const totalAgents = Object.keys(agents).length;
-      spinner.stop(`${totalAgents} agents`);
+      const installedAgents = await detectAgentsWithSpinner(spinner);
 
       if (installedAgents.includes('eve') && (options.yes || !agentResult.isAgent)) {
         const useEve = options.yes
