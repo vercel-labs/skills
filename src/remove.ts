@@ -114,6 +114,11 @@ export async function removeCommand(skillNames: string[], options: RemoveOptions
     skillNames = skillNames.filter((name) => name !== '*');
   }
 
+  // `--agent '*'` is the documented synonym for selecting every agent.
+  if (options.agent?.includes('*')) {
+    options.agent = Object.keys(agents);
+  }
+
   // Footgun: `remove --skill foo --all` used to ignore `foo` and wipe everything,
   // because `--all` replaced the requested list with every installed skill.
   // Refuse the combination so agents/scripts cannot accidentally mass-delete.
