@@ -223,12 +223,19 @@ npx skills update -y
 
 | Option          | Description                                                               |
 | --------------- | ------------------------------------------------------------------------- |
+| `--prune`       | Remove verified, unchanged project skills deleted upstream                 |
 | `-g, --global`  | Only update global skills                                                 |
 | `-p, --project` | Only update project skills                                                |
 | `-y, --yes`     | Skip scope prompt (auto-detect: project if in a project dir, else global) |
 | `[skills...]`   | Update specific skills by name instead of all                             |
 
 A skill installed from a direct download is downloaded again and reinstalled when its content hash differs from the lock, or when its folder is missing.
+
+Run `npx skills update -p -y --prune` to remove verified, unchanged project skills deleted upstream.
+The option only removes project skills when the original Git commit is available and every
+installed copy matches its original files exactly. It keeps modified or unverifiable skills and
+reports why. Global skills are kept because the global lock does not provide a comparable
+installed-content hash. `skills check` remains read-only.
 
 ## `skills init`
 
