@@ -53,6 +53,7 @@ src/
 ├── skills.ts        # Skill discovery and parsing
 ├── skill-lock.ts    # Global lock file management (~/.agents/.skill-lock.json)
 ├── local-lock.ts    # Local lock file management (skills-lock.json, checked in)
+├── lock-file.ts     # Shared lock file I/O: validated read, sorted atomic write, cross-process mutex
 ├── sync.ts          # Sync command - crawl node_modules for skills
 ├── source-parser.ts # Parse git URLs, GitHub shorthand, local paths
 ├── git.ts           # Git clone operations

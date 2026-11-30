@@ -169,6 +169,11 @@ describe('local-lock', () => {
         const parsed = JSON.parse(raw);
         const keys = Object.keys(parsed.skills);
         expect(keys).toEqual(['alpha-skill', 'middle-skill', 'zebra-skill']);
+        expect(Object.keys(parsed.skills['alpha-skill'])).toEqual([
+          'computedHash',
+          'source',
+          'sourceType',
+        ]);
       } finally {
         await rm(dir, { recursive: true, force: true });
       }

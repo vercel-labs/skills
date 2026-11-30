@@ -1,9 +1,9 @@
-import { readFile, mkdir, realpath } from 'fs/promises';
+import { mkdir, realpath } from 'fs/promises';
 import { join, dirname } from 'path';
 import { homedir } from 'os';
 import { createHash } from 'crypto';
 import { diagnostics } from './diagnostics.ts';
-import { isNodeErrorCode, writeFileAtomic } from './local-lock.ts';
+import { readLockFile, withFileLock, writeLockFile } from './lock-file.ts';
 import { warn } from './warnings.ts';
 
 const AGENTS_DIR = '.agents';
@@ -85,51 +85,28 @@ export function getSkillLockPath(): string {
 }
 
 export async function readSkillLock(): Promise<SkillLockFile> {
-  const lockPath = getSkillLockPath();
-
-  let content: string;
-  try {
-    content = await readFile(lockPath, 'utf-8');
-  } catch (error) {
-    if (isNodeErrorCode(error, 'ENOENT')) return createEmptyLockFile();
-    throw error;
-  }
-
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(content);
-  } catch (error) {
-    const reason = error instanceof Error ? error.message : 'not valid JSON';
-    throw diagnostics.SKILLS_INVALID_GLOBAL_LOCK({ path: lockPath, reason, cause: error });
-  }
-
-  if (!isSkillLockShape(parsed)) {
-    throw diagnostics.SKILLS_INVALID_GLOBAL_LOCK({
-      path: lockPath,
-      reason: 'expected an object with "version" and "skills"',
-    });
-  }
-
-  return parsed.version < CURRENT_VERSION ? createEmptyLockFile() : parsed;
+  const lock = await readLockFile<SkillLockFile>(getSkillLockPath(), {
+    empty: createEmptyLockFile,
+    invalid: diagnostics.SKILLS_INVALID_GLOBAL_LOCK,
+  });
+  return lock.version < CURRENT_VERSION ? createEmptyLockFile() : lock;
 }
 
-function isSkillLockShape(value: unknown): value is SkillLockFile {
-  return (
-    typeof value === 'object' &&
-    value !== null &&
-    'version' in value &&
-    typeof value.version === 'number' &&
-    'skills' in value &&
-    typeof value.skills === 'object' &&
-    value.skills !== null
-  );
-}
-
-export async function writeSkillLock(lock: SkillLockFile): Promise<void> {
+/**
+ * Read, change, and write the global lock while holding its file lock, so
+ * concurrent `skills` processes do not drop each other's changes.
+ */
+async function updateSkillLock<T>(change: (lock: SkillLockFile) => T): Promise<T> {
   const lockPath = getSkillLockPath();
   await mkdir(dirname(lockPath), { recursive: true });
-  const target = await realpath(lockPath).catch(() => lockPath);
-  await writeFileAtomic(target, JSON.stringify(lock, null, 2));
+  return withFileLock(lockPath, diagnostics.SKILLS_GLOBAL_LOCK_BUSY, async () => {
+    const lock = await readSkillLock();
+    const result = change(lock);
+    // Write through a symlinked lock (e.g. one kept in dotfiles).
+    const target = await realpath(lockPath).catch(() => lockPath);
+    await writeLockFile(target, lock);
+    return result;
+  });
 }
 
 /**
@@ -193,33 +170,25 @@ export async function addSkillToLock(
   skillName: string,
   entry: Omit<SkillLockEntry, 'installedAt' | 'updatedAt'>
 ): Promise<void> {
-  const lock = await readSkillLock();
-  const now = new Date().toISOString();
-
-  const existingEntry = lock.skills[skillName];
-
-  lock.skills[skillName] = {
-    ...entry,
-    installedAt: existingEntry?.installedAt ?? now,
-    updatedAt: now,
-  };
-
-  await writeSkillLock(lock);
+  await updateSkillLock((lock) => {
+    const now = new Date().toISOString();
+    lock.skills[skillName] = {
+      ...entry,
+      installedAt: lock.skills[skillName]?.installedAt ?? now,
+      updatedAt: now,
+    };
+  });
 }
 
 /**
  * Remove a skill from the lock file.
  */
 export async function removeSkillFromLock(skillName: string): Promise<boolean> {
-  const lock = await readSkillLock();
-
-  if (!(skillName in lock.skills)) {
-    return false;
-  }
-
-  delete lock.skills[skillName];
-  await writeSkillLock(lock);
-  return true;
+  return updateSkillLock((lock) => {
+    if (!Object.hasOwn(lock.skills, skillName)) return false;
+    delete lock.skills[skillName];
+    return true;
+  });
 }
 
 /**
@@ -296,15 +265,12 @@ export async function saveSelectedAgents(agents: string[]): Promise<void> {
   });
 }
 
+/** Preferences are optional: an invalid lock only warns instead of failing the command. */
 async function updatePreferences(change: (lock: SkillLockFile) => void): Promise<void> {
-  let lock: SkillLockFile;
   try {
-    lock = await readSkillLock();
+    await updateSkillLock(change);
   } catch (error) {
     if (!diagnostics.SKILLS_INVALID_GLOBAL_LOCK.is(error)) throw error;
     warn(error);
-    return;
   }
-  change(lock);
-  await writeSkillLock(lock);
 }
