@@ -17,7 +17,7 @@ import * as skillLock from '../src/lock/global.ts';
 import * as remove from '../src/commands/remove.ts';
 import * as installer from '../src/agents/installer.ts';
 import * as p from '@clack/prompts';
-import { readFileSync } from 'fs';
+import { existsSync, readFileSync } from 'fs';
 import { stripAnsi } from '../src/utils/test-utils.ts';
 import { join, resolve } from 'path';
 import { diagnostics } from '../src/diagnostics.ts';
@@ -170,11 +170,17 @@ function fetchedParsed() {
   return vi.mocked(add.fetchSources).mock.calls.flatMap(([requests]) => requests);
 }
 
+/** No folder of `skill-a` is left on disk, so update places it like `add -y`. */
+function skillFoldersGone(): void {
+  vi.mocked(existsSync).mockImplementation((path) => !String(path).match(/[\\/]skill-a$/));
+}
+
 describe('Update Cleanup Unit Tests', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(skills.filterSkills).mockImplementation(filterSkills);
     vi.mocked(securityAudit.findFlaggedAudits).mockResolvedValue(new Map());
+    vi.mocked(existsSync).mockReturnValue(true);
     process.exitCode = undefined;
     process.env.DISABLE_TELEMETRY = '1';
     vi.mocked(addTargets.nonInteractiveTargetAgents).mockResolvedValue(['cursor']);
@@ -789,6 +795,7 @@ describe('Update Cleanup Unit Tests', () => {
     });
 
     it('reinstalls into the Eve subagents recorded at install time', async () => {
+      skillFoldersGone();
       vi.mocked(localLock.readLocalLock).mockResolvedValue({
         version: 2,
         skills: {
@@ -1576,6 +1583,7 @@ describe('Update Cleanup Unit Tests', () => {
     });
 
     it('reinstalls a copied global skill as a copy', async () => {
+      skillFoldersGone();
       // Two target dirs, so the default would be a symlink.
       vi.mocked(addTargets.nonInteractiveTargetAgents).mockResolvedValue(['cursor', 'claude-code']);
       vi.mocked(skillLock.readSkillLock).mockResolvedValue({
@@ -1610,6 +1618,7 @@ describe('Update Cleanup Unit Tests', () => {
     ] as const)(
       'selects $expected for a global update with $detected',
       async ({ detected, expected, notices }) => {
+        skillFoldersGone();
         vi.mocked(addTargets.nonInteractiveTargetAgents).mockResolvedValue([...detected]);
         vi.mocked(skillLock.readSkillLock).mockResolvedValue({
           version: 3,
