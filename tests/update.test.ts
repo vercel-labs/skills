@@ -1,5 +1,6 @@
 import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest';
 import {
+  parseUpdateOptions,
   updateProjectSkills,
   updateGlobalSkills,
   runUpdate,
@@ -1940,6 +1941,24 @@ describe('Update Cleanup Unit Tests', () => {
       await runUpdate(['-g'], 'check');
 
       expect(add.installFetched).not.toHaveBeenCalled();
+    });
+  });
+});
+
+describe('parseUpdateOptions', () => {
+  it('rejects unknown options instead of running the update', () => {
+    expect(() => parseUpdateOptions(['--dry-run'])).toThrow('Unknown option: --dry-run');
+  });
+
+  it('rejects unknown short options', () => {
+    expect(() => parseUpdateOptions(['-z'])).toThrow('Unknown option: -z');
+  });
+
+  it('accepts the documented scope flags and skill names', () => {
+    expect(parseUpdateOptions(['-g', '-y', 'alpha'])).toEqual({
+      global: true,
+      yes: true,
+      skills: ['alpha'],
     });
   });
 });

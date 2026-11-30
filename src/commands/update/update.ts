@@ -273,6 +273,7 @@ export function parseUpdateOptions(args: string[]): UpdateCheckOptions {
     discover: { type: 'boolean' },
     source: { type: 'string', value: 'a skill source' },
   });
+  for (const option of unknown) errors.push(diagnostics.SKILLS_UNKNOWN_OPTION({ option }));
   throwFirstError(errors);
   if (values.source && values.source.length > 1) {
     throw diagnostics.SKILLS_DUPLICATE_OPTION({ option: '--source' });
