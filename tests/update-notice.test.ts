@@ -73,7 +73,9 @@ describe('getUpdateNotice', () => {
         d: { ...globalEntry('d', 'abc'), sourceType: 'git' },
       },
     });
-    fetchMock.mockResolvedValue(treeResponse({ a: sha('1'), b: sha('9'), c: sha('8') }));
+    fetchMock.mockImplementation(async () =>
+      treeResponse({ a: sha('1'), b: sha('9'), c: sha('8') })
+    );
 
     expect(await getUpdateNotice(true)).toBe(
       '2 global skills have new updates. Run `npx skills update -g` to update them.'
@@ -83,6 +85,11 @@ describe('getUpdateNotice', () => {
     const [url, init] = fetchMock.mock.calls[0]!;
     expect(url).toBe('https://api.github.com/repos/owner/repo/git/trees/HEAD?recursive=1');
     expect(init?.headers).not.toHaveProperty('Authorization');
+
+    // Skills the running install is rewriting are left out
+    expect(await getUpdateNotice(true, { exclude: ['b'] })).toBe(
+      '1 global skill has new updates. Run `npx skills update -g` to update them.'
+    );
   });
 
   it('compares project skills against the tree at their locked commit', async () => {
@@ -103,7 +110,7 @@ describe('getUpdateNotice', () => {
         : treeResponse({ a: sha('1'), b: sha('5') })
     );
 
-    expect(await getUpdateNotice(false, '/project')).toBe(
+    expect(await getUpdateNotice(false, { cwd: '/project' })).toBe(
       '1 project skill has new updates. Run `npx skills update -p` to update them.'
     );
     expect(fetchMock).toHaveBeenCalledTimes(2);

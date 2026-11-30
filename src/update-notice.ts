@@ -26,10 +26,24 @@ export function shouldCheckForUpdates(): boolean {
   return process.stdin.isTTY === true && process.stdout.isTTY === true && !isCI();
 }
 
-async function lockedSkills(global: boolean, cwd: string): Promise<LockedGitHubSkill[]> {
+export interface UpdateNoticeOptions {
+  cwd?: string;
+  /** Lock names to leave out, e.g. the skills the running command is installing. */
+  exclude?: Iterable<string>;
+}
+
+async function lockedSkills(
+  global: boolean,
+  { cwd = process.cwd(), exclude = [] }: UpdateNoticeOptions
+): Promise<LockedGitHubSkill[]> {
+  const skip = new Set(exclude);
+  const entries = <T>(skills: Record<string, T>) =>
+    Object.entries(skills)
+      .filter(([name]) => !skip.has(name))
+      .map(([, entry]) => entry);
   if (global) {
     const lock = await readSkillLock();
-    return Object.values(lock.skills).flatMap((entry) =>
+    return entries(lock.skills).flatMap((entry) =>
       entry.sourceType === 'github' && entry.skillPath && TREE_SHA.test(entry.skillFolderHash)
         ? [
             {
@@ -44,7 +58,7 @@ async function lockedSkills(global: boolean, cwd: string): Promise<LockedGitHubS
   }
   const lock = await readLocalLock(cwd);
   // Project locks record a content hash, so compare the folder at the locked commit instead.
-  return Object.values(lock.skills).flatMap((entry) =>
+  return entries(lock.skills).flatMap((entry) =>
     entry.sourceType === 'github' && entry.skillPath && entry.commit
       ? [
           {
@@ -66,9 +80,9 @@ async function lockedSkills(global: boolean, cwd: string): Promise<LockedGitHubS
  */
 export async function countOutdatedSkills(
   global: boolean,
-  cwd = process.cwd()
+  options: UpdateNoticeOptions = {}
 ): Promise<number | null> {
-  const skills = await lockedSkills(global, cwd).catch(() => null);
+  const skills = await lockedSkills(global, options).catch(() => null);
   if (!skills?.length) return skills && 0;
 
   const signal = AbortSignal.timeout(CHECK_BUDGET_MS);
@@ -130,10 +144,10 @@ export async function countOutdatedSkills(
 /** The notice `add` prints after installing, or null when there is nothing to say. */
 export async function getUpdateNotice(
   global: boolean,
-  cwd = process.cwd()
+  options: UpdateNoticeOptions = {}
 ): Promise<string | null> {
   if (!shouldCheckForUpdates()) return null;
-  const count = await countOutdatedSkills(global, cwd).catch(() => null);
+  const count = await countOutdatedSkills(global, options).catch(() => null);
   if (!count) return null;
   const scope = global ? 'global' : 'project';
   const verb = count === 1 ? 'skill has' : 'skills have';
