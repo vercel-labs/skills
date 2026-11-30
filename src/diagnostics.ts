@@ -239,6 +239,7 @@ const baseDiagnostics = defineDiagnostics({
     },
     SKILLS_SKILL_MD_NOT_COPYABLE: {
       why: (p: { reason: string }) => `${p.reason}, so the installed skill would have no SKILL.md`,
+      fix: 'Install from the folder that SKILL.md links to, or make SKILL.md a real file in the skill folder',
     },
 
     SKILLS_PACKAGE_SKILLS_NOT_ARRAY: {
