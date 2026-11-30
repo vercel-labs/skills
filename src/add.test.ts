@@ -88,6 +88,46 @@ describe('add command', () => {
     expect(result.exitCode).toBe(1);
   });
 
+  it('keeps successful non-interactive adds quiet and sends errors to stderr', () => {
+    const sourceDir = join(testDir, 'source');
+    const projectDir = join(testDir, 'project');
+    mkdirSync(sourceDir, { recursive: true });
+    mkdirSync(projectDir, { recursive: true });
+    writeFileSync(join(sourceDir, 'SKILL.md'), '---\nname: alpha\ndescription: Test\n---\n');
+
+    const added = runCli(['add', sourceDir, '-a', 'universal', '-y', '--quiet'], projectDir);
+    expect(added.exitCode).toBe(0);
+    expect(added.stdout).toBe('');
+    expect(added.stderr).toBe('');
+    expect(existsSync(join(projectDir, '.agents/skills/alpha/SKILL.md'))).toBe(true);
+
+    const failed = runCli(['add', join(testDir, 'missing'), '-y', '-q'], projectDir);
+    expect(failed.exitCode).toBe(1);
+    expect(failed.stdout).toBe('');
+    expect(failed.stderr).toContain('SKILLS_LOCAL_PATH_NOT_FOUND');
+
+    const missingSource = runCli(['add', '--quiet'], projectDir);
+    expect(missingSource.exitCode).toBe(1);
+    expect(missingSource.stdout).toBe('');
+    expect(missingSource.stderr).toContain('SKILLS_MISSING_ARGUMENT');
+  });
+
+  it('rejects quiet mode when explicit listing or JSON output is requested', () => {
+    const sourceDir = join(testDir, 'source');
+    mkdirSync(sourceDir, { recursive: true });
+    writeFileSync(join(sourceDir, 'SKILL.md'), '---\nname: alpha\ndescription: Test\n---\n');
+
+    const listing = runCli(['add', sourceDir, '--list', '-q'], testDir);
+    expect(listing.exitCode).toBe(1);
+    expect(listing.stdout).toBe('');
+    expect(listing.stderr).toContain('SKILLS_INVALID_OPTION_VALUE');
+
+    const json = runCli(['add', sourceDir, '--json', '-q'], testDir);
+    expect(json.exitCode).toBe(1);
+    expect(JSON.parse(json.stdout)).toEqual([expect.objectContaining({ status: 'failed' })]);
+    expect(json.stderr).toContain('SKILLS_INVALID_OPTION_VALUE');
+  });
+
   it('should show error for non-existent local path', () => {
     const result = runCli(['add', './non-existent-path', '-y'], testDir);
     expect(result.stdout).toContain('Local path does not exist');

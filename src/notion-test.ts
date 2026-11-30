@@ -1,4 +1,4 @@
-import * as p from '@clack/prompts';
+import { p } from './cli-prompts.ts';
 import { pc } from './color.ts';
 import { spawn } from 'node:child_process';
 import { cp, mkdir, mkdtemp, writeFile } from 'node:fs/promises';

@@ -79,6 +79,9 @@ For GitHub tree lookups, `skills` first tries the API anonymously, then an expli
 
 ### Examples
 
+For scripted installs, `--quiet` (`-q`) suppresses informational output while retaining prompts,
+diagnostics, and security assessments. It cannot be combined with `--list` or `--json`.
+
 ```bash
 # List skills in a repository
 npx skills add vercel-labs/agent-skills --list
@@ -94,6 +97,9 @@ npx skills add vercel-labs/agent-skills -a claude-code -a opencode
 
 # Non-interactive installation (CI/CD friendly)
 npx skills add vercel-labs/agent-skills --skill frontend-design -g -a claude-code -y
+
+# Suppress progress and summaries in scripts (errors and warnings go to stderr)
+npx skills add owner/repo --skill my-skill -a claude-code -y --quiet
 
 # Install all skills from a repo to all agents
 npx skills add vercel-labs/agent-skills --all
@@ -283,6 +289,7 @@ npx skills rm my-skill
 | `-s, --skill`  | Specify skills to remove (use `'*'` for all)     |
 | `-y, --yes`    | Skip confirmation prompts                        |
 | `--all`        | Shorthand for `--skill '*' --agent '*' -y`       |
+| `-q, --quiet`  | Suppress informational output                   |
 
 `--all` (and `--skill '*'`) only removes skills recorded in the lock file
 (`skills-lock.json` for a project, the global lock with `-g`). Skill folders

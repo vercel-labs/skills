@@ -5,6 +5,7 @@ import { basename, join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { stringify as stringifyYaml } from 'yaml';
 import { runAdd, parseAddOptions, initTelemetry } from './add.ts';
+import { withQuietOutput } from './cli-prompts.ts';
 import { diagnostics, formatError } from './diagnostics.ts';
 import { runFind } from './find.ts';
 import { runInstallFromLock } from './install.ts';
@@ -178,6 +179,7 @@ ${BOLD}Add Options:${RESET}
   --all                  Shorthand for --skill '*' --agent '*' -y
   --full-depth           Search all subdirectories even when a root SKILL.md exists
   --json                 Output results as JSON (machine-readable, no ANSI codes)
+  -q, --quiet            Suppress informational output
 
 ${BOLD}Use Options:${RESET}
   -s, --skill <skill>    Specify the skill to use
@@ -189,6 +191,7 @@ ${BOLD}Remove Options:${RESET}
   -a, --agent <agents>   Remove from specific agents (omit to clean all agent links)
   -s, --skill <skills>   Specify skills to remove (use '*' for all skills)
   -y, --yes              Skip confirmation prompts
+  -q, --quiet            Suppress informational output
   --all                  Remove every installed skill (-y implied). Do not combine with named skills.
   
 ${BOLD}Experimental Sync Options:${RESET}
@@ -236,6 +239,7 @@ ${BOLD}Options:${RESET}
   -a, --agent        Remove from specific agents (omit to clean all agent links)
   -s, --skill        Specify skills to remove (use '*' for all skills)
   -y, --yes          Skip confirmation prompts
+  -q, --quiet        Suppress informational output
   --all              Remove every installed skill (-y implied). Do not combine with named skills.
 
 ${BOLD}Examples:${RESET}
@@ -382,7 +386,7 @@ async function main(): Promise<void> {
         break;
       }
       // JSON mode must keep stdout parseable — no logo
-      if (!inAgent && !addOpts.json) showLogo();
+      if (!inAgent && !addOpts.json && !addOpts.quiet) showLogo();
       if (errors.length > 0) {
         for (const error of errors) console.error(`Error: ${formatError(error)}`);
         // JSON mode promises exactly one JSON value on stdout, even here
@@ -390,7 +394,7 @@ async function main(): Promise<void> {
         process.exitCode = 1;
         break;
       }
-      await runAdd(addSource, addOpts);
+      await withQuietOutput(addOpts.quiet === true, () => runAdd(addSource, addOpts));
       break;
     }
     case 'use': {
@@ -406,7 +410,9 @@ async function main(): Promise<void> {
     case 'rm':
     case 'r': {
       const { skills, options: removeOptions } = parseRemoveOptions(restArgs);
-      await removeCommand(skills, removeOptions);
+      await withQuietOutput(removeOptions.quiet === true, () =>
+        removeCommand(skills, removeOptions)
+      );
       break;
     }
     case 'sync':
