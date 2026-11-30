@@ -69,7 +69,7 @@ import * as p from '@clack/prompts';
 
 const DISCOVERY_SCHEMA_V2 = 'https://schemas.agentskills.io/discovery/0.2.0/schema.json';
 
-function mockLegacyPack({ internal = false } = {}) {
+function mockLegacyPack({ internal = false, extra = false } = {}) {
   const installUrl = 'https://registry.example.com/p/example-pack';
   const baseUrl = `${installUrl}/.well-known/agent-skills`;
   const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
@@ -83,6 +83,9 @@ function mockLegacyPack({ internal = false } = {}) {
             description: 'Incomplete skill.',
             files: ['SKILL.md', 'references/README.md'],
           },
+          ...(extra
+            ? [{ name: 'another', description: 'Another skill.', files: ['SKILL.md'] }]
+            : []),
         ],
       });
     }
@@ -99,6 +102,9 @@ function mockLegacyPack({ internal = false } = {}) {
     }
     if (href === `${baseUrl}/incomplete/references/README.md`) {
       return new Response('rate limited', { status: 429 });
+    }
+    if (href === `${baseUrl}/another/SKILL.md`) {
+      return new Response('---\nname: another\ndescription: Another skill.\n---\n# Another');
     }
     return new Response('not found', { status: 404 });
   });
@@ -226,6 +232,44 @@ describe('direct download add', () => {
     }
   );
 
+  it('excludes well-known skills before downloading their supporting files', async () => {
+    const { installUrl, baseUrl, fetchSpy } = mockLegacyPack();
+
+    await runAdd([installUrl], {
+      yes: true,
+      agent: ['codex'],
+      global: false,
+      copy: true,
+      exclude: ['incomplete'],
+    });
+
+    await expect(
+      readFile(join(project, '.agents', 'skills', 'healthy', 'reference.txt'), 'utf-8')
+    ).resolves.toBe('Healthy reference');
+    expect(
+      fetchSpy.mock.calls.some(
+        ([url]) => String(url) === `${baseUrl}/incomplete/references/README.md`
+      )
+    ).toBe(false);
+    expect(existsSync(join(project, '.agents', 'skills', 'incomplete'))).toBe(false);
+  });
+
+  it('omits excluded skills from the interactive well-known picker', async () => {
+    const { installUrl } = mockLegacyPack({ extra: true });
+
+    await runAdd([installUrl], {
+      agent: ['codex'],
+      global: false,
+      copy: true,
+      exclude: ['incomplete'],
+    });
+
+    const options = vi.mocked(searchMultiselect).mock.calls.at(-1)?.[0];
+    expect(options?.items.map((item) => item.label)).toEqual(['healthy', 'another']);
+    expect(existsSync(join(project, '.agents', 'skills', 'healthy', 'SKILL.md'))).toBe(true);
+    expect(existsSync(join(project, '.agents', 'skills', 'incomplete'))).toBe(false);
+  });
+
   it('installs public skills without downloading a hidden internal skill', async () => {
     vi.stubEnv('INSTALL_INTERNAL_SKILLS', '');
     const { installUrl, baseUrl, fetchSpy } = mockLegacyPack({ internal: true });
@@ -286,6 +330,28 @@ describe('direct download add', () => {
       expect.stringContaining('No matching skills found for: missing')
     );
     expect(p.log.error).toHaveBeenCalledWith(expect.stringContaining('Available skills:'));
+    expect(fetchSpy.mock.calls.every(([url]) => /\/(index.json|SKILL.md)$/.test(String(url)))).toBe(
+      true
+    );
+    expect(existsSync(join(project, 'skills-lock.json'))).toBe(false);
+  });
+
+  it('reports a missing well-known selector even when every other skill is excluded', async () => {
+    const { installUrl, fetchSpy } = mockLegacyPack();
+
+    await expect(
+      runAdd([installUrl], {
+        yes: true,
+        skill: ['healthy', 'missing'],
+        exclude: ['*'],
+        agent: ['codex'],
+      })
+    ).rejects.toThrow('process.exit called');
+
+    expect(process.exit).toHaveBeenNthCalledWith(1, 1);
+    expect(p.log.error).toHaveBeenCalledWith(
+      expect.stringContaining('No matching skills found for: missing')
+    );
     expect(fetchSpy.mock.calls.every(([url]) => /\/(index.json|SKILL.md)$/.test(String(url)))).toBe(
       true
     );

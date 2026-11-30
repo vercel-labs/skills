@@ -12,7 +12,7 @@ import { DEFAULT_SKILL_CONTAINER_DEPTH } from '../utils/constants.ts';
 
 const SKIP_DIRS = ['node_modules', '.git', 'dist', 'build', '__pycache__'];
 
-function normalizeSkillName(name: string): string {
+export function normalizeSkillName(name: string): string {
   return name.toLowerCase().replace(/[\s_]+/g, '-');
 }
 

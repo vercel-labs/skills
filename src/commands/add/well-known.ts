@@ -5,6 +5,7 @@ import { parseSource } from '../../sources/parser.ts';
 import { searchMultiselect } from '../../ui/search-multiselect.ts';
 import { diagnostics, formatError } from '../../diagnostics.ts';
 import { getSkillDisplayName, isSkillGlob, matchSkillGlob } from '../../skills/discovery.ts';
+import { isExcludedSkill } from '../../skills/exclusions.ts';
 import {
   getCanonicalPath,
   installWellKnownSkillForAgent,
@@ -285,6 +286,17 @@ export async function handleWellKnownSkills(
     return null;
   }
 
+  const discoveredSkills = skills;
+  const isExcluded = (skill: DiscoveredWellKnownSkill) =>
+    isExcludedSkill([skill.name, skill.installName], options.exclude);
+  const requested = options.skill?.includes('*') ? [] : (options.skill ?? []);
+  skills = skills.filter((skill) => !isExcluded(skill));
+  if (skills.length === 0 && (options.list || requested.length === 0)) {
+    spinner.stop('All discovered skills were excluded');
+    p.outro('All discovered skills were excluded; nothing was installed.');
+    process.exit(0);
+  }
+
   spinner.stop(`Found ${pc.green(skills.length)} skill${skills.length > 1 ? 's' : ''}`);
 
   // Log discovered skills
@@ -322,24 +334,30 @@ export async function handleWellKnownSkills(
     // --skill '*' selects all skills
     selectedEntries = skills;
     logWellKnown(selectedEntries);
-  } else if (options.skill && options.skill.length > 0) {
-    const selected = new Set(
-      options.skill.flatMap((selector) => {
-        const name = selector.toLowerCase();
-        const named = skills.filter(
-          (skill) => skill.installName.toLowerCase() === name || skill.name.toLowerCase() === name
-        );
-        if (named.length > 0 || !isSkillGlob(selector)) return named;
-        return matchSkillGlob(skills, selector, (skill) => [skill.installName, skill.name]);
-      })
-    );
+  } else if (requested.length > 0) {
+    // Resolve selectors against the complete source, so an excluded exact
+    // match is not replaced by a glob match.
+    const matchesOf = (selector: string) => {
+      const name = selector.toLowerCase();
+      const named = discoveredSkills.filter(
+        (skill) => skill.installName.toLowerCase() === name || skill.name.toLowerCase() === name
+      );
+      if (named.length > 0 || !isSkillGlob(selector)) return named;
+      return matchSkillGlob(discoveredSkills, selector, (skill) => [skill.installName, skill.name]);
+    };
+    const selected = new Set(requested.flatMap(matchesOf));
     selectedEntries = skills.filter((skill) => selected.has(skill));
 
     if (selectedEntries.length === 0) {
+      const missing = requested.filter((selector) => matchesOf(selector).length === 0);
+      if (missing.length === 0) {
+        p.outro('All requested skills were excluded; nothing was installed.');
+        process.exit(0);
+      }
       p.log.error(
         formatError(
           diagnostics.SKILLS_NO_MATCHING_SKILLS({
-            requested: options.skill,
+            requested: missing,
             available: skills.map((s) => s.installName),
           })
         )

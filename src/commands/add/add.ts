@@ -28,6 +28,7 @@ import {
   filterSkillsForAdd,
   shouldInstallInternalSkills,
 } from '../../skills/discovery.ts';
+import { isExcludedSkill } from '../../skills/exclusions.ts';
 import { isSkillInstalled, getCanonicalPath, type InstallMode } from '../../agents/installer.ts';
 import { agents, getEveSubagents } from '../../agents/definitions.ts';
 import { track, fetchAuditData, type AuditResponse } from '../../utils/telemetry.ts';
@@ -100,6 +101,8 @@ export interface AddOptions {
   agent?: string[];
   yes?: boolean;
   skill?: string[];
+  /** Skill names or glob patterns to omit from this installation. */
+  exclude?: string[];
   /** Valid JSON to attach to the install telemetry event. */
   metadata?: string;
   list?: boolean;
@@ -140,6 +143,8 @@ interface AddJsonResult {
   /** Present when the blob fast path failed and the install fell back to a git clone. */
   fallback?: BlobFallback;
 }
+
+const EXCLUDED_SKILL_REASON = 'Excluded by --exclude';
 
 /** Build the `security` field for a JSON entry from partner audit data. */
 function buildJsonSecurity(
@@ -411,7 +416,8 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
     );
     // Notion is staged as a local dir; lock each skill to the page or pack it came from.
     if (notionDownloads) resolved.downloads = notionDownloads;
-    const { skills, blobResult } = resolved;
+    const { blobResult, skills: discoveredSkills } = resolved;
+    let skills = discoveredSkills;
     // a Notion source already owns tempDir; a local resolve has none of its own
     tempDir = resolved.tempDir ?? tempDir;
 
@@ -421,6 +427,17 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
       errorOutro(pc.red(formatError(error)));
       await cleanup(tempDir);
       emitJsonAndExit(1, error.message);
+    }
+
+    const isExcluded = (skill: Skill) =>
+      isExcludedSkill([getSkillDisplayName(skill)], options.exclude);
+    const requested = options.skill?.includes('*') ? [] : (options.skill ?? []);
+    skills = skills.filter((skill) => !isExcluded(skill));
+    if (skills.length === 0 && (options.list || requested.length === 0)) {
+      spinner.stop('All discovered skills were excluded');
+      p.outro('All discovered skills were excluded; nothing was installed.');
+      await cleanup(tempDir);
+      emitJsonAndExit(0);
     }
 
     if (!blobResult) {
@@ -477,25 +494,35 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
       // --skill '*' selects all skills
       selectedSkills = skills;
       logChosen(selectedSkills);
-    } else if (options.skill && options.skill.length > 0) {
-      selectedSkills = filterSkillsForAdd(skills, options.skill);
-
-      // Requested names that matched nothing are reported as skipped entries.
-      if (jsonMode) {
-        for (const requested of options.skill) {
-          if (filterSkillsForAdd(skills, [requested]).length === 0) {
-            jsonResults.push({
-              name: requested,
-              status: 'skipped',
-              reason: 'No matching skill found in source',
-            });
-          }
+    } else if (requested.length > 0) {
+      const included = new Set<Skill>();
+      const missing: string[] = [];
+      for (const name of requested) {
+        // Resolve exact matches and slug fallback against the complete source.
+        const matches = filterSkillsForAdd(discoveredSkills, [name]);
+        const kept = matches.filter((skill) => !isExcluded(skill));
+        for (const skill of kept) included.add(skill);
+        if (kept.length > 0) continue;
+        if (matches.length === 0) missing.push(name);
+        if (jsonMode) {
+          jsonResults.push({
+            name,
+            status: 'skipped',
+            reason:
+              matches.length > 0 ? EXCLUDED_SKILL_REASON : 'No matching skill found in source',
+          });
         }
       }
+      selectedSkills = skills.filter((skill) => included.has(skill));
 
       if (selectedSkills.length === 0) {
+        if (missing.length === 0) {
+          p.outro('All requested skills were excluded; nothing was installed.');
+          await cleanup(tempDir);
+          emitJsonAndExit(0);
+        }
         const error = diagnostics.SKILLS_NO_MATCHING_SKILLS({
-          requested: options.skill,
+          requested: missing,
           available: skills.map(getSkillDisplayName),
         });
         p.log.error(formatError(error));
@@ -923,7 +950,13 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
         });
       }
       emitJson();
-      if (failed.length > 0 || jsonResults.some((result) => result.status === 'skipped')) {
+      // Explicit exclusions are intentional skips, unlike missing skill names.
+      if (
+        failed.length > 0 ||
+        jsonResults.some(
+          (result) => result.status === 'skipped' && result.reason !== EXCLUDED_SKILL_REASON
+        )
+      ) {
         process.exitCode = 1;
       }
       return; // the finally block handles tempDir cleanup
@@ -1044,6 +1077,7 @@ const ADD_OPTIONS = {
   all: { type: 'boolean' },
   agent: { type: 'list', short: 'a', value: 'an agent name' },
   skill: { type: 'list', short: 's', value: 'a skill name' },
+  exclude: { type: 'list', value: 'a skill name or pattern' },
   metadata: { type: 'string', value: 'a JSON value' },
   'full-depth': { type: 'boolean' },
   json: { type: 'boolean' },
@@ -1052,6 +1086,38 @@ const ADD_OPTIONS = {
   subagent: { type: 'list', value: 'a subagent name' },
   rename: { type: 'string', value: 'a skill name' },
 } as const;
+
+// Split comma-separated selectors without splitting commas inside glob groups.
+function splitExcludePatterns(value: string): string[] {
+  const parts: string[] = [];
+  const groups: string[] = [];
+  let start = 0;
+  let escaped = false;
+  for (let i = 0; i < value.length; i++) {
+    const char = value[i]!;
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (char === '\\') {
+      escaped = true;
+      continue;
+    }
+    if (groups.at(-1) === '[') {
+      if (char === ']') groups.pop();
+      continue;
+    }
+    if (char === '{' || char === '[' || char === '(') groups.push(char);
+    else if ((char === '}' && groups.at(-1) === '{') || (char === ')' && groups.at(-1) === '('))
+      groups.pop();
+    else if (char === ',' && groups.length === 0) {
+      parts.push(value.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  parts.push(value.slice(start).trim());
+  return parts.filter(Boolean);
+}
 
 // Parse command line options from args array. Unknown options are ignored:
 // `skills install` passes restore flags (`--force`, `--frozen-lockfile`) through here.
@@ -1068,12 +1134,22 @@ export function parseAddOptions(args: string[]): {
     all: values.all,
     agent: values.agent,
     skill: values.skill,
+    exclude: values.exclude?.flatMap(splitExcludePatterns),
     fullDepth: values['full-depth'],
     json: values.json,
     quiet: values.quiet,
     copy: values.copy,
     subagent: values.subagent,
   };
+
+  if (values.exclude && options.exclude?.length === 0) {
+    errors.push(
+      diagnostics.SKILLS_INVALID_OPTION_VALUE({
+        option: '--exclude',
+        expected: 'at least one skill name or pattern',
+      })
+    );
+  }
 
   const rename = values.rename?.at(-1);
   if (rename !== undefined) {

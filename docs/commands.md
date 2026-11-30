@@ -77,6 +77,7 @@ For GitHub tree lookups, `skills` first tries the API anonymously, then an expli
 | `-y, --yes`               | Skip all confirmation prompts                                                                                                                               |
 | `--all`                   | Install all skills to all agents without prompts                                                                                                            |
 | `-q, --quiet`             | Suppress informational output                                                                                                                               |
+| `--exclude <skills...>`   | Skip skill names or glob patterns, even when selected by `--skill` or `--all`                                                                               |
 
 ### Examples
 
@@ -104,6 +105,9 @@ npx skills add vercel-labs/agent-skills --all
 
 # Install all skills to specific agents
 npx skills add vercel-labs/agent-skills --skill '*' -a claude-code
+
+# Skip skills during this installation (quote glob patterns)
+npx skills add owner/repo --skill '*' --exclude 'internal-*' -a claude-code
 
 # Install specific skills to all agents
 npx skills add vercel-labs/agent-skills --agent '*' --skill frontend-design
