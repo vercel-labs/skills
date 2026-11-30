@@ -21,6 +21,7 @@ import type { WellKnownSkill } from '../sources/wellknown.ts';
 import {
   agents,
   detectInstalledAgents,
+  isAstrBotProjectInstalled,
   isUniversalAgent,
   readsCanonicalGlobally,
   getEveSubagents,
@@ -93,6 +94,11 @@ export function shouldSkipProjectAgentDir(
     agents[agentType].createProjectSkillsDirByDefault
   ) {
     return false;
+  }
+
+  // AstrBot's root is a generic `data/` folder; require a real AstrBot marker.
+  if (agentType === 'astrbot') {
+    return !isAstrBotProjectInstalled(cwd);
   }
 
   const agentRoot = agents[agentType].skillsDir.split('/')[0]!;
