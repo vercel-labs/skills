@@ -70,7 +70,7 @@ For GitHub tree lookups, `skills` first tries the API anonymously, then an expli
 | ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `-g, --global`            | Install to user directory instead of project                                                                                                                |
 | `-a, --agent <agents...>` | <!-- agent-names:start -->Target specific agents (e.g., `claude-code`, `codex`). See [Supported Agents](agents.md#supported-agents)<!-- agent-names:end --> |
-| `-s, --skill <skills...>` | Install specific skills by name (use `'*'` for all skills)                                                                                                  |
+| `-s, --skill <skills...>` | Install skills by name or glob pattern (use `'*'` for all skills)                                                                                           |
 | `-l, --list`              | List available skills without installing                                                                                                                    |
 | `--copy`                  | Copy files instead of symlinking to agent directories                                                                                                       |
 | `--rename <name>`         | Install the one selected skill under a new name (see [Renaming a skill](#renaming-a-skill))                                                                 |
@@ -88,6 +88,9 @@ npx skills add vercel-labs/agent-skills --skill frontend-design --skill skill-cr
 
 # Install a skill with spaces in the name (must be quoted)
 npx skills add owner/repo --skill "Convex Best Practices"
+
+# Install matching skills (quote patterns to prevent shell expansion)
+npx skills add owner/repo --skill 'core-*'
 
 # Install to specific agents
 npx skills add vercel-labs/agent-skills -a claude-code -a opencode

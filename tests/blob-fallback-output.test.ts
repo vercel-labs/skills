@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
@@ -112,6 +112,60 @@ describe('blob clone fallback output', () => {
     expect(spinnerMessage).toHaveBeenCalledWith('Cloning repository…');
     expect(spinnerStop).toHaveBeenCalledWith('Repository cloned');
   });
+
+  it.each([false, true])(
+    'installs snapshot glob matches with internal opt-in set to %s',
+    async (includeInternal) => {
+      vi.stubEnv('INSTALL_INTERNAL_SKILLS', includeInternal ? '1' : '0');
+      vi.mocked(tryBlobInstall).mockImplementationOnce(async (_repo, options) => {
+        const names = ['fallback-one', 'fallback-two', 'unmatched'];
+        if (options?.includeInternal) names.push('fallback-internal');
+        return {
+          tree: { sha: 'tree', branch: 'main', tree: [] },
+          skills: names
+            .filter((name) => !options?.skillFilter || name === options.skillFilter)
+            .map((name) => ({
+              name,
+              description: name,
+              path: `skills/${name}`,
+              repoPath: `skills/${name}/SKILL.md`,
+              snapshotHash: 'hash',
+              metadata: { internal: name === 'fallback-internal' },
+              files: [
+                { path: 'SKILL.md', contents: `---\nname: ${name}\ndescription: Snapshot\n---\n` },
+              ],
+            })),
+        };
+      });
+
+      try {
+        await runAdd(['remotion-dev/skills@fallback-*'], {
+          yes: true,
+          agent: ['universal'],
+          global: false,
+          mode: 'copy',
+        });
+      } finally {
+        vi.unstubAllEnvs();
+      }
+
+      for (const name of ['fallback-one', 'fallback-two']) {
+        await expect(
+          readFile(join(project, '.agents', 'skills', name, 'SKILL.md'), 'utf8')
+        ).resolves.toContain(`name: ${name}`);
+      }
+      const internal = readFile(
+        join(project, '.agents', 'skills', 'fallback-internal', 'SKILL.md'),
+        'utf8'
+      );
+      if (includeInternal) await expect(internal).resolves.toContain('name: fallback-internal');
+      else await expect(internal).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(
+        readFile(join(project, '.agents', 'skills', 'unmatched', 'SKILL.md'), 'utf8')
+      ).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(cloneRepo).not.toHaveBeenCalled();
+    }
+  );
 
   describe('when the fast path reports why it failed', () => {
     const report = (reason: 'rate-limited' | 'tree-unavailable') =>

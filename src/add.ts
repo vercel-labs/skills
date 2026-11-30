@@ -16,7 +16,16 @@ import { searchMultiselect } from './prompts/search-multiselect.ts';
 import type { Diagnostic } from 'nostics';
 import { diagnostics, formatError, gitCloneDiagnostics } from './diagnostics.ts';
 import { cloneRepo, cleanupTempDir, getHeadCommit } from './git.ts';
-import { discoverSkills, getSkillDisplayName, filterSkills } from './skills.ts';
+import {
+  discoverSkills,
+  getSkillDisplayName,
+  filterSkills,
+  filterSkillsForAdd,
+  isInternalSkill,
+  isSkillGlob,
+  matchesSkillGlob,
+  shouldInstallInternalSkills,
+} from './skills.ts';
 import {
   installSkillForAgent,
   installBlobSkillForAgent,
@@ -756,6 +765,13 @@ export interface AddOptions {
   rename?: string;
 }
 
+/** An explicitly named skill opts into internal discovery; bulk globs do not. */
+function includesNamedInternalSkills(selectors: string[] | undefined): boolean {
+  return Boolean(
+    selectors?.length && !selectors.includes('*') && selectors.some((name) => !isSkillGlob(name))
+  );
+}
+
 /** One entry per skill in `add --json` output. */
 interface AddJsonResult {
   name?: string;
@@ -1009,9 +1025,7 @@ async function handleWellKnownSkills(
   let skills: DiscoveredWellKnownSkill[] = [];
   try {
     skills = await wellKnownProvider.discoverSkills(url, {
-      includeInternal: Boolean(
-        options.skill && options.skill.length > 0 && !options.skill.includes('*')
-      ),
+      includeInternal: includesNamedInternalSkills(options.skill),
     });
   } catch (error) {
     if (diagnostics.SKILLS_WELLKNOWN_DIGEST_MISMATCH.is(error)) {
@@ -1069,13 +1083,22 @@ async function handleWellKnownSkills(
     selectedEntries = skills;
     logWellKnown(selectedEntries);
   } else if (options.skill && options.skill.length > 0) {
-    selectedEntries = skills.filter((s) =>
-      options.skill!.some(
-        (name) =>
-          s.installName.toLowerCase() === name.toLowerCase() ||
-          s.name.toLowerCase() === name.toLowerCase()
-      )
+    const selected = new Set(
+      options.skill.flatMap((selector) => {
+        const name = selector.toLowerCase();
+        const named = skills.filter(
+          (skill) => skill.installName.toLowerCase() === name || skill.name.toLowerCase() === name
+        );
+        if (named.length > 0 || !isSkillGlob(selector)) return named;
+        return skills.filter(
+          (skill) =>
+            (!isInternalSkill(skill.metadata) || shouldInstallInternalSkills()) &&
+            (matchesSkillGlob(skill.installName, selector) ||
+              matchesSkillGlob(skill.name, selector))
+        );
+      })
     );
+    selectedEntries = skills.filter((skill) => selected.has(skill));
 
     if (selectedEntries.length === 0) {
       p.log.error(
@@ -1672,6 +1695,8 @@ async function resolveSkills(
     includeInternal: boolean;
     fullDepth?: boolean;
     requestedSkills?: string[];
+    /** `add` accepts glob selectors; internal and API callers keep exact matching. */
+    cliSkillPatterns?: boolean;
     includeDuplicateNames?: boolean;
   },
   spinner: Spinner
@@ -1687,7 +1712,10 @@ async function resolveSkills(
 
   const missingRequestedSkill = (found: Skill[]): boolean =>
     !!options.requestedSkills?.some(
-      (name) => name !== '*' && filterSkills(found, [name]).length === 0
+      (name) =>
+        name !== '*' &&
+        (options.cliSkillPatterns ? filterSkillsForAdd(found, [name]) : filterSkills(found, [name]))
+          .length === 0
     );
   const discover = async (rootDir: string): Promise<Skill[]> => {
     discoveredRoot = rootDir;
@@ -1729,7 +1757,10 @@ async function resolveSkills(
         spinner.start('Fetching skills…');
         blobResult = await tryBlobInstall(ownerRepo, {
           subpath: parsed.subpath,
-          skillFilter: parsed.skillFilter,
+          skillFilter:
+            options.cliSkillPatterns && parsed.skillFilter && isSkillGlob(parsed.skillFilter)
+              ? undefined
+              : parsed.skillFilter,
           ref: parsed.ref,
           getToken: getGitHubToken,
           includeInternal,
@@ -2706,15 +2737,9 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
       }
     }
 
-    // Include internal skills when a specific skill is explicitly requested
-    // (via --skill or @skill syntax). The '*' wildcard is a bulk request, not
-    // an explicit one, so internal skills stay hidden from it unless
-    // INSTALL_INTERNAL_SKILLS is set.
-    const includeInternal = !!(
-      options.skill &&
-      options.skill.length > 0 &&
-      !options.skill.includes('*')
-    );
+    // A name opts into internal discovery; glob selectors are bulk requests.
+    const includeInternal =
+      includesNamedInternalSkills(options.skill) || shouldInstallInternalSkills();
 
     if (parsed.type === 'local') {
       spinner.start('Validating local path…');
@@ -2729,7 +2754,12 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
 
     const resolved = await resolveSkills(
       parsed,
-      { includeInternal, fullDepth: options.fullDepth, requestedSkills: options.skill },
+      {
+        includeInternal,
+        fullDepth: options.fullDepth,
+        requestedSkills: options.skill,
+        cliSkillPatterns: true,
+      },
       spinner
     );
     // Notion is staged as a local dir; lock each skill to the page or pack it came from.
@@ -2824,12 +2854,12 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
       selectedSkills = skills;
       logChosen(selectedSkills);
     } else if (options.skill && options.skill.length > 0) {
-      selectedSkills = filterSkills(skills, options.skill);
+      selectedSkills = filterSkillsForAdd(skills, options.skill);
 
       // Requested names that matched nothing are reported as skipped entries.
       if (jsonMode) {
         for (const requested of options.skill) {
-          if (filterSkills(skills, [requested]).length === 0) {
+          if (filterSkillsForAdd(skills, [requested]).length === 0) {
             jsonResults.push({
               name: requested,
               status: 'skipped',

@@ -200,7 +200,7 @@ describe('direct download add', () => {
     expect(track).not.toHaveBeenCalledWith(expect.objectContaining({ event: 'install' }));
   });
 
-  it.each(['healthy', 'FRIENDLY SKILL'])(
+  it.each(['healthy', 'FRIENDLY SKILL', 'heal*', 'FRIENDLY*'])(
     'installs the selected skill %s without downloading an unselected broken skill',
     async (selector) => {
       const { installUrl, baseUrl, fetchSpy } = mockLegacyPack();
