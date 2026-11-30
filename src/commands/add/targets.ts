@@ -383,7 +383,13 @@ export async function chooseTargetAgents(
 
   const installedAgents = await detectAgentsWithSpinner(spinner);
 
-  if (eve && installedAgents.includes('eve') && (options.yes || eve.interactive)) {
+  // Eve has no global skills directory, so a global install never prefers it.
+  if (
+    eve &&
+    !options.global &&
+    installedAgents.includes('eve') &&
+    (options.yes || eve.interactive)
+  ) {
     const useEve = options.yes
       ? true
       : await p.confirm({ message: eve.promptMessage, initialValue: true });

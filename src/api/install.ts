@@ -242,8 +242,11 @@ async function resolveTargets(
   skills: Skill[]
 ): Promise<{ targets: AgentType[]; failures: InstallFailure[] }> {
   const named = (requested ?? config.agents.default) as readonly AgentType[] | undefined;
-  const candidates = named ? [...new Set(named)] : await nonInteractiveTargetAgents(config.cwd);
   const global = config.scope === 'global';
+  // Eve has no global skills directory, so a global install never prefers it.
+  const candidates = named
+    ? [...new Set(named)]
+    : await nonInteractiveTargetAgents(config.cwd, { preferEve: !global });
 
   const targets: AgentType[] = [];
   const failures: InstallFailure[] = [];

@@ -84,6 +84,7 @@ afterEach(() => {
     else process.env[key] = savedEnv[key];
   }
   vi.doUnmock('../src/commands/add/pipeline.ts');
+  vi.doUnmock('../src/agents/detect.ts');
   rmSync(root, { recursive: true, force: true });
 });
 
@@ -328,6 +329,28 @@ describe('installSkills', () => {
       readFileSync(join(process.env.XDG_STATE_HOME!, 'skills/.skill-lock.json'), 'utf-8')
     );
     expect(Object.keys(lock.skills)).toEqual(['alpha']);
+  });
+
+  it('does not pick Eve alone for a global install in an Eve project', async () => {
+    vi.doMock('../src/agents/detect.ts', async (importOriginal) => ({
+      ...(await importOriginal<typeof import('../src/agents/detect.ts')>()),
+      detectAgent: async () => ({ isAgent: false }),
+    }));
+    vi.resetModules();
+    const mocked: Api = await import('../src/index.ts');
+    mkdirSync(join(cwd, 'agent'));
+    writeFileSync(join(cwd, 'package.json'), JSON.stringify({ dependencies: { eve: '1' } }));
+
+    const result = await mocked.installSkills(source, {
+      cwd,
+      skills: ['alpha'],
+      scope: 'global',
+    });
+
+    const targets = result.installed.map((skill) => skill.agent);
+    expect(targets.length).toBeGreaterThan(0);
+    expect(targets).not.toContain('eve');
+    expect(existsSync(join(process.env.HOME!, '.agents/skills/alpha/SKILL.md'))).toBe(true);
   });
 });
 
