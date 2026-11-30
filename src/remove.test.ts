@@ -1029,6 +1029,21 @@ describe(
 
       expect(result.exitCode).toBe(0);
       expect(lstatSync(canonical, { throwIfNoEntry: false })?.isSymbolicLink()).toBe(true);
+      expect(existsSync(join(source, 'SKILL.md'))).toBe(true);
+    });
+
+    it('removes a symlinked canonical skill without touching its target once no agent uses it', () => {
+      const canonical = join(fakeHome, '.agents', 'skills', skillName);
+      const source = join(testDir, 'dotfiles', skillName);
+      mkdirSync(join(testDir, 'dotfiles'));
+      renameSync(canonical, source);
+      symlinkSync(source, canonical);
+
+      const result = runCli(['remove', skillName, '--global', '-y'], fakeHome, { HOME: fakeHome });
+
+      expect(result.exitCode).toBe(0);
+      expect(lstatSync(canonical, { throwIfNoEntry: false })).toBeUndefined();
+      expect(existsSync(join(source, 'SKILL.md'))).toBe(true);
     });
 
     it('still removes a per-skill symlink that points at the canonical skill', () => {
