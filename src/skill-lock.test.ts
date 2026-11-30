@@ -146,6 +146,15 @@ describe('global skill lock', () => {
     expect(written.lastSelectedAgents).toEqual(['cursor', 'claude-code']);
   });
 
+  it('keeps every entry when skills are added concurrently', async () => {
+    const names = Array.from({ length: 8 }, (_, i) => `skill-${i}`);
+
+    await Promise.all(names.map((name) => addSkillToLock(name, entry)));
+
+    expect(Object.keys((await readSkillLock()).skills)).toEqual(names);
+    expect(await readdir(join(stateDir, 'skills'))).toEqual(['.skill-lock.json']);
+  });
+
   it.skipIf(process.platform === 'win32')('writes through a symlinked lock', async () => {
     const target = join(stateDir, 'dotfiles-lock.json');
     await writeFile(target, JSON.stringify({ version: 3, skills: {} }));

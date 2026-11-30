@@ -1,22 +1,12 @@
-import {
-  access,
-  link,
-  open,
-  readFile,
-  readdir,
-  rename,
-  stat,
-  unlink,
-  writeFile,
-} from 'fs/promises';
-import type { Stats } from 'fs';
-import { createHash, randomBytes } from 'crypto';
-import { constants, existsSync } from 'fs';
+import { readFile, readdir } from 'fs/promises';
+import { createHash } from 'crypto';
+import { existsSync } from 'fs';
 import { isAbsolute, join, relative, resolve, sep } from 'path';
 import { diagnostics } from './diagnostics.ts';
 import { computeSkillFolderHash } from './skill-hash.ts';
 import { sanitizeName } from './sanitize.ts';
 import { AGENTS_DIR, SKILLS_SUBDIR } from './constants.ts';
+import { readLockFile, withFileLock, writeLockFile } from './lock-file.ts';
 
 export { computeSkillFolderHash };
 
@@ -126,30 +116,10 @@ export async function readLocalLock(
   const lockDir = cwd || process.cwd();
   const lockPath = getLocalLockPath(lockDir);
 
-  let content: string;
-  try {
-    content = await readFile(lockPath, 'utf-8');
-  } catch (error) {
-    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
-      return createEmptyLocalLock();
-    }
-    throw error;
-  }
-
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(content);
-  } catch (error) {
-    const reason = error instanceof Error ? error.message : 'not valid JSON';
-    throw diagnostics.SKILLS_INVALID_LOCAL_LOCK({ path: lockPath, reason, cause: error });
-  }
-
-  if (!isLocalLockShape(parsed)) {
-    throw diagnostics.SKILLS_INVALID_LOCAL_LOCK({
-      path: lockPath,
-      reason: 'expected an object with "version" and "skills"',
-    });
-  }
+  const parsed = await readLockFile<LocalSkillLockFile>(lockPath, {
+    empty: createEmptyLocalLock,
+    invalid: diagnostics.SKILLS_INVALID_LOCAL_LOCK,
+  });
 
   if (parsed.version !== CURRENT_VERSION && parsed.version !== 1) {
     throw diagnostics.SKILLS_INVALID_LOCAL_LOCK({
@@ -246,93 +216,8 @@ export async function getLockedSkillState(
   return hash === entry.computedHash ? 'tracked' : 'modified';
 }
 
-function isLocalLockShape(value: unknown): value is LocalSkillLockFile {
-  return (
-    typeof value === 'object' &&
-    value !== null &&
-    'version' in value &&
-    typeof value.version === 'number' &&
-    'skills' in value &&
-    typeof value.skills === 'object' &&
-    value.skills !== null
-  );
-}
-
-// The lock is held only for one read and one write, so a lock older than
-// STALE_LOCK_MS was left by a crashed process. It must be shorter than the
-// acquire timeout, or a waiter gives up before it may break the stale lock.
-const LOCK_ACQUIRE_TIMEOUT_MS = 10_000;
-const STALE_LOCK_MS = 5_000;
-
-export function isNodeErrorCode(error: unknown, ...codes: string[]): boolean {
-  return error instanceof Error && 'code' in error && codes.includes(String(error.code));
-}
-
-/**
- * Remove a stale lock without removing a live one. Moving it to a unique name
- * lets only one waiter claim it. If another waiter broke it first and a new
- * holder took the lock in between, the moved file is that live lock: put it back.
- */
-async function breakStaleLock(mutexPath: string, stale: Stats): Promise<void> {
-  const claimed = `${mutexPath}.${process.pid}.${randomBytes(6).toString('hex')}.stale`;
-  try {
-    await rename(mutexPath, claimed);
-  } catch {
-    return;
-  }
-  const moved = await stat(claimed).catch(() => null);
-  if (moved && moved.mtimeMs !== stale.mtimeMs) await link(claimed, mutexPath).catch(() => {});
-  await unlink(claimed).catch(() => {});
-}
-
-/**
- * Serialize local lock mutations both in-process and across OS processes using
- * an exclusive companion lock file.
- */
-async function withLocalLock<T>(lockPath: string, fn: () => Promise<T>): Promise<T> {
-  const mutexPath = `${resolve(lockPath)}.lock`;
-  const deadline = Date.now() + LOCK_ACQUIRE_TIMEOUT_MS;
-
-  while (true) {
-    try {
-      const handle = await open(mutexPath, 'wx');
-      await handle.close().catch(() => {});
-      break;
-    } catch (error) {
-      if (!isNodeErrorCode(error, 'EEXIST')) throw error;
-      const lockStat = await stat(mutexPath).catch(() => null);
-      if (lockStat && Date.now() - lockStat.mtimeMs > STALE_LOCK_MS) {
-        await breakStaleLock(mutexPath, lockStat);
-        continue;
-      }
-      if (Date.now() >= deadline) {
-        throw diagnostics.SKILLS_LOCAL_LOCK_BUSY({ path: mutexPath, cause: error });
-      }
-      await new Promise((r) => setTimeout(r, 10 + Math.floor(Math.random() * 15)));
-    }
-  }
-
-  try {
-    return await fn();
-  } finally {
-    await unlink(mutexPath).catch(() => {});
-  }
-}
-
-async function renameWithWindowsRetry(src: string, dest: string): Promise<void> {
-  const maxAttempts = process.platform === 'win32' ? 5 : 1;
-  for (let attempt = 1; ; attempt++) {
-    try {
-      await rename(src, dest);
-      return;
-    } catch (error) {
-      if (attempt < maxAttempts && isNodeErrorCode(error, 'EPERM', 'EBUSY')) {
-        await new Promise((r) => setTimeout(r, attempt * 15));
-        continue;
-      }
-      throw error;
-    }
-  }
+function withLocalLock<T>(lockPath: string, fn: () => Promise<T>): Promise<T> {
+  return withFileLock(lockPath, diagnostics.SKILLS_LOCAL_LOCK_BUSY, fn);
 }
 
 async function writeLocalLockUnlocked(
@@ -348,42 +233,7 @@ async function writeLocalLockUnlocked(
         : entry,
     ])
   );
-  await writeFileAtomic(lockPath, stringifyLock({ version: lock.version, skills }) + '\n');
-}
-
-/**
- * Serialize a lock file with object keys sorted at every level, so the output
- * only depends on its content and diffs stay clean. Array order is kept.
- */
-export function stringifyLock(lock: unknown): string {
-  return JSON.stringify(
-    lock,
-    (_, value: unknown) =>
-      value && typeof value === 'object' && !Array.isArray(value)
-        ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
-        : value,
-    2
-  );
-}
-
-export async function writeFileAtomic(path: string, content: string): Promise<void> {
-  // Preserve write-permission errors on read-only lock files across POSIX (where rename mutates the parent dir).
-  try {
-    await access(path, constants.W_OK);
-  } catch (error) {
-    if (!isNodeErrorCode(error, 'ENOENT')) {
-      throw error;
-    }
-  }
-
-  const tempPath = `${path}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
-  try {
-    await writeFile(tempPath, content, 'utf-8');
-    await renameWithWindowsRetry(tempPath, path);
-  } catch (error) {
-    await unlink(tempPath).catch(() => {});
-    throw error;
-  }
+  await writeLockFile(lockPath, { version: lock.version, skills });
 }
 
 /**
