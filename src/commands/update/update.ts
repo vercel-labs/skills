@@ -62,7 +62,12 @@ import {
   type SkillLocationResolution,
   type SkillLocationResolutionOptions,
 } from './relocation.ts';
-import { getCanonicalPath, getInstallPath, listInstalledSkills } from '../../agents/installer.ts';
+import {
+  getCanonicalPath,
+  getInstallPath,
+  listInstalledSkills,
+  shouldSkipProjectAgentDir,
+} from '../../agents/installer.ts';
 import { parseCliArgs, throwFirstError } from '../args.ts';
 import { wellKnownProvider, computeWellKnownSkillDigest } from '../../sources/wellknown.ts';
 import { diagnostics, warn } from '../../diagnostics.ts';
@@ -1454,11 +1459,8 @@ export async function updateProjectSkills(
       if (!hasUniversal && existsSync(join(cwd, '.agents'))) {
         hasUniversal = true;
       }
-    } else {
-      const agentRoot = config.skillsDir.split('/')[0]!;
-      if (existsSync(join(cwd, agentRoot))) {
-        targetAgentNames.push(config.displayName);
-      }
+    } else if (!shouldSkipProjectAgentDir(type as AgentType, false, cwd, false)) {
+      targetAgentNames.push(config.displayName);
     }
   }
 
