@@ -6,17 +6,38 @@ import { pc } from './color.ts';
 const availableSkills = (names: string[]) =>
   names.length > 0 ? ['Available skills:', ...names.map((name) => `  - ${name}`)].join('\n') : '';
 
+const editDistance = (a: string, b: string) => {
+  let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const row = [i];
+    for (let j = 1; j <= b.length; j++) {
+      row[j] = Math.min(
+        prev[j]! + 1,
+        row[j - 1]! + 1,
+        prev[j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1)
+      );
+    }
+    prev = row;
+  }
+  return prev[b.length]!;
+};
+
 // Agent ids an unknown name most likely stands for: one contains the other once
-// case and separators are ignored (claude -> claude-code, cursor-cli -> cursor).
+// case and separators are ignored (claude -> claude-code, cursor-cli -> cursor),
+// or else a typo of at most two edits (cursr -> cursor).
 // A name that matches more than three ids is too vague to suggest from.
 const closestAgents = (name: string, valid: string[]) => {
   const key = (id: string) => id.toLowerCase().replace(/[^a-z0-9]/g, '');
   const wanted = key(name);
-  const matches = valid.filter((id) => {
+  if (wanted.length <= 2) return [];
+  let matches = valid.filter((id) => {
     const known = key(id);
     return known.includes(wanted) || (known.length > 2 && wanted.includes(known));
   });
-  return wanted.length > 2 && matches.length <= 3 ? matches : [];
+  if (matches.length === 0 && wanted.length > 3) {
+    matches = valid.filter((id) => editDistance(key(id), wanted) <= 2);
+  }
+  return matches.length <= 3 ? matches : [];
 };
 
 /**

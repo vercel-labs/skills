@@ -773,6 +773,8 @@ description: Test
     ['claude_code', 'claude-code'],
     ['cursor-cli', 'cursor'],
     ['copilot', 'github-copilot'],
+    ['cursr', 'cursor'],
+    ['windsrf', 'windsurf'],
   ])('should suggest the closest agent for --agent %s', (name, closest) => {
     const result = runCli(['add', join(testDir, 'does-not-exist'), '--agent', name], testDir);
     expect(result.stdout).toContain(`Invalid agents: ${name}`);
