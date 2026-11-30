@@ -96,6 +96,7 @@ import {
 import { collectSkillsShFiles, computeSkillsShTreeHash } from './skills-sh-hash.ts';
 import packageJson from '../package.json' with { type: 'json' };
 import { parseCliArgs } from './cli-args.ts';
+import { getUpdateNotice } from './update-notice.ts';
 import {
   downloadNotionUrl,
   isNotionPackUrl,
@@ -1359,6 +1360,7 @@ async function handleWellKnownSkills(
     });
     selectedSkills = selectedSkills.filter((skill) => !fromSource.has(skill));
     if (selectedSkills.length === 0) {
+      await printUpdateNotice(installGlobally);
       console.log();
       p.outro(
         pc.green('Done!') +
@@ -1534,6 +1536,7 @@ async function handleWellKnownSkills(
   }
 
   warnCategoryConflicts(categoryConflicts);
+  await printUpdateNotice(installGlobally);
 
   console.log();
   p.outro(
@@ -3556,6 +3559,7 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
     }
 
     warnCategoryConflicts(categoryConflicts);
+    if (!jsonMode) await printUpdateNotice(installGlobally);
 
     console.log();
     p.outro(
@@ -3589,6 +3593,12 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
     restoreStdout();
     await cleanup(tempDir);
   }
+}
+
+/** Tell the user when other skills in the scope just installed into have upstream updates. */
+async function printUpdateNotice(global: boolean): Promise<void> {
+  const notice = await getUpdateNotice(global);
+  if (notice) p.log.info(notice);
 }
 
 // Cleanup helper
