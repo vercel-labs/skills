@@ -1724,16 +1724,13 @@ export async function updateProjectSkills(
 
     let checked = false;
     try {
-      // Every lock entry for the source must be path-addressable: deletion checks
-      // resolve all of them, including skills filtered out of this run.
-      // Generic Git sources reinstall by name, so they keep full discovery to
-      // detect same-name mirrors.
-      const reinstallsByName = shouldUseFullDepthForUpdate(firstEntry);
+      // Every lock entry for the source must be readable at its locked path:
+      // deletion checks resolve all of them, including skills filtered out of
+      // this run. Otherwise full discovery finds relocations and deletions.
       // Discovery needs every skill in the clone to find new ones.
-      const locked =
-        reinstallsByName || options.discover
-          ? null
-          : await readLockedSkills(tempDir, localLock.skills, allLockedForSource);
+      const locked = options.discover
+        ? null
+        : await readLockedSkills(tempDir, localLock.skills, allLockedForSource);
       const { skills: discovered, locations: discoveredLocations } = locked
         ? { skills: locked, locations: cloneSkillLocations(tempDir, locked) }
         : await discoverCloneSkills(
