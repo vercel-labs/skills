@@ -169,8 +169,11 @@ description: A skill served from a zip archive
     const downloaded = await downloadSource('https://internal.example.com/download');
     const mode = (path: string) => statSync(join(downloaded.rootDir, path)).mode & 0o7777;
 
-    expect(mode('scripts/run.sh')).toBe(0o755 & ~process.umask());
-    expect(mode('SKILL.md') & 0o111).toBe(0);
+    // Windows has no POSIX executable bit, so only check modes elsewhere.
+    if (process.platform !== 'win32') {
+      expect(mode('scripts/run.sh')).toBe(0o755 & ~process.umask());
+      expect(mode('SKILL.md') & 0o111).toBe(0);
+    }
 
     rmSync(downloaded.tempDir, { recursive: true, force: true });
   });

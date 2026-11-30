@@ -85,7 +85,10 @@ describe('blob install exclusions', () => {
       try {
         expect(clone).toEqual(EXPECTED);
         expect(blob).toEqual(clone);
-        expect(blobModes['scripts/run.py']).toBe(0o755 & ~process.umask());
+        // Windows has no POSIX executable bit, so only check modes elsewhere.
+        if (process.platform !== 'win32') {
+          expect(blobModes['scripts/run.py']).toBe(0o755 & ~process.umask());
+        }
         expect(blobModes).toEqual(cloneModes);
       } finally {
         await rm(root, { recursive: true, force: true });

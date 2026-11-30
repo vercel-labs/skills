@@ -781,9 +781,12 @@ describe('WellKnownProvider', () => {
           const result = await installWellKnownSkillForAgent(skill!, 'amp', { cwd, mode: 'copy' });
           expect(result.success).toBe(true);
           const mode = async (path: string) => (await stat(join(result.path, path))).mode & 0o7777;
-          expect(await mode('scripts/nested/run.sh')).toBe(0o755 & ~process.umask());
-          expect((await mode('scripts/notes.txt')) & 0o111).toBe(0);
-          expect((await mode('SKILL.md')) & 0o111).toBe(0);
+          // Windows has no POSIX executable bit, so only check modes elsewhere.
+          if (process.platform !== 'win32') {
+            expect(await mode('scripts/nested/run.sh')).toBe(0o755 & ~process.umask());
+            expect((await mode('scripts/notes.txt')) & 0o111).toBe(0);
+            expect((await mode('SKILL.md')) & 0o111).toBe(0);
+          }
         } finally {
           await rm(cwd, { recursive: true, force: true });
         }

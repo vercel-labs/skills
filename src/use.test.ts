@@ -182,8 +182,11 @@ describe('use command', () => {
       const mode = (path: string) => statSync(join(materialized.skillDir, path)).mode & 0o777;
 
       expect(readFileSync(join(materialized.skillDir, 'reference.md'), 'utf-8')).toBe('Reference');
-      expect(mode('scripts/run.sh')).toBe(0o755 & ~process.umask());
-      expect(mode('reference.md') & 0o111).toBe(0);
+      // Windows has no POSIX executable bit, so only check modes elsewhere.
+      if (process.platform !== 'win32') {
+        expect(mode('scripts/run.sh')).toBe(0o755 & ~process.umask());
+        expect(mode('reference.md') & 0o111).toBe(0);
+      }
       expect(materialized.hasSupportingFiles).toBe(true);
     });
   });
