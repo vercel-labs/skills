@@ -53,6 +53,43 @@ private repositories, and all options.
 
 Read the [CLI reference](docs/commands.md) or run `npx skills --help` for examples and options. Experimental commands are listed [below](#experimental-features).
 
+## Optional Claude Code model for find-skills
+
+[find-skills](skills/find-skills/SKILL.md) tells an agent how to search [skills.sh](https://skills.sh)
+with `npx skills find` and then offer an install command. The first interactive `skills add`
+can install this skill globally for the agents you selected.
+
+The published skill includes no `model`, `context`, or `agent` fields. Each agent runs it in
+the current conversation and can still offer to install a result. On Claude Code you can opt
+in, on your own copy, to run that search on Haiku inside a forked subagent. The search
+transcript stays in the subagent, which returns a summary. Add these keys to the installed
+`SKILL.md` frontmatter and keep the existing `name` and `description`:
+
+```yaml
+model: haiku
+context: fork
+agent: general-purpose
+```
+
+`haiku` is a [Claude Code model alias](https://code.claude.com/docs/en/model-config).
+`context: fork` applies `model` when Claude invokes the skill. With no `context` field,
+Claude Code keeps the session model. `general-purpose` is the default agent for a fork and
+can run `npx skills find`. The subagent does not see your conversation, so it does not carry
+the skill's install offer; install from the command in its summary when you want the skill.
+`context: fork` is Claude Code only. See the [compatibility table](docs/agents.md#compatibility)
+and the [Claude Code skill docs](https://code.claude.com/docs/en/skills).
+
+A symlink install, the default, shares one `SKILL.md` across agents. A global Claude Code path
+such as `~/.claude/skills/find-skills/SKILL.md` then points at that shared file. To keep the
+fields on Claude Code only, install a separate copy and edit that file:
+
+```bash
+npx skills add vercel-labs/skills@find-skills -g -a claude-code -y --copy
+```
+
+A project install uses `.claude/skills/find-skills/SKILL.md` instead. `skills update` reinstalls
+the file from upstream, so add the fields again after an update.
+
 ## Use a Skill Without Installing
 
 Generate a prompt for a skill, or launch a supported coding agent with it:
