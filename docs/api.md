@@ -38,7 +38,7 @@ The package is ESM only and requires Node.js 22.20 or later.
 | `detectAgents(options?)`        | Agents installed on this machine or in `cwd`, limited by `config.agents`.        |
 | `resolveSource(source, opts?)`  | Fetch a source and list its skills without installing. Returns a `SkillSource`.  |
 | `installSkills(source, opts?)`  | Install skills from a source string or a `SkillSource`.                          |
-| `listSkills(options?)`          | Skills installed in the project, globally, or both, with their lock-file source. |
+| `listSkills(options?)`          | Project and global skills with `status`, `targets`, `lock` and `metadata`.       |
 | `removeSkills(names, options?)` | Remove skills by name (or lock source; `*` for all lock-tracked skills).         |
 | `version`                       | The installed package version.                                                   |
 
