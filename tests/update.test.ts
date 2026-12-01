@@ -1,5 +1,10 @@
 import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest';
-import { updateProjectSkills, updateGlobalSkills, runUpdate } from '../src/update.ts';
+import {
+  updateProjectSkills,
+  updateGlobalSkills,
+  runUpdate,
+  promptDeletions,
+} from '../src/update.ts';
 import * as add from '../src/add.ts';
 import * as git from '../src/git.ts';
 import * as skills from '../src/skills.ts';
@@ -144,6 +149,14 @@ describe('Update Cleanup Unit Tests', () => {
   });
 
   describe('updateProjectSkills', () => {
+    it('keeps global deleted skills when --prune cannot verify installed contents', async () => {
+      const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      await promptDeletions('owner/repo', ['skill-a'], true, { prune: true, yes: true });
+      expect(remove.removeCommand).not.toHaveBeenCalled();
+      expect(warning).toHaveBeenCalledWith(expect.stringContaining('global lock'));
+      warning.mockRestore();
+    });
+
     it('should prompt to remove deleted skill on update', async () => {
       // Mock local lock with 2 skills from same source
       vi.mocked(localLock.readLocalLock).mockResolvedValue({

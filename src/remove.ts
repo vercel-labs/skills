@@ -1,4 +1,11 @@
-import * as p from '@clack/prompts';
+import {
+  p,
+  isQuiet,
+  logInfo,
+  withQuietOutput,
+  diagnosticDetail,
+  confirmationLines,
+} from './cli-prompts.ts';
 import { pc } from './color.ts';
 import { realpathSync } from 'fs';
 import { readdir, rm, lstat, realpath } from 'fs/promises';
@@ -34,6 +41,8 @@ export interface RemoveOptions {
   agent?: string[];
   yes?: boolean;
   all?: boolean;
+  failOnAgentError?: boolean;
+  quiet?: boolean;
 }
 
 /**
@@ -96,7 +105,10 @@ function isSameDir(a: string, b: string): boolean {
   }
 }
 
-export async function removeCommand(skillNames: string[], options: RemoveOptions) {
+export async function removeCommand(skillNames: string[], options: RemoveOptions): Promise<void> {
+  if (options.quiet && !isQuiet()) {
+    return withQuietOutput(() => removeCommand(skillNames, options));
+  }
   // Auto-enable non-interactive mode when running inside an AI agent
   const agentResult = await detectAgent();
   if (agentResult.isAgent) {
@@ -158,7 +170,11 @@ export async function removeCommand(skillNames: string[], options: RemoveOptions
       ? resolveSkillsToRemove(requestedSkills, installedSkills, lockSkillsKeys, sourceByKey)
       : [];
 
-  if (installedSkills.length === 0 && resolvedRequestedSkills.length === 0) {
+  if (
+    installedSkills.length === 0 &&
+    resolvedRequestedSkills.length === 0 &&
+    !(options.quiet && namedSkills.length > 0)
+  ) {
     p.outro(pc.yellow('No skills found to remove.'));
     return;
   }
@@ -254,12 +270,12 @@ export async function removeCommand(skillNames: string[], options: RemoveOptions
   }
 
   if (!options.yes) {
-    console.log();
-    p.log.info('Skills to remove:');
-    for (const skill of selectedSkills) {
-      p.log.message(`  ${pc.red('•')} ${skill}`);
-    }
-    console.log();
+    logInfo();
+    confirmationLines(
+      'Skills to remove:',
+      selectedSkills.map((skill) => `  ${pc.red('•')} ${skill}`)
+    );
+    logInfo();
 
     const confirmed = await p.confirm({
       message: `Are you sure you want to uninstall ${selectedSkills.length} skill(s)?`,
@@ -277,6 +293,7 @@ export async function removeCommand(skillNames: string[], options: RemoveOptions
     global: isGlobal,
     cwd,
     targetAgents,
+    failOnAgentError: options.failOnAgentError,
     onWarn: (message) => p.log.warn(message),
   });
 
@@ -292,13 +309,14 @@ export async function removeCommand(skillNames: string[], options: RemoveOptions
   }
 
   if (failed.length > 0) {
+    if (options.failOnAgentError) process.exitCode = 1;
     p.log.error(pc.red(`Failed to remove ${failed.length} skill(s)`));
     for (const r of failed) {
-      p.log.message(`  ${pc.red('✗')} ${r.skill}: ${r.error}`);
+      diagnosticDetail(`  ${pc.red('✗')} ${r.skill}: ${r.error}`);
     }
   }
 
-  console.log();
+  logInfo();
   p.outro(pc.green('Done!'));
 }
 
@@ -419,6 +437,8 @@ export async function removeInstalledSkills(
     targetAgents: AgentType[];
     /** Update the lock file; defaults to true. */
     lockfile?: boolean;
+    /** Keep the canonical copy and lock entry if an agent path cannot be removed. */
+    failOnAgentError?: boolean;
     onWarn?: (message: string) => void;
   }
 ): Promise<RemoveSkillResult[]> {
@@ -498,6 +518,7 @@ export async function removeInstalledSkills(
             }
             await rm(pathToCleanup, { recursive: true, force: true });
           } catch (err) {
+            if (options.failOnAgentError) throw err;
             options.onWarn?.(
               `Could not remove skill from ${agent.displayName}: ${
                 err instanceof Error ? err.message : String(err)
@@ -620,6 +641,7 @@ export function parseRemoveOptions(args: string[]): { skills: string[]; options:
     global: { type: 'boolean', short: 'g' },
     yes: { type: 'boolean', short: 'y' },
     all: { type: 'boolean' },
+    quiet: { type: 'boolean', short: 'q' },
     skill: { type: 'list', short: 's', value: 'a skill name' },
     agent: { type: 'list', short: 'a', value: 'an agent name' },
   });
@@ -628,6 +650,7 @@ export function parseRemoveOptions(args: string[]): { skills: string[]; options:
   if (values.global) options.global = true;
   if (values.yes || values.all) options.yes = true;
   if (values.all) options.all = true;
+  if (values.quiet) options.quiet = true;
   if (values.agent) options.agent = values.agent;
   return { skills: [...(values.skill ?? []), ...positionals], options };
 }

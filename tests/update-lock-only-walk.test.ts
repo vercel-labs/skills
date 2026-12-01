@@ -1,6 +1,8 @@
 import { afterEach, describe, it, expect, beforeEach } from 'vitest';
 import { execFileSync } from 'child_process';
 import {
+  chmodSync,
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -134,6 +136,348 @@ describe('project update reads locked skill paths', () => {
     expect(result.stdout).toContain('appear to have been deleted upstream');
     expect(result.stdout).not.toContain('Updated alpha');
     expect(lock().skills.alpha?.skillPath).toBe('skills/alpha/SKILL.md');
+  });
+
+  it('prunes an unchanged deleted skill only when --prune is requested', () => {
+    expect(add().exitCode).toBe(0);
+    rmSync(join(repo, 'skills'), { recursive: true });
+    commitRepo('remove alpha');
+
+    const result = runCli(['update', '-p', '-y', '--prune'], project);
+
+    expect(result.exitCode).toBe(0);
+    expect(existsSync(join(project, '.claude', 'skills', 'alpha'))).toBe(false);
+    expect(existsSync(join(project, '.agents', 'skills', 'alpha'))).toBe(false);
+    expect(lock().skills.alpha).toBeUndefined();
+  });
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'keeps the lock and canonical copy when an agent path cannot be removed',
+    () => {
+      const installed = runCli(
+        ['add', repoUrl, '--skill', 'alpha', '-a', 'claude-code', 'codex', '-y'],
+        project
+      );
+      expect(installed.exitCode).toBe(0);
+      expect(existsSync(join(project, '.agents', 'skills', 'alpha', 'SKILL.md'))).toBe(true);
+      rmSync(join(repo, 'skills'), { recursive: true });
+      commitRepo('remove alpha');
+      const agentDir = join(project, '.claude', 'skills');
+      chmodSync(agentDir, 0o555);
+      try {
+        const result = runCli(['update', '-p', '-y', '--prune'], project);
+        expect(result.exitCode).toBe(1);
+        expect(result.stdout + result.stderr).toContain('Failed to remove');
+        expect(existsSync(join(project, '.agents', 'skills', 'alpha', 'SKILL.md'))).toBe(true);
+        expect(lock().skills.alpha).toBeDefined();
+      } finally {
+        chmodSync(agentDir, 0o755);
+      }
+
+      expect(runCli(['update', '-p', '-y', '--prune'], project).exitCode).toBe(0);
+      expect(existsSync(join(agentDir, 'alpha'))).toBe(false);
+      expect(lock().skills.alpha).toBeUndefined();
+    }
+  );
+
+  it.skipIf(process.platform === 'win32')('keeps a skill with changed file mode bits', () => {
+    expect(add().exitCode).toBe(0);
+    const installed = join(project, '.claude', 'skills', 'alpha', 'SKILL.md');
+    chmodSync(installed, 0o1644);
+    rmSync(join(repo, 'skills'), { recursive: true });
+    commitRepo('remove alpha');
+
+    const result = runCli(['update', '-p', '-y', '--prune'], project);
+    expect(result.stderr).toContain('local changes');
+    expect(existsSync(installed)).toBe(true);
+    expect(lock().skills.alpha).toBeDefined();
+  });
+
+  it('keeps a tracked skill when the current Git submodule cannot be checked out', () => {
+    const pack = join(root, 'pack');
+    mkdirSync(pack);
+    writeFileSync(join(pack, 'SKILL.md'), '---\nname: team-skill\ndescription: Team skill\n---\n');
+    const git = (cwd: string, ...args: string[]) =>
+      execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd });
+    git(pack, 'init', '-q');
+    git(pack, 'add', '.');
+    git(pack, 'commit', '-qm', 'Add team skill');
+    git(
+      repo,
+      '-c',
+      'protocol.file.allow=always',
+      'submodule',
+      'add',
+      '-q',
+      pathToFileURL(pack).href,
+      'skills/team'
+    );
+    commitRepo('Add team pack');
+    const env = {
+      GIT_CONFIG_COUNT: '1',
+      GIT_CONFIG_KEY_0: 'protocol.file.allow',
+      GIT_CONFIG_VALUE_0: 'always',
+    };
+    const installed = runCli(
+      ['add', repoUrl, '--skill', 'team-skill', '-a', 'claude-code', '-y'],
+      project,
+      env
+    );
+    expect(installed.exitCode, installed.stderr).toBe(0);
+    expect(lock().skills['team-skill']?.skillPath).toBe('skills/team/SKILL.md');
+
+    git(
+      repo,
+      'config',
+      '-f',
+      '.gitmodules',
+      'submodule.skills/team.url',
+      pathToFileURL(join(root, 'unavailable-pack')).href
+    );
+    commitRepo('Change team pack URL');
+    const result = runCli(['update', '-p', '-y', '--prune'], project, env);
+
+    expect(result.stderr).toContain('current source path cannot be verified as deleted');
+    expect(existsSync(join(project, '.claude', 'skills', 'team-skill', 'SKILL.md'))).toBe(true);
+    expect(lock().skills['team-skill']).toBeDefined();
+  });
+
+  it('preserves locally modified skills and their lock entries during --prune', () => {
+    expect(add().exitCode).toBe(0);
+    const installed = join(project, '.claude', 'skills', 'alpha');
+    writeFileSync(join(installed, 'local-note.md'), 'important local change');
+    rmSync(join(repo, 'skills'), { recursive: true });
+    commitRepo('remove alpha');
+
+    const result = runCli(['update', '-p', '-y', '--prune'], project);
+
+    expect(result.stderr).toContain('local changes');
+    expect(existsSync(join(installed, 'local-note.md'))).toBe(true);
+    expect(lock().skills.alpha?.skillPath).toBe('skills/alpha/SKILL.md');
+  });
+
+  it.each(['metadata.json', '.git/config', '__pycache__/saved.py'])(
+    'keeps content ignored by the lock hash: %s',
+    (file) => {
+      expect(add().exitCode).toBe(0);
+      const installed = join(project, '.claude', 'skills', 'alpha');
+      const saved = join(installed, file);
+      mkdirSync(join(saved, '..'), { recursive: true });
+      writeFileSync(saved, 'local data');
+      rmSync(join(repo, 'skills'), { recursive: true });
+      commitRepo('remove alpha');
+
+      const result = runCli(['update', '-p', '-y', '--prune'], project);
+
+      expect(result.stderr).toContain('cannot prune');
+      expect(readFileSync(saved, 'utf8')).toBe('local data');
+      expect(lock().skills.alpha).toBeDefined();
+    }
+  );
+
+  it('keeps a change to line endings even though the lock hash normalizes them', () => {
+    expect(add().exitCode).toBe(0);
+    const installed = join(project, '.claude', 'skills', 'alpha', 'SKILL.md');
+    writeFileSync(installed, readFileSync(installed, 'utf8').replaceAll('\n', '\r\n'));
+    rmSync(join(repo, 'skills'), { recursive: true });
+    commitRepo('remove alpha');
+
+    const result = runCli(['update', '-p', '-y', '--prune'], project);
+
+    expect(result.stderr).toContain('cannot prune');
+    expect(readFileSync(installed, 'utf8')).toContain('\r\n');
+    expect(lock().skills.alpha).toBeDefined();
+  });
+
+  it('keeps all copies if another agent has a locally modified copy', () => {
+    expect(add().exitCode).toBe(0);
+    const canonical = join(project, '.claude', 'skills', 'alpha');
+    const other = join(project, '.windsurf', 'skills', 'alpha');
+    mkdirSync(join(other, '..'), { recursive: true });
+    cpSync(canonical, other, { recursive: true });
+    writeFileSync(join(other, 'notes.md'), 'keep');
+    rmSync(join(repo, 'skills'), { recursive: true });
+    commitRepo('remove alpha');
+
+    const result = runCli(['update', '-p', '-y', '--prune'], project);
+
+    expect(result.stderr).toContain('cannot prune');
+    expect(existsSync(join(canonical, 'SKILL.md'))).toBe(true);
+    expect(readFileSync(join(other, 'notes.md'), 'utf8')).toBe('keep');
+    expect(lock().skills.alpha).toBeDefined();
+  });
+
+  it('keeps a skill containing a symlink', () => {
+    if (process.platform === 'win32') return;
+    expect(add().exitCode).toBe(0);
+    const installed = join(project, '.claude', 'skills', 'alpha');
+    symlinkSync('SKILL.md', join(installed, 'link'));
+    rmSync(join(repo, 'skills'), { recursive: true });
+    commitRepo('remove alpha');
+
+    const result = runCli(['update', '-p', '-y', '--prune'], project);
+
+    expect(result.stderr).toContain('cannot prune');
+    expect(existsSync(join(installed, 'link'))).toBe(true);
+    expect(lock().skills.alpha).toBeDefined();
+  });
+
+  it('keeps an install path whose parent resolves outside the project', () => {
+    if (process.platform === 'win32') return;
+    expect(add().exitCode).toBe(0);
+    const outside = join(root, 'outside');
+    mkdirSync(outside);
+    cpSync(join(project, '.claude', 'skills', 'alpha'), join(outside, 'alpha'), {
+      recursive: true,
+    });
+    mkdirSync(join(project, '.windsurf'), { recursive: true });
+    symlinkSync(outside, join(project, '.windsurf', 'skills'));
+    rmSync(join(repo, 'skills'), { recursive: true });
+    commitRepo('remove alpha');
+
+    const result = runCli(['update', '-p', '-y', '--prune'], project);
+
+    expect(result.stderr).toContain('outside the project');
+    expect(existsSync(join(outside, 'alpha', 'SKILL.md'))).toBe(true);
+    expect(lock().skills.alpha).toBeDefined();
+  });
+
+  it('keeps a project install that shares a path with global skills', () => {
+    const home = { HOME: project };
+    expect(
+      runCli(['add', repoUrl, '--skill', 'alpha', '-a', 'claude-code', '-y'], project, home)
+        .exitCode
+    ).toBe(0);
+    rmSync(join(repo, 'skills'), { recursive: true });
+    commitRepo('remove alpha');
+
+    const result = runCli(['update', '-p', '-y', '--prune'], project, home);
+
+    expect(result.stderr).toContain('shared with global skills');
+    expect(existsSync(join(project, '.claude', 'skills', 'alpha', 'SKILL.md'))).toBe(true);
+    expect(lock().skills.alpha).toBeDefined();
+  });
+
+  it('keeps a project install linked from a global agent directory', () => {
+    if (process.platform === 'win32') return;
+    const homePath = join(root, 'home');
+    mkdirSync(join(homePath, '.claude', 'skills'), { recursive: true });
+    const env = { HOME: homePath };
+    expect(
+      runCli(['add', repoUrl, '--skill', 'alpha', '-a', 'claude-code', '-y'], project, env).exitCode
+    ).toBe(0);
+    const installed = join(project, '.claude', 'skills', 'alpha');
+    symlinkSync(installed, join(homePath, '.claude', 'skills', 'alpha'));
+    rmSync(join(repo, 'skills'), { recursive: true });
+    commitRepo('remove alpha');
+
+    const result = runCli(['update', '-p', '-y', '--prune'], project, env);
+
+    expect(result.stderr).toContain('shared with global skills');
+    expect(existsSync(join(installed, 'SKILL.md'))).toBe(true);
+    expect(lock().skills.alpha).toBeDefined();
+  });
+
+  it('keeps a project install when a global link cannot be resolved', () => {
+    if (process.platform === 'win32') return;
+    const homePath = join(root, 'home');
+    mkdirSync(join(homePath, '.claude', 'skills'), { recursive: true });
+    const env = { HOME: homePath };
+    expect(
+      runCli(['add', repoUrl, '--skill', 'alpha', '-a', 'claude-code', '-y'], project, env).exitCode
+    ).toBe(0);
+    symlinkSync(join(root, 'missing'), join(homePath, '.claude', 'skills', 'alpha'));
+    rmSync(join(repo, 'skills'), { recursive: true });
+    commitRepo('remove alpha');
+
+    const result = runCli(['update', '-p', '-y', '--prune'], project, env);
+
+    expect(result.stderr).toContain('global install path cannot be resolved');
+    expect(existsSync(join(project, '.claude', 'skills', 'alpha', 'SKILL.md'))).toBe(true);
+    expect(lock().skills.alpha).toBeDefined();
+  });
+
+  it('keeps a deleted skill when the original commit is unavailable', () => {
+    expect(add().exitCode).toBe(0);
+    const path = join(project, 'skills-lock.json');
+    const contents = JSON.parse(readFileSync(path, 'utf8'));
+    delete contents.skills.alpha.commit;
+    writeFileSync(path, JSON.stringify(contents));
+    rmSync(join(repo, 'skills'), { recursive: true });
+    commitRepo('remove alpha');
+
+    const result = runCli(['update', '-p', '-y', '--prune'], project);
+
+    expect(result.stderr).toContain('commit is unavailable');
+    expect(existsSync(join(project, '.claude', 'skills', 'alpha', 'SKILL.md'))).toBe(true);
+    expect(lock().skills.alpha).toBeDefined();
+  });
+
+  it('keeps the files when two lock keys resolve to the same install name', () => {
+    expect(add().exitCode).toBe(0);
+    const path = join(project, 'skills-lock.json');
+    const contents = JSON.parse(readFileSync(path, 'utf8'));
+    contents.skills.Alpha = {
+      source: './backup',
+      sourceType: 'local',
+      computedHash: contents.skills.alpha.computedHash,
+    };
+    writeFileSync(path, JSON.stringify(contents));
+    rmSync(join(repo, 'skills'), { recursive: true });
+    commitRepo('remove alpha');
+
+    const result = runCli(['update', '-p', '-y', '--prune'], project);
+
+    expect(result.stderr).toContain('another lock entry uses the same install name');
+    expect(existsSync(join(project, '.claude', 'skills', 'alpha', 'SKILL.md'))).toBe(true);
+    expect(Object.keys(lock().skills).sort()).toEqual(['Alpha', 'alpha']);
+  });
+
+  it('does not delete anything for check --prune', () => {
+    expect(add().exitCode).toBe(0);
+    rmSync(join(repo, 'skills'), { recursive: true });
+    commitRepo('remove alpha');
+
+    const result = runCli(['check', '-p', '-y', '--prune'], project);
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toContain('appear to have been deleted upstream');
+    expect(existsSync(join(project, '.claude', 'skills', 'alpha', 'SKILL.md'))).toBe(true);
+    expect(lock().skills.alpha).toBeDefined();
+  });
+
+  it('does not mistake an invalid upstream SKILL.md for deletion', () => {
+    expect(add().exitCode).toBe(0);
+    writeFileSync(join(repo, 'skills', 'alpha', 'SKILL.md'), '---\ninvalid: [\n---\n');
+    commitRepo('break alpha');
+
+    const result = runCli(['update', '-p', '-y', '--prune'], project);
+
+    expect(result.stderr).toContain('cannot prune');
+    expect(existsSync(join(project, '.claude', 'skills', 'alpha', 'SKILL.md'))).toBe(true);
+    expect(lock().skills.alpha).toBeDefined();
+  });
+
+  it('does not prune other skills from the same source when updating one name', () => {
+    mkdirSync(join(repo, 'skills', 'beta'), { recursive: true });
+    writeFileSync(
+      join(repo, 'skills', 'beta', 'SKILL.md'),
+      '---\nname: beta\ndescription: beta\n---\n'
+    );
+    commitRepo('add beta');
+    const installed = runCli(
+      ['add', repoUrl, '--skill', 'alpha', 'beta', '-a', 'claude-code', '-y'],
+      project
+    );
+    expect(installed.exitCode).toBe(0);
+    rmSync(join(repo, 'skills'), { recursive: true });
+    commitRepo('remove alpha and beta');
+
+    runCli(['update', 'alpha', '-p', '-y', '--prune'], project);
+
+    expect(lock().skills.alpha).toBeUndefined();
+    expect(lock().skills.beta).toBeDefined();
+    expect(existsSync(join(project, '.claude', 'skills', 'beta', 'SKILL.md'))).toBe(true);
   });
 
   it.each([

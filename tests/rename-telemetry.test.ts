@@ -6,12 +6,13 @@ import { tmpdir } from 'node:os';
 // A --rename alias is a local name and must never reach skills.sh (audit or
 // telemetry); only the name the public source uses may be sent.
 
-vi.mock('@clack/prompts', () => {
+vi.mock('@clack/prompts', async (importOriginal) => {
+  const prompts = await importOriginal<typeof import('@clack/prompts')>();
   const noop = () => {};
   return {
     intro: noop,
     outro: noop,
-    note: noop,
+    note: prompts.note,
     confirm: vi.fn().mockResolvedValue(true),
     cancel: noop,
     log: {
@@ -121,5 +122,18 @@ describe('--rename keeps the local alias out of audit and telemetry', () => {
       expect.objectContaining({ event: 'remove', source: 'owner/repo', skills: 'alpha' })
     );
     expect(sentPayloads()).not.toContain('secret-alias');
+  });
+
+  it('keeps security audit results visible in quiet mode', async () => {
+    vi.mocked(fetchAuditData).mockResolvedValueOnce({
+      alpha: { ath: { risk: 'high', analyzedAt: '2026-11-30' } },
+    });
+    const stdout = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+
+    await runAdd(['owner/repo'], { yes: true, agent: ['codex'], skill: ['alpha'], quiet: true });
+
+    expect(stderr.mock.calls.map(([chunk]) => String(chunk)).join('')).toContain('High Risk');
+    expect(stdout.mock.calls.map(([chunk]) => String(chunk)).join('')).not.toContain('High Risk');
   });
 });

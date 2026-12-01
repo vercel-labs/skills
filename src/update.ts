@@ -66,6 +66,7 @@ import { track } from './telemetry.ts';
 import { agents, getEveSubagents, isUniversalAgent } from './agents.ts';
 import type { AgentType, ParsedSource, Skill } from './types.ts';
 import { BOLD, CLEAR_LINE, DIM, RESET, TEXT, pc } from './color.ts';
+import { pruneSkipReason, type PruneLockEntry } from './update-prune.ts';
 
 function printFetching(sourceCount: number): void {
   if (sourceCount === 0) return;
@@ -200,6 +201,7 @@ export interface UpdateCheckOptions {
   global?: boolean;
   project?: boolean;
   yes?: boolean;
+  prune?: boolean;
   /** Install newly discovered skills from tracked Git sources. */
   discover?: boolean;
   /** Optional skill name(s) to filter on (positional args) */
@@ -222,6 +224,7 @@ export function parseUpdateOptions(args: string[]): UpdateCheckOptions {
     global: { type: 'boolean', short: 'g' },
     project: { type: 'boolean', short: 'p' },
     yes: { type: 'boolean', short: 'y' },
+    prune: { type: 'boolean' },
     discover: { type: 'boolean' },
   });
   throwFirstError(errors);
@@ -229,6 +232,7 @@ export function parseUpdateOptions(args: string[]): UpdateCheckOptions {
   if (values.global) options.global = true;
   if (values.project) options.project = true;
   if (values.yes) options.yes = true;
+  if (values.prune) options.prune = true;
   if (values.discover) options.discover = true;
   if (positionals.length > 0) options.skills = positionals;
   return options;
@@ -414,8 +418,13 @@ export async function promptDeletions(
   source: string,
   deletedSkills: string[],
   isGlobal: boolean,
-  options: UpdateCheckOptions
+  options: UpdateCheckOptions,
+  lockSkills?: Record<string, PruneLockEntry>,
+  currentCheckout?: string
 ): Promise<void> {
+  if (options.prune && options.skills?.length) {
+    deletedSkills = deletedSkills.filter((name) => matchesSkillFilter(name, options.skills));
+  }
   if (deletedSkills.length === 0) return;
 
   console.log();
@@ -427,6 +436,24 @@ export async function promptDeletions(
   }
 
   const isNonInteractive = options.yes || !process.stdin.isTTY;
+
+  if (options.prune) {
+    for (const name of deletedSkills) {
+      const reason = await pruneSkipReason(name, isGlobal, lockSkills, currentCheckout);
+      if (reason) {
+        warn(
+          diagnostics.SKILLS_SKILL_SKIPPED({
+            path: sanitizeMetadata(name),
+            reason: `cannot prune: ${reason}`,
+          })
+        );
+        continue;
+      }
+      console.log(`${DIM}Removing${RESET} ${sanitizeMetadata(name)}…`);
+      await removeCommand([name], { yes: true, global: isGlobal, failOnAgentError: true });
+    }
+    return;
+  }
 
   if (isNonInteractive) {
     console.log(`${DIM}Skipping deletion in non-interactive mode.${RESET}`);
@@ -448,11 +475,12 @@ export async function promptDeletions(
 export async function checkAndPromptForDeletions(
   source: string,
   allLockedForSource: string[],
-  lockSkills: Record<string, { skillPath?: string; skillName?: string }>,
+  lockSkills: Record<string, PruneLockEntry>,
   isGlobal: boolean,
   options: UpdateCheckOptions,
   discovered: DiscoveredSkillLocation[],
-  locationOptions: SkillLocationResolutionOptions = {}
+  locationOptions: SkillLocationResolutionOptions = {},
+  currentCheckout?: string
 ): Promise<SkillLocationResolution> {
   const resolution = resolveSkillLocations(
     allLockedForSource,
@@ -471,7 +499,14 @@ export async function checkAndPromptForDeletions(
     }
   }
 
-  await promptDeletions(source, resolution.deletedSkills, isGlobal, options);
+  await promptDeletions(
+    source,
+    resolution.deletedSkills,
+    isGlobal,
+    options,
+    lockSkills,
+    currentCheckout
+  );
   return resolution;
 }
 
@@ -1534,7 +1569,8 @@ export async function updateProjectSkills(
         false,
         options,
         discoveredLocations,
-        { exactPathDisambiguates: !reinstallsByName }
+        { exactPathDisambiguates: !reinstallsByName },
+        tempDir
       );
       checked = true;
       const deleted = new Set(resolution.deletedSkills);
@@ -1687,6 +1723,7 @@ export async function runUpdate(
   if (mode === 'check') {
     // Check is read-only, including when an update-only option was supplied.
     options.discover = false;
+    options.prune = false;
     // Never prompt: pick the scope automatically and only report upstream deletions.
     options.yes = true;
     options.reportOutdated = (name, compareUrl) => {

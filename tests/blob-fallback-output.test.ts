@@ -10,7 +10,8 @@ const { spinnerStart, spinnerStop, spinnerMessage, logMessage } = vi.hoisted(() 
   logMessage: vi.fn(),
 }));
 
-vi.mock('@clack/prompts', () => {
+vi.mock('@clack/prompts', async (importOriginal) => {
+  const prompts = await importOriginal<typeof import('@clack/prompts')>();
   const noop = () => {};
   return {
     intro: noop,
@@ -20,7 +21,7 @@ vi.mock('@clack/prompts', () => {
     log: {
       info: noop,
       message: logMessage,
-      warn: noop,
+      warn: prompts.log.warn,
       error: noop,
       step: noop,
       success: noop,
@@ -120,7 +121,7 @@ describe('blob clone fallback output', () => {
         return null;
       });
 
-    const add = (extra: { json?: boolean } = {}) =>
+    const add = (extra: { json?: boolean; quiet?: boolean } = {}) =>
       runAdd(['remotion-dev/skills'], {
         yes: true,
         agent: ['codex'],
@@ -145,6 +146,20 @@ describe('blob clone fallback output', () => {
       expect(spinnerStart).toHaveBeenCalledWith('Cloning repository…');
       expect(cloneRepo).toHaveBeenCalled();
       expect(spinnerStop).toHaveBeenCalledWith('Repository cloned');
+    });
+
+    it('preserves the rate limit warning on stderr in quiet mode', async () => {
+      const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+      vi.stubEnv('GITHUB_TOKEN', 'ghp_test');
+      report('rate-limited');
+
+      try {
+        await add({ quiet: true });
+        expect(stderr.mock.calls.map(([chunk]) => String(chunk)).join('')).toContain('rate limit');
+      } finally {
+        stderr.mockRestore();
+        vi.unstubAllEnvs();
+      }
     });
 
     it('skips the auth tip when a GitHub token is already set', async () => {
