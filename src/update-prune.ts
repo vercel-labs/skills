@@ -1,29 +1,31 @@
 import { lstatSync, readFileSync, readdirSync } from 'fs';
 import { lstat, realpath } from 'fs/promises';
-import { dirname, isAbsolute, join, relative, sep } from 'path';
+import { dirname, isAbsolute, join, sep } from 'path';
 import { agents, getEveSubagents } from './agents.ts';
 import { cloneRepo, cleanupTempDir, getHeadCommit, isCommitSha, isGitPathMissing } from './git.ts';
 import { getCanonicalPath, getInstallPath, getEveSubagentSkillsDir } from './installer.ts';
 import { computeSkillFolderHash, readLocalLock, type LocalSkillLockEntry } from './local-lock.ts';
 import { sanitizeName } from './sanitize.ts';
 import { isExcluded } from './skill-hash.ts';
-import { isSubpathSafe } from './skills.ts';
 import type { AgentType } from './types.ts';
 import { buildLocalCloneSource } from './update-source.ts';
 
-export type PruneLockEntry = Partial<
-  Pick<
-    LocalSkillLockEntry,
-    | 'source'
-    | 'sourceUrl'
-    | 'sourceType'
-    | 'ref'
-    | 'skillPath'
-    | 'skillName'
-    | 'computedHash'
-    | 'commit'
-  >
->;
+const PRUNE_LOCK_FIELDS = [
+  'source',
+  'sourceUrl',
+  'sourceType',
+  'ref',
+  'skillPath',
+  'skillName',
+  'computedHash',
+  'commit',
+] as const;
+
+export type PruneLockEntry = Partial<Pick<LocalSkillLockEntry, (typeof PRUNE_LOCK_FIELDS)[number]>>;
+
+function isWithin(root: string, path: string): boolean {
+  return path === root || path.startsWith(root + sep);
+}
 
 /** Compare exact bytes and modes; lock hashes normalize or omit some content. */
 function matchesInstalledCopy(reference: string, installed: string): boolean {
@@ -58,7 +60,7 @@ function matchesInstalledCopy(reference: string, installed: string): boolean {
 
 /** Refuse to follow source symlinks or mistake an invalid SKILL.md for a deletion. */
 async function upstreamPathIsMissing(checkout: string, skillPath: string): Promise<boolean> {
-  if (!isSubpathSafe(checkout, skillPath) || isAbsolute(skillPath)) return false;
+  if (isAbsolute(skillPath)) return false;
   const parts = skillPath.split(/[\\/]/).filter(Boolean);
   if (parts.some((part) => part === '.' || part === '..')) return false;
   let path = checkout;
@@ -112,13 +114,8 @@ export async function pruneSkipReason(
       return 'the original installed commit cannot be verified';
     }
     const reference = join(original, dirname(entry.skillPath));
-    const referenceReal = await realpath(reference);
-    const originalReal = await realpath(original);
-    const referenceRelative = relative(originalReal, referenceReal);
     if (
-      referenceRelative === '..' ||
-      referenceRelative.startsWith(`..${sep}`) ||
-      isAbsolute(referenceRelative) ||
+      !isWithin(await realpath(original), await realpath(reference)) ||
       !(await lstat(reference)).isDirectory() ||
       (await computeSkillFolderHash(reference)) !== entry.computedHash
     )
@@ -128,17 +125,7 @@ export async function pruneSkipReason(
     const currentEntries = (await readLocalLock(cwd)).skills;
     const current = currentEntries[name];
     const folderName = sanitizeName(name);
-    if (
-      !current ||
-      current.source !== entry.source ||
-      current.sourceUrl !== entry.sourceUrl ||
-      current.sourceType !== entry.sourceType ||
-      current.ref !== entry.ref ||
-      current.skillPath !== entry.skillPath ||
-      current.commit !== entry.commit ||
-      current.computedHash !== entry.computedHash ||
-      current.skillName !== entry.skillName
-    ) {
+    if (!current || PRUNE_LOCK_FIELDS.some((field) => current[field] !== entry[field])) {
       return 'the lock entry changed during update';
     }
     if (
@@ -194,12 +181,7 @@ export async function pruneSkipReason(
       if (resolvedGlobalPaths.has(resolvedPath) || (target && globalTargets.has(target))) {
         return 'an install path is shared with global skills';
       }
-      const relativePath = relative(cwd, resolvedPath);
-      if (
-        relativePath === '..' ||
-        relativePath.startsWith(`..${sep}`) ||
-        isAbsolute(relativePath)
-      ) {
+      if (!isWithin(cwd, resolvedPath)) {
         return 'an install path resolves outside the project';
       }
       if (stats.isSymbolicLink()) {

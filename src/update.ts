@@ -142,10 +142,10 @@ function targetOutcome(results: TargetInstallResult[]): { ok: boolean; failed: s
 export type UpdateScope = 'project' | 'global' | 'both';
 
 export interface UpdateCheckOptions {
-  prune?: boolean;
   global?: boolean;
   project?: boolean;
   yes?: boolean;
+  prune?: boolean;
   /** Optional skill name(s) to filter on (positional args) */
   skills?: string[];
   /** Check mode: report each skill that has an update instead of installing it. */
@@ -163,17 +163,17 @@ function parseUpdateSource(installUrl: string, sourceType: string) {
 
 export function parseUpdateOptions(args: string[]): UpdateCheckOptions {
   const { values, positionals, errors } = parseCliArgs(args, {
-    prune: { type: 'boolean' },
     global: { type: 'boolean', short: 'g' },
     project: { type: 'boolean', short: 'p' },
     yes: { type: 'boolean', short: 'y' },
+    prune: { type: 'boolean' },
   });
   throwFirstError(errors);
   const options: UpdateCheckOptions = {};
-  if (values.prune) options.prune = true;
   if (values.global) options.global = true;
   if (values.project) options.project = true;
   if (values.yes) options.yes = true;
+  if (values.prune) options.prune = true;
   if (positionals.length > 0) options.skills = positionals;
   return options;
 }
@@ -377,7 +377,7 @@ export async function promptDeletions(
 
   const isNonInteractive = options.yes || !process.stdin.isTTY;
 
-  if (options.prune && !options.reportOutdated) {
+  if (options.prune) {
     for (const name of deletedSkills) {
       const reason = await pruneSkipReason(name, isGlobal, lockSkills, currentCheckout);
       if (reason) {

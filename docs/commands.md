@@ -223,10 +223,10 @@ npx skills update -y
 
 | Option          | Description                                                               |
 | --------------- | ------------------------------------------------------------------------- |
-| `--prune`       | Remove verified, unchanged project skills deleted upstream                 |
 | `-g, --global`  | Only update global skills                                                 |
 | `-p, --project` | Only update project skills                                                |
 | `-y, --yes`     | Skip scope prompt (auto-detect: project if in a project dir, else global) |
+| `--prune`       | Remove verified, unchanged project skills deleted upstream                 |
 | `[skills...]`   | Update specific skills by name instead of all                             |
 
 A skill installed from a direct download is downloaded again and reinstalled when its content hash differs from the lock, or when its folder is missing.

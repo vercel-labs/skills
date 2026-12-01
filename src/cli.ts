@@ -149,10 +149,10 @@ ${BOLD}Updates:${RESET}
   update [skills...]   Update skills to latest versions (alias: upgrade)
 
 ${BOLD}Update Options:${RESET}
-  --prune                Remove verified project skills deleted upstream
   -g, --global           Update global skills only
   -p, --project          Update project skills only
   -y, --yes              Skip scope prompt (auto-detect: project if in a project, else global)
+  --prune                Remove verified project skills deleted upstream
 
 ${BOLD}Project:${RESET}
   experimental_install Restore skills from skills-lock.json (alias: install, i)
