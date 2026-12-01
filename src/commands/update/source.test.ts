@@ -5,10 +5,59 @@ import {
   buildLocalUpdateSource,
   buildUpdateInstallSource,
   formatSourceInput,
+  matchesUpdateSource,
   shouldUseFullDepthForUpdate,
 } from './source.ts';
 
 describe('update-source', () => {
+  it('matches a public GitHub lock source by its shorthand or repository URL', () => {
+    const entry = { source: 'Owner/Repo', sourceType: 'github' };
+    expect(matchesUpdateSource(entry, 'owner/repo')).toBe(true);
+    expect(matchesUpdateSource(entry, 'https://github.com/owner/repo.git')).toBe(true);
+    expect(matchesUpdateSource(entry, 'https://github.com:443/owner/repo')).toBe(true);
+    expect(matchesUpdateSource(entry, 'https://git.example.test/owner/repo.git')).toBe(false);
+  });
+
+  it('uses the full URL for legacy shorthand from another Git host', () => {
+    const sourceUrl = 'https://gitlab.example.test/owner/repo.git';
+    const entry = { source: 'owner/repo', sourceUrl, sourceType: 'git' };
+    expect(matchesUpdateSource(entry, 'owner/repo')).toBe(false);
+    expect(matchesUpdateSource(entry, sourceUrl)).toBe(true);
+  });
+
+  it('requires the host of a legacy GitLab subgroup', () => {
+    const source = 'some_team/subgroup/repo';
+    for (const host of ['gitlab.com', 'git.example.test']) {
+      const sourceUrl = `https://${host}/${source}.git`;
+      const entry = { source, sourceUrl, sourceType: 'gitlab' };
+      expect(matchesUpdateSource(entry, source)).toBe(false);
+      expect(matchesUpdateSource(entry, sourceUrl)).toBe(true);
+    }
+  });
+
+  it.each([
+    'git@github.com:Owner/Repo.git',
+    'ssh://git@github.com/Owner/Repo.git',
+    'ssh://git@ssh.github.com:443/Owner/Repo.git',
+  ])('matches a GitHub SSH source across transports: %s', (url) => {
+    const entry = { source: 'Owner/Repo', sourceUrl: url, sourceType: 'git' };
+    expect(matchesUpdateSource(entry, 'owner/repo')).toBe(true);
+    expect(matchesUpdateSource(entry, 'https://github.com/owner/repo')).toBe(true);
+    expect(matchesUpdateSource({ source: 'owner/repo', sourceType: 'github' }, url)).toBe(true);
+    expect(matchesUpdateSource(entry, 'git@gitlab.com:Owner/Repo.git')).toBe(false);
+    expect(matchesUpdateSource(entry, 'ssh://git@ssh.github.com:22/Owner/Repo.git')).toBe(false);
+  });
+
+  it('matches the GitLab web URL used to install a skill', () => {
+    const sourceUrl = 'https://gitlab.com/group/team/repo.git';
+    const entry = { source: sourceUrl, sourceUrl, sourceType: 'gitlab' };
+    expect(matchesUpdateSource(entry, 'https://gitlab.com/group/team/repo')).toBe(true);
+    expect(matchesUpdateSource(entry, 'https://other.example/group/team/repo')).toBe(false);
+    expect(matchesUpdateSource(entry, 'https://gitlab.com/group/team/repo/-/tree/other')).toBe(
+      false
+    );
+  });
+
   describe('buildLocalCloneSource', () => {
     it('expands GitHub shorthand to a cloneable URL', () => {
       expect(buildLocalCloneSource({ source: 'owner/repo', sourceType: 'github' })).toBe(

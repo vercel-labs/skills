@@ -214,6 +214,9 @@ npx skills update
 # Update a single skill by name
 npx skills update my-skill
 
+# Update only project skills from one source
+npx skills update -p --source vercel-labs/agent-skills
+
 # Update multiple specific skills
 npx skills update frontend-design web-design-guidelines
 
@@ -231,11 +234,20 @@ npx skills update -p -y --discover
 | Option          | Description                                                               |
 | --------------- | ------------------------------------------------------------------------- |
 | `-g, --global`  | Only update global skills                                                 |
+| `--source`      | Only update entries from the given lock source (for example, `owner/repo`) |
 | `-p, --project` | Only update project skills                                                |
 | `-y, --yes`     | Skip scope prompt (auto-detect: project if in a project dir, else global) |
 | `--prune`       | Remove verified, unchanged project skills deleted upstream                |
 | `--discover`    | Install new skills from tracked Git sources                               |
 | `[skills...]`   | Update specific skills by name instead of all                             |
+
+`--source` accepts a source or URL recorded in the lock file. For github.com,
+shorthand (`owner/repo`), HTTPS, and Git SSH URLs identify the same repository,
+including GitHub SSH on port 443. Use the full repository URL for GitLab and other Git hosts.
+The filter works with both `update` and `check`, respects the usual project/global scope, and keeps
+each skill's locked ref.
+When positional skill names are also supplied, both filters apply to locked entries.
+With `--discover`, new names from the selected Git source can also be installed.
 
 `--discover` uses the regular `add` search to find new skills in tracked Git sources at their
 recorded refs. It skips internal skills, ambiguous names, and existing install paths, and uses the

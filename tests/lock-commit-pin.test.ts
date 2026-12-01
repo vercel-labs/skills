@@ -118,6 +118,79 @@ describe('lock commit pin', () => {
     expect(globalEntry().commit).toBe(v2);
   });
 
+  it.each(['git@github.com:', 'ssh://git@ssh.github.com:443/'])(
+    'only updates matching project skills from the selected source and tracked ref via %s',
+    (transport) => {
+      const github = 'example/skills';
+      const ssh = `${transport}${github}.git`;
+      const other = 'https://git.example.test/owner/another.git';
+      env.GIT_CONFIG_COUNT = '2';
+      env.GIT_CONFIG_VALUE_0 = ssh;
+      env.GIT_CONFIG_KEY_1 = env.GIT_CONFIG_KEY_0!;
+      env.GIT_CONFIG_VALUE_1 = other;
+      publish('initial', ['alpha', 'beta', 'unselected']);
+      git('branch', 'stable');
+      expect(
+        cli('add', `${ssh}#stable`, '-s', 'alpha', 'beta', '-a', 'universal', '-y').exitCode
+      ).toBe(0);
+      expect(
+        cli('add', `${other}#stable`, '-s', 'unselected', '-a', 'universal', '-y').exitCode
+      ).toBe(0);
+      publish('default branch', ['alpha', 'beta', 'unselected']);
+      git('checkout', '-q', 'stable');
+      const stable = publish('stable branch', ['alpha', 'beta', 'unselected']);
+      const before = readLock();
+
+      const invalid = cli('update', '-p', '--source', github, '--lockfil-only');
+      expect(invalid.exitCode).toBe(1);
+      expect(invalid.stderr).toContain('--lockfil-only');
+      expect(invalid.stderr).not.toMatch(/\n\s+at /);
+      expect(readLock()).toEqual(before);
+
+      const check = cli('check', '-p', '--source', `https://github.com/${github}`);
+      expect(check.exitCode).toBe(1);
+      expect(check.stdout).toContain(
+        '2 skill(s) can be updated; run npx skills update with the same filters'
+      );
+      expect(check.stdout).not.toContain('unselected has an update');
+      expect(readLock()).toEqual(before);
+
+      expect(cli('update', '-p', '-y', '--source', github, 'alpha', 'unselected').exitCode).toBe(0);
+      expect(installedBody()).toContain('stable branch');
+      expect(installedBody('beta')).toContain('initial');
+      expect(installedBody('unselected')).toContain('initial');
+
+      expect(cli('update', '-p', '-y', `--source=${github}`).exitCode).toBe(0);
+      expect(installedBody('beta')).toContain('stable branch');
+      expect(installedBody('unselected')).toContain('initial');
+      expect(readLock().skills).toMatchObject({
+        alpha: { sourceUrl: ssh, ref: 'stable', commit: stable },
+        beta: { sourceUrl: ssh, ref: 'stable', commit: stable },
+        unselected: before.skills.unselected,
+      });
+    }
+  );
+
+  it('applies the source filter to the global lock without reading the project lock', () => {
+    env.HOME = join(root, 'home');
+    const other = 'https://git.example.test/owner/another.git';
+    env.GIT_CONFIG_COUNT = '2';
+    env.GIT_CONFIG_KEY_1 = env.GIT_CONFIG_KEY_0!;
+    env.GIT_CONFIG_VALUE_1 = other;
+    publish('initial', ['alpha', 'beta']);
+    expect(cli('add', SOURCE, '-s', 'alpha', '-g', '-a', 'universal', '-y').exitCode).toBe(0);
+    expect(cli('add', other, '-s', 'beta', '-g', '-a', 'universal', '-y').exitCode).toBe(0);
+    writeFileSync(lockPath(), 'invalid project lock');
+    publish('new content', ['alpha', 'beta']);
+
+    expect(cli('update', '--global', '--source', SOURCE, '-y').exitCode).toBe(0);
+    const globalBody = (name: string) =>
+      readFileSync(join(env.HOME!, '.agents', 'skills', name, 'SKILL.md'), 'utf-8');
+    expect(globalBody('alpha')).toContain('new content');
+    expect(globalBody('beta')).toContain('initial');
+    expect(readFileSync(lockPath(), 'utf-8')).toBe('invalid project lock');
+  });
+
   describe('experimental_sync', () => {
     const sync = (...flags: string[]) =>
       cli('experimental_sync', '-y', '-a', 'universal', ...flags);

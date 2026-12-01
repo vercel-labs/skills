@@ -24,6 +24,7 @@ import {
   buildLocalUpdateSource,
   buildLocalCloneSource,
   buildGitHubCompareUrl,
+  matchesUpdateSource,
   shouldUseFullDepthForUpdate,
 } from './source.ts';
 import { cloneRepo, cleanupTempDir, getGitTreeHash, getHeadCommit } from '../../sources/git.ts';
@@ -214,6 +215,8 @@ export interface UpdateCheckOptions {
   prune?: boolean;
   /** Install newly discovered skills from tracked Git sources. */
   discover?: boolean;
+  /** Only look at entries from this lock source. */
+  source?: string;
   /** Optional skill name(s) to filter on (positional args) */
   skills?: string[];
   /** Check mode: report each skill that has an update instead of installing it. */
@@ -230,20 +233,28 @@ function parseUpdateSource(installUrl: string, sourceType: string) {
 }
 
 export function parseUpdateOptions(args: string[]): UpdateCheckOptions {
-  const { values, positionals, errors } = parseCliArgs(args, {
+  const { values, positionals, unknown, errors } = parseCliArgs(args, {
     global: { type: 'boolean', short: 'g' },
     project: { type: 'boolean', short: 'p' },
     yes: { type: 'boolean', short: 'y' },
     prune: { type: 'boolean' },
     discover: { type: 'boolean' },
+    source: { type: 'string', value: 'a skill source' },
   });
   throwFirstError(errors);
+  if (values.source && values.source.length > 1) {
+    throw diagnostics.SKILLS_DUPLICATE_OPTION({ option: '--source' });
+  }
   const options: UpdateCheckOptions = {};
   if (values.global) options.global = true;
   if (values.project) options.project = true;
   if (values.yes) options.yes = true;
   if (values.prune) options.prune = true;
   if (values.discover) options.discover = true;
+  if (values.source?.[0]) {
+    if (unknown[0]) throw diagnostics.SKILLS_UNKNOWN_OPTION({ option: unknown[0] });
+    options.source = values.source[0];
+  }
   if (positionals.length > 0) options.skills = positionals;
   return options;
 }
@@ -407,17 +418,18 @@ export function printSkippedSkills(skipped: SkippedSkill[]): void {
   }
 }
 
-export async function getProjectSkillsForUpdate(
-  skillFilter?: string[]
-): Promise<Array<{ name: string; source: string; entry: LocalSkillLockEntry }>> {
-  const localLock = await readLocalLock();
+function getProjectSkillsForUpdate(
+  lockedSkills: Record<string, LocalSkillLockEntry>,
+  options: UpdateCheckOptions
+) {
   const skills: Array<{ name: string; source: string; entry: LocalSkillLockEntry }> = [];
 
-  for (const [name, entry] of Object.entries(localLock.skills)) {
-    if (!matchesSkillFilter(name, skillFilter)) continue;
+  for (const [name, entry] of Object.entries(lockedSkills)) {
+    if (!matchesSkillFilter(name, options.skills)) continue;
     if (entry.sourceType === 'node_modules' || entry.sourceType === 'local') {
       continue;
     }
+    if (!matchesUpdateSource(entry, options.source)) continue;
     skills.push({ name, source: entry.sourceUrl || entry.source, entry });
   }
 
@@ -432,7 +444,17 @@ export async function promptDeletions(
   lockSkills?: Record<string, PruneLockEntry>,
   currentCheckout?: string
 ): Promise<void> {
-  if (options.prune && options.skills?.length) {
+  // Without a lock map the caller already selected the well-known group.
+  if (options.source !== undefined && lockSkills) {
+    deletedSkills = deletedSkills.filter((name) => {
+      const entry = lockSkills[name];
+      return (
+        entry &&
+        matchesUpdateSource(entry, options.source) &&
+        matchesSkillFilter(name, options.skills)
+      );
+    });
+  } else if (options.prune && options.skills?.length) {
     deletedSkills = deletedSkills.filter((name) => matchesSkillFilter(name, options.skills));
   }
   if (deletedSkills.length === 0) return;
@@ -552,6 +574,7 @@ export type WellKnownCheckResult =
 export async function checkWellKnownForUpdates(
   baseUrl: string,
   items: WellKnownUpdateItem[],
+  lockedNames: ReadonlySet<string> = new Set(items.map(sourceNameOf)),
   namesByArtifactUrl?: ReadonlyMap<string, ReadonlySet<string>>
 ): Promise<WellKnownCheckResult> {
   let indexResult: Awaited<ReturnType<typeof wellKnownProvider.fetchIndex>>;
@@ -566,11 +589,10 @@ export async function checkWellKnownForUpdates(
   const removedSkills = items
     .filter((item) => !byName.has(sourceNameOf(item)))
     .map((item) => item.name);
-  const localNames = new Set(items.map(sourceNameOf));
   const newSkills = indexResult.entries
     .filter(
       (entry) =>
-        !localNames.has(entry.name) &&
+        !lockedNames.has(entry.name) &&
         !namesByArtifactUrl?.get(wellKnownEntrySourceUrl(entry))?.has(entry.name)
     )
     .map((entry) => entry.name);
@@ -641,25 +663,49 @@ export async function processWellKnownUpdates(
   groups: Map<string, WellKnownUpdateItem[]>,
   isGlobal: boolean,
   options: UpdateCheckOptions,
-  lockedSkills: Record<string, SkillLockEntry> = {}
+  lockedSkills: Record<string, SkillLockEntry | LocalSkillLockEntry> = {}
 ): Promise<{ successCount: number; failCount: number; changed: boolean }> {
   let successCount = 0;
   let failCount = 0;
   let changed = false;
-
   if (groups.size === 0) return { successCount, failCount, changed };
-  const namesByArtifactUrl = new Map<string, Set<string>>();
-  for (const [name, entry] of Object.entries(lockedSkills)) {
-    if (entry?.sourceType !== 'well-known' || !entry.sourceUrl) continue;
-    const names = namesByArtifactUrl.get(entry.sourceUrl) ?? new Set<string>();
-    names.add(entry.skillName ?? name);
-    namesByArtifactUrl.set(entry.sourceUrl, names);
-  }
 
   const entries = [...groups];
+  const collectionKey = (url: string) => {
+    const parsed = URL.parse(url);
+    return parsed ? parsed.origin + parsed.pathname.replace(/\/$/, '') : url;
+  };
+  const lockedNames = new Map<string, Set<string>>();
+  const namesByArtifactUrl = new Map<string, Set<string>>();
+  for (const [name, entry] of Object.entries(lockedSkills)) {
+    if (entry?.sourceType !== 'well-known') continue;
+
+    const sourceName = entry.skillName ?? name;
+    const collectionUrl = isGlobal
+      ? 'sourceBaseUrl' in entry
+        ? entry.sourceBaseUrl
+        : undefined
+      : entry.sourceUrl;
+    if (collectionUrl) {
+      const key = collectionKey(collectionUrl);
+      const names = lockedNames.get(key) ?? new Set<string>();
+      names.add(sourceName);
+      lockedNames.set(key, names);
+    }
+    if (isGlobal && entry.sourceUrl) {
+      const names = namesByArtifactUrl.get(entry.sourceUrl) ?? new Set<string>();
+      names.add(sourceName);
+      namesByArtifactUrl.set(entry.sourceUrl, names);
+    }
+  }
   printFetching(entries.length);
   const results = await mapConcurrent(entries, ([baseUrl, items]) =>
-    checkWellKnownForUpdates(baseUrl, items, namesByArtifactUrl)
+    checkWellKnownForUpdates(
+      baseUrl,
+      items,
+      lockedNames.get(collectionKey(baseUrl)),
+      namesByArtifactUrl
+    )
   );
 
   const pending: Array<{ baseUrl: string; items: WellKnownUpdateItem[]; changedSkills: string[] }> =
@@ -1089,7 +1135,7 @@ export async function updateGlobalSkills(
   let failCount = 0;
 
   if (skillNames.length === 0) {
-    if (!options.skills) {
+    if (!options.skills && !options.source) {
       console.log(`${DIM}No global skills tracked in lock file.${RESET}`);
       console.log(`${DIM}Install skills with${RESET} ${TEXT}npx skills add <package> -g${RESET}`);
     }
@@ -1111,7 +1157,7 @@ export async function updateGlobalSkills(
     if (!matchesSkillFilter(skillName, options.skills)) continue;
 
     const entry = lock.skills[skillName];
-    if (!entry) continue;
+    if (!entry || !matchesUpdateSource(entry, options.source)) continue;
 
     if (entry.sourceType === 'well-known' && entry.sourceBaseUrl && entry.wellKnownDigest) {
       const group = wellKnownGroups.get(entry.sourceBaseUrl) || [];
@@ -1298,7 +1344,7 @@ export async function updateGlobalSkills(
   const checkedCount = checkable.length + skipped.length + otherCount;
 
   if (checkable.length === 0 && skipped.length === 0 && otherCount === 0) {
-    if (!options.skills) {
+    if (!options.skills && !options.source) {
       console.log(`${DIM}No global skills to check.${RESET}`);
     }
     return { successCount, failCount, checkedCount: 0 };
@@ -1408,12 +1454,13 @@ async function readLockedSkills(
 export async function updateProjectSkills(
   options: UpdateCheckOptions = {}
 ): Promise<{ successCount: number; failCount: number; foundCount: number }> {
-  const projectSkills = await getProjectSkillsForUpdate(options.skills);
+  const { skills: lockedSkills } = await readLocalLock();
+  const projectSkills = getProjectSkillsForUpdate(lockedSkills, options);
   let successCount = 0;
   let failCount = 0;
 
   if (projectSkills.length === 0) {
-    if (!options.skills) {
+    if (!options.skills && !options.source) {
       console.log(`${DIM}No project skills to update.${RESET}`);
       console.log(
         `${DIM}Install project skills with${RESET} ${TEXT}npx skills add <package>${RESET}`
@@ -1497,7 +1544,8 @@ export async function updateProjectSkills(
   const { successCount: wkSuccessCount, failCount: wkFailCount } = await processWellKnownUpdates(
     wellKnownGroups,
     false,
-    options
+    options,
+    lockedSkills
   );
   successCount += wkSuccessCount;
   failCount += wkFailCount;
@@ -1692,12 +1740,13 @@ export async function updateProjectSkills(
  * Print each project skill whose installed files no longer match its
  * computedHash and return how many there are. An unreadable lock reports none.
  */
-async function reportModifiedProjectSkills(skillFilter?: string[]): Promise<number> {
+async function reportModifiedProjectSkills(options: UpdateCheckOptions): Promise<number> {
   const cwd = process.cwd();
   const lock = await readLocalLock(cwd).catch(() => null);
   if (!lock) return 0;
-  const entries = Object.entries(lock.skills).filter(([name]) =>
-    matchesSkillFilter(name, skillFilter)
+  const entries = Object.entries(lock.skills).filter(
+    ([name, entry]) =>
+      matchesSkillFilter(name, options.skills) && matchesUpdateSource(entry, options.source)
   );
   const installedAt = new Map(
     (await listInstalledSkills({ global: false, cwd })).map((skill) => [
@@ -1791,10 +1840,12 @@ export async function runUpdate(
     totalSuccess += successCount;
     totalFail += failCount;
     totalFound += foundCount;
-    if (mode === 'check') modifiedCount = await reportModifiedProjectSkills(options.skills);
+    if (mode === 'check') modifiedCount = await reportModifiedProjectSkills(options);
   }
 
-  if (options.skills && totalFound === 0) {
+  if (options.source && totalFound === 0 && modifiedCount === 0) {
+    console.log(`${DIM}No installed skills found for the requested source.${RESET}`);
+  } else if (!options.source && options.skills && totalFound === 0) {
     console.log(`${DIM}No installed skills found matching: ${options.skills.join(', ')}${RESET}`);
   }
 
@@ -1807,15 +1858,19 @@ export async function runUpdate(
     process.exitCode = 1;
   }
   if (outdatedCount > 0) {
+    const command = options.source
+      ? `${BOLD}npx skills update${RESET}${TEXT} with the same filters`
+      : `${BOLD}npx skills update${RESET}${TEXT}`;
     console.log(
-      `${TEXT}${outdatedCount} skill(s) can be updated; run ${BOLD}npx skills update${RESET}${TEXT} to install${RESET}`
+      `${TEXT}${outdatedCount} skill(s) can be updated; run ${command} to install${RESET}`
     );
     process.exitCode = 1;
   }
   if (modifiedCount > 0) {
-    console.log(
-      `${TEXT}${modifiedCount} skill(s) differ from skills-lock.json; run ${BOLD}npx skills install --force${RESET}${TEXT} to restore them${RESET}`
-    );
+    const hint = options.source
+      ? ''
+      : `; run ${BOLD}npx skills install --force${RESET}${TEXT} to restore them`;
+    console.log(`${TEXT}${modifiedCount} skill(s) differ from skills-lock.json${hint}${RESET}`);
     process.exitCode = 1;
   }
 

@@ -1,14 +1,17 @@
 import { createHash } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it, expect, afterEach, onTestFinished, vi } from 'vitest';
 import {
   checkWellKnownForUpdates,
   processWellKnownUpdates,
+  updateGlobalSkills,
   type WellKnownUpdateItem,
 } from '../src/commands/update/update.ts';
 import { createTestHomeEnvironment } from '../src/utils/test-utils.ts';
+import { addSkillToLock, getSkillLockPath } from '../src/lock/global.ts';
+import * as installer from '../src/agents/installer.ts';
 import {
   computeWellKnownSkillDigest,
   wellKnownProvider,
@@ -86,6 +89,7 @@ async function digestOf(name: string, contents = V1_CONTENTS): Promise<string> {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 describe('computeWellKnownSkillDigest', () => {
@@ -366,11 +370,109 @@ describe('processWellKnownUpdates in check mode', () => {
     ).toHaveLength(1);
 
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
-    await updateGlobalSkills({ skills: ['alpha'], reportOutdated: () => {} });
+    for (const filter of [{ skills: ['alpha'] }, { source: alpha.url }]) {
+      log.mockClear();
+      await updateGlobalSkills({ ...filter, reportOutdated: () => {} });
+      const output = log.mock.calls.map(([line]) => line).join('\n');
+      expect(output).toContain('2 new skill(s) available from this source:');
+      expect(output).toContain('gamma, delta');
+      expect(output).not.toContain('beta');
+    }
+  });
+
+  it('reports only genuinely new names when checking one locked skill URL', async () => {
+    const state = mkdtempSync(join(tmpdir(), 'skills-wellknown-check-'));
+    vi.stubEnv('XDG_STATE_HOME', state);
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+      rmSync(state, { recursive: true, force: true });
+    });
+    const alphaUrl = `${BASE_URL}/.well-known/skills/alpha-skill/SKILL.md`;
+    const entry = {
+      source: 'skills.example.com',
+      sourceType: 'well-known',
+      sourceBaseUrl: BASE_URL,
+      sourceUrl: alphaUrl,
+      skillFolderHash: '',
+      wellKnownDigest: DIGEST_STALE,
+    };
+    await addSkillToLock('alpha-skill', entry);
+    await addSkillToLock('my-beta', {
+      ...entry,
+      sourceBaseUrl: `${BASE_URL}/`,
+      sourceUrl: `${BASE_URL}/previous-artifacts/beta-skill/SKILL.md`,
+      skillName: 'beta-skill',
+    });
+    stubWellKnownServer(
+      v2Index([
+        { name: 'alpha-skill', digest: DIGEST_A },
+        { name: 'beta-skill', digest: DIGEST_B },
+        { name: 'gamma-skill', digest: DIGEST_A },
+      ])
+    );
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    vi.spyOn(installer, 'listInstalledSkills').mockResolvedValue([]);
+    const outdated: string[] = [];
+    await updateGlobalSkills({ source: alphaUrl, reportOutdated: (name) => outdated.push(name) });
+    expect(outdated).toEqual(['alpha-skill']);
     const output = log.mock.calls.map(([line]) => line).join('\n');
-    expect(output).toContain('2 new skill(s) available from this source:');
-    expect(output).toContain('gamma, delta');
-    expect(output).not.toContain('beta');
+    expect(output).toContain('1 new skill(s) available from this source:');
+    expect(output).toContain('gamma-skill');
+    expect(output).not.toContain('beta-skill');
+  });
+
+  it.each([undefined, BASE_URL])(
+    'checks valid records next to an empty global lock entry with source %s',
+    async (source) => {
+      const state = mkdtempSync(join(tmpdir(), 'skills-wellknown-check-'));
+      vi.stubEnv('XDG_STATE_HOME', state);
+      onTestFinished(() => {
+        vi.unstubAllEnvs();
+        rmSync(state, { recursive: true, force: true });
+      });
+      await addSkillToLock('alpha-skill', {
+        source: 'skills.example.com',
+        sourceType: 'well-known',
+        sourceBaseUrl: BASE_URL,
+        sourceUrl: `${BASE_URL}/.well-known/skills/alpha-skill/SKILL.md`,
+        skillFolderHash: '',
+        wellKnownDigest: DIGEST_STALE,
+      });
+      const lockPath = getSkillLockPath();
+      const lock = JSON.parse(readFileSync(lockPath, 'utf-8'));
+      lock.skills.empty = null;
+      writeFileSync(lockPath, JSON.stringify(lock));
+      stubWellKnownServer(v2Index([{ name: 'alpha-skill', digest: DIGEST_A }]));
+      vi.spyOn(installer, 'listInstalledSkills').mockResolvedValue([]);
+
+      const outdated: string[] = [];
+      await updateGlobalSkills({ source, reportOutdated: (name) => outdated.push(name) });
+      expect(outdated).toEqual(['alpha-skill']);
+    }
+  );
+
+  it('reports deleted skills from a filtered well-known group', async () => {
+    stubWellKnownServer(v2Index([{ name: 'beta-skill', digest: DIGEST_B }]), {});
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+    await processWellKnownUpdates(
+      new Map([
+        [
+          BASE_URL,
+          [
+            { name: 'alpha-skill', digest: DIGEST_A },
+            { name: 'beta-skill', digest: DIGEST_B },
+          ],
+        ],
+      ]),
+      false,
+      { source: BASE_URL, yes: true, reportOutdated: () => {} }
+    );
+
+    const output = log.mock.calls.map(([line]) => line).join('\n');
+    expect(output).toContain('appear to have been deleted upstream');
+    expect(output).toContain('alpha-skill');
+    expect(output).not.toContain('beta-skill');
   });
 
   it('reports changed skills without downloading them', async () => {

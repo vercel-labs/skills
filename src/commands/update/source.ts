@@ -1,5 +1,5 @@
 import { isCommitSha } from '../../sources/git.ts';
-import { GITHUB_FULL_NAME } from '../../sources/parser.ts';
+import { GITHUB_FULL_NAME, parseSource } from '../../sources/parser.ts';
 
 export interface UpdateSourceEntry {
   source: string;
@@ -15,6 +15,65 @@ export interface LocalUpdateSourceEntry {
   sourceType?: string;
   ref?: string;
   skillPath?: string;
+}
+
+function normalizeGitHubSource(source: string, allowShorthand = true): string | undefined {
+  const url = URL.parse(
+    source
+      .replace(/^git@github\.com:/i, 'ssh://git@github.com/')
+      .replace(/^(?:www\.)?github\.com\//i, 'https://github.com/')
+  );
+  let path = source;
+  if (url) {
+    const host = url.hostname.toLowerCase();
+    const githubSshOverHttps =
+      url.protocol === 'ssh:' && host === 'ssh.github.com' && url.port === '443';
+    const publicGitHub =
+      ['github.com', 'www.github.com'].includes(host) &&
+      ['http:', 'https:', 'ssh:'].includes(url.protocol) &&
+      (!url.port || (url.protocol === 'ssh:' && url.port === '22'));
+    if ((!publicGitHub && !githubSshOverHttps) || url.search || url.hash) return undefined;
+    path = url.pathname.slice(1);
+  } else if (!allowShorthand) return undefined;
+  const name = path.replace(/\/$/, '').replace(/\.git$/i, '');
+  return GITHUB_FULL_NAME.test(name) ? name.toLowerCase() : undefined;
+}
+
+/** Match a source without replacing the repository URL or ref in the lock. */
+export function matchesUpdateSource(
+  entry: Partial<UpdateSourceEntry> & { sourceBaseUrl?: string },
+  source?: string
+): boolean {
+  if (source === undefined) return true;
+  if (source === entry.sourceUrl || source === entry.sourceBaseUrl) return true;
+
+  // Older generic Git and GitLab locks could record an ambiguous owner/repo
+  // in `source`. Match those entries using the original full URL instead.
+  const ambiguous =
+    (entry.sourceType === 'git' || entry.sourceType === 'gitlab') && isBareShorthand(source);
+  if (!ambiguous && source === entry.source) return true;
+  if ((entry.sourceType === 'github' || entry.sourceType === 'git') && entry.source) {
+    const repo = normalizeGitHubSource(
+      entry.sourceUrl || entry.source,
+      entry.sourceType === 'github'
+    );
+    if (repo) return repo === normalizeGitHubSource(source);
+  }
+
+  if (
+    (entry.sourceType === 'git' || entry.sourceType === 'gitlab') &&
+    /^https?:\/\//i.test(source)
+  ) {
+    const parsed = parseSource(source);
+    return (
+      parsed.type === entry.sourceType &&
+      !parsed.ref &&
+      !parsed.subpath &&
+      !parsed.skillFilter &&
+      parsed.url === (entry.sourceUrl || entry.source)
+    );
+  }
+  return false;
 }
 
 export function formatSourceInput(sourceUrl: string, ref?: string): string {

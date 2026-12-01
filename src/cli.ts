@@ -153,6 +153,7 @@ ${BOLD}Update Options:${RESET}
   -g, --global           Update global skills only
   -p, --project          Update project skills only
   -y, --yes              Skip scope prompt (auto-detect: project if in a project, else global)
+  --source <source>      Only check or update skills from this lock source
   --prune                Remove verified project skills deleted upstream
   --discover             Install new skills from tracked Git sources
 
@@ -364,11 +365,15 @@ async function main(): Promise<void> {
       await runList(restArgs);
       break;
     case 'check':
-      await runUpdate(restArgs, 'check');
-      break;
     case 'update':
     case 'upgrade':
-      await runUpdate(restArgs);
+      try {
+        await runUpdate(restArgs, command === 'check' ? 'check' : 'update');
+      } catch (error) {
+        if (!diagnostics.is(error)) throw error;
+        console.error(`Error: ${formatError(error)}`);
+        process.exitCode = 1;
+      }
       break;
     case '--help':
     case '-h':
