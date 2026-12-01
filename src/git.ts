@@ -403,6 +403,43 @@ export function getHeadCommit(repoDir: string): Promise<string | null> {
   return revParse(repoDir, 'HEAD^{commit}');
 }
 
+/** A worktree can be incomplete, so verify absence against its Git tree. */
+export async function isGitPathMissing(repoDir: string, path: string): Promise<boolean> {
+  const parts = path.split('/');
+  const prefixes = parts.map((_, i) => parts.slice(0, i + 1).join('/'));
+  try {
+    const { stdout } = await execFileAsync(
+      'git',
+      [
+        '-C',
+        repoDir,
+        '--literal-pathspecs',
+        'ls-tree',
+        '-z',
+        '--full-tree',
+        'HEAD',
+        '--',
+        ...prefixes,
+      ],
+      {
+        encoding: 'utf8',
+        timeout: CLONE_TIMEOUT_MS,
+        env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
+      }
+    );
+    return !stdout.split('\0').some((entry) => {
+      const entryPath = entry.slice(entry.indexOf('\t') + 1);
+      return (
+        entryPath === path ||
+        ((entry.startsWith('160000 ') || entry.startsWith('120000 ')) &&
+          path.startsWith(`${entryPath}/`))
+      );
+    });
+  } catch {
+    return false;
+  }
+}
+
 async function revParse(repoDir: string, revision: string): Promise<string | null> {
   try {
     const stdout = await new Promise<string>((resolve, reject) => {

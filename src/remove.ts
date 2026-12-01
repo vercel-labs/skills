@@ -41,6 +41,7 @@ export interface RemoveOptions {
   agent?: string[];
   yes?: boolean;
   all?: boolean;
+  failOnAgentError?: boolean;
   quiet?: boolean;
 }
 
@@ -292,6 +293,7 @@ export async function removeCommand(skillNames: string[], options: RemoveOptions
     global: isGlobal,
     cwd,
     targetAgents,
+    failOnAgentError: options.failOnAgentError,
     onWarn: (message) => p.log.warn(message),
   });
 
@@ -307,6 +309,7 @@ export async function removeCommand(skillNames: string[], options: RemoveOptions
   }
 
   if (failed.length > 0) {
+    if (options.failOnAgentError) process.exitCode = 1;
     p.log.error(pc.red(`Failed to remove ${failed.length} skill(s)`));
     for (const r of failed) {
       diagnosticDetail(`  ${pc.red('✗')} ${r.skill}: ${r.error}`);
@@ -434,6 +437,8 @@ export async function removeInstalledSkills(
     targetAgents: AgentType[];
     /** Update the lock file; defaults to true. */
     lockfile?: boolean;
+    /** Keep the canonical copy and lock entry if an agent path cannot be removed. */
+    failOnAgentError?: boolean;
     onWarn?: (message: string) => void;
   }
 ): Promise<RemoveSkillResult[]> {
@@ -513,6 +518,7 @@ export async function removeInstalledSkills(
             }
             await rm(pathToCleanup, { recursive: true, force: true });
           } catch (err) {
+            if (options.failOnAgentError) throw err;
             options.onWarn?.(
               `Could not remove skill from ${agent.displayName}: ${
                 err instanceof Error ? err.message : String(err)
