@@ -430,7 +430,7 @@ async function isUnmanagedRepoDir(
   const stats = await lstat(dest).catch(() => null);
   if (!stats || stats.isSymbolicLink()) return false;
   const hash = await computeSkillFolderHash(dest).catch(() => undefined);
-  return hash === undefined || hash !== lockEntry?.computedHash;
+  return hash === undefined || (hash !== lockEntry?.computedHash && hash !== lockEntry?.eveHash);
 }
 
 async function linksIntoNodeModules(path: string): Promise<boolean> {
@@ -983,6 +983,10 @@ export async function runSync(args: string[], options: SyncOptions = {}): Promis
     if (!frozen && successfulSkillNames.has(skill.name)) {
       try {
         const computedHash = await computeSkillFolderHash(skill.path);
+        const eveCopy = successful.find(
+          (r) => r.skill === skill.name && r.agent === agents.eve.displayName
+        );
+        const eveHash = eveCopy && (await computeSkillFolderHash(eveCopy.path));
         await addSkillToLocalLock(
           skill.name,
           {
@@ -992,6 +996,7 @@ export async function runSync(args: string[], options: SyncOptions = {}): Promis
             ...(skill.packageVersion && { version: skill.packageVersion }),
             ...(skill.via && { via: skill.via }),
             computedHash,
+            ...(eveHash && eveHash !== computedHash && { eveHash }),
           },
           cwd
         );

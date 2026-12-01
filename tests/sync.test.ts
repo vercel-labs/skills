@@ -612,6 +612,29 @@ describe('sync command', () => {
       expect(existsSync(join(testDir, 'skills', 'gone'))).toBe(false);
     });
 
+    it('removes an unmodified copy sync made for Eve in agent/skills/<name>', () => {
+      // Eve rewrites SKILL.md frontmatter, so its copy never hashes to computedHash
+      syncThenRemoveDependency('-a', 'eve');
+      const eveCopy = join(testDir, 'agent', 'skills', 'gone');
+      expect(lstatSync(eveCopy).isDirectory()).toBe(true);
+
+      const result = sync();
+
+      expect(existsSync(eveCopy)).toBe(false);
+      expect(result.stderr).not.toContain('SKILLS_REMOVE_UNMANAGED_DIR_KEPT');
+    });
+
+    it('keeps an Eve copy the user edited', () => {
+      syncThenRemoveDependency('-a', 'eve');
+      const eveCopy = join(testDir, 'agent', 'skills', 'gone');
+      writeFileSync(join(eveCopy, 'notes.md'), 'my work');
+
+      const result = sync();
+
+      expect(readFileSync(join(eveCopy, 'notes.md'), 'utf-8')).toBe('my work');
+      expect(result.stderr).toContain('SKILLS_REMOVE_UNMANAGED_DIR_KEPT');
+    });
+
     it('never removes skills installed with skills add or written by hand', () => {
       declareDeps([]);
       writeSkill(canonical('added'), 'added');
