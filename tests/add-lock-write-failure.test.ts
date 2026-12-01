@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
-import { runCli } from '../src/test-utils.ts';
+import { runCli } from '../src/utils/test-utils.ts';
 
 describe('add when the lock file cannot be written', () => {
   let root: string;

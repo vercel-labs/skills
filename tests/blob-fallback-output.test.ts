@@ -30,20 +30,20 @@ vi.mock('@clack/prompts', async (importOriginal) => {
   };
 });
 
-vi.mock('../src/telemetry.ts', () => ({
+vi.mock('../src/utils/telemetry.ts', () => ({
   track: vi.fn(),
   setVersion: vi.fn(),
   setDetectedAgent: vi.fn(),
   fetchAuditData: vi.fn().mockResolvedValue(null),
 }));
 
-vi.mock('../src/detect-agent.ts', () => ({
+vi.mock('../src/agents/detect.ts', () => ({
   detectAgent: vi.fn().mockResolvedValue({ isAgent: false, agent: { name: 'none' } }),
   getAgentType: vi.fn(),
 }));
 
-vi.mock('../src/source-parser.ts', async (importActual) => {
-  const actual = await importActual<typeof import('../src/source-parser.ts')>();
+vi.mock('../src/sources/parser.ts', async (importActual) => {
+  const actual = await importActual<typeof import('../src/sources/parser.ts')>();
   return {
     ...actual,
     isRepoPrivate: vi.fn().mockResolvedValue(false),
@@ -51,8 +51,8 @@ vi.mock('../src/source-parser.ts', async (importActual) => {
   };
 });
 
-vi.mock('../src/git.ts', async (importActual) => {
-  const actual = await importActual<typeof import('../src/git.ts')>();
+vi.mock('../src/sources/git.ts', async (importActual) => {
+  const actual = await importActual<typeof import('../src/sources/git.ts')>();
   return {
     ...actual,
     cloneRepo: vi.fn(),
@@ -60,17 +60,17 @@ vi.mock('../src/git.ts', async (importActual) => {
   };
 });
 
-vi.mock('../src/blob.ts', async (importActual) => {
-  const actual = await importActual<typeof import('../src/blob.ts')>();
+vi.mock('../src/sources/blob.ts', async (importActual) => {
+  const actual = await importActual<typeof import('../src/sources/blob.ts')>();
   return {
     ...actual,
     tryBlobInstall: vi.fn().mockResolvedValue(null),
   };
 });
 
-import { runAdd } from '../src/add.ts';
-import { cloneRepo } from '../src/git.ts';
-import { tryBlobInstall } from '../src/blob.ts';
+import { runAdd } from '../src/commands/add/add.ts';
+import { cloneRepo } from '../src/sources/git.ts';
+import { tryBlobInstall } from '../src/sources/blob.ts';
 
 describe('blob clone fallback output', () => {
   let base: string;

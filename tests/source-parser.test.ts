@@ -1,5 +1,5 @@
 /**
- * Unit tests for source-parser.ts
+ * Unit tests for sources/parser.ts
  *
  * These tests verify the URL parsing logic - they don't make network requests
  * or clone repositories. They ensure that given a URL string, the parser
@@ -8,7 +8,7 @@
 
 import { describe, it, expect } from 'vitest';
 import { platform } from 'os';
-import { parseSource, getOwnerRepo } from '../src/source-parser.ts';
+import { parseSource, getOwnerRepo } from '../src/sources/parser.ts';
 
 const isWindows = platform() === 'win32';
 

@@ -2,9 +2,9 @@ import { mkdir, mkdtemp, symlink, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { describe, expect, it } from 'vitest';
-import { collectSkillsShFiles, computeSkillsShTreeHash } from '../src/skills-sh-hash.ts';
-import { getPackSkillPointer } from '../src/add.ts';
-import type { WellKnownSkill } from '../src/providers/index.ts';
+import { collectSkillsShFiles, computeSkillsShTreeHash } from '../src/sources/skills-sh.ts';
+import { getPackSkillPointer } from '../src/commands/add/well-known.ts';
+import type { WellKnownSkill } from '../src/sources/wellknown.ts';
 
 function packSkill(source?: unknown): WellKnownSkill {
   return {

@@ -4,38 +4,42 @@ import {
   updateGlobalSkills,
   runUpdate,
   promptDeletions,
-} from '../src/update.ts';
-import * as add from '../src/add.ts';
-import * as git from '../src/git.ts';
-import * as skills from '../src/skills.ts';
-import * as blob from '../src/blob.ts';
-import * as localLock from '../src/local-lock.ts';
-import * as skillLock from '../src/skill-lock.ts';
-import * as remove from '../src/remove.ts';
-import * as installer from '../src/installer.ts';
+} from '../src/commands/update/update.ts';
+import * as add from '../src/commands/add/pipeline.ts';
+import * as addTargets from '../src/commands/add/targets.ts';
+import * as git from '../src/sources/git.ts';
+import * as skills from '../src/skills/discovery.ts';
+import * as blob from '../src/sources/blob.ts';
+import * as localLock from '../src/lock/local.ts';
+import * as skillLock from '../src/lock/global.ts';
+import * as remove from '../src/commands/remove.ts';
+import * as installer from '../src/agents/installer.ts';
 import * as p from '@clack/prompts';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 
 // Mock dependencies
-vi.mock('../src/git.ts');
-vi.mock('../src/skills.ts');
-vi.mock('../src/blob.ts');
-vi.mock('../src/local-lock.ts');
-vi.mock('../src/skill-lock.ts');
-vi.mock('../src/remove.ts');
-vi.mock('../src/installer.ts', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../src/installer.ts')>()),
+vi.mock('../src/sources/git.ts');
+vi.mock('../src/skills/discovery.ts');
+vi.mock('../src/sources/blob.ts');
+vi.mock('../src/lock/local.ts');
+vi.mock('../src/lock/global.ts');
+vi.mock('../src/commands/remove.ts');
+vi.mock('../src/agents/installer.ts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/agents/installer.ts')>()),
   listInstalledSkills: vi.fn(),
 }));
 vi.mock('@clack/prompts');
 
-// Stub the network and disk seams of add.ts; keep its pure helpers real.
-vi.mock('../src/add.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../src/add.ts')>();
+// Stub the network and disk seams of the add pipeline; keep its pure helpers real.
+vi.mock('../src/commands/add/targets.ts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/commands/add/targets.ts')>()),
+  nonInteractiveTargetAgents: vi.fn(),
+}));
+vi.mock('../src/commands/add/pipeline.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/commands/add/pipeline.ts')>();
   return {
     ...actual,
-    nonInteractiveTargetAgents: vi.fn(),
     fetchSources: vi.fn(),
     installFetched: vi.fn(),
     installToTargets: vi.fn(),
@@ -115,7 +119,7 @@ describe('Update Cleanup Unit Tests', () => {
     vi.clearAllMocks();
     process.exitCode = undefined;
     process.env.DISABLE_TELEMETRY = '1';
-    vi.mocked(add.nonInteractiveTargetAgents).mockResolvedValue(['cursor']);
+    vi.mocked(addTargets.nonInteractiveTargetAgents).mockResolvedValue(['cursor']);
     vi.mocked(add.fetchSources).mockImplementation(async (requests) =>
       requests.map(({ parsed }) => ({
         parsed,
@@ -1362,7 +1366,7 @@ describe('Update Cleanup Unit Tests', () => {
 
     it('reinstalls a copied global skill as a copy', async () => {
       // Two target dirs, so the default would be a symlink.
-      vi.mocked(add.nonInteractiveTargetAgents).mockResolvedValue(['cursor', 'claude-code']);
+      vi.mocked(addTargets.nonInteractiveTargetAgents).mockResolvedValue(['cursor', 'claude-code']);
       vi.mocked(skillLock.readSkillLock).mockResolvedValue({
         version: 3,
         skills: {
@@ -1391,7 +1395,10 @@ describe('Update Cleanup Unit Tests', () => {
 
     it('skips detected agents without a global skills dir', async () => {
       // PromptScript is always added as a universal agent but has no global dir.
-      vi.mocked(add.nonInteractiveTargetAgents).mockResolvedValue(['claude-code', 'promptscript']);
+      vi.mocked(addTargets.nonInteractiveTargetAgents).mockResolvedValue([
+        'claude-code',
+        'promptscript',
+      ]);
       vi.mocked(skillLock.readSkillLock).mockResolvedValue({
         version: 3,
         skills: {

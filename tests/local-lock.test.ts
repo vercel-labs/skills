@@ -22,7 +22,7 @@ import {
   removeSkillFromLocalLock,
   computeSkillFolderHash,
   getLocalLockPath,
-} from '../src/local-lock.ts';
+} from '../src/lock/local.ts';
 
 describe('local-lock', () => {
   describe('getLocalLockPath', () => {
@@ -412,7 +412,7 @@ describe('local-lock', () => {
       try {
         const names = ['alpha', 'bravo', 'charlie', 'delta'];
         const moduleUrl = pathToFileURL(
-          join(import.meta.dirname, '..', 'src', 'local-lock.ts')
+          join(import.meta.dirname, '..', 'src', 'lock', 'local.ts')
         ).href;
         await Promise.all(
           names.map(

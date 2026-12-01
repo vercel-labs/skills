@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { cleanupTempDir, cloneRepo } from '../src/git.ts';
+import { cleanupTempDir, cloneRepo } from '../src/sources/git.ts';
 
 function runGit(args: string[], cwd?: string): Promise<void> {
   return new Promise((resolve, reject) => {

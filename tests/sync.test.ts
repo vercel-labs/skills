@@ -14,8 +14,8 @@ import { join, resolve } from 'path';
 import { execFileSync } from 'child_process';
 import { pathToFileURL } from 'url';
 import { tmpdir } from 'os';
-import { runCli } from '../src/test-utils.ts';
-import { computeLegacySkillFolderHash } from '../src/local-lock.ts';
+import { runCli } from '../src/utils/test-utils.ts';
+import { computeLegacySkillFolderHash } from '../src/lock/local.ts';
 
 function skillMd(name: string, description = `${name} description`): string {
   return `---

@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { chmod, mkdtemp, mkdir, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, sep } from 'node:path';
-import { installBlobSkillForAgent, installSkillForAgent } from '../src/installer.ts';
+import { installBlobSkillForAgent, installSkillForAgent } from '../src/agents/installer.ts';
 import type { AgentType } from '../src/types.ts';
 
 // The same skill as a repo folder (clone path) and as a skills.sh snapshot (blob

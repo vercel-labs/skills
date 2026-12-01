@@ -1,14 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { getUpdateNotice } from '../src/update-notice.ts';
-import * as localLock from '../src/local-lock.ts';
-import * as skillLock from '../src/skill-lock.ts';
+import { getUpdateNotice } from '../src/commands/update/notice.ts';
+import * as localLock from '../src/lock/local.ts';
+import * as skillLock from '../src/lock/global.ts';
 
-vi.mock('../src/local-lock.ts', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../src/local-lock.ts')>()),
+vi.mock('../src/lock/local.ts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/lock/local.ts')>()),
   readLocalLock: vi.fn(),
 }));
-vi.mock('../src/skill-lock.ts', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../src/skill-lock.ts')>()),
+vi.mock('../src/lock/global.ts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/lock/global.ts')>()),
   readSkillLock: vi.fn(),
 }));
 

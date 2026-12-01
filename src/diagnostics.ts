@@ -1,6 +1,7 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { defineDiagnostics, Diagnostic, type InferDiagnosticCodes } from 'nostics';
 import { ansiFormatter } from 'nostics/formatters/ansi';
-import { pc } from './color.ts';
+import { pc } from './ui/color.ts';
 
 // An empty fix is omitted from the output.
 const availableSkills = (names: string[]) =>
@@ -545,4 +546,26 @@ export function formatError(error: unknown): string {
  */
 export function isDiagnostic(error: unknown, ...codes: DiagnosticCode[]): error is Diagnostic {
   return diagnostics.is(error) && codes.includes(error.code);
+}
+
+type WarningHandler = (warning: Diagnostic<unknown>) => void;
+
+const handlers = new AsyncLocalStorage<WarningHandler>();
+
+/**
+ * Report a non-fatal problem. Inside withWarnings() it goes to that handler;
+ * otherwise (the CLI) it is printed with console.warn.
+ */
+export function warn(warning: Diagnostic<unknown>): void {
+  const handler = handlers.getStore();
+  if (handler) handler(warning);
+  else console.warn(formatError(warning));
+}
+
+/** Run `fn` with warnings routed to `handler` (or dropped) instead of the console. */
+export function withWarnings<T>(
+  handler: WarningHandler | undefined,
+  fn: () => Promise<T>
+): Promise<T> {
+  return handlers.run(handler ?? (() => {}), fn);
 }

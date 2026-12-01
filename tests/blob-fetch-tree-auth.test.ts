@@ -15,7 +15,7 @@ vi.mock('node:child_process', async (importActual) => {
   return { ...actual, execFile: vi.fn() };
 });
 
-import { fetchRepoTree, fetchTreeCommit, resetRepoTreeAuthState } from '../src/blob.ts';
+import { fetchRepoTree, fetchTreeCommit, resetRepoTreeAuthState } from '../src/sources/blob.ts';
 
 const SAMPLE_TREE = {
   sha: 'deadbeef',
