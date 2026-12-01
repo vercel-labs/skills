@@ -3,26 +3,17 @@ import type { AgentType } from '../types.ts';
 import { agents } from '../agents/definitions.ts';
 import { diagnostics, formatError } from '../diagnostics.ts';
 import { parseCliArgs, throwFirstError } from './args.ts';
-import { listInstalledSkills, sanitizeName, type InstalledSkill } from '../agents/installer.ts';
+import { listInstalledSkills, type InstalledSkill } from '../agents/installer.ts';
+import { getSkillListState, type ListLockEntry } from '../skills/list-state.ts';
 import { sanitizeMetadata } from '../skills/sanitize.ts';
 import { readSkillLock } from '../lock/global.ts';
-import { getLockedSkillState, readLocalLock } from '../lock/local.ts';
+import { readLocalLock } from '../lock/local.ts';
 import { BOLD, CYAN, DIM, RESET, YELLOW } from '../ui/color.ts';
 
 interface ListOptions {
   global?: boolean;
   agent?: string[];
   json?: boolean;
-}
-
-interface ListLockEntry {
-  source: string;
-  sourceUrl?: string;
-  sourceType: string;
-  pluginName?: string;
-  /** Project lock only; lets `list` tell a modified skill from a tracked one. */
-  computedHash?: string;
-  skillName?: string;
 }
 
 /** ` (renamed from <name>)` for a skill installed under another name, else empty. */
@@ -92,42 +83,11 @@ export async function runList(args: string[]): Promise<void> {
   const cwd = process.cwd();
   // Fetch lock entries to get source and plugin grouping info for the selected scope.
   const lockedSkills = await readLockOrWarn(scope ? readSkillLock : () => readLocalLock(cwd));
-  const lockEntriesBySanitizedName = new Map(
-    Object.entries(lockedSkills).map(([name, entry]) => [sanitizeName(name), entry])
-  );
-  const getLockEntry = (skillName: string): ListLockEntry | undefined =>
-    lockedSkills[skillName] ?? lockEntriesBySanitizedName.get(sanitizeName(skillName));
-
-  // An agent filter hides skills that are on disk, so only an unfiltered listing can tell
-  // that a locked skill is missing.
-  const installedNames = new Set(installedSkills.map((skill) => sanitizeName(skill.name)));
-  const missingSkills = agentFilter
-    ? []
-    : Object.entries(lockedSkills).filter(([name]) => !installedNames.has(sanitizeName(name)));
-
-  // Project skills whose files no longer hash to their lock entry
-  const modifiedNames = new Set<string>();
-  if (!scope) {
-    await Promise.all(
-      installedSkills.map(async (skill) => {
-        const lockEntry = getLockEntry(skill.name);
-        if (lockEntry?.computedHash === undefined) return;
-        const state = await getLockedSkillState(
-          skill.name,
-          { computedHash: lockEntry.computedHash },
-          cwd,
-          skill.canonicalPath
-        );
-        if (state === 'modified') modifiedNames.add(skill.name);
-      })
-    );
-  }
-  const statusOf = (skill: InstalledSkill): 'tracked' | 'untracked' | 'modified' =>
-    !getLockEntry(skill.name)
-      ? 'untracked'
-      : modifiedNames.has(skill.name)
-        ? 'modified'
-        : 'tracked';
+  const {
+    getLockEntry,
+    missing: missingSkills,
+    statusOf,
+  } = await getSkillListState(installedSkills, lockedSkills, cwd, agentFilter !== undefined);
 
   // JSON output mode: structured, no ANSI, untruncated agent lists
   if (options.json) {

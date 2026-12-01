@@ -247,12 +247,12 @@ export interface ListOptions extends BaseOptions {
   agents?: readonly string[];
 }
 
-/** A skill installed on disk. */
+/** A skill on disk or recorded in the lock file. */
 export interface InstalledSkillInfo {
   readonly name: string;
   readonly description: string;
   readonly scope: Scope;
-  /** The skill directory (the canonical copy when agents share one). */
+  /** The skill directory, or its expected canonical directory when missing. */
   readonly path: string;
   /** Detected agents that have the skill. */
   readonly agents: readonly string[];
@@ -260,6 +260,19 @@ export interface InstalledSkillInfo {
   readonly source?: string;
   /** The name the source publishes the skill under, when it was installed under another name. */
   readonly renamedFrom?: string;
+  /** As reported by `skills list --json`. */
+  readonly status: 'tracked' | 'modified' | 'untracked' | 'missing';
+  /** The skill's on-disk agent placements. Empty when the skill is missing. */
+  readonly targets: readonly InstalledSkillTarget[];
+  /** Details from the lock entry, when tracked. */
+  readonly lock?: {
+    /** The stored source type, including `node_modules` for synced skills. */
+    readonly sourceType: string;
+    readonly ref?: string;
+    readonly commit?: string;
+  };
+  /** The installed SKILL.md's frontmatter metadata, when present. */
+  readonly metadata?: Readonly<Record<string, unknown>>;
 }
 
 export interface ListResult {

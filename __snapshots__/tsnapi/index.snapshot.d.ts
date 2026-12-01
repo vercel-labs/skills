@@ -32,6 +32,14 @@ export interface InstalledSkillInfo {
   readonly agents: readonly string[];
   readonly source?: string;
   readonly renamedFrom?: string;
+  readonly status: 'tracked' | 'modified' | 'untracked' | 'missing';
+  readonly targets: readonly InstalledSkillTarget[];
+  readonly lock?: {
+    readonly sourceType: string;
+    readonly ref?: string;
+    readonly commit?: string;
+  };
+  readonly metadata?: Readonly<Record<string, unknown>>;
 }
 export interface InstalledSkillTarget {
   readonly skill: string;

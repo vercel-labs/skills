@@ -225,6 +225,25 @@ export async function resolveParentSymlinks(path: string): Promise<string> {
   }
 }
 
+/** Inspect only the part of the path below its shared ancestor with the reference path. */
+async function hasDirectorySymlink(path: string, referencePath: string): Promise<boolean> {
+  let dir = resolve(path);
+  while (!isPathSafe(dir, referencePath)) {
+    if ((await lstat(dir)).isSymbolicLink()) return true;
+    const parent = dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return false;
+}
+
+/** An agent may link its skills directory, or one of its parents, to the shared directory. */
+async function linksToCanonicalDir(agentDir: string, canonicalDir: string): Promise<boolean> {
+  const canonical = await realpath(canonicalDir).catch(() => undefined);
+  if (!canonical || (await realpath(agentDir)) !== canonical) return false;
+  return hasDirectorySymlink(agentDir, canonicalDir);
+}
+
 /**
  * Creates a symlink, handling cross-platform differences
  * Returns true if symlink was created, false if fallback to copy is needed
@@ -850,6 +869,13 @@ export interface InstalledSkill {
   canonicalPath: string;
   scope: 'project' | 'global';
   agents: AgentType[];
+  metadata?: Record<string, unknown>;
+  targets?: Array<{
+    agent: AgentType;
+    path: string;
+    mode: 'symlink' | 'copy';
+    canonicalPath?: string;
+  }>;
 }
 
 /**
@@ -864,12 +890,68 @@ export async function listInstalledSkills(
     agentFilter?: AgentType[];
     /** Observe candidate directories, including installed copies with a missing or invalid SKILL.md. */
     onSkillDirectory?: (path: string, name?: string) => void;
+    includeDetails?: boolean;
   } = {}
 ): Promise<InstalledSkill[]> {
   const cwd = options.cwd || process.cwd();
   // Use a Map to deduplicate skills by scope:name
   const skillsMap: Map<string, InstalledSkill> = new Map();
-  const scopes: Array<{ global: boolean; path: string; agentType?: AgentType }> = [];
+  const scopes: Array<{ global: boolean; path: string; agentTypes?: AgentType[] }> = [];
+
+  function addAgentDir(
+    global: boolean,
+    path: string,
+    agent: AgentType,
+    onlyIfPresent = false
+  ): void {
+    const existing = scopes.find((scope) => scope.path === path && scope.global === global);
+    if (existing) {
+      if (options.includeDetails) existing.agentTypes?.push(agent);
+    } else if (!onlyIfPresent || existsSync(path)) {
+      scopes.push({ global, path, agentTypes: [agent] });
+    }
+  }
+
+  async function recordSkill(
+    skill: Skill,
+    path: string,
+    scope: InstalledSkill['scope'],
+    installedAgents: AgentType[],
+    readers: AgentType[],
+    symlinked: boolean
+  ): Promise<void> {
+    const key = `${scope}:${skill.name}`;
+    let entry = skillsMap.get(key);
+    if (!entry) {
+      entry = {
+        name: skill.name,
+        description: skill.description,
+        path,
+        canonicalPath: path,
+        scope,
+        agents: [],
+        ...(options.includeDetails && skill.metadata && { metadata: skill.metadata }),
+      };
+      skillsMap.set(key, entry);
+    }
+    for (const agent of installedAgents) {
+      if (!entry.agents.includes(agent)) entry.agents.push(agent);
+    }
+    if (options.includeDetails && readers.length > 0) {
+      const canonicalPath = symlinked ? await realpath(path).catch(() => undefined) : undefined;
+      const targets = (entry.targets ??= []);
+      for (const agent of readers) {
+        if (!targets.some((target) => target.agent === agent && target.path === path)) {
+          targets.push({
+            agent,
+            path,
+            mode: symlinked ? 'symlink' : 'copy',
+            ...(canonicalPath && { canonicalPath }),
+          });
+        }
+      }
+    }
+  }
 
   // Detect which agents are actually installed
   const detectedAgents = await detectInstalledAgents(cwd);
@@ -916,19 +998,14 @@ export async function listInstalledSkills(
         continue;
       }
       const agentDir = isGlobal ? agent.globalSkillsDir! : join(cwd, agent.skillsDir);
-      // Avoid duplicate paths
-      if (!scopes.some((s) => s.path === agentDir && s.global === isGlobal)) {
-        scopes.push({ global: isGlobal, path: agentDir, agentType });
-      }
+      addAgentDir(isGlobal, agentDir, agentType);
 
       // Eve subagents keep their skills under agent/subagents/<name>/skills.
       // These are project-scoped, so only scan them for the project scope.
       if (agentType === 'eve' && !isGlobal) {
         for (const subagent of getEveSubagents(cwd)) {
           const subagentDir = getEveSubagentSkillsDir(subagent, cwd);
-          if (!scopes.some((s) => s.path === subagentDir && s.global === isGlobal)) {
-            scopes.push({ global: isGlobal, path: subagentDir, agentType });
-          }
+          addAgentDir(isGlobal, subagentDir, agentType);
         }
       }
     }
@@ -944,16 +1021,18 @@ export async function listInstalledSkills(
       const agent = agents[agentType];
       if (isGlobal && agent.globalSkillsDir === undefined) continue;
       const agentDir = isGlobal ? agent.globalSkillsDir! : join(cwd, agent.skillsDir);
-      if (scopes.some((s) => s.path === agentDir && s.global === isGlobal)) continue;
-      if (existsSync(agentDir)) {
-        scopes.push({ global: isGlobal, path: agentDir, agentType });
-      }
+      addAgentDir(isGlobal, agentDir, agentType, true);
     }
   }
 
   for (const scope of scopes) {
     try {
       const entries = await readdir(scope.path, { withFileTypes: true });
+      const linkedSkillsDir =
+        options.includeDetails &&
+        (scope.agentTypes
+          ? await linksToCanonicalDir(scope.path, getCanonicalSkillsDir(scope.global, cwd))
+          : await hasDirectorySymlink(scope.path, scope.global ? homedir() : cwd));
 
       for (const entry of entries) {
         const skillDir = join(scope.path, entry.name);
@@ -978,31 +1057,30 @@ export async function listInstalledSkills(
         }
 
         const scopeKey = scope.global ? 'global' : 'project';
-        const skillKey = `${scopeKey}:${skill.name}`;
-
         // If scanning an agent-specific directory, attribute directly to that agent
-        if (scope.agentType) {
-          if (skillsMap.has(skillKey)) {
-            const existing = skillsMap.get(skillKey)!;
-            if (!existing.agents.includes(scope.agentType)) {
-              existing.agents.push(scope.agentType);
-            }
-          } else {
-            skillsMap.set(skillKey, {
-              name: skill.name,
-              description: skill.description,
-              path: skillDir,
-              canonicalPath: skillDir,
-              scope: scopeKey,
-              agents: [scope.agentType],
-            });
-          }
+        if (scope.agentTypes) {
+          await recordSkill(
+            skill,
+            skillDir,
+            scopeKey,
+            [scope.agentTypes[0]!],
+            scope.agentTypes,
+            entry.isSymbolicLink() || !!linkedSkillsDir
+          );
           continue;
         }
 
         // For canonical directory, check which agents have this skill
         const sanitizedSkillName = sanitizeName(skill.name);
         const installedAgents: AgentType[] = [];
+        const canonicalReaders =
+          options.includeDetails && agentFilter
+            ? agentFilter.filter(
+                (agent) =>
+                  (!scope.global || agents[agent].globalSkillsDir !== undefined) &&
+                  getAgentBaseDir(agent, scope.global, cwd) === scope.path
+              )
+            : [];
 
         for (const agentType of agentsToCheck) {
           const agent = agents[agentType];
@@ -1070,27 +1148,19 @@ export async function listInstalledSkills(
 
           if (found) {
             installedAgents.push(agentType);
+            if (options.includeDetails && !agentFilter && agentBase === scope.path)
+              canonicalReaders.push(agentType);
           }
         }
 
-        if (skillsMap.has(skillKey)) {
-          // Merge agents
-          const existing = skillsMap.get(skillKey)!;
-          for (const agent of installedAgents) {
-            if (!existing.agents.includes(agent)) {
-              existing.agents.push(agent);
-            }
-          }
-        } else {
-          skillsMap.set(skillKey, {
-            name: skill.name,
-            description: skill.description,
-            path: skillDir,
-            canonicalPath: skillDir,
-            scope: scopeKey,
-            agents: installedAgents,
-          });
-        }
+        await recordSkill(
+          skill,
+          skillDir,
+          scopeKey,
+          installedAgents,
+          canonicalReaders,
+          entry.isSymbolicLink() || !!linkedSkillsDir
+        );
       }
     } catch {
       // Directory doesn't exist, skip

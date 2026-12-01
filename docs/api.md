@@ -38,7 +38,7 @@ The package is ESM only and requires Node.js 22.20 or later.
 | `detectAgents(options?)`        | Agents installed on this machine or in `cwd`, limited by `config.agents`.        |
 | `resolveSource(source, opts?)`  | Fetch a source and list its skills without installing. Returns a `SkillSource`.  |
 | `installSkills(source, opts?)`  | Install skills from a source string or a `SkillSource`.                          |
-| `listSkills(options?)`          | Skills installed in the project, globally, or both, with their lock-file source. |
+| `listSkills(options?)`          | Project and global skills, with their install status, targets and lock details.  |
 | `removeSkills(names, options?)` | Remove skills by name (or lock source; `*` for all lock-tracked skills).         |
 | `version`                       | The installed package version.                                                   |
 
@@ -105,6 +105,17 @@ and `-`), or when two skills would end up with the same name
 
 ## Behavior
 
+- **Listing skills.** `listSkills()` reports `tracked`, `modified`, `untracked`,
+  and `missing` as in `skills list --json`. It includes the paths and modes
+  where agents read each skill, the installed frontmatter `metadata`, and the
+  recorded source type, ref, and commit when available. Missing skills have
+  empty `agents` and `targets` and the expected canonical directory as their
+  `path`. Check `status` before opening that path. Listing by agent omits missing
+  skills because their targets are unknown. A listed target's `mode` describes
+  its current path on disk. An agent reading through a link to the shared skills
+  directory has mode `symlink`, including when a copy was written through that link.
+  The lock's `sourceType` is a string
+  and includes `node_modules` for skills installed by `experimental_sync`.
 - **No terminal side effects.** API calls never prompt, print, show spinners,
   or exit the process. Progress is reported through `onProgress`, and
   non-fatal problems (a skipped invalid `SKILL.md`, a skipped unsafe symlink)
