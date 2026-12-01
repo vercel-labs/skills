@@ -6,7 +6,7 @@ import { getSkillListState, type ListLockEntry } from '../skills/list-state.ts';
 import { sanitizeName } from '../skills/sanitize.ts';
 import { assertKnownAgents, resolveConfig } from './config.ts';
 import { diagnostics, withWarnings } from '../diagnostics.ts';
-import type { InstalledSkillInfo, ListOptions, ListResult, Scope } from './types.ts';
+import type { InstalledSkillInfo, ListOptions, ListResult, Scope, SourceType } from './types.ts';
 
 /** Skills installed in the project (`cwd`), globally, or both. */
 export function listSkills(options: ListOptions = {}): Promise<ListResult> {
@@ -100,7 +100,7 @@ function lockInfo(
     source: entry.source,
     ...(entry.skillName && { renamedFrom: entry.skillName }),
     lock: Object.freeze({
-      sourceType: entry.sourceType,
+      sourceType: entry.sourceType as SourceType,
       ...(typeof entry.ref === 'string' && { ref: entry.ref }),
       ...(typeof entry.commit === 'string' && { commit: entry.commit }),
     }),

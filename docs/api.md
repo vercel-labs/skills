@@ -32,15 +32,15 @@ The package is ESM only and requires Node.js 22.20 or later.
 
 ## Functions
 
-| Function                        | Description                                                                     |
-| ------------------------------- | ------------------------------------------------------------------------------- |
-| `getSupportedAgents()`          | Every supported agent (including `universal`): id, name, skills directories.    |
-| `detectAgents(options?)`        | Agents installed on this machine or in `cwd`, limited by `config.agents`.       |
-| `resolveSource(source, opts?)`  | Fetch a source and list its skills without installing. Returns a `SkillSource`. |
-| `installSkills(source, opts?)`  | Install skills from a source string or a `SkillSource`.                         |
-| `listSkills(options?)`          | Project and global skills, with their install status, targets and lock details. |
-| `removeSkills(names, options?)` | Remove skills by name (or lock source; `*` for all lock-tracked skills).        |
-| `version`                       | The installed package version.                                                  |
+| Function                        | Description                                                                      |
+| ------------------------------- | -------------------------------------------------------------------------------- |
+| `getSupportedAgents()`          | Every supported agent (including `universal`): id, name, skills directories.     |
+| `detectAgents(options?)`        | Agents installed on this machine or in `cwd`, limited by `config.agents`.        |
+| `resolveSource(source, opts?)`  | Fetch a source and list its skills without installing. Returns a `SkillSource`.  |
+| `installSkills(source, opts?)`  | Install skills from a source string or a `SkillSource`.                          |
+| `listSkills(options?)`          | Skills installed in the project, globally, or both, with their lock-file source. |
+| `removeSkills(names, options?)` | Remove skills by name (or lock source; `*` for all lock-tracked skills).         |
+| `version`                       | The installed package version.                                                   |
 
 Sources take the same forms as `skills add`: GitHub shorthand (`owner/repo`,
 `owner/repo@skill`), git and HTTPS URLs, well-known endpoints, and local paths
@@ -102,31 +102,6 @@ installed (`SKILLS_NO_MATCHING_SKILLS`) or several (`SKILLS_AMBIGUOUS_SKILL_SELE
 when a new name is not a safe folder name (lowercase letters, digits, `.`, `_`
 and `-`), or when two skills would end up with the same name
 (`SKILLS_INVALID_OPTION_VALUE`).
-
-### Listing installed skills
-
-`listSkills` reports each skill with the same `status` as `skills list --json`:
-`tracked`, `modified` (the files no longer match the lock), `untracked` (not
-in the lock), or `missing` (in the lock but not on disk). A missing skill has
-empty `agents` and `targets`, and its `path` is where it would be installed, so
-check `status` before you open it. A listing filtered by `agents` leaves out
-missing skills, because it cannot tell which agents they belong to.
-
-`targets` has one entry for each agent that reads the skill, with the path it
-reads and whether that path is a `symlink` or a `copy`. An agent that reads
-through a linked skills directory counts as `symlink`. `metadata` is the
-frontmatter `metadata` of the installed `SKILL.md`. `lock` has the source type,
-ref and commit from the lock entry. Its `sourceType` is a plain string, because
-skills from `experimental_sync` record `node_modules`.
-
-```ts
-const { skills } = await listSkills({ cwd, scope: 'project' });
-for (const skill of skills) {
-  if (skill.status === 'missing') continue;
-  const agents = skill.targets.map((target) => `${target.agent} (${target.mode})`);
-  console.log(skill.name, skill.status, agents.join(', '));
-}
-```
 
 ## Behavior
 

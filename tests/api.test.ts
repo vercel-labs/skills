@@ -789,6 +789,21 @@ describe('listSkills and removeSkills', () => {
     ]);
   });
 
+  it('reports synced skills with the node_modules source type', async () => {
+    writeFileSync(
+      join(cwd, 'skills-lock.json'),
+      JSON.stringify({
+        version: 2,
+        skills: { alpha: { source: 'some-pkg', sourceType: 'node_modules' } },
+      })
+    );
+
+    const { skills } = await api.listSkills({ cwd, scope: 'project' });
+    const sourceType: import('../src/index.ts').SourceType | undefined =
+      skills[0]?.lock?.sourceType;
+    expect(sourceType).toBe('node_modules');
+  });
+
   it('lists installed skills with their lock source, then removes them', async () => {
     await api.installSkills(source, { cwd, agents: ['claude-code'] });
 

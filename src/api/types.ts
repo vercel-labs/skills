@@ -21,8 +21,12 @@ export type Scope = 'project' | 'global';
  */
 export type InstallMode = 'auto' | 'symlink' | 'copy';
 
-/** The kind of source a skill came from. */
-export type SourceType = 'github' | 'gitlab' | 'git' | 'local' | 'well-known' | 'download';
+/**
+ * The kind of source a skill came from. `node_modules` only appears in the
+ * lock details of skills that `experimental_sync` installed.
+ */
+export type SourceType =
+  'github' | 'gitlab' | 'git' | 'local' | 'well-known' | 'download' | 'node_modules';
 
 /** Settings that can come from shared config and be overridden per call. */
 export interface InstallSettings {
@@ -266,8 +270,7 @@ export interface InstalledSkillInfo {
   readonly targets: readonly InstalledSkillTarget[];
   /** Details from the lock entry, when tracked. */
   readonly lock?: {
-    /** The stored source type, including `node_modules` for synced skills. */
-    readonly sourceType: string;
+    readonly sourceType: SourceType;
     readonly ref?: string;
     readonly commit?: string;
   };
