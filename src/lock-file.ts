@@ -165,7 +165,11 @@ export async function withFileLock<T>(
       await handle.close().catch(() => {});
       break;
     } catch (error) {
-      if (!isNodeErrorCode(error, 'EEXIST')) throw error;
+      // On Windows, creating the mutex while its previous holder is still
+      // deleting it fails with EPERM/EBUSY instead of EEXIST. It is still held.
+      const pendingDelete =
+        process.platform === 'win32' && isNodeErrorCode(error, 'EPERM', 'EBUSY');
+      if (!pendingDelete && !isNodeErrorCode(error, 'EEXIST')) throw error;
       const lockStat = await stat(mutexPath).catch(() => null);
       if (lockStat && Date.now() - lockStat.mtimeMs > STALE_LOCK_MS) {
         await breakStaleLock(mutexPath, lockStat);
