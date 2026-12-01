@@ -347,14 +347,34 @@ function resolveInstallTarget(rawName: string, agentType: AgentType, options: In
   return { isGlobal, cwd, installMode, canonicalDir, agentDir };
 }
 
-export async function installSkillForAgent(
-  skill: Skill,
+/** Where a skill's files come from, for `installForAgent`. */
+interface InstallSource {
+  /** Replace `dir` with the skill's files. */
+  writeTo(dir: string): Promise<void>;
+  /** The skill's directory on disk; in-memory skills (well-known, blob) have none. */
+  path?: string;
+  /** Honor the "don't create a missing agent project dir" rule (#2058). */
+  skipMissingAgentRoot: boolean;
+}
+
+/**
+ * Install one skill for one agent. Symlink mode writes the canonical copy and
+ * symlinks the agent dir to it; copy mode writes straight to the agent dir;
+ * link mode symlinks the canonical dir to the source directory.
+ */
+async function installForAgent(
+  name: string,
+  source: InstallSource,
   agentType: AgentType,
-  options: InstallOptions = {}
+  options: InstallOptions
 ): Promise<InstallResult> {
-  const target = resolveInstallTarget(skill.name || basename(skill.path), agentType, options);
+  const target = resolveInstallTarget(name, agentType, options);
   if ('success' in target) return target;
   const { isGlobal, cwd, installMode, canonicalDir, agentDir } = target;
+  // In-memory skills cannot be linked, so they report every non-copy install as a symlink.
+  const mode = source.path ? installMode : 'symlink';
+  const canonical = { success: true, path: canonicalDir, canonicalPath: canonicalDir, mode };
+  const skipped = { skipped: true, skipReason: 'missing-agent-project-directory' } as const;
 
   try {
     // Never install onto (or inside) the source directory. This can happen with
@@ -362,123 +382,73 @@ export async function installSkillForAgent(
     // `skills add ./skills --all`: the source `./skills/<name>` and destination
     // `./skills/<name>` are the same path. Cleaning the destination would delete
     // the user's source skill before we can link or copy it.
-    if (pathsOverlap(skill.path, agentDir)) {
-      return {
-        success: true,
-        path: agentDir,
-        mode: installMode,
-        skipped: true,
-      };
+    if (source.path && pathsOverlap(source.path, agentDir)) {
+      return { success: true, path: agentDir, mode: installMode, skipped: true };
     }
+
+    // For project-level installs, don't create the config directory of a
+    // non-universal agent the project doesn't use (.windsurf/, .kiro/, ...).
+    // In symlink mode the skill is still available in .agents/skills/. Asked again
+    // after the canonical write, which can create that directory (Eve's is inside it).
+    const skipsAgentDir = () =>
+      source.skipMissingAgentRoot &&
+      shouldSkipProjectAgentDir(agentType, isGlobal, cwd, options.createMissingAgentRoot ?? false);
 
     // For copy mode, skip canonical directory and copy directly to agent location
     if (installMode === 'copy') {
-      // Same rule as symlink mode below: don't create a project directory for an
-      // agent the project doesn't use (#2058).
-      if (
-        shouldSkipProjectAgentDir(agentType, isGlobal, cwd, options.createMissingAgentRoot ?? false)
-      ) {
-        return {
-          success: true,
-          path: agentDir,
-          mode: 'copy',
-          skipped: true,
-          skipReason: 'missing-agent-project-directory',
-        };
-      }
-      await replaceWithSkillCopy(skill.path, agentDir, agentType);
-
-      return {
-        success: true,
-        path: agentDir,
-        mode: 'copy',
-      };
+      if (skipsAgentDir()) return { success: true, path: agentDir, mode: 'copy', ...skipped };
+      await source.writeTo(agentDir);
+      return { success: true, path: agentDir, mode: 'copy' };
     }
-
-    const sourceIsCanonical = resolve(skill.path) === resolve(canonicalDir);
-    if (!sourceIsCanonical && pathsOverlap(skill.path, canonicalDir)) {
-      return {
-        success: true,
-        path: canonicalDir,
-        canonicalPath: canonicalDir,
-        mode: installMode,
-        skipped: true,
-      };
-    }
-
-    const linksAgentDir =
-      !(isGlobal && readsCanonicalGlobally(agentType)) &&
-      !shouldSkipProjectAgentDir(agentType, isGlobal, cwd, options.createMissingAgentRoot ?? false);
-    // Check every target before writing, so a refusal leaves nothing behind (#1723).
-    if (!sourceIsCanonical) await assertNotCategoryDir(canonicalDir);
-    if (linksAgentDir) await assertNotCategoryDir(agentDir);
 
     // Reuse an existing canonical copy when only adding another agent's link.
+    const sourceIsCanonical = !!source.path && resolve(source.path) === resolve(canonicalDir);
+    if (source.path && !sourceIsCanonical && pathsOverlap(source.path, canonicalDir)) {
+      return { ...canonical, skipped: true };
+    }
+
+    // Universal agents read the canonical global dir, so they need no agent-specific
+    // symlink (e.g. ~/.copilot/skills), which would only duplicate the skill.
+    const readsCanonical = isGlobal && readsCanonicalGlobally(agentType);
+    // Check every target before writing, so a refusal leaves nothing behind (#1723).
+    if (!sourceIsCanonical) await assertNotCategoryDir(canonicalDir);
+    if (!readsCanonical && !skipsAgentDir()) await assertNotCategoryDir(agentDir);
+
     if (!sourceIsCanonical) {
-      if (installMode === 'link') {
-        // Link mode: the canonical dir itself points at the source, nothing is copied.
-        if (!(await createSymlink(skill.path, canonicalDir))) {
-          await replaceWithSkillCopy(skill.path, canonicalDir, agentType);
-        }
-      } else {
-        // Symlink mode: copy to canonical location and symlink to agent location
-        await replaceWithSkillCopy(skill.path, canonicalDir, agentType);
-      }
+      // Link mode: the canonical dir itself points at the source, nothing is copied.
+      const linked =
+        installMode === 'link' && !!source.path && (await createSymlink(source.path, canonicalDir));
+      if (!linked) await source.writeTo(canonicalDir);
     }
 
-    // For universal agents with global install, the skill is already in the canonical
-    // ~/.agents/skills directory. Skip creating a symlink to the agent-specific global dir
-    // (e.g. ~/.copilot/skills) to avoid duplicates.
-    if (isGlobal && readsCanonicalGlobally(agentType)) {
-      return {
-        success: true,
-        path: canonicalDir,
-        canonicalPath: canonicalDir,
-        mode: installMode,
-      };
-    }
+    if (readsCanonical) return canonical;
+    if (skipsAgentDir()) return { ...canonical, ...skipped };
 
-    // For project-level installs, skip creating symlinks for non-universal agents
-    // whose config directory doesn't already exist in the project. This prevents
-    // creating directories like .windsurf/, .kiro/, etc. when those agents aren't
-    // actually used in this project. The skill is already available in .agents/skills/.
-    if (
-      shouldSkipProjectAgentDir(agentType, isGlobal, cwd, options.createMissingAgentRoot ?? false)
-    ) {
-      return {
-        success: true,
-        path: canonicalDir,
-        canonicalPath: canonicalDir,
-        mode: installMode,
-        skipped: true,
-        skipReason: 'missing-agent-project-directory',
-      };
-    }
-
-    const symlinkCreated = await createSymlink(canonicalDir, agentDir);
-
-    if (!symlinkCreated) {
-      // Symlink failed, fall back to copy
-      await replaceWithSkillCopy(skill.path, agentDir, agentType);
-
-      return {
-        success: true,
-        path: agentDir,
-        canonicalPath: canonicalDir,
-        mode: installMode,
-        symlinkFailed: true,
-      };
-    }
-
-    return {
-      success: true,
-      path: agentDir,
-      canonicalPath: canonicalDir,
-      mode: installMode,
-    };
+    if (await createSymlink(canonicalDir, agentDir)) return { ...canonical, path: agentDir };
+    // Symlink failed, fall back to copy
+    await source.writeTo(agentDir);
+    return { ...canonical, path: agentDir, symlinkFailed: true };
   } catch (error) {
     return installFailure(agentDir, installMode, error);
   }
+}
+
+/** Install a skill from its directory on disk. */
+export function installSkillForAgent(
+  skill: Skill,
+  agentType: AgentType,
+  options: InstallOptions = {}
+): Promise<InstallResult> {
+  return installForAgent(
+    skill.name || basename(skill.path),
+    {
+      path: skill.path,
+      writeTo: (dir) => replaceWithSkillCopy(skill.path, dir, agentType),
+      skipMissingAgentRoot: true,
+    },
+    agentType,
+    options
+  );
 }
 
 /**
@@ -785,62 +755,20 @@ async function writeSkillFiles(
   }
 }
 
-/**
- * Install a skill whose files are held in memory (well-known and blob skills).
- * Symlink mode writes to the canonical location and symlinks the agent dir to
- * it; copy mode writes straight to the agent dir.
- */
-async function installFilesForAgent(
+/** Install a skill whose files are held in memory (well-known and blob skills). */
+function installFilesForAgent(
   installName: string,
   files: () => Iterable<SkillFile>,
   executables: ReadonlySet<string> | undefined,
   agentType: AgentType,
   options: InstallOptions,
-  /** Honor the "don't create a missing agent project dir" rule (#2058). */
   skipMissingAgentRoot: boolean
 ): Promise<InstallResult> {
-  const target = resolveInstallTarget(installName, agentType, options);
-  if ('success' in target) return target;
-  const { isGlobal, cwd, installMode, canonicalDir, agentDir } = target;
   const writeTo = async (dir: string) => {
     await cleanAndCreateDirectory(dir);
     await writeSkillFiles(dir, files(), agentType, executables);
   };
-  const skipsAgentDir =
-    skipMissingAgentRoot &&
-    shouldSkipProjectAgentDir(agentType, isGlobal, cwd, options.createMissingAgentRoot ?? false);
-  const skipped = { skipped: true, skipReason: 'missing-agent-project-directory' } as const;
-
-  try {
-    if (installMode === 'copy') {
-      if (skipsAgentDir) return { success: true, path: agentDir, mode: 'copy', ...skipped };
-      await writeTo(agentDir);
-      return { success: true, path: agentDir, mode: 'copy' };
-    }
-
-    const canonical = {
-      success: true,
-      path: canonicalDir,
-      canonicalPath: canonicalDir,
-      mode: 'symlink',
-    } as const;
-    const readsCanonical = isGlobal && readsCanonicalGlobally(agentType);
-    // Check every target before writing, so a refusal leaves nothing behind (#1723).
-    await assertNotCategoryDir(canonicalDir);
-    if (!readsCanonical && !skipsAgentDir) await assertNotCategoryDir(agentDir);
-    await writeTo(canonicalDir);
-
-    // Universal agents read the canonical global dir, so they need no agent-specific symlink.
-    if (readsCanonical) return canonical;
-    if (skipsAgentDir) return { ...canonical, ...skipped };
-
-    if (await createSymlink(canonicalDir, agentDir)) return { ...canonical, path: agentDir };
-    // Symlink failed, fall back to copy
-    await writeTo(agentDir);
-    return { ...canonical, path: agentDir, symlinkFailed: true };
-  } catch (error) {
-    return installFailure(agentDir, installMode, error);
-  }
+  return installForAgent(installName, { writeTo, skipMissingAgentRoot }, agentType, options);
 }
 
 /**
