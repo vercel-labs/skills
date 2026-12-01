@@ -191,6 +191,15 @@ describe('lock commit pin', () => {
     expect(readFileSync(lockPath(), 'utf-8')).toBe('invalid project lock');
   });
 
+  it('suggests --source when a positional argument looks like a source', () => {
+    publish('v1');
+    expect(cli('add', SOURCE, '-a', 'universal', '-y').exitCode).toBe(0);
+
+    const result = cli('update', '-p', '-y', 'owner/skills');
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toContain('npx skills update --source owner/skills');
+  });
+
   describe('experimental_sync', () => {
     const sync = (...flags: string[]) =>
       cli('experimental_sync', '-y', '-a', 'universal', ...flags);

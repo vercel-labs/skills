@@ -1847,6 +1847,13 @@ export async function runUpdate(
     console.log(`${DIM}No installed skills found for the requested source.${RESET}`);
   } else if (!options.source && options.skills && totalFound === 0) {
     console.log(`${DIM}No installed skills found matching: ${options.skills.join(', ')}${RESET}`);
+    // Skill names never contain a slash, so this looks like a source.
+    const source = options.skills.find((name) => name.includes('/'));
+    if (source) {
+      console.log(
+        `${DIM}To filter by source, run${RESET} ${TEXT}npx skills ${mode} --source ${source}${RESET}`
+      );
+    }
   }
 
   console.log();
