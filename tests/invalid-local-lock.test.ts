@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
-import { runCli } from '../src/test-utils.ts';
+import { runCli } from '../src/utils/test-utils.ts';
 
 const CONFLICTED_LOCK = `<<<<<<< HEAD
 { "version": 2, "skills": {} }

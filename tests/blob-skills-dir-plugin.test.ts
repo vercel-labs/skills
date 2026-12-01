@@ -3,7 +3,7 @@
  * skills-dir plugin's manifest and hooks. Those repos must use the clone path.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { resetRepoTreeAuthState, tryBlobInstall } from '../src/blob.ts';
+import { resetRepoTreeAuthState, tryBlobInstall } from '../src/sources/blob.ts';
 
 function okResponse(body: unknown): Response {
   return new Response(JSON.stringify(body), {

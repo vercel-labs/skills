@@ -6,7 +6,7 @@ import {
   getNonUniversalAgents,
   getUniversalAgents,
   getVisibleUniversalAgents,
-} from '../src/agents.ts';
+} from '../src/agents/definitions.ts';
 
 describe('fx agent support', () => {
   it('uses the shared project and global roots that fx discovers natively', () => {

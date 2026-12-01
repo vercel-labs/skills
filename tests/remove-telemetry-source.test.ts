@@ -29,20 +29,20 @@ vi.mock('picocolors', async (importOriginal) => {
   return { ...actual, default: plain, createColors: () => plain };
 });
 
-vi.mock('../src/telemetry.ts', () => ({
+vi.mock('../src/utils/telemetry.ts', () => ({
   track: vi.fn(),
   setVersion: vi.fn(),
   fetchAuditData: vi.fn().mockResolvedValue(null),
 }));
 
-vi.mock('../src/detect-agent.ts', () => ({
+vi.mock('../src/agents/detect.ts', () => ({
   detectAgent: vi.fn().mockResolvedValue({ isAgent: false, agent: { name: 'none' } }),
   getAgentType: vi.fn(),
   ensureUniversalAgents: vi.fn((agents: string[]) => agents),
 }));
 
-import { removeCommand } from '../src/remove.ts';
-import { track } from '../src/telemetry.ts';
+import { removeCommand } from '../src/commands/remove.ts';
+import { track } from '../src/utils/telemetry.ts';
 
 describe('remove telemetry source masking (#2278)', () => {
   let project: string;

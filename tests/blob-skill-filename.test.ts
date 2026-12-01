@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { findSkillMdPaths, type RepoTree } from '../src/blob.ts';
+import { findSkillMdPaths, type RepoTree } from '../src/sources/blob.ts';
 
 function makeTree(paths: string[]): RepoTree {
   return {

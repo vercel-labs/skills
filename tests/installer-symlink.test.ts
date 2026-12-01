@@ -17,7 +17,7 @@ import {
 } from 'node:fs/promises';
 import { isAbsolute, join, relative } from 'node:path';
 import { tmpdir } from 'node:os';
-import { installSkillForAgent, installBlobSkillForAgent } from '../src/installer.ts';
+import { installSkillForAgent, installBlobSkillForAgent } from '../src/agents/installer.ts';
 
 async function makeSkillSource(root: string, name: string): Promise<string> {
   const dir = join(root, 'source-skill');

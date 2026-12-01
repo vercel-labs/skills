@@ -9,9 +9,9 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
-import { discoverSkills } from '../src/skills.ts';
-import { installSkillForAgent } from '../src/installer.ts';
-import { runCli } from '../src/test-utils.ts';
+import { discoverSkills } from '../src/skills/discovery.ts';
+import { installSkillForAgent } from '../src/agents/installer.ts';
+import { runCli } from '../src/utils/test-utils.ts';
 
 describe('skills-dir plugin installs', () => {
   let testDir: string;

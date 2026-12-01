@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fetchAuditData, flushTelemetry, track } from '../src/telemetry.ts';
+import { fetchAuditData, flushTelemetry, track } from '../src/utils/telemetry.ts';
 
 describe('direct telemetry endpoints', () => {
   const fetchMock = vi.fn();

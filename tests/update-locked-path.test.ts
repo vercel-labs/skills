@@ -12,8 +12,8 @@ import { dirname, join } from 'path';
 import { tmpdir } from 'os';
 import { execFileSync } from 'child_process';
 import { pathToFileURL } from 'url';
-import { runCli } from '../src/test-utils.ts';
-import { computeSkillFolderHash } from '../src/local-lock.ts';
+import { runCli } from '../src/utils/test-utils.ts';
+import { computeSkillFolderHash } from '../src/lock/local.ts';
 
 // A clone where Git uses core.autocrlf (Windows) checks text files out as CRLF.
 const readText = (path: string) => readFileSync(path, 'utf-8').replaceAll('\r\n', '\n');
