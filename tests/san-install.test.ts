@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { describe, expect, it } from 'vitest';
-import { runCli } from '../src/test-utils.ts';
+import { runCli } from '../src/utils/test-utils.ts';
 
 describe('San installation', () => {
   it.each([
