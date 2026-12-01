@@ -3,8 +3,8 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import * as tar from 'tar';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { downloadSource } from '../src/download-source.ts';
-import { discoverSkills } from '../src/skills.ts';
+import { downloadSource } from '../src/sources/download.ts';
+import { discoverSkills } from '../src/skills/discovery.ts';
 import { createZip } from './fixtures/zip.ts';
 
 function mockFetchFile(filePath: string): void {

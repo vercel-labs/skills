@@ -1,10 +1,9 @@
 import { lstat, readdir } from 'fs/promises';
 import { join, posix } from 'path';
+import { defaultInstallMode, nonInteractiveTargetAgents } from '../commands/add/targets.ts';
 import {
-  defaultInstallMode,
   collectInstalled,
   installToTargets,
-  nonInteractiveTargetAgents,
   recordGlobalLock,
   recordGlobalWellKnownLock,
   recordProjectLock,
@@ -15,19 +14,18 @@ import {
   type TargetInstallResult,
   renameSkill,
   validateRename,
-} from '../add.ts';
-import { agents as agentConfigs } from '../agents.ts';
+} from '../commands/add/pipeline.ts';
+import { agents as agentConfigs } from '../agents/definitions.ts';
 import type { Diagnostic } from 'nostics';
-import { diagnostics, type DiagnosticCode } from '../diagnostics.ts';
-import { readLocalLock } from '../local-lock.ts';
-import { filterSkills, getSkillDisplayName } from '../skills.ts';
-import { sanitizeName } from '../installer.ts';
-import { flushTelemetry, setVersion } from '../telemetry.ts';
+import { diagnostics, type DiagnosticCode, withWarnings } from '../diagnostics.ts';
+import { readLocalLock } from '../lock/local.ts';
+import { filterSkills, getSkillDisplayName } from '../skills/discovery.ts';
+import { sanitizeName } from '../agents/installer.ts';
+import { flushTelemetry, setVersion } from '../utils/telemetry.ts';
 import type { AgentType, Skill } from '../types.ts';
 import { version } from './version.ts';
 import { assertKnownAgents, isAgentAllowed, resolveConfig, type ResolvedConfig } from './config.ts';
 import { getFetchedSource, openSource } from './resolve.ts';
-import { withWarnings } from '../warnings.ts';
 import type {
   InstalledSkillTarget,
   InstallFailure,

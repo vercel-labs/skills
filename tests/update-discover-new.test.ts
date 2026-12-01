@@ -15,8 +15,8 @@ import {
 import { tmpdir } from 'os';
 import { dirname, join } from 'path';
 import { pathToFileURL } from 'url';
-import { runCli } from '../src/test-utils.ts';
-import { computeSkillFolderHash } from '../src/skill-hash.ts';
+import { runCli } from '../src/utils/test-utils.ts';
+import { computeSkillFolderHash } from '../src/skills/hash.ts';
 
 describe('update discovery for tracked Git sources', () => {
   let root: string;

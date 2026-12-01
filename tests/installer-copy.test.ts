@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { access, chmod, mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { installBlobSkillForAgent, installSkillForAgent } from '../src/installer.ts';
+import { installBlobSkillForAgent, installSkillForAgent } from '../src/agents/installer.ts';
 
 async function makeSkillSource(root: string, name: string): Promise<string> {
   const dir = join(root, 'source-skill');

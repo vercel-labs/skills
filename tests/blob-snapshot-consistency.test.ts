@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import type { TreeEntry } from '../src/blob.ts';
+import type { TreeEntry } from '../src/sources/blob.ts';
 
 // Keep the installer, locks, discovery, blob resolution and update checks real.
 vi.mock('@clack/prompts', () => {
@@ -17,23 +17,23 @@ vi.mock('@clack/prompts', () => {
     spinner: () => ({ start: noop, stop: noop, message: noop }),
   };
 });
-vi.mock('../src/telemetry.ts', () => ({
+vi.mock('../src/utils/telemetry.ts', () => ({
   track: vi.fn(),
   setVersion: vi.fn(),
   setDetectedAgent: vi.fn(),
   fetchAuditData: vi.fn().mockResolvedValue(null),
   isEnabled: vi.fn(() => false),
 }));
-vi.mock('../src/detect-agent.ts', () => ({
+vi.mock('../src/agents/detect.ts', () => ({
   detectAgent: vi.fn().mockResolvedValue({ isAgent: false, agent: { name: 'none' } }),
   getAgentType: vi.fn(),
 }));
-vi.mock('../src/source-parser.ts', async (importActual) => ({
-  ...(await importActual<typeof import('../src/source-parser.ts')>()),
+vi.mock('../src/sources/parser.ts', async (importActual) => ({
+  ...(await importActual<typeof import('../src/sources/parser.ts')>()),
   isRepoPrivate: vi.fn().mockResolvedValue(false),
 }));
-vi.mock('../src/git.ts', async (importActual) => ({
-  ...(await importActual<typeof import('../src/git.ts')>()),
+vi.mock('../src/sources/git.ts', async (importActual) => ({
+  ...(await importActual<typeof import('../src/sources/git.ts')>()),
   cloneRepo: vi.fn(),
   cleanupTempDir: vi.fn().mockResolvedValue(undefined),
 }));
@@ -90,7 +90,7 @@ function mockSnapshot(
 
 describe('snapshot content matches the GitHub tree', () => {
   beforeEach(async () => {
-    const { resetRepoTreeAuthState } = await import('../src/blob.ts');
+    const { resetRepoTreeAuthState } = await import('../src/sources/blob.ts');
     resetRepoTreeAuthState();
   });
 
@@ -104,7 +104,7 @@ describe('snapshot content matches the GitHub tree', () => {
         { path: 'reference.md', contents: '# Older reference\n' },
       ]
     );
-    const { tryBlobInstall } = await import('../src/blob.ts');
+    const { tryBlobInstall } = await import('../src/sources/blob.ts');
     await expect(tryBlobInstall(SOURCE)).resolves.toBeNull();
   });
 
@@ -116,7 +116,7 @@ describe('snapshot content matches the GitHub tree', () => {
         { path: 'removed-reference.md', contents: '# Deleted upstream\n' },
       ]
     );
-    const { tryBlobInstall } = await import('../src/blob.ts');
+    const { tryBlobInstall } = await import('../src/sources/blob.ts');
     await expect(tryBlobInstall(SOURCE)).resolves.toBeNull();
   });
 
@@ -134,7 +134,7 @@ describe('snapshot content matches the GitHub tree', () => {
         { path: 'empty.txt', contents: '' },
       ]
     );
-    const { tryBlobInstall } = await import('../src/blob.ts');
+    const { tryBlobInstall } = await import('../src/sources/blob.ts');
     const result = await tryBlobInstall(SOURCE);
     expect(result?.skills[0]?.files).toHaveLength(3);
   });
@@ -153,7 +153,7 @@ describe('snapshot content matches the GitHub tree', () => {
         { path: 'reference.md', contents: REFERENCE },
       ]
     );
-    const { tryBlobInstall } = await import('../src/blob.ts');
+    const { tryBlobInstall } = await import('../src/sources/blob.ts');
     const result = await tryBlobInstall(SOURCE);
     expect([...(result?.skills[0]?.executables ?? [])]).toEqual(['scripts/run.sh']);
   });
@@ -166,7 +166,7 @@ describe('snapshot content matches the GitHub tree', () => {
         { path: 'package.json', contents: '{}' },
       ]
     );
-    const { tryBlobInstall } = await import('../src/blob.ts');
+    const { tryBlobInstall } = await import('../src/sources/blob.ts');
     await expect(tryBlobInstall(SOURCE)).resolves.toBeNull();
   });
 
@@ -179,14 +179,14 @@ describe('snapshot content matches the GitHub tree', () => {
         { path: 'removed-source.ts', contents: 'unrelated old source' },
       ]
     );
-    const { tryBlobInstall } = await import('../src/blob.ts');
+    const { tryBlobInstall } = await import('../src/sources/blob.ts');
     const result = await tryBlobInstall(SOURCE);
     expect(result?.skills[0]?.files).toEqual([{ path: 'SKILL.md', contents: SKILL_MD }]);
   });
 
   it('falls back when a root snapshot contains no SKILL.md', async () => {
     mockSnapshot([blob('SKILL.md', SKILL_MD)], [{ path: 'README.md', contents: '# README' }]);
-    const { tryBlobInstall } = await import('../src/blob.ts');
+    const { tryBlobInstall } = await import('../src/sources/blob.ts');
     await expect(tryBlobInstall(SOURCE)).resolves.toBeNull();
   });
 
@@ -199,7 +199,7 @@ describe('snapshot content matches the GitHub tree', () => {
       ],
       [{ path: 'SKILL.md', contents: SKILL_MD }]
     );
-    const { tryBlobInstall } = await import('../src/blob.ts');
+    const { tryBlobInstall } = await import('../src/sources/blob.ts');
     await expect(tryBlobInstall(SOURCE)).resolves.not.toBeNull();
   });
 });
@@ -248,7 +248,7 @@ describe('global add and update with a lagging snapshot', () => {
     vi.stubEnv('XDG_STATE_HOME', '');
     originalCwd = process.cwd();
     process.chdir(base);
-    const { cloneRepo } = await import('../src/git.ts');
+    const { cloneRepo } = await import('../src/sources/git.ts');
     vi.mocked(cloneRepo).mockResolvedValue(fixture);
     vi.spyOn(process, 'exit').mockImplementation((() => {
       throw new Error('Unexpected process.exit');
@@ -277,10 +277,10 @@ describe('global add and update with a lagging snapshot', () => {
   });
 
   it('installs current clone bytes before recording the current tree and reporting up to date', async () => {
-    const { runAdd } = await import('../src/add.ts');
-    const { runUpdate } = await import('../src/update.ts');
-    const { readSkillLock } = await import('../src/skill-lock.ts');
-    const { cloneRepo } = await import('../src/git.ts');
+    const { runAdd } = await import('../src/commands/add/add.ts');
+    const { runUpdate } = await import('../src/commands/update/update.ts');
+    const { readSkillLock } = await import('../src/lock/global.ts');
+    const { cloneRepo } = await import('../src/sources/git.ts');
     await runAdd([SOURCE], { global: true, yes: true, agent: ['universal'], mode: 'symlink' });
     const installed = join(testHome, '.agents', 'skills', 'snapshot-test');
     const lock = await readSkillLock();

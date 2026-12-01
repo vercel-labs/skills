@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Diagnostic } from 'nostics';
-import type { PartnerAudit } from '../src/telemetry.ts';
+import type { PartnerAudit } from '../src/utils/telemetry.ts';
 import type { Skill } from '../src/types.ts';
 
 const { fetchAuditData, isEnabled, lookupGitHubRepo } = vi.hoisted(() => ({
@@ -9,21 +9,21 @@ const { fetchAuditData, isEnabled, lookupGitHubRepo } = vi.hoisted(() => ({
   lookupGitHubRepo: vi.fn(),
 }));
 
-vi.mock('../src/telemetry.ts', async (importActual) => ({
-  ...(await importActual<typeof import('../src/telemetry.ts')>()),
+vi.mock('../src/utils/telemetry.ts', async (importActual) => ({
+  ...(await importActual<typeof import('../src/utils/telemetry.ts')>()),
   fetchAuditData,
   isEnabled,
 }));
 
-vi.mock('../src/source-parser.ts', async (importActual) => ({
-  ...(await importActual<typeof import('../src/source-parser.ts')>()),
+vi.mock('../src/sources/parser.ts', async (importActual) => ({
+  ...(await importActual<typeof import('../src/sources/parser.ts')>()),
   lookupGitHubRepo,
 }));
 
-const { warnFlaggedAudits } = await import('../src/add.ts');
+const { warnFlaggedAudits } = await import('../src/commands/add/pipeline.ts');
 const { formatError } = await import('../src/diagnostics.ts');
-const { parseSource } = await import('../src/source-parser.ts');
-const { withWarnings } = await import('../src/warnings.ts');
+const { parseSource } = await import('../src/sources/parser.ts');
+const { withWarnings } = await import('../src/diagnostics.ts');
 
 const skill = (name: string, renamedFrom?: string): Skill => ({
   name,

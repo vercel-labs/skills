@@ -4,8 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { describe, it, expect, afterEach, vi } from 'vitest';
-import { installWellKnownSkillForAgent } from '../src/installer.ts';
-import { WellKnownProvider, WellKnownScopeNotFoundError } from '../src/providers/wellknown.ts';
+import { installWellKnownSkillForAgent } from '../src/agents/installer.ts';
+import { WellKnownProvider, WellKnownScopeNotFoundError } from '../src/sources/wellknown.ts';
 import { createZip } from './fixtures/zip.ts';
 
 const SCHEMA_V2 = 'https://schemas.agentskills.io/discovery/0.2.0/schema.json';
@@ -809,7 +809,7 @@ describe('WellKnownProvider', () => {
 
 describe('parseSource with well-known URLs', async () => {
   // Import parseSource after provider is defined
-  const { parseSource } = await import('../src/source-parser.ts');
+  const { parseSource } = await import('../src/sources/parser.ts');
 
   it('should parse arbitrary URL as well-known type', () => {
     const result = parseSource('https://example.com');

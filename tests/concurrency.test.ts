@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { fetchConcurrency, mapConcurrent } from '../src/concurrency.ts';
+import { fetchConcurrency, mapConcurrent } from '../src/utils/concurrency.ts';
 
 describe('mapConcurrent', () => {
   it('keeps input order even when later items finish first', async () => {

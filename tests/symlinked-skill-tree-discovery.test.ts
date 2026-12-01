@@ -13,7 +13,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdirSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import { join, relative, dirname, sep } from 'path';
 import { tmpdir } from 'os';
-import { discoverSkills } from '../src/skills.ts';
+import { discoverSkills } from '../src/skills/discovery.ts';
 
 const isWindows = process.platform === 'win32';
 

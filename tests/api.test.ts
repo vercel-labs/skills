@@ -83,7 +83,7 @@ afterEach(() => {
     if (savedEnv[key] === undefined) delete process.env[key];
     else process.env[key] = savedEnv[key];
   }
-  vi.doUnmock('../src/add.ts');
+  vi.doUnmock('../src/commands/add/pipeline.ts');
   rmSync(root, { recursive: true, force: true });
 });
 
@@ -334,8 +334,8 @@ describe('installSkills', () => {
 describe('telemetry', () => {
   it('is sent unless turned off per call or in config', async () => {
     const trackSourceInstall = vi.fn(async () => {});
-    vi.doMock('../src/add.ts', async (importOriginal) => ({
-      ...(await importOriginal<typeof import('../src/add.ts')>()),
+    vi.doMock('../src/commands/add/pipeline.ts', async (importOriginal) => ({
+      ...(await importOriginal<typeof import('../src/commands/add/pipeline.ts')>()),
       trackSourceInstall,
     }));
     vi.resetModules();

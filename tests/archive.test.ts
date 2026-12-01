@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { readZipArchive } from '../src/archive.ts';
+import { readZipArchive } from '../src/sources/archive.ts';
 import { createZip } from './fixtures/zip.ts';
 
 function convertToZip64(archive: Buffer): Buffer {

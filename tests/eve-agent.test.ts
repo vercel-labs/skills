@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { detectInstalledAgents, getEveSubagents } from '../src/agents.ts';
+import { detectInstalledAgents, getEveSubagents } from '../src/agents/definitions.ts';
 import {
   getAgentBaseDir,
   getEveSubagentSkillsDir,
@@ -10,7 +10,7 @@ import {
   installSkillForAgent,
   isSkillInstalled,
   listInstalledSkills,
-} from '../src/installer.ts';
+} from '../src/agents/installer.ts';
 
 async function makeEveProject(): Promise<string> {
   const projectDir = await mkdtemp(join(tmpdir(), 'skills-eve-'));

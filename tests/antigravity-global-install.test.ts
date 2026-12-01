@@ -16,15 +16,15 @@ import {
 } from 'fs';
 import { tmpdir } from 'os';
 import { join, resolve, dirname } from 'path';
-import { runCli } from '../src/test-utils.ts';
-import { readsCanonicalGlobally } from '../src/agents.ts';
+import { runCli } from '../src/utils/test-utils.ts';
+import { readsCanonicalGlobally } from '../src/agents/definitions.ts';
 import type { AgentType } from '../src/types.ts';
 import * as prompts from '@clack/prompts';
-import { searchMultiselect } from '../src/prompts/search-multiselect.ts';
-import { runAdd } from '../src/add.ts';
-import { wellKnownProvider } from '../src/providers/index.ts';
+import { searchMultiselect } from '../src/ui/search-multiselect.ts';
+import { runAdd } from '../src/commands/add/add.ts';
+import { wellKnownProvider } from '../src/sources/wellknown.ts';
 
-// In-process `add` runs below get their own home (fixed before src/agents.ts reads it),
+// In-process `add` runs below get their own home (fixed before src/agents/definitions.ts reads it),
 // detected agents and prompt answers.
 const host = await vi.hoisted(async () => {
   const { mkdtempSync } = await import('fs');
@@ -42,21 +42,21 @@ vi.mock('os', async (importOriginal) => ({
   ...(await importOriginal<typeof import('os')>()),
   homedir: () => host.home,
 }));
-vi.mock('../src/agents.ts', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../src/agents.ts')>()),
+vi.mock('../src/agents/definitions.ts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/agents/definitions.ts')>()),
   detectInstalledAgents: async () => host.detected,
 }));
-vi.mock('../src/detect-agent.ts', () => ({
+vi.mock('../src/agents/detect.ts', () => ({
   detectAgent: async () => ({ isAgent: false, agent: { name: 'none' } }),
   getAgentType: () => null,
 }));
-vi.mock('../src/telemetry.ts', () => ({
+vi.mock('../src/utils/telemetry.ts', () => ({
   track: vi.fn(),
   setVersion: vi.fn(),
   fetchAuditData: vi.fn().mockResolvedValue(null),
 }));
-vi.mock('../src/prompts/search-multiselect.ts', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../src/prompts/search-multiselect.ts')>()),
+vi.mock('../src/ui/search-multiselect.ts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/ui/search-multiselect.ts')>()),
   // The user keeps the locked agents and ticks Antigravity whenever it is offered.
   searchMultiselect: vi.fn(
     async (opts: {
