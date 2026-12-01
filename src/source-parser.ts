@@ -229,18 +229,108 @@ function parseAzureReposSource(
   };
 }
 
-/**
- * The path (without query) of `input` when its host is exactly `host` or
- * `www.{host}`, with or without an http(s) scheme. Null for any other host.
- */
-function pathOnHost(input: string, host: string): string | null {
+/** An http(s) URL split into parts. The query and fragment are dropped. */
+interface WebUrl {
+  /** `scheme://authority`, userinfo and port kept; `https` when the input has no scheme. */
+  origin: string;
+  /** Lowercase host with port, without userinfo. */
+  host: string;
+  /** Lowercase host without port or userinfo. */
+  hostname: string;
+  /**
+   * Raw path segments, empty ones dropped. Unlike `new URL`, `.` and `..` stay
+   * as-is, so `sanitizeSubpath` still sees them.
+   */
+  segments: string[];
+}
+
+function splitWebUrl(input: string, options: { requireScheme: boolean }): WebUrl | null {
   // Always matches: every part is optional.
-  const match = input.match(/^(?:https?:\/\/)?([^/?#]*)([^?#]*)/i)!;
-  const hostname = match[1]!
-    .replace(/^[^@]*@/, '')
-    .replace(/:\d*$/, '')
-    .toLowerCase();
-  return hostname === host || hostname === `www.${host}` ? match[2]! : null;
+  const [, scheme, authority, path] = input.match(/^(?:(https?):\/\/)?([^/?#]*)([^?#]*)/i)!;
+  if (!authority || (options.requireScheme && !scheme)) {
+    return null;
+  }
+  const host = authority.replace(/^[^@]*@/, '').toLowerCase();
+  return {
+    origin: `${scheme?.toLowerCase() ?? 'https'}://${authority}`,
+    host,
+    hostname: host.replace(/:\d*$/, ''),
+    segments: path!.split('/').filter(Boolean),
+  };
+}
+
+/** `input` split into parts when its host is exactly `host` or `www.{host}`, scheme optional. */
+function webUrlOnHost(input: string, host: string): WebUrl | null {
+  const url = splitWebUrl(input, { requireScheme: false });
+  return url && (url.hostname === host || url.hostname === `www.${host}`) ? url : null;
+}
+
+/**
+ * The ref and subpath in the path segments after a tree marker (`tree` on
+ * GitHub, `-/tree` on GitLab). Segments are percent-decoded.
+ */
+function treeRefAndSubpath(segments: string[]): { ref: string; subpath?: string } {
+  const [ref, ...subpath] = segments.map(decodePathPart);
+  return {
+    ref: ref!,
+    ...(subpath.length > 0 ? { subpath: sanitizeSubpath(subpath.join('/')) } : {}),
+  };
+}
+
+/**
+ * A GitHub web URL (`/owner/repo[.git][/tree/ref[/subpath]]`) on github.com or
+ * an Enterprise host. Other pages under the repo (`/blob/...`, `/issues`)
+ * resolve to the repo itself.
+ */
+function parseGitHubWebUrl(
+  url: WebUrl,
+  type: 'github' | 'git',
+  fragmentRef?: string,
+  fragmentSkillFilter?: string
+): ParsedSource | null {
+  const [owner, rawRepo, marker, ...rest] = url.segments;
+  const repo = rawRepo?.replace(/\.git$/, '');
+  if (!owner || !repo) {
+    return null;
+  }
+  const tree = marker === 'tree' && rest.length > 0 ? treeRefAndSubpath(rest) : undefined;
+  const ref = tree?.ref ?? fragmentRef;
+  return {
+    type,
+    url: `${type === 'github' ? 'https://github.com' : url.origin}/${owner}/${repo}.git`,
+    ...(ref ? { ref } : {}),
+    ...(tree?.subpath ? { subpath: tree.subpath } : {}),
+    ...(fragmentSkillFilter ? { skillFilter: fragmentSkillFilter } : {}),
+  };
+}
+
+/**
+ * A GitLab web URL. GitLab puts every repo page after a `-` segment
+ * (`/group/sub/repo/-/tree/ref/path`), which also ends the repo path, so
+ * subgroups of any depth work. Returns null without `/-/tree/{ref}`, unless
+ * `anyPage` is set (gitlab.com, where the host already says it is GitLab).
+ */
+function parseGitLabWebUrl(
+  url: WebUrl,
+  options: { anyPage: boolean },
+  fragmentRef?: string,
+  fragmentSkillFilter?: string
+): ParsedSource | null {
+  const dash = url.segments.indexOf('-');
+  const repoSegments = dash < 0 ? url.segments : url.segments.slice(0, dash);
+  const isTree = dash > 0 && url.segments[dash + 1] === 'tree' && url.segments.length > dash + 2;
+  if (!isTree && !(options.anyPage && repoSegments.length >= 2)) {
+    return null;
+  }
+  const tree = isTree ? treeRefAndSubpath(url.segments.slice(dash + 2)) : undefined;
+  const ref = tree?.ref ?? fragmentRef;
+  return {
+    type: 'gitlab',
+    url: `${url.origin}/${repoSegments.join('/').replace(/\.git$/, '')}.git`,
+    ...(ref ? { ref } : {}),
+    ...(tree?.subpath ? { subpath: tree.subpath } : {}),
+    ...(fragmentSkillFilter ? { skillFilter: fragmentSkillFilter } : {}),
+  };
 }
 
 /**
@@ -553,27 +643,11 @@ export function parseSource(
 
   // Explicit GitHub Enterprise URL. Use generic git handling for cloning and
   // updates because the GitHub.com API/blob fast paths target the public host.
-  if (getGitHubHost() !== 'github.com' && /^https?:\/\//.test(input)) {
-    try {
-      const parsedUrl = new URL(input);
-      if (isGitHubHost(parsedUrl.host) && parsedUrl.host !== 'github.com') {
-        const segments = parsedUrl.pathname.split('/').filter(Boolean);
-        const [owner, rawRepo, marker, ref, ...subpathSegments] = segments;
-        if (owner && rawRepo) {
-          const repo = rawRepo.replace(/\.git$/, '');
-          const isTreeUrl = marker === 'tree' && ref;
-          return {
-            type: 'git',
-            url: `${parsedUrl.protocol}//${parsedUrl.host}/${owner}/${repo}.git`,
-            ...(isTreeUrl ? { ref } : fragmentRef ? { ref: fragmentRef } : {}),
-            ...(isTreeUrl && subpathSegments.length > 0
-              ? { subpath: sanitizeSubpath(subpathSegments.join('/')) }
-              : {}),
-          };
-        }
-      }
-    } catch {
-      // Fall through to the remaining source formats.
+  const enterpriseUrl = splitWebUrl(input, { requireScheme: true });
+  if (enterpriseUrl && enterpriseUrl.host !== 'github.com' && isGitHubHost(enterpriseUrl.host)) {
+    const enterprise = parseGitHubWebUrl(enterpriseUrl, 'git', fragmentRef, fragmentSkillFilter);
+    if (enterprise) {
+      return enterprise;
     }
   }
 
@@ -593,79 +667,27 @@ export function parseSource(
 
   // GitHub.com URLs. Only match when github.com is the host, so proxy and
   // mirror URLs that embed github.com in their path keep their own host (#2079).
-  const githubPath = pathOnHost(input, 'github.com');
-  if (githubPath !== null) {
-    // https://github.com/owner/repo/tree/branch[/path/to/skill]
-    const treeMatch = githubPath.match(/^\/([^/]+)\/([^/]+)\/tree\/([^/]+)(?:\/(.+?))?\/?$/);
-    if (treeMatch) {
-      const [, owner, repo, ref, subpath] = treeMatch;
-      return {
-        type: 'github',
-        url: `https://github.com/${owner}/${repo}.git`,
-        ref: ref || fragmentRef,
-        ...(subpath ? { subpath: sanitizeSubpath(subpath) } : {}),
-      };
-    }
-
-    // https://github.com/owner/repo[.git][/anything]
-    const repoMatch = githubPath.match(/^\/([^/]+)\/([^/]+)/);
-    if (repoMatch) {
-      const [, owner, repo] = repoMatch;
-      return {
-        type: 'github',
-        url: `https://github.com/${owner}/${repo!.replace(/\.git$/, '')}.git`,
-        ...(fragmentRef ? { ref: fragmentRef } : {}),
-      };
-    }
+  // Web URLs are split by hand rather than with `new URL`, which would drop
+  // `..` segments before `sanitizeSubpath` sees them, and the query and
+  // fragment are ignored (the GitLab UI adds `?ref_type=heads`, #2122).
+  const githubUrl = webUrlOnHost(input, 'github.com');
+  const github =
+    githubUrl && parseGitHubWebUrl(githubUrl, 'github', fragmentRef, fragmentSkillFilter);
+  if (github) {
+    return github;
   }
 
-  // GitLab URL with path (any GitLab instance): https://gitlab.com/owner/repo/-/tree/branch/path
-  // Key identifier is the "/-/tree/" path pattern unique to GitLab.
-  // Supports subgroups by using a non-greedy match for the repository path.
-  // The GitLab UI adds ?ref_type=heads, which is not part of the ref or path (#2122).
-  const gitlabTreeUrl = input.replace(/\?.*$/, '');
-  const gitlabTreeWithPathMatch = gitlabTreeUrl.match(
-    /^(https?):\/\/([^/]+)\/(.+?)\/-\/tree\/([^/]+)\/(.+)/
-  );
-  if (gitlabTreeWithPathMatch) {
-    const [, protocol, hostname, repoPath, ref, subpath] = gitlabTreeWithPathMatch;
-    if (hostname !== 'github.com' && repoPath) {
-      return {
-        type: 'gitlab',
-        url: `${protocol}://${hostname}/${repoPath.replace(/\.git$/, '')}.git`,
-        ref: ref || fragmentRef,
-        subpath: subpath ? sanitizeSubpath(subpath) : subpath,
-      };
-    }
-  }
-
-  // GitLab URL with branch only (any GitLab instance): https://gitlab.com/owner/repo/-/tree/branch
-  const gitlabTreeMatch = gitlabTreeUrl.match(/^(https?):\/\/([^/]+)\/(.+?)\/-\/tree\/([^/]+)\/?$/);
-  if (gitlabTreeMatch) {
-    const [, protocol, hostname, repoPath, ref] = gitlabTreeMatch;
-    if (hostname !== 'github.com' && repoPath) {
-      return {
-        type: 'gitlab',
-        url: `${protocol}://${hostname}/${repoPath.replace(/\.git$/, '')}.git`,
-        ref: ref || fragmentRef,
-      };
-    }
-  }
-
-  // GitLab.com URL: https://gitlab.com/owner/repo or https://gitlab.com/group/subgroup/repo
-  // Only for the official gitlab.com domain for user convenience.
-  // Supports nested subgroups (e.g., gitlab.com/group/subgroup1/subgroup2/repo).
-  const gitlabRepoMatch = pathOnHost(input, 'gitlab.com')?.match(/^\/(.+?)(?:\.git)?\/?$/);
-  if (gitlabRepoMatch) {
-    const repoPath = gitlabRepoMatch[1]!;
-    // Must have at least owner/repo (one slash)
-    if (repoPath.includes('/')) {
-      return {
-        type: 'gitlab',
-        url: `https://gitlab.com/${repoPath}.git`,
-        ...(fragmentRef ? { ref: fragmentRef } : {}),
-      };
-    }
+  // GitLab URLs. Any host with a `/-/tree/{ref}` path, which is unique to
+  // GitLab; on gitlab.com, any repo URL.
+  const gitlabComUrl = webUrlOnHost(input, 'gitlab.com');
+  const gitlabUrl = gitlabComUrl
+    ? { ...gitlabComUrl, origin: 'https://gitlab.com' }
+    : splitWebUrl(input, { requireScheme: true });
+  const gitlab =
+    gitlabUrl &&
+    parseGitLabWebUrl(gitlabUrl, { anyPage: !!gitlabComUrl }, fragmentRef, fragmentSkillFilter);
+  if (gitlab) {
+    return gitlab;
   }
 
   // Proxy or mirror of a GitHub/GitLab repo, e.g. https://gh-proxy.org/github.com/owner/repo.

@@ -210,6 +210,22 @@ describe('source-parser', () => {
       });
     });
 
+    it('ignores the query and keeps .. for sanitizing in GitHub Enterprise tree URLs', () => {
+      vi.stubEnv('GH_HOST', 'github.example.com');
+
+      expect(
+        parseSource('https://github.example.com/acme/agent-skills/tree/main/skills/review/?x=1')
+      ).toEqual({
+        type: 'git',
+        url: 'https://github.example.com/acme/agent-skills.git',
+        ref: 'main',
+        subpath: 'skills/review',
+      });
+      expect(() =>
+        parseSource('https://github.example.com/acme/agent-skills/tree/main/../../etc')
+      ).toThrow(/Unsafe subpath/);
+    });
+
     it('does not override explicit github.com URLs with GH_HOST', () => {
       vi.stubEnv('GH_HOST', 'github.example.com');
 

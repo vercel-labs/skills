@@ -177,6 +177,92 @@ describe('parseSource', () => {
     });
   });
 
+  // GitHub and GitLab web URLs share one parser: the query, fragment, empty
+  // segments, and a trailing slash never reach the ref or subpath.
+  describe('GitHub and GitLab web URL edge cases', () => {
+    it.each([
+      [
+        'https://github.com/owner/repo/tree/main/skills/foo?plain=1',
+        {
+          type: 'github',
+          url: 'https://github.com/owner/repo.git',
+          ref: 'main',
+          subpath: 'skills/foo',
+        },
+      ],
+      [
+        'https://github.com/owner/repo/tree/main/',
+        { type: 'github', url: 'https://github.com/owner/repo.git', ref: 'main' },
+      ],
+      [
+        'https://github.com/owner/repo.git/tree/main/skills//foo/',
+        {
+          type: 'github',
+          url: 'https://github.com/owner/repo.git',
+          ref: 'main',
+          subpath: 'skills/foo',
+        },
+      ],
+      [
+        'https://github.com/owner/repo/tree/feature%2Fx/my%20skill',
+        {
+          type: 'github',
+          url: 'https://github.com/owner/repo.git',
+          ref: 'feature/x',
+          subpath: 'my skill',
+        },
+      ],
+      [
+        'https://github.com/owner/repo/tree/main/skills#@review',
+        {
+          type: 'github',
+          url: 'https://github.com/owner/repo.git',
+          ref: 'main',
+          subpath: 'skills',
+          skillFilter: 'review',
+        },
+      ],
+      [
+        'https://gitlab.com/group/sub/repo/-/blob/main/skills/foo/SKILL.md',
+        { type: 'gitlab', url: 'https://gitlab.com/group/sub/repo.git' },
+      ],
+      [
+        'https://gitlab.com/group/repo/-/merge_requests?scope=all',
+        { type: 'gitlab', url: 'https://gitlab.com/group/repo.git' },
+      ],
+      [
+        'https://gitlab.com/group/repo/-/tree/main/my%20skill?ref_type=heads#@review',
+        {
+          type: 'gitlab',
+          url: 'https://gitlab.com/group/repo.git',
+          ref: 'main',
+          subpath: 'my skill',
+          skillFilter: 'review',
+        },
+      ],
+      [
+        'https://user:token@git.corp.com:8443/group/repo.git/-/tree/main/skills/',
+        {
+          type: 'gitlab',
+          url: 'https://user:token@git.corp.com:8443/group/repo.git',
+          ref: 'main',
+          subpath: 'skills',
+        },
+      ],
+    ])('%s', (url, expected) => {
+      expect(parseSource(url)).toEqual(expected);
+    });
+
+    it.each([
+      'https://github.com/owner/repo/tree/main/../../etc?x=1',
+      'https://github.com/owner/repo/tree/main/%2e%2e/etc',
+      'https://gitlab.com/owner/repo/-/tree/main/..%2F..%2Fetc',
+      'https://git.corp.com/owner/repo/-/tree/main/a/../../etc',
+    ])('rejects path traversal: %s', (url) => {
+      expect(() => parseSource(url)).toThrow(/Unsafe subpath/);
+    });
+  });
+
   describe('Azure Repos URL tests', () => {
     it('Azure DevOps Services clone URL is git, not well-known', () => {
       const result = parseSource('https://dev.azure.com/fabrikam/FabrikamFiber/_git/skills');
