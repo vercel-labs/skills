@@ -32,15 +32,15 @@ The package is ESM only and requires Node.js 22.20 or later.
 
 ## Functions
 
-| Function                        | Description                                                                      |
-| ------------------------------- | -------------------------------------------------------------------------------- |
-| `getSupportedAgents()`          | Every supported agent (including `universal`): id, name, skills directories.     |
-| `detectAgents(options?)`        | Agents installed on this machine or in `cwd`, limited by `config.agents`.        |
-| `resolveSource(source, opts?)`  | Fetch a source and list its skills without installing. Returns a `SkillSource`.  |
-| `installSkills(source, opts?)`  | Install skills from a source string or a `SkillSource`.                          |
-| `listSkills(options?)`          | Project and global skills, with their install status, targets and lock details.  |
-| `removeSkills(names, options?)` | Remove skills by name (or lock source; `*` for all lock-tracked skills).         |
-| `version`                       | The installed package version.                                                   |
+| Function                        | Description                                                                     |
+| ------------------------------- | ------------------------------------------------------------------------------- |
+| `getSupportedAgents()`          | Every supported agent (including `universal`): id, name, skills directories.    |
+| `detectAgents(options?)`        | Agents installed on this machine or in `cwd`, limited by `config.agents`.       |
+| `resolveSource(source, opts?)`  | Fetch a source and list its skills without installing. Returns a `SkillSource`. |
+| `installSkills(source, opts?)`  | Install skills from a source string or a `SkillSource`.                         |
+| `listSkills(options?)`          | Project and global skills, with their install status, targets and lock details. |
+| `removeSkills(names, options?)` | Remove skills by name (or lock source; `*` for all lock-tracked skills).        |
+| `version`                       | The installed package version.                                                  |
 
 Sources take the same forms as `skills add`: GitHub shorthand (`owner/repo`,
 `owner/repo@skill`), git and HTTPS URLs, well-known endpoints, and local paths
@@ -103,19 +103,33 @@ when a new name is not a safe folder name (lowercase letters, digits, `.`, `_`
 and `-`), or when two skills would end up with the same name
 (`SKILLS_INVALID_OPTION_VALUE`).
 
+### Listing installed skills
+
+`listSkills` reports each skill with the same `status` as `skills list --json`:
+`tracked`, `modified` (the files no longer match the lock), `untracked` (not
+in the lock), or `missing` (in the lock but not on disk). A missing skill has
+empty `agents` and `targets`, and its `path` is where it would be installed, so
+check `status` before you open it. A listing filtered by `agents` leaves out
+missing skills, because it cannot tell which agents they belong to.
+
+`targets` has one entry for each agent that reads the skill, with the path it
+reads and whether that path is a `symlink` or a `copy`. An agent that reads
+through a linked skills directory counts as `symlink`. `metadata` is the
+frontmatter `metadata` of the installed `SKILL.md`. `lock` has the source type,
+ref and commit from the lock entry. Its `sourceType` is a plain string, because
+skills from `experimental_sync` record `node_modules`.
+
+```ts
+const { skills } = await listSkills({ cwd, scope: 'project' });
+for (const skill of skills) {
+  if (skill.status === 'missing') continue;
+  const agents = skill.targets.map((target) => `${target.agent} (${target.mode})`);
+  console.log(skill.name, skill.status, agents.join(', '));
+}
+```
+
 ## Behavior
 
-- **Listing skills.** `listSkills()` reports `tracked`, `modified`, `untracked`,
-  and `missing` as in `skills list --json`. It includes the paths and modes
-  where agents read each skill, the installed frontmatter `metadata`, and the
-  recorded source type, ref, and commit when available. Missing skills have
-  empty `agents` and `targets` and the expected canonical directory as their
-  `path`. Check `status` before opening that path. Listing by agent omits missing
-  skills because their targets are unknown. A listed target's `mode` describes
-  its current path on disk. An agent reading through a link to the shared skills
-  directory has mode `symlink`, including when a copy was written through that link.
-  The lock's `sourceType` is a string
-  and includes `node_modules` for skills installed by `experimental_sync`.
 - **No terminal side effects.** API calls never prompt, print, show spinners,
   or exit the process. Progress is reported through `onProgress`, and
   non-fatal problems (a skipped invalid `SKILL.md`, a skipped unsafe symlink)
