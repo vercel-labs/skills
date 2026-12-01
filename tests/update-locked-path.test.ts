@@ -15,6 +15,9 @@ import { pathToFileURL } from 'url';
 import { runCli } from '../src/test-utils.ts';
 import { computeSkillFolderHash } from '../src/local-lock.ts';
 
+// A clone where Git uses core.autocrlf (Windows) checks text files out as CRLF.
+const readText = (path: string) => readFileSync(path, 'utf-8').replaceAll('\r\n', '\n');
+
 const SKILL_MD = '---\nname: alpha\ndescription: alpha\n---\n# alpha\n';
 // Six levels down, past where discovery walks, as getsentry/toolkit keeps sentry-cli.
 const REAL_DIR = 'packages/cli/plugins/x/skills/alpha';
@@ -97,7 +100,7 @@ describe('a skill published as links to a deeper real folder', () => {
     expect(result.exitCode).toBe(0);
     expect(result.stdout).toContain('All project skills are up to date');
     expect(lockedSkillPath()).toBe(`${REAL_DIR}/SKILL.md`);
-    expect(readFileSync(join(installed(), 'references', 'a.md'), 'utf-8')).toBe('a\n');
+    expect(readText(join(installed(), 'references', 'a.md'))).toBe('a\n');
   });
 
   it('update reinstalls a changed skill from its locked real folder', () => {
@@ -108,8 +111,8 @@ describe('a skill published as links to a deeper real folder', () => {
     expect(result.exitCode).toBe(0);
     expect(result.stdout).toContain('Updated alpha');
     expect(lockedSkillPath()).toBe(`${REAL_DIR}/SKILL.md`);
-    expect(readFileSync(join(installed(), 'SKILL.md'), 'utf-8')).toBe(SKILL_MD);
-    expect(readFileSync(join(installed(), 'references', 'a.md'), 'utf-8')).toBe('a\n');
+    expect(readText(join(installed(), 'SKILL.md'))).toBe(SKILL_MD);
+    expect(readText(join(installed(), 'references', 'a.md'))).toBe('a\n');
   });
 
   describe('from a generic Git host', () => {
@@ -128,7 +131,7 @@ describe('a skill published as links to a deeper real folder', () => {
 
       expect(result.exitCode).toBe(0);
       expect(lockedSkillPath()).toBe(`${REAL_DIR}/SKILL.md`);
-      expect(readFileSync(join(installed(), 'references', 'a.md'), 'utf-8')).toBe('a\n');
+      expect(readText(join(installed(), 'references', 'a.md'))).toBe('a\n');
     });
 
     it('update reinstalls a changed skill from its locked real folder', () => {
@@ -139,8 +142,8 @@ describe('a skill published as links to a deeper real folder', () => {
       expect(result.exitCode).toBe(0);
       expect(result.stdout).toContain('Updated alpha');
       expect(lockedSkillPath()).toBe(`${REAL_DIR}/SKILL.md`);
-      expect(readFileSync(join(installed(), 'SKILL.md'), 'utf-8')).toBe(SKILL_MD);
-      expect(readFileSync(join(installed(), 'references', 'a.md'), 'utf-8')).toBe('a\n');
+      expect(readText(join(installed(), 'SKILL.md'))).toBe(SKILL_MD);
+      expect(readText(join(installed(), 'references', 'a.md'))).toBe('a\n');
     });
   });
 
@@ -179,7 +182,7 @@ describe('a skill published as links to a deeper real folder', () => {
       expect(result.exitCode).toBe(0);
       expect(result.stdout).toContain('All global skills are up to date');
       expect(globalLockedPath()).toBe(`${REAL_DIR}/SKILL.md`);
-      expect(readFileSync(join(globalInstalled(), 'references', 'a.md'), 'utf-8')).toBe('a\n');
+      expect(readText(join(globalInstalled(), 'references', 'a.md'))).toBe('a\n');
     });
   });
 });
