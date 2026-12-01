@@ -1610,7 +1610,7 @@ describe('Update Cleanup Unit Tests', () => {
         );
 
         expect(out).toContain('1 skill(s) cannot be checked automatically');
-        expect(out).toContain('skill-b');
+        expect(out).toContain('skill-b (No skill path recorded)');
         expect(out).not.toContain('All global skills are up to date');
       });
 

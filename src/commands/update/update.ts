@@ -355,11 +355,12 @@ export function getSkipReason(entry: SkillLockEntry): string {
   if (entry.sourceType === 'well-known') {
     return 'Well-known skill';
   }
-  if (!entry.skillFolderHash) {
-    return 'Private or deleted repo';
-  }
+  // Checked first: a migrated pre-v3 entry has no hash but is not a private repo.
   if (!entry.skillPath) {
     return 'No skill path recorded';
+  }
+  if (!entry.skillFolderHash) {
+    return 'Private or deleted repo';
   }
   return 'No version tracking';
 }
