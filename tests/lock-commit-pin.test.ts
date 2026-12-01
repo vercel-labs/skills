@@ -4,6 +4,7 @@ import { join } from 'path';
 import { tmpdir } from 'os';
 import { execFileSync } from 'child_process';
 import { pathToFileURL } from 'url';
+import { computeSkillFolderHash } from '../src/lock/local.ts';
 import { runCli } from '../src/utils/test-utils.ts';
 
 // A file:// source cannot carry a #ref, so the fixture is reached through an
@@ -42,6 +43,34 @@ describe('lock commit pin', () => {
   const installedBody = (name = 'alpha') =>
     readFileSync(join(project, '.agents', 'skills', name, 'SKILL.md'), 'utf-8');
   const clearInstall = () => rmSync(join(project, '.agents'), { recursive: true, force: true });
+
+  const installBeforeUpstreamTracksSkill = async (): Promise<void> => {
+    env.GIT_CONFIG_VALUE_0 = 'https://github.com/example/skills.git';
+    const skillDir = join(repo, '.agents', 'skills', 'alpha');
+    mkdirSync(skillDir, { recursive: true });
+    writeFileSync(join(skillDir, 'SKILL.md'), '---\nname: alpha\ndescription: Alpha\n---\n');
+    git('add', '.');
+    git('commit', '-qm', 'publish alpha');
+
+    const lock = {
+      version: 2,
+      skills: {
+        alpha: {
+          source: 'example/skills',
+          sourceType: 'github',
+          skillPath: '.agents/skills/alpha/SKILL.md',
+          computedHash: await computeSkillFolderHash(skillDir),
+        },
+      },
+    };
+    writeFileSync(lockPath(), JSON.stringify(lock));
+    expect(cli('install', '--frozen-lockfile', '-a', 'universal').exitCode).toBe(0);
+
+    // Discovery treats this directory as an installed dependency at the new tip.
+    writeFileSync(join(repo, 'skills-lock.json'), JSON.stringify(lock));
+    git('add', 'skills-lock.json');
+    git('commit', '-qm', 'track alpha in the source lock');
+  };
 
   beforeEach(() => {
     root = mkdtempSync(join(tmpdir(), 'skills-commit-pin-'));
@@ -101,6 +130,14 @@ describe('lock commit pin', () => {
 
     expect(cli('update', '-y').exitCode).toBe(0);
     expect(lockEntry().commit).toBe(v1);
+  });
+
+  it('does not backfill a commit when restore skips the locked skill directory', async () => {
+    await installBeforeUpstreamTracksSkill();
+    const before = readFileSync(lockPath(), 'utf-8');
+
+    expect(cli('update', '-p', '-y').exitCode).toBe(0);
+    expect(readFileSync(lockPath(), 'utf-8')).toBe(before);
   });
 
   it('records the commit in the global lock and moves it forward on update', () => {

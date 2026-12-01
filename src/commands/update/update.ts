@@ -29,6 +29,7 @@ import {
 import { cloneRepo, cleanupTempDir, getGitTreeHash, getHeadCommit } from '../../sources/git.ts';
 import {
   discoverSkills,
+  filterSkills,
   isInternalSkill,
   isSubpathSafe,
   parseSkillMd,
@@ -45,6 +46,7 @@ import {
   downloadSkillPath,
   renameSkill,
   sourceSkillHash,
+  fetchSource,
   fetchSources,
   installFetched,
   installToTargets,
@@ -1363,6 +1365,42 @@ function isSkillWithin(realRoot: string, skillDir: string): boolean {
   );
 }
 
+/** Select from this checkout by the same subpath and requested name as a frozen restore. */
+async function findRestorableProjectSkill(
+  tempDir: string,
+  name: string,
+  entry: LocalSkillLockEntry,
+  commit: string
+): Promise<Skill | undefined> {
+  if (!entry.skillPath || !isSubpathSafe(tempDir, entry.skillPath)) return;
+  const skillMdPath = join(tempDir, entry.skillPath);
+  if (!isSkillWithin(realpathSync(tempDir), dirname(skillMdPath))) return;
+
+  const source = buildLocalUpdateSource({ ...entry, ref: commit });
+  if (!source) return;
+  let restore: ParsedSource;
+  try {
+    restore = parseSource(source);
+  } catch {
+    return;
+  }
+  if (restore.ref !== commit) return;
+
+  const sourceName = sourceNameOf({ name, skillName: entry.skillName });
+  const { resolved } = await fetchSource({
+    parsed: { type: 'local', url: tempDir, localPath: tempDir, subpath: restore.subpath },
+    skills: [sourceName],
+  });
+  const selected = filterSkills(resolved?.skills ?? [], [sourceName]);
+  const match = selected[0];
+  if (
+    selected.length === 1 &&
+    match?.name === sourceName &&
+    join(match.path, 'SKILL.md') === skillMdPath
+  )
+    return match;
+}
+
 async function readLockedSkills(
   tempDir: string,
   lockSkills: Record<string, { skillPath?: string }>,
@@ -1611,7 +1649,12 @@ export async function updateProjectSkills(
         if (!changed && onDisk.has(skill.name)) {
           upToDateCount++;
           // Pin a lock written before commits were recorded, so restores stop following the branch
-          if (commit && !skill.entry.commit && !options.reportOutdated) {
+          if (
+            commit &&
+            !skill.entry.commit &&
+            !options.reportOutdated &&
+            (await findRestorableProjectSkill(tempDir, skill.name, skill.entry, commit))
+          ) {
             await addSkillToLocalLock(skill.name, { ...skill.entry, commit });
           }
           continue;
