@@ -70,6 +70,7 @@ vi.mock('../src/sources/git.ts', () => ({
   cloneRepo: vi.fn(),
   cleanupTempDir: vi.fn().mockResolvedValue(undefined),
   getHeadCommit: vi.fn().mockResolvedValue(null),
+  fetchSubmodules: vi.fn().mockResolvedValue(undefined),
 }));
 
 import { runAdd } from '../src/commands/add/add.ts';

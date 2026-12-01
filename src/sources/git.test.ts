@@ -18,6 +18,7 @@ vi.mock('child_process', async () => {
 
 import {
   cloneRepo,
+  fetchSubmodules,
   getGitTreeHash,
   isCommitSha,
   isGitHubHttpsCloneUrl,
@@ -32,10 +33,14 @@ function createGitClientMock(clone: ReturnType<typeof vi.fn>) {
     env: vi.fn(),
     cwd: vi.fn(),
     submoduleUpdate: vi.fn(),
+    getConfig: vi.fn(),
+    addConfig: vi.fn(),
   };
   client.env.mockReturnValue(client);
   client.cwd.mockResolvedValue(client);
   client.submoduleUpdate.mockResolvedValue(undefined);
+  client.getConfig.mockResolvedValue({ value: null });
+  client.addConfig.mockResolvedValue('');
   return client;
 }
 
@@ -137,8 +142,7 @@ describe('git clone fallbacks', () => {
     vi.stubEnv('PAGER', 'skills-test-pager');
     const clone = vi.fn().mockResolvedValue(undefined);
     const client = createGitClientMock(clone);
-    const submoduleClient = createGitClientMock(vi.fn());
-    simpleGitMock.mockReturnValueOnce(client).mockReturnValueOnce(submoduleClient);
+    simpleGitMock.mockReturnValueOnce(client);
 
     const tempDir = await cloneRepo('https://github.com/Giphy/giphy-codex-skills.git');
     createdDirs.push(tempDir);
@@ -184,7 +188,18 @@ describe('git clone fallbacks', () => {
         PAGER: 'skills-test-pager',
       })
     );
-    expect(submoduleClient.cwd).toHaveBeenCalledWith(tempDir);
+    expect(simpleGitMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('fetches every submodule, recursively and shallow, when no paths are given', async () => {
+    const reader = createGitClientMock(vi.fn());
+    const submoduleClient = createGitClientMock(vi.fn());
+    simpleGitMock.mockReturnValueOnce(reader).mockReturnValueOnce(submoduleClient);
+
+    await fetchSubmodules('/tmp/skills-clone');
+
+    expect(reader.getConfig).toHaveBeenCalledWith('skills.sshFallback', 'local');
+    expect(submoduleClient.cwd).toHaveBeenCalledWith('/tmp/skills-clone');
     expect(submoduleClient.submoduleUpdate).toHaveBeenCalledWith([
       '--init',
       '--recursive',
@@ -194,12 +209,12 @@ describe('git clone fallbacks', () => {
   });
 
   it('excludes the file protocol from submodule initialization', async () => {
-    const client = createGitClientMock(vi.fn().mockResolvedValue(undefined));
     const submoduleClient = createGitClientMock(vi.fn());
-    simpleGitMock.mockReturnValueOnce(client).mockReturnValueOnce(submoduleClient);
+    simpleGitMock
+      .mockReturnValueOnce(createGitClientMock(vi.fn()))
+      .mockReturnValueOnce(submoduleClient);
 
-    const tempDir = await cloneRepo('https://github.com/Giphy/giphy-codex-skills.git');
-    createdDirs.push(tempDir);
+    await fetchSubmodules('/tmp/skills-clone');
 
     expect(submoduleClient.env).toHaveBeenCalledWith(
       expect.objectContaining({ GIT_ALLOW_PROTOCOL: 'https:http:ssh:git' })
@@ -219,11 +234,10 @@ describe('git clone fallbacks', () => {
     for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value);
     const submoduleClient = createGitClientMock(vi.fn());
     simpleGitMock
-      .mockReturnValueOnce(createGitClientMock(vi.fn().mockResolvedValue(undefined)))
+      .mockReturnValueOnce(createGitClientMock(vi.fn()))
       .mockReturnValueOnce(submoduleClient);
 
-    const tempDir = await cloneRepo('https://gitlab.com/acme/skills.git');
-    createdDirs.push(tempDir);
+    await fetchSubmodules('/tmp/skills-clone');
 
     expect(submoduleClient.env).toHaveBeenCalledWith(
       expect.objectContaining({ GIT_ALLOW_PROTOCOL: 'https:http:ssh:git:file' })
@@ -249,11 +263,10 @@ describe('git clone fallbacks', () => {
     for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value);
     const submoduleClient = createGitClientMock(vi.fn());
     simpleGitMock
-      .mockReturnValueOnce(createGitClientMock(vi.fn().mockResolvedValue(undefined)))
+      .mockReturnValueOnce(createGitClientMock(vi.fn()))
       .mockReturnValueOnce(submoduleClient);
 
-    const tempDir = await cloneRepo('https://gitlab.com/acme/skills.git');
-    createdDirs.push(tempDir);
+    await fetchSubmodules('/tmp/skills-clone');
 
     expect(submoduleClient.env).toHaveBeenCalledWith(
       expect.objectContaining({ GIT_ALLOW_PROTOCOL: 'https:http:ssh:git' })
@@ -261,36 +274,56 @@ describe('git clone fallbacks', () => {
   });
 
   it('excludes the file protocol from submodules after the SSH fallback', async () => {
-    const primaryClone = vi
-      .fn()
-      .mockRejectedValue(new Error('fatal: Authentication failed for the remote'));
-    const sshClient = createGitClientMock(vi.fn().mockResolvedValue(undefined));
+    const reader = createGitClientMock(vi.fn());
+    reader.getConfig.mockResolvedValue({ value: 'true' });
     const submoduleClient = createGitClientMock(vi.fn());
-    simpleGitMock
-      .mockReturnValueOnce(createGitClientMock(primaryClone))
-      .mockReturnValueOnce(sshClient)
-      .mockReturnValueOnce(submoduleClient);
-    mockExecFileError('gh unavailable');
+    simpleGitMock.mockReturnValueOnce(reader).mockReturnValueOnce(submoduleClient);
 
-    const tempDir = await cloneRepo('https://github.com/Giphy/giphy-codex-skills.git');
-    createdDirs.push(tempDir);
+    await fetchSubmodules('/tmp/skills-clone');
 
     expect(submoduleClient.env).toHaveBeenCalledWith(
       expect.objectContaining({ GIT_ALLOW_PROTOCOL: 'https:http:ssh:git' })
     );
   });
 
-  it('warns but completes the clone when submodule initialization fails', async () => {
-    const clone = vi.fn().mockResolvedValue(undefined);
+  it('fetches the submodules of an SSH fallback clone over non-interactive SSH', async () => {
+    const reader = createGitClientMock(vi.fn());
+    reader.getConfig.mockResolvedValue({ value: 'true' });
+    const submoduleClient = createGitClientMock(vi.fn());
+    simpleGitMock.mockReturnValueOnce(reader).mockReturnValueOnce(submoduleClient);
+
+    await fetchSubmodules('/tmp/skills-clone');
+
+    expect(submoduleClient.env).toHaveBeenCalledWith(
+      expect.objectContaining({
+        GIT_SSH_COMMAND: process.env.GIT_SSH_COMMAND ?? 'ssh -o BatchMode=yes',
+      })
+    );
+  });
+
+  it('keeps the user SSH settings for submodules of any other clone', async () => {
+    vi.stubEnv('GIT_SSH_COMMAND', '');
+    const submoduleClient = createGitClientMock(vi.fn());
+    simpleGitMock
+      .mockReturnValueOnce(createGitClientMock(vi.fn()))
+      .mockReturnValueOnce(submoduleClient);
+
+    await fetchSubmodules('/tmp/skills-clone');
+
+    expect(submoduleClient.env).toHaveBeenCalledWith(
+      expect.objectContaining({ GIT_SSH_COMMAND: '' })
+    );
+  });
+
+  it('warns instead of failing when a submodule cannot be fetched', async () => {
     const submoduleClient = createGitClientMock(vi.fn());
     submoduleClient.submoduleUpdate.mockRejectedValue(new Error('submodule access denied'));
     simpleGitMock
-      .mockReturnValueOnce(createGitClientMock(clone))
+      .mockReturnValueOnce(createGitClientMock(vi.fn()))
       .mockReturnValueOnce(submoduleClient);
     const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
 
-    const tempDir = await cloneRepo('https://gitlab.com/acme/skills.git');
-    createdDirs.push(tempDir);
+    await fetchSubmodules('/tmp/skills-clone');
 
     expect(warning).toHaveBeenCalledWith(
       'Warning: failed to initialize Git submodules; installed skills may be incomplete.'
@@ -307,10 +340,7 @@ describe('git clone fallbacks', () => {
         )
       );
 
-    const submoduleClient = createGitClientMock(vi.fn());
-    simpleGitMock
-      .mockReturnValueOnce(createGitClientMock(primaryClone))
-      .mockReturnValueOnce(submoduleClient);
+    simpleGitMock.mockReturnValueOnce(createGitClientMock(primaryClone));
     mockExecFileSuccess('Git operations protocol: https\n');
     mockExecFileSuccess();
 
@@ -324,12 +354,6 @@ describe('git clone fallbacks', () => {
       expect.any(Object),
       expect.any(Function)
     );
-    expect(submoduleClient.submoduleUpdate).toHaveBeenCalledWith([
-      '--init',
-      '--recursive',
-      '--depth',
-      '1',
-    ]);
     expect(execFileMock).toHaveBeenNthCalledWith(
       2,
       'gh',
@@ -373,12 +397,12 @@ describe('git clone fallbacks', () => {
     const sshClone = vi.fn().mockResolvedValue(undefined);
     const primaryClient = createGitClientMock(primaryClone);
     const sshClient = createGitClientMock(sshClone);
-    const submoduleClient = createGitClientMock(vi.fn());
+    const markerClient = createGitClientMock(vi.fn());
 
     simpleGitMock
       .mockReturnValueOnce(primaryClient)
       .mockReturnValueOnce(sshClient)
-      .mockReturnValueOnce(submoduleClient);
+      .mockReturnValueOnce(markerClient);
     mockExecFileSuccess('Git operations protocol: ssh\n');
     mockExecFileError('gh repo clone failed');
 
@@ -395,11 +419,8 @@ describe('git clone fallbacks', () => {
         GIT_SSH_COMMAND: process.env.GIT_SSH_COMMAND ?? 'ssh -o BatchMode=yes',
       })
     );
-    expect(submoduleClient.env).toHaveBeenCalledWith(
-      expect.objectContaining({
-        GIT_SSH_COMMAND: process.env.GIT_SSH_COMMAND ?? 'ssh -o BatchMode=yes',
-      })
-    );
+    expect(markerClient.cwd).toHaveBeenCalledWith(tempDir);
+    expect(markerClient.addConfig).toHaveBeenCalledWith('skills.sshFallback', 'true');
   });
 
   it('surfaces a targeted SAML SSO message when all fallbacks fail', async () => {

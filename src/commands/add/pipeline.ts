@@ -5,7 +5,7 @@ import { getOwnerRepo, parseOwnerRepo, isRepoPrivate } from '../../sources/parse
 import { stripTerminalEscapes } from '../../skills/sanitize.ts';
 import type { Diagnostic } from 'nostics';
 import { diagnostics, warn } from '../../diagnostics.ts';
-import { cloneRepo, cleanupTempDir, getHeadCommit } from '../../sources/git.ts';
+import { cloneRepo, cleanupTempDir, fetchSubmodules, getHeadCommit } from '../../sources/git.ts';
 import {
   discoverSkills,
   getSkillDisplayName,
@@ -389,6 +389,7 @@ export async function resolveSkills(
           spinner.start('Cloning repository…');
         }
         tempDir = await cloneRepo(parsed.url, parsed.ref);
+        await fetchSubmodules(tempDir);
         commit = (await getHeadCommit(tempDir)) ?? undefined;
         spinner.stop('Repository cloned');
 
@@ -399,6 +400,7 @@ export async function resolveSkills(
       // GitLab, git URL, or --full-depth: always clone
       spinner.start('Cloning repository…');
       tempDir = await cloneRepo(parsed.url, parsed.ref);
+      await fetchSubmodules(tempDir);
       commit = (await getHeadCommit(tempDir)) ?? undefined;
       spinner.stop('Repository cloned');
 

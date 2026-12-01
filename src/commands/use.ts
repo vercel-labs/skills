@@ -8,7 +8,7 @@ import { tryBlobInstall, type BlobInstallResult, type BlobSkill } from '../sourc
 import type { Diagnostic } from 'nostics';
 import { diagnostics, formatError } from '../diagnostics.ts';
 import { parseCliArgs } from './args.ts';
-import { cloneRepo, cleanupTempDir } from '../sources/git.ts';
+import { cloneRepo, cleanupTempDir, fetchSubmodules } from '../sources/git.ts';
 import { copyDirectory, sanitizeName } from '../agents/installer.ts';
 import { getGitHubToken } from '../lock/global.ts';
 import { discoverSkills, filterSkills, getSkillDisplayName } from '../skills/discovery.ts';
@@ -252,6 +252,7 @@ export async function runUse(
           skills = blobResult.skills;
         } else {
           cloneTempDir = await cloneRepo(parsed.url, parsed.ref);
+          await fetchSubmodules(cloneTempDir);
           skills = await discover(cloneTempDir, parsed.subpath);
         }
       }

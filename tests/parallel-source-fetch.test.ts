@@ -28,6 +28,7 @@ vi.mock('../src/sources/git.ts', () => ({
   cloneRepo: vi.fn(),
   cleanupTempDir: vi.fn().mockResolvedValue(undefined),
   getHeadCommit: vi.fn().mockResolvedValue(null),
+  fetchSubmodules: vi.fn().mockResolvedValue(undefined),
 }));
 
 // The suite itself runs in CI, where --frozen-lockfile would otherwise default on

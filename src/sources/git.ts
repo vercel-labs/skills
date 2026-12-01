@@ -295,25 +295,6 @@ function hasExplicitFileProtocolOptIn(env: NodeJS.ProcessEnv): boolean {
   return /(?:^|')protocol\.file\.allow=always(?:'|$)/i.test(env.GIT_CONFIG_PARAMETERS ?? '');
 }
 
-async function initializeSubmodules(repoDir: string, extraEnv?: NodeJS.ProcessEnv): Promise<void> {
-  try {
-    // An untrusted repository's .gitmodules must not clone local repositories,
-    // so `file` is allowed only when the caller explicitly opted in with
-    // `protocol.file.allow=always`. Other transports (ext, fd) stay blocked.
-    const allowFile = hasExplicitFileProtocolOptIn({ ...process.env, ...extraEnv });
-    const git = createGitClient({
-      ...extraEnv,
-      GIT_ALLOW_PROTOCOL: allowFile ? TOP_LEVEL_GIT_PROTOCOLS : NETWORK_GIT_PROTOCOLS,
-    });
-    await git.cwd(repoDir);
-    await git.submoduleUpdate(['--init', '--recursive', '--depth', '1']);
-  } catch {
-    console.warn(
-      'Warning: failed to initialize Git submodules; installed skills may be incomplete.'
-    );
-  }
-}
-
 async function tryGhClone(repo: GitHubRepoInfo, tempDir: string, ref?: string): Promise<boolean> {
   let cloneTarget = repo.slug;
   const host = repo.sshUrl.match(/^git@([^:]+):/)?.[1] || 'github.com';
@@ -351,6 +332,33 @@ function authError(url: string, repo: GitHubRepoInfo | null, message: string, ca
   return diagnostics.SKILLS_GIT_AUTH_FAILED({ url, sshUrl: repo?.sshUrl, host, cause });
 }
 
+function nonInteractiveSshEnv(): NodeJS.ProcessEnv {
+  return { GIT_SSH_COMMAND: process.env.GIT_SSH_COMMAND ?? 'ssh -o BatchMode=yes' };
+}
+
+const SSH_FALLBACK_CONFIG = 'skills.sshFallback';
+
+async function markSshFallback(repoDir: string): Promise<void> {
+  try {
+    const git = createGitClient();
+    await git.cwd(repoDir);
+    await git.addConfig(SSH_FALLBACK_CONFIG, 'true');
+  } catch {
+    return;
+  }
+}
+
+async function usedSshFallback(repoDir: string): Promise<boolean> {
+  try {
+    const git = createGitClient();
+    await git.cwd(repoDir);
+    const config = await git.getConfig(SSH_FALLBACK_CONFIG, 'local');
+    return config.value === 'true';
+  } catch {
+    return false;
+  }
+}
+
 export async function cloneRepo(url: string, ref?: string): Promise<string> {
   if (/^ext::/i.test(url)) {
     throw diagnostics.SKILLS_UNSUPPORTED_GIT_TRANSPORT({ transport: 'ext' });
@@ -371,7 +379,6 @@ export async function cloneRepo(url: string, ref?: string): Promise<string> {
       tempDir,
       cloneOptions
     );
-    await initializeSubmodules(tempDir);
     return tempDir;
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : String(error);
@@ -384,7 +391,6 @@ export async function cloneRepo(url: string, ref?: string): Promise<string> {
       try {
         await resetTempDir(tempDir);
         await cloneAtSha(url, ref!, tempDir);
-        await initializeSubmodules(tempDir);
         return tempDir;
       } catch {
         // Fall through to the standard error handling below.
@@ -406,7 +412,6 @@ export async function cloneRepo(url: string, ref?: string): Promise<string> {
       try {
         await resetTempDir(tempDir);
         if (await tryGhClone(repo, tempDir, ref)) {
-          await initializeSubmodules(tempDir);
           return tempDir;
         }
       } catch {
@@ -415,22 +420,19 @@ export async function cloneRepo(url: string, ref?: string): Promise<string> {
 
       try {
         await resetTempDir(tempDir);
-        const sshEnv = {
-          GIT_SSH_COMMAND: process.env.GIT_SSH_COMMAND ?? 'ssh -o BatchMode=yes',
-        };
+        const sshEnv = nonInteractiveSshEnv();
         try {
           await createGitClient(sshEnv).clone(repo.sshUrl, tempDir, cloneOptions);
-          await initializeSubmodules(tempDir, sshEnv);
         } catch (sshError) {
           const sshMessage = sshError instanceof Error ? sshError.message : String(sshError);
           if (refCanBeSha && isMissingRefError(sshMessage)) {
             await resetTempDir(tempDir);
             await cloneAtSha(repo.sshUrl, ref!, tempDir, sshEnv);
-            await initializeSubmodules(tempDir, sshEnv);
           } else {
             throw sshError;
           }
         }
+        await markSshFallback(tempDir);
         return tempDir;
       } catch {
         // Fall through to the targeted auth error below.
@@ -457,6 +459,26 @@ export async function getGitTreeHash(repoDir: string, skillPath: string): Promis
   segments.pop();
   const folderPath = segments.join('/');
   return revParse(repoDir, folderPath ? `HEAD:${folderPath}` : 'HEAD^{tree}');
+}
+
+export async function fetchSubmodules(repoDir: string): Promise<void> {
+  try {
+    const sshEnv = (await usedSshFallback(repoDir)) ? nonInteractiveSshEnv() : undefined;
+    // An untrusted repository's .gitmodules must not clone local repositories,
+    // so `file` is allowed only when the caller explicitly opted in with
+    // `protocol.file.allow=always`. Other transports (ext, fd) stay blocked.
+    const allowFile = hasExplicitFileProtocolOptIn({ ...process.env, ...sshEnv });
+    const git = createGitClient({
+      ...sshEnv,
+      GIT_ALLOW_PROTOCOL: allowFile ? TOP_LEVEL_GIT_PROTOCOLS : NETWORK_GIT_PROTOCOLS,
+    });
+    await git.cwd(repoDir);
+    await git.submoduleUpdate(['--init', '--recursive', '--depth', '1']);
+  } catch {
+    console.warn(
+      'Warning: failed to initialize Git submodules; installed skills may be incomplete.'
+    );
+  }
 }
 
 /** The commit checked out in a cloned repository, or null when it cannot be read. */
