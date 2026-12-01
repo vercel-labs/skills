@@ -1,6 +1,7 @@
+import { resolve } from 'path';
 import { listInstalledSkills } from '../agents/installer.ts';
-import { readLocalLock } from '../lock/local.ts';
-import { readSkillLock } from '../lock/global.ts';
+import { getLocalLockPath, readLocalLock } from '../lock/local.ts';
+import { getSkillLockPath, readSkillLock } from '../lock/global.ts';
 import { assertKnownAgents, resolveConfig } from './config.ts';
 import { diagnostics, withWarnings } from '../diagnostics.ts';
 import type { InstalledSkillInfo, ListOptions, ListResult, Scope } from './types.ts';
@@ -47,6 +48,10 @@ async function list(options: ListOptions): Promise<ListResult> {
         })
       )
     ),
+    lockFiles: Object.freeze({
+      project: resolve(getLocalLockPath(cwd)),
+      global: resolve(getSkillLockPath()),
+    }),
   });
 }
 

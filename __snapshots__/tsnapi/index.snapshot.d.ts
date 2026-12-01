@@ -76,6 +76,10 @@ export interface ListOptions extends BaseOptions {
 }
 export interface ListResult {
   readonly skills: readonly InstalledSkillInfo[];
+  readonly lockFiles: {
+    readonly project: string;
+    readonly global: string;
+  };
 }
 export interface RemoveFailure {
   readonly skill: string;
