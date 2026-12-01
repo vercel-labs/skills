@@ -258,6 +258,9 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
     options.yes = true;
   }
 
+  // The agents named on the command line; the agent-context defaults below are not named.
+  const namedAgents = options.agent;
+
   // Auto-enable non-interactive mode when running inside an AI agent
   const agentResult = await detectAgent();
   if (agentResult.isAgent) {
@@ -367,7 +370,13 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
         // feed the JSON accumulator yet.
         emitJsonAndExit(1, '--json is not yet supported for well-known skill sources.');
       }
-      const installedTo = await handleWellKnownSkills(source, parsed.url, options, spinner);
+      const installedTo = await handleWellKnownSkills(
+        source,
+        parsed.url,
+        options,
+        spinner,
+        namedAgents
+      );
       if (installedTo) {
         await promptForFindSkills(options, installedTo);
         return;
@@ -638,7 +647,7 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
 
     targetAgents = skipAgentsWithoutGlobalDir(targetAgents, {
       global: installGlobally,
-      agent: options.agent,
+      agent: namedAgents,
     });
     const installTargets = buildInstallTargets(targetAgents, eveSubagentTargets);
 
