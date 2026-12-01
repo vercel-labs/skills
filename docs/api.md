@@ -119,7 +119,9 @@ and `-`), or when two skills would end up with the same name
   different directories, and copied otherwise.
 - **Lock files.** Installs and removals update `skills-lock.json` (project) or
   the global lock unless `lockfile: false`, so `skills update` and
-  `skills experimental_install` keep working.
+  `skills experimental_install` keep working. `listSkills()` returns both
+  absolute paths as `lockFiles.project` and `lockFiles.global`, even if a file
+  does not exist or its scope is excluded from the listing.
 - **Strict installs.** `duplicates: 'error'` refuses selected skills whose
   name several folders declare, and `symlinks: 'reject'` refuses selected
   skills that contain symlinks. Both throw before anything is written. A

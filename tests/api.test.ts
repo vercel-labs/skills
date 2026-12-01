@@ -10,7 +10,7 @@ import {
 } from 'fs';
 import { tmpdir } from 'os';
 import { execFileSync } from 'child_process';
-import { join } from 'path';
+import { join, relative } from 'path';
 import { pathToFileURL } from 'url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -442,6 +442,18 @@ describe('rename', () => {
 });
 
 describe('listSkills and removeSkills', () => {
+  it('returns both lock file paths before either file exists', async () => {
+    const listed = await api.listSkills({ cwd: relative(process.cwd(), cwd), scope: 'project' });
+
+    expect(listed.lockFiles).toEqual({
+      project: join(cwd, 'skills-lock.json'),
+      global: join(process.env.XDG_STATE_HOME!, 'skills', '.skill-lock.json'),
+    });
+    expect(Object.isFrozen(listed.lockFiles)).toBe(true);
+    expect(existsSync(listed.lockFiles.project)).toBe(false);
+    expect(existsSync(listed.lockFiles.global)).toBe(false);
+  });
+
   it.each([
     ['universal', undefined],
     ['eve', undefined],

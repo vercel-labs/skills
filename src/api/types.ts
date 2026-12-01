@@ -264,6 +264,8 @@ export interface InstalledSkillInfo {
 
 export interface ListResult {
   readonly skills: readonly InstalledSkillInfo[];
+  /** Absolute lock file paths, even when the files do not exist yet. */
+  readonly lockFiles: { readonly project: string; readonly global: string };
 }
 
 export interface RemoveOptions extends BaseOptions {
