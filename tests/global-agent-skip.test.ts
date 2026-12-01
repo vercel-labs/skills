@@ -3,9 +3,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const { info } = vi.hoisted(() => ({ info: vi.fn() }));
 vi.mock('@clack/prompts', () => ({ log: { info } }));
 
-import { agents } from '../src/agents.ts';
-import { skipAgentsWithoutGlobalDir } from '../src/add.ts';
-import { withGlobalSkillsDir } from '../src/update.ts';
+import { agents } from '../src/agents/definitions.ts';
+import { skipAgentsWithoutGlobalDir } from '../src/commands/add/targets.ts';
+import { withGlobalSkillsDir } from '../src/commands/update/update.ts';
 import type { AgentType } from '../src/types.ts';
 
 // promptscript has no global skills directory; claude-code has one (#2533).

@@ -33,19 +33,19 @@ vi.mock('picocolors', async (importOriginal) => {
   return { ...actual, default: plain, createColors: () => plain };
 });
 
-vi.mock('../src/telemetry.ts', () => ({
+vi.mock('../src/utils/telemetry.ts', () => ({
   track: vi.fn(),
   setVersion: vi.fn(),
   fetchAuditData: vi.fn().mockResolvedValue(null),
 }));
 
-vi.mock('../src/detect-agent.ts', () => ({
+vi.mock('../src/agents/detect.ts', () => ({
   detectAgent: vi.fn().mockResolvedValue({ isAgent: false, agent: { name: 'none' } }),
   getAgentType: vi.fn(),
   ensureUniversalAgents: vi.fn((agents: string[]) => agents),
 }));
 
-vi.mock('../src/prompts/search-multiselect.ts', () => ({
+vi.mock('../src/ui/search-multiselect.ts', () => ({
   searchMultiselect: vi.fn(async ({ items }) =>
     items
       .filter((item: { label: string }) => item.label === 'healthy')
@@ -53,8 +53,8 @@ vi.mock('../src/prompts/search-multiselect.ts', () => ({
   ),
 }));
 
-vi.mock('../src/source-parser.ts', async (importActual) => {
-  const actual = await importActual<typeof import('../src/source-parser.ts')>();
+vi.mock('../src/sources/parser.ts', async (importActual) => {
+  const actual = await importActual<typeof import('../src/sources/parser.ts')>();
   return {
     ...actual,
     isRepoPrivate: vi.fn().mockResolvedValue(false),
@@ -62,9 +62,9 @@ vi.mock('../src/source-parser.ts', async (importActual) => {
   };
 });
 
-import { runAdd } from '../src/add.ts';
-import { track } from '../src/telemetry.ts';
-import { searchMultiselect } from '../src/prompts/search-multiselect.ts';
+import { runAdd } from '../src/commands/add/add.ts';
+import { track } from '../src/utils/telemetry.ts';
+import { searchMultiselect } from '../src/ui/search-multiselect.ts';
 import * as p from '@clack/prompts';
 
 const DISCOVERY_SCHEMA_V2 = 'https://schemas.agentskills.io/discovery/0.2.0/schema.json';
@@ -200,7 +200,7 @@ describe('direct download add', () => {
     expect(track).not.toHaveBeenCalledWith(expect.objectContaining({ event: 'install' }));
   });
 
-  it.each(['healthy', 'FRIENDLY SKILL'])(
+  it.each(['healthy', 'FRIENDLY SKILL', 'heal*', 'FRIENDLY*'])(
     'installs the selected skill %s without downloading an unselected broken skill',
     async (selector) => {
       const { installUrl, baseUrl, fetchSpy } = mockLegacyPack();

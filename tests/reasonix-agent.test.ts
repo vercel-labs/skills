@@ -31,7 +31,7 @@ describe('Reasonix skill installation', () => {
   it.each(['linux', 'darwin'])('uses ~/.reasonix on %s even with APPDATA set', async (platform) => {
     host.platform = platform;
     vi.stubEnv('APPDATA', join(root, 'roaming'));
-    const { agents } = await import('../src/agents.ts');
+    const { agents } = await import('../src/agents/definitions.ts');
     expect(agents.reasonix.globalSkillsDir).toBe(join(host.home, '.reasonix', 'skills'));
     expect(agents.reasonix.skillsDir).toBe('.reasonix/skills');
   });
@@ -41,7 +41,7 @@ describe('Reasonix skill installation', () => {
     const roaming = join(root, 'roaming');
     vi.stubEnv('APPDATA', roaming);
     mkdirSync(join(roaming, 'reasonix'), { recursive: true });
-    const { agents } = await import('../src/agents.ts');
+    const { agents } = await import('../src/agents/definitions.ts');
     expect(agents.reasonix.globalSkillsDir).toBe(join(roaming, 'reasonix', 'skills'));
     await expect(agents.reasonix.detectInstalled()).resolves.toBe(true);
   });
@@ -49,7 +49,7 @@ describe('Reasonix skill installation', () => {
   it('falls back to AppData/Roaming when APPDATA is blank on Windows', async () => {
     host.platform = 'win32';
     vi.stubEnv('APPDATA', '   ');
-    const { agents } = await import('../src/agents.ts');
+    const { agents } = await import('../src/agents/definitions.ts');
     expect(agents.reasonix.globalSkillsDir).toBe(
       join(host.home, 'AppData', 'Roaming', 'reasonix', 'skills')
     );
@@ -60,13 +60,13 @@ describe('Reasonix skill installation', () => {
     const reasonixHome = join(root, 'custom-reasonix');
     vi.stubEnv('REASONIX_HOME', reasonixHome);
     vi.stubEnv('APPDATA', join(root, 'roaming'));
-    const { agents } = await import('../src/agents.ts');
+    const { agents } = await import('../src/agents/definitions.ts');
     await expect(agents.reasonix.detectInstalled()).resolves.toBe(false);
     const source = join(root, 'source');
     mkdirSync(source);
     const content = '---\nname: review\ndescription: Review changes.\n---\n\n# Review\n';
     writeFileSync(join(source, 'SKILL.md'), content);
-    const { installSkillForAgent } = await import('../src/installer.ts');
+    const { installSkillForAgent } = await import('../src/agents/installer.ts');
     const result = await installSkillForAgent(
       { name: 'review', description: 'Review changes.', path: source },
       'reasonix',

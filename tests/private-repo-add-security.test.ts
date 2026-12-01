@@ -36,14 +36,14 @@ vi.mock('@clack/prompts', () => {
   };
 });
 
-vi.mock('../src/detect-agent.ts', () => ({
+vi.mock('../src/agents/detect.ts', () => ({
   detectAgent: vi.fn().mockResolvedValue({ isAgent: false, agent: { name: 'none' } }),
   getAgentType: vi.fn(),
   ensureUniversalAgents: vi.fn((agents: string[]) => agents),
 }));
 
-vi.mock('../src/git.ts', async (importActual) => {
-  const actual = await importActual<typeof import('../src/git.ts')>();
+vi.mock('../src/sources/git.ts', async (importActual) => {
+  const actual = await importActual<typeof import('../src/sources/git.ts')>();
   return {
     ...actual,
     cloneRepo: vi.fn(),
@@ -52,8 +52,8 @@ vi.mock('../src/git.ts', async (importActual) => {
   };
 });
 
-import { runAdd } from '../src/add.ts';
-import { cloneRepo } from '../src/git.ts';
+import { runAdd } from '../src/commands/add/add.ts';
+import { cloneRepo } from '../src/sources/git.ts';
 
 describe('private repository installs', () => {
   let base: string;

@@ -1,9 +1,8 @@
-import { listInstalledSkills } from '../installer.ts';
-import { readLocalLock } from '../local-lock.ts';
-import { readSkillLock } from '../skill-lock.ts';
+import { listInstalledSkills } from '../agents/installer.ts';
+import { readLocalLock } from '../lock/local.ts';
+import { readSkillLock } from '../lock/global.ts';
 import { assertKnownAgents, resolveConfig } from './config.ts';
-import { diagnostics } from '../diagnostics.ts';
-import { withWarnings } from '../warnings.ts';
+import { diagnostics, withWarnings } from '../diagnostics.ts';
 import type { InstalledSkillInfo, ListOptions, ListResult, Scope } from './types.ts';
 
 /** Skills installed in the project (`cwd`), globally, or both. */

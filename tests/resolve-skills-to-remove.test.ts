@@ -10,7 +10,7 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { resolveSkillsToRemove } from '../src/remove.ts';
+import { resolveSkillsToRemove } from '../src/commands/remove.ts';
 
 describe('resolveSkillsToRemove', () => {
   it('matches a plugin lock key against its sanitized on-disk folder', () => {

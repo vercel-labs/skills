@@ -1,5 +1,5 @@
 /**
- * Unit tests for filterSkills function in skills.ts
+ * Unit tests for filterSkills function in skills/discovery.ts
  *
  * These tests verify the skill matching logic. Multi-word skill names
  * must be quoted on the command line (e.g., --skill "Convex Best Practices").
@@ -9,7 +9,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdirSync, rmSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
-import { discoverSkills, filterSkills, parseSkillMd } from '../src/skills.ts';
+import { discoverSkills, filterSkills, parseSkillMd } from '../src/skills/discovery.ts';
 import type { Skill } from '../src/types.ts';
 
 // Mock skill factory

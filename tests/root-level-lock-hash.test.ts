@@ -30,13 +30,13 @@ vi.mock('picocolors', async (importOriginal) => {
   return { ...actual, default: plain, createColors: () => plain };
 });
 
-vi.mock('../src/telemetry.ts', () => ({
+vi.mock('../src/utils/telemetry.ts', () => ({
   track: vi.fn(),
   setVersion: vi.fn(),
   fetchAuditData: vi.fn().mockResolvedValue(null),
 }));
 
-vi.mock('../src/detect-agent.ts', () => ({
+vi.mock('../src/agents/detect.ts', () => ({
   detectAgent: vi.fn().mockResolvedValue({ isAgent: false, agent: { name: 'none' } }),
   getAgentType: vi.fn(),
   ensureUniversalAgents: vi.fn((x: string[]) => x),
@@ -44,8 +44,8 @@ vi.mock('../src/detect-agent.ts', () => ({
 
 // Keep parseSource/getOwnerRepo real, but stub the GitHub repo lookups
 // so the test runs offline.
-vi.mock('../src/source-parser.ts', async (importActual) => {
-  const actual = await importActual<typeof import('../src/source-parser.ts')>();
+vi.mock('../src/sources/parser.ts', async (importActual) => {
+  const actual = await importActual<typeof import('../src/sources/parser.ts')>();
   return {
     ...actual,
     isRepoPrivate: vi.fn().mockResolvedValue(false),
@@ -55,14 +55,14 @@ vi.mock('../src/source-parser.ts', async (importActual) => {
 
 // Simulate a GitHub clone without touching the network: cloneRepo returns a local
 // fixture directory.
-vi.mock('../src/git.ts', () => ({
+vi.mock('../src/sources/git.ts', () => ({
   cloneRepo: vi.fn(),
   cleanupTempDir: vi.fn().mockResolvedValue(undefined),
   getHeadCommit: vi.fn().mockResolvedValue(null),
 }));
 
-import { runAdd } from '../src/add.ts';
-import { cloneRepo } from '../src/git.ts';
+import { runAdd } from '../src/commands/add/add.ts';
+import { cloneRepo } from '../src/sources/git.ts';
 
 async function makeRootSkill(root: string, scriptContents: string): Promise<void> {
   await mkdir(join(root, 'scripts'), { recursive: true });

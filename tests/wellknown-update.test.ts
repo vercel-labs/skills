@@ -3,12 +3,12 @@ import {
   checkWellKnownForUpdates,
   processWellKnownUpdates,
   type WellKnownUpdateItem,
-} from '../src/update.ts';
+} from '../src/commands/update/update.ts';
 import {
   computeWellKnownSkillDigest,
   wellKnownProvider,
   type WellKnownSkill,
-} from '../src/providers/index.ts';
+} from '../src/sources/wellknown.ts';
 
 const BASE_URL = 'https://skills.example.com/p/testpack';
 

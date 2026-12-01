@@ -2,10 +2,10 @@ import { describe, it, expect, beforeAll, beforeEach, afterEach, afterAll, vi } 
 import { mkdir, mkdtemp, writeFile, rm, symlink } from 'fs/promises';
 import { join } from 'path';
 import { tmpdir } from 'os';
-import { createTestHomeEnvironment } from '../src/test-utils.ts';
+import { createTestHomeEnvironment } from '../src/utils/test-utils.ts';
 
-let listInstalledSkills: typeof import('../src/installer.ts').listInstalledSkills;
-let agentsModule: typeof import('../src/agents.ts');
+let listInstalledSkills: typeof import('../src/agents/installer.ts').listInstalledSkills;
+let agentsModule: typeof import('../src/agents/definitions.ts');
 
 describe('listInstalledSkills', () => {
   let testDir: string;
@@ -19,8 +19,8 @@ describe('listInstalledSkills', () => {
     }
 
     vi.resetModules();
-    agentsModule = await import('../src/agents.ts');
-    ({ listInstalledSkills } = await import('../src/installer.ts'));
+    agentsModule = await import('../src/agents/definitions.ts');
+    ({ listInstalledSkills } = await import('../src/agents/installer.ts'));
   });
 
   beforeEach(async () => {

@@ -2,9 +2,9 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'fs';
 import { homedir, tmpdir } from 'os';
 import { join } from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import * as agentModule from '../src/agents.ts';
-import { findSkillMdPaths } from '../src/blob.ts';
-import { discoverSkills } from '../src/skills.ts';
+import * as agentModule from '../src/agents/definitions.ts';
+import { findSkillMdPaths } from '../src/sources/blob.ts';
+import { discoverSkills } from '../src/skills/discovery.ts';
 
 type InstallationDetector = (homeDir?: string, pathExists?: (path: string) => boolean) => boolean;
 
