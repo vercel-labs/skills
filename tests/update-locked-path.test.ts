@@ -8,7 +8,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'fs';
-import { join } from 'path';
+import { dirname, join } from 'path';
 import { tmpdir } from 'os';
 import { execFileSync } from 'child_process';
 import { pathToFileURL } from 'url';
@@ -62,13 +62,13 @@ describe('a skill published as links to a deeper real folder', () => {
     JSON.parse(readFileSync(lockPath(), 'utf-8')).skills.alpha.skillPath as string;
 
   /** What `add` leaves behind when given the real folder's URL. */
-  function installFromRealFolder(computedHash: string): void {
+  function installFromRealFolder(computedHash: string, source = repoUrl): void {
     mkdirSync(join(installed(), 'references'), { recursive: true });
     writeFileSync(join(installed(), 'SKILL.md'), SKILL_MD);
     writeFileSync(join(installed(), 'references', 'a.md'), 'a\n');
     const entry = {
-      source: repoUrl,
-      sourceUrl: repoUrl,
+      source,
+      sourceUrl: source,
       sourceType: 'git',
       skillPath: `${REAL_DIR}/SKILL.md`,
       computedHash,
@@ -108,5 +108,76 @@ describe('a skill published as links to a deeper real folder', () => {
     expect(lockedSkillPath()).toBe(`${REAL_DIR}/SKILL.md`);
     expect(readFileSync(join(installed(), 'SKILL.md'), 'utf-8')).toBe(SKILL_MD);
     expect(readFileSync(join(installed(), 'references', 'a.md'), 'utf-8')).toBe('a\n');
+  });
+
+  describe('from a generic Git host', () => {
+    // Not GitHub, GitLab or file://, so update reinstalls by name and discovers the clone.
+    const SOURCE = 'https://git.example.com/acme/skills.git';
+    const env = () => ({
+      GIT_CONFIG_COUNT: '1',
+      GIT_CONFIG_KEY_0: `url.${repoUrl}.insteadOf`,
+      GIT_CONFIG_VALUE_0: SOURCE,
+    });
+
+    it('update leaves an unchanged skill at its locked real folder', async () => {
+      installFromRealFolder(await computeSkillFolderHash(join(repo, REAL_DIR)), SOURCE);
+
+      const result = runCli(['update', '-y'], project, env());
+
+      expect(result.exitCode).toBe(0);
+      expect(lockedSkillPath()).toBe(`${REAL_DIR}/SKILL.md`);
+      expect(readFileSync(join(installed(), 'references', 'a.md'), 'utf-8')).toBe('a\n');
+    });
+
+    it('update reinstalls a changed skill from its locked real folder', () => {
+      installFromRealFolder('stale', SOURCE);
+
+      const result = runCli(['update', '-y'], project, env());
+
+      expect(result.exitCode).toBe(0);
+      expect(result.stdout).toContain('Updated alpha');
+      expect(lockedSkillPath()).toBe(`${REAL_DIR}/SKILL.md`);
+      expect(readFileSync(join(installed(), 'SKILL.md'), 'utf-8')).toBe(SKILL_MD);
+      expect(readFileSync(join(installed(), 'references', 'a.md'), 'utf-8')).toBe('a\n');
+    });
+  });
+
+  describe('installed globally', () => {
+    const home = () => join(root, 'home');
+    const env = () => ({ HOME: home(), USERPROFILE: home() });
+    const globalInstalled = () => join(home(), '.agents', 'skills', 'alpha');
+    const globalLockPath = () => join(home(), '.local', 'state', 'skills', '.skill-lock.json');
+    const globalLockedPath = () =>
+      JSON.parse(readFileSync(globalLockPath(), 'utf-8')).skills.alpha.skillPath as string;
+
+    /** What a global `add` leaves behind when given the real folder's URL. */
+    function installGloballyFromRealFolder(skillFolderHash: string): void {
+      mkdirSync(join(globalInstalled(), 'references'), { recursive: true });
+      writeFileSync(join(globalInstalled(), 'SKILL.md'), SKILL_MD);
+      writeFileSync(join(globalInstalled(), 'references', 'a.md'), 'a\n');
+      const now = new Date().toISOString();
+      const entry = {
+        source: repoUrl,
+        sourceType: 'git',
+        sourceUrl: repoUrl,
+        skillPath: `${REAL_DIR}/SKILL.md`,
+        skillFolderHash,
+        installedAt: now,
+        updatedAt: now,
+      };
+      mkdirSync(dirname(globalLockPath()), { recursive: true });
+      writeFileSync(globalLockPath(), JSON.stringify({ version: 3, skills: { alpha: entry } }));
+    }
+
+    it('update leaves an unchanged skill at its locked real folder', async () => {
+      installGloballyFromRealFolder(await computeSkillFolderHash(join(repo, REAL_DIR)));
+
+      const result = runCli(['update', '-g', '-y'], project, env());
+
+      expect(result.exitCode).toBe(0);
+      expect(result.stdout).toContain('All global skills are up to date');
+      expect(globalLockedPath()).toBe(`${REAL_DIR}/SKILL.md`);
+      expect(readFileSync(join(globalInstalled(), 'references', 'a.md'), 'utf-8')).toBe('a\n');
+    });
   });
 });

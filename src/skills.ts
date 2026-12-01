@@ -333,6 +333,21 @@ export async function discoverSkills(
     }
   };
 
+  // A locked folder can sit deeper than the walk reaches; a skill still there
+  // is current, not deleted or relocated. Known folders are read before the
+  // walk so that, when a folder the walk reaches links its SKILL.md to one of
+  // them, the locked folder wins the dedupe on SKILL.md's real path.
+  // The walk never enters a linked directory, so a known folder that links
+  // outside the base must not be read either.
+  const realBase = await realpath(basePath).catch(() => null);
+  for (const dir of options?.knownSkillDirs ?? []) {
+    if (!realBase || !isSubpathSafe(basePath, dir)) continue;
+    const skillDir = join(basePath, dir);
+    const realDir = await realpath(skillDir).catch(() => null);
+    if (realDir !== realBase && !realDir?.startsWith(realBase + sep)) continue;
+    await tryAddSkillAt(skillDir);
+  }
+
   for (const dir of prioritySearchDirs) {
     const walkDeep = deepContainerDirs.has(dir);
     await walkSkillDirs(dir, walkDeep ? DEFAULT_SKILL_CONTAINER_DEPTH : 1);
@@ -354,19 +369,6 @@ export async function discoverSkills(
         seenNames.add(skill.name);
       }
     }
-  }
-
-  // A locked folder can sit deeper than the walk reaches; a skill still there
-  // is current, not deleted or relocated.
-  // The walk never enters a linked directory, so a known folder that links
-  // outside the base must not be read either.
-  const realBase = await realpath(basePath).catch(() => null);
-  for (const dir of options?.knownSkillDirs ?? []) {
-    if (!realBase || !isSubpathSafe(basePath, dir)) continue;
-    const skillDir = join(basePath, dir);
-    const realDir = await realpath(skillDir).catch(() => null);
-    if (realDir !== realBase && !realDir?.startsWith(realBase + sep)) continue;
-    await tryAddSkillAt(skillDir);
   }
 
   return skills;
