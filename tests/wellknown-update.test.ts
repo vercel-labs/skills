@@ -1,9 +1,14 @@
-import { describe, it, expect, afterEach, vi } from 'vitest';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, it, expect, afterEach, onTestFinished, vi } from 'vitest';
 import {
   checkWellKnownForUpdates,
   processWellKnownUpdates,
   type WellKnownUpdateItem,
 } from '../src/commands/update/update.ts';
+import { createTestHomeEnvironment } from '../src/utils/test-utils.ts';
 import {
   computeWellKnownSkillDigest,
   wellKnownProvider,
@@ -284,6 +289,90 @@ describe('checkWellKnownForUpdates', () => {
 });
 
 describe('processWellKnownUpdates in check mode', () => {
+  it('does not recommend the same installed artifact from another collection entry point', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'skills-wellknown-entry-points-'));
+    for (const [name, value] of Object.entries(createTestHomeEnvironment(home))) {
+      vi.stubEnv(name, value);
+    }
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+      vi.restoreAllMocks();
+      rmSync(home, { recursive: true, force: true });
+    });
+
+    const root = 'https://skills.example.com';
+    const artifacts = new Map<string, string>();
+    const artifact = (name: string, path = '/' + name + '/SKILL.md') => {
+      const url = root + path;
+      const content = skillMd(name, path);
+      artifacts.set(url, content);
+      return {
+        name,
+        type: 'skill-md',
+        description: name,
+        url,
+        digest: 'sha256:' + createHash('sha256').update(content).digest('hex'),
+      };
+    };
+    const alpha = artifact('alpha');
+    const beta = artifact('beta');
+    const gamma = artifact('gamma');
+    const delta = artifact('delta');
+    const otherDelta = artifact('delta', '/other/delta/SKILL.md');
+    const schema = 'https://schemas.agentskills.io/discovery/0.2.0/schema.json';
+    const indexes = new Map([
+      [
+        root + '/.well-known/agent-skills/index.json',
+        { $schema: schema, skills: [alpha, beta, gamma, delta] },
+      ],
+      [root + '/docs/.well-known/skills/index.json', { $schema: schema, skills: [beta] }],
+      [
+        root + '/other/.well-known/agent-skills/index.json',
+        { $schema: schema, skills: [otherDelta] },
+      ],
+    ]);
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
+      const url = String(input);
+      const index = indexes.get(url);
+      if (index) return Response.json(index);
+      const content = artifacts.get(url);
+      return content ? new Response(content) : new Response(null, { status: 404 });
+    });
+
+    vi.resetModules();
+    const { installSkills } = await import('../src/index.ts');
+    const { updateGlobalSkills } = await import('../src/commands/update/update.ts');
+    const installOptions = { scope: 'global', agents: ['universal'], telemetry: false } as const;
+    expect(
+      (await installSkills(root, { ...installOptions, skills: ['alpha'] })).installed
+    ).toHaveLength(1);
+    expect(
+      (
+        await installSkills(root + '/docs', {
+          ...installOptions,
+          skills: ['beta'],
+          rename: { beta: 'my-beta' },
+        })
+      ).installed
+    ).toHaveLength(1);
+    expect(
+      (
+        await installSkills(root + '/other', {
+          ...installOptions,
+          skills: ['delta'],
+          rename: { delta: 'other-delta' },
+        })
+      ).installed
+    ).toHaveLength(1);
+
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    await updateGlobalSkills({ skills: ['alpha'], reportOutdated: () => {} });
+    const output = log.mock.calls.map(([line]) => line).join('\n');
+    expect(output).toContain('2 new skill(s) available from this source:');
+    expect(output).toContain('gamma, delta');
+    expect(output).not.toContain('beta');
+  });
+
   it('reports changed skills without downloading them', async () => {
     const mock = stubWellKnownServer(v2Index([{ name: 'alpha-skill', digest: DIGEST_A }]), {});
     const reported: string[] = [];

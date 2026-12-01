@@ -64,7 +64,11 @@ import {
 } from './relocation.ts';
 import { getCanonicalPath, getInstallPath, listInstalledSkills } from '../../agents/installer.ts';
 import { parseCliArgs, throwFirstError } from '../args.ts';
-import { wellKnownProvider, computeWellKnownSkillDigest } from '../../sources/wellknown.ts';
+import {
+  wellKnownProvider,
+  computeWellKnownSkillDigest,
+  wellKnownEntrySourceUrl,
+} from '../../sources/wellknown.ts';
 import { diagnostics, warn } from '../../diagnostics.ts';
 import { removeCommand } from '../remove.ts';
 import { sanitizeMetadata, sanitizeName } from '../../skills/sanitize.ts';
@@ -547,7 +551,8 @@ export type WellKnownCheckResult =
 
 export async function checkWellKnownForUpdates(
   baseUrl: string,
-  items: WellKnownUpdateItem[]
+  items: WellKnownUpdateItem[],
+  namesByArtifactUrl?: ReadonlyMap<string, ReadonlySet<string>>
 ): Promise<WellKnownCheckResult> {
   let indexResult: Awaited<ReturnType<typeof wellKnownProvider.fetchIndex>>;
   try {
@@ -563,8 +568,12 @@ export async function checkWellKnownForUpdates(
     .map((item) => item.name);
   const localNames = new Set(items.map(sourceNameOf));
   const newSkills = indexResult.entries
-    .map((entry) => entry.name)
-    .filter((name) => !localNames.has(name));
+    .filter(
+      (entry) =>
+        !localNames.has(entry.name) &&
+        !namesByArtifactUrl?.get(wellKnownEntrySourceUrl(entry))?.has(entry.name)
+    )
+    .map((entry) => entry.name);
   const changedSkills: string[] = [];
   const needsContentCheck: WellKnownUpdateItem[] = [];
 
@@ -631,16 +640,26 @@ function printNewSkills(baseUrl: string, newSkills: string[], isGlobal: boolean)
 export async function processWellKnownUpdates(
   groups: Map<string, WellKnownUpdateItem[]>,
   isGlobal: boolean,
-  options: UpdateCheckOptions
+  options: UpdateCheckOptions,
+  lockedSkills: Record<string, SkillLockEntry> = {}
 ): Promise<{ successCount: number; failCount: number; changed: boolean }> {
   let successCount = 0;
   let failCount = 0;
   let changed = false;
 
+  if (groups.size === 0) return { successCount, failCount, changed };
+  const namesByArtifactUrl = new Map<string, Set<string>>();
+  for (const [name, entry] of Object.entries(lockedSkills)) {
+    if (entry?.sourceType !== 'well-known' || !entry.sourceUrl) continue;
+    const names = namesByArtifactUrl.get(entry.sourceUrl) ?? new Set<string>();
+    names.add(entry.skillName ?? name);
+    namesByArtifactUrl.set(entry.sourceUrl, names);
+  }
+
   const entries = [...groups];
   printFetching(entries.length);
   const results = await mapConcurrent(entries, ([baseUrl, items]) =>
-    checkWellKnownForUpdates(baseUrl, items)
+    checkWellKnownForUpdates(baseUrl, items, namesByArtifactUrl)
   );
 
   const pending: Array<{ baseUrl: string; items: WellKnownUpdateItem[]; changedSkills: string[] }> =
@@ -1135,7 +1154,7 @@ export async function updateGlobalSkills(
     successCount: wkSuccessCount,
     failCount: wkFailCount,
     changed: wkChanged,
-  } = await processWellKnownUpdates(wellKnownGroups, true, options);
+  } = await processWellKnownUpdates(wellKnownGroups, true, options, lock.skills);
   successCount += wkSuccessCount;
   failCount += wkFailCount;
 
