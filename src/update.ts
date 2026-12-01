@@ -752,7 +752,6 @@ async function installNewGitSkills(
   discovered: Skill[],
   tempDir: string,
   entry: LocalSkillLockEntry | SkillLockEntry,
-  locks: Record<string, LocalSkillLockEntry | SkillLockEntry>,
   resolvedPaths: Iterable<string>,
   global: boolean,
   commit: string | undefined
@@ -760,6 +759,9 @@ async function installNewGitSkills(
   let successCount = 0;
   let failCount = 0;
   if (!['github', 'gitlab', 'git'].includes(entry.sourceType)) return { successCount, failCount };
+  const locks: Record<string, LocalSkillLockEntry | SkillLockEntry> = global
+    ? (await readSkillLock()).skills
+    : (await readLocalLock()).skills;
   const sourceKey = trackedGitSourceKey(entry);
   const sourceEntries = Object.entries(locks).filter(
     ([, value]) => trackedGitSourceKey(value) === sourceKey
@@ -772,9 +774,11 @@ async function installNewGitSkills(
       ])
     )
   );
-  const lockedSourceNames = new Set(
-    sourceEntries.map(([name, value]) => sanitizeName(value.skillName ?? name))
-  );
+  // Any locked name, plus the original names of this source's renamed skills.
+  const lockedNames = new Set([
+    ...Object.keys(locks).map(sanitizeName),
+    ...sourceEntries.map(([name, value]) => sanitizeName(value.skillName ?? name)),
+  ]);
   const lockedSourcePaths = new Set([
     ...resolvedPaths,
     ...sourceEntries.flatMap(([, { skillPath }]) =>
@@ -790,6 +794,7 @@ async function installNewGitSkills(
   // needed for relocations and name collisions, including skills outside that search.
   const candidates = await discoverSkills(tempDir, undefined, { includeDuplicateNames: true });
   const root = realpathSync(tempDir);
+  const project = realpathSync(process.cwd());
   const resolved: ResolvedSkills = { skills: candidates, tempDir, blobResult: null };
   const placement = await placementResolver(global)(
     global ? undefined : 'subagents' in entry ? entry.subagents : undefined,
@@ -801,7 +806,7 @@ async function installNewGitSkills(
     const skillPath = join(relative(tempDir, skill.path), 'SKILL.md').split(sep).join('/');
     if (
       isInternalSkill(skill.metadata) ||
-      lockedSourceNames.has(name) ||
+      lockedNames.has(name) ||
       lockedSourcePaths.has(skillPath)
     )
       continue;
@@ -835,24 +840,18 @@ async function installNewGitSkills(
       );
       continue;
     }
-    const currentLock = global ? (await readSkillLock()).skills : (await readLocalLock()).skills;
-    if (Object.keys(currentLock).some((key) => sanitizeName(key) === name)) continue;
     const canonical = getCanonicalPath(skill.name, { global });
     const paths = new Set<string>([canonical]);
     const writePaths = new Set<string>([canonical]);
     // A name already used by another agent should not become a second,
     // unrelated installation just because that agent is not selected today.
-    for (const [id, config] of Object.entries(agents) as Array<
-      [AgentType, (typeof agents)[AgentType]]
-    >) {
-      if (global && !config.globalSkillsDir) continue;
-      paths.add(getInstallPath(skill.name, id, { global }));
-      if (global && config.globalSkillsDir) paths.add(join(config.globalSkillsDir, name));
-      if (!global) paths.add(join(process.cwd(), config.skillsDir, name));
-      if (!global && id === 'eve') {
-        for (const subagent of getEveSubagents()) {
-          paths.add(getInstallPath(skill.name, id, { eveSubagent: subagent }));
-        }
+    for (const config of Object.values(agents)) {
+      const dir = global ? config.globalSkillsDir : join(process.cwd(), config.skillsDir);
+      if (dir) paths.add(join(dir, name));
+    }
+    if (!global) {
+      for (const subagent of getEveSubagents()) {
+        paths.add(getInstallPath(skill.name, 'eve', { eveSubagent: subagent }));
       }
     }
     for (const target of placement.targets) {
@@ -863,10 +862,7 @@ async function installNewGitSkills(
       paths.add(targetPath);
       writePaths.add(targetPath);
     }
-    if (
-      !global &&
-      [...writePaths].some((path) => !hasProjectParent(path, realpathSync(process.cwd())))
-    ) {
+    if (!global && [...writePaths].some((path) => !hasProjectParent(path, project))) {
       warn(
         diagnostics.SKILLS_SKILL_SKIPPED({
           path: sanitizeMetadata(skill.name),
@@ -875,16 +871,14 @@ async function installNewGitSkills(
       );
       continue;
     }
-    let occupied = false;
-    for (const path of paths) {
+    const occupied = [...paths].some((path) => {
       try {
         lstatSync(path);
-        occupied = true;
+        return true;
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') occupied = true;
+        return (error as NodeJS.ErrnoException).code !== 'ENOENT';
       }
-      if (occupied) break;
-    }
+    });
     if (occupied) {
       warn(
         diagnostics.SKILLS_SKILL_SKIPPED({
@@ -993,9 +987,7 @@ async function fetchGlobalSource(
         note = 'GitHub API unavailable; checking via Git clone';
       }
     }
-    const cloneSource = discover ? buildLocalCloneSource(entry) : entry.sourceUrl || entry.source;
-    if (!cloneSource) return { error: true };
-    return { tempDir: await cloneRepo(cloneSource, entry.ref), note };
+    return { tempDir: await cloneRepo(entry.sourceUrl || entry.source, entry.ref), note };
   } catch {
     return { error: true };
   }
@@ -1119,7 +1111,7 @@ export async function updateGlobalSkills(
     return fetchGlobalSource(
       firstEntry,
       lockedNamesFor(firstEntry).map((name) => lock.skills[name]?.skillPath),
-      options.discover && !options.reportOutdated
+      options.discover
     );
   });
 
@@ -1151,7 +1143,7 @@ export async function updateGlobalSkills(
 
     try {
       const lockedNames = lockedNamesFor(firstEntry);
-      const discover = options.discover && !options.reportOutdated;
+      const discover = options.discover;
       const exactPathDisambiguates = !shouldUseFullDepthForUpdate(firstEntry);
       const discovered = await discoverSkillsForUpdate(
         tempDir,
@@ -1181,7 +1173,6 @@ export async function updateGlobalSkills(
           discovered,
           tempDir,
           firstEntry,
-          lock.skills,
           resolution.resolvedPaths.values(),
           true,
           (await getHeadCommit(tempDir)) ?? undefined
@@ -1522,7 +1513,7 @@ export async function updateProjectSkills(
       // Generic Git sources reinstall by name, so they keep full discovery to
       // detect same-name mirrors.
       const reinstallsByName = shouldUseFullDepthForUpdate(firstEntry);
-      const discover = options.discover && !options.reportOutdated;
+      const discover = options.discover;
       let discovered =
         reinstallsByName || discover
           ? null
@@ -1556,7 +1547,6 @@ export async function updateProjectSkills(
           discovered,
           tempDir,
           firstEntry,
-          localLock.skills,
           resolution.resolvedPaths.values(),
           false,
           commit
