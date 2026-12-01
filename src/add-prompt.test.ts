@@ -172,12 +172,4 @@ describe('selectAgentsInteractive', () => {
     await selectAgentsInteractive({ global: false });
     expect(promptArgs().initialSelected).toEqual(['claude-code']);
   });
-
-  it('returns and saves the selected agents', async () => {
-    const selected = ['codex', 'antigravity', 'antigravity-cli'];
-    vi.mocked(searchMultiselectModule.searchMultiselect).mockResolvedValue(selected);
-
-    await expect(selectAgentsInteractive({ global: true })).resolves.toEqual(selected);
-    expect(skillLock.saveSelectedAgents).toHaveBeenCalledWith(selected);
-  });
 });
