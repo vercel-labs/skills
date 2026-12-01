@@ -93,6 +93,11 @@ export type ProgressHandler = (event: ProgressEvent) => void;
  */
 export type WarningHandler = (warning: Diagnostic<unknown>) => void;
 
+export interface InitResult {
+  /** Absolute path to the created or existing SKILL.md. */
+  readonly path: string;
+}
+
 /** Runtime context shared by every operation. Never comes from a config file. */
 export interface BaseOptions {
   /** Project directory. @default process.cwd() */

@@ -8,6 +8,7 @@
 
 export { getSupportedAgents, detectAgents } from './api/agents.ts';
 export { resolveSource } from './api/resolve.ts';
+export { initSkill } from './api/init.ts';
 export { installSkills } from './api/install.ts';
 export { listSkills } from './api/list.ts';
 export { removeSkills } from './api/remove.ts';
@@ -21,6 +22,7 @@ export type {
   DetectAgentsResult,
   Diagnostic,
   DiagnosticCode,
+  InitResult,
   InstalledSkillInfo,
   InstalledSkillTarget,
   InstallFailure,

@@ -1,48 +1,13 @@
-import { writeFileSync, existsSync, mkdirSync } from 'fs';
-import { basename, join } from 'path';
-import { stringify as stringifyYaml } from 'yaml';
+import { initializeSkill } from '../skills/init.ts';
 import { DIM, RESET, TEXT } from '../ui/color.ts';
 
 /** `skills init [name]`: write a SKILL.md template into the cwd or a new `<name>/` folder. */
-export function runInit(args: string[]): void {
-  const cwd = process.cwd();
-  const skillName = args[0] || basename(cwd);
-  const hasName = args[0] !== undefined;
-
-  const skillDir = hasName ? join(cwd, skillName) : cwd;
-  const skillFile = join(skillDir, 'SKILL.md');
-  const displayPath = hasName ? `${skillName}/SKILL.md` : 'SKILL.md';
-
-  if (existsSync(skillFile)) {
+export async function runInit(args: string[]): Promise<void> {
+  const { skillName, displayPath, created } = await initializeSkill(process.cwd(), args[0]);
+  if (!created) {
     console.log(`${TEXT}Skill already exists at ${DIM}${displayPath}${RESET}`);
     return;
   }
-
-  if (hasName) {
-    mkdirSync(skillDir, { recursive: true });
-  }
-
-  const skillContent = `---
-name: ${stringifyYaml(skillName).trimEnd()}
-description: A brief description of what this skill does
----
-
-# ${skillName}
-
-Instructions for the agent to follow when this skill is activated.
-
-## When to use
-
-Describe when this skill should be used.
-
-## Instructions
-
-1. First step
-2. Second step
-3. Additional steps as needed
-`;
-
-  writeFileSync(skillFile, skillContent);
 
   console.log(`${TEXT}Initialized skill: ${DIM}${skillName}${RESET}`);
   console.log();

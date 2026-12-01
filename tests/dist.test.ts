@@ -27,6 +27,7 @@ describe('dist build', () => {
       'detectAgents',
       'diagnostics',
       'getSupportedAgents',
+      'initSkill',
       'installSkills',
       'isDiagnostic',
       'listSkills',

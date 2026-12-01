@@ -306,7 +306,7 @@ async function main(): Promise<void> {
     case 'init':
       if (!inAgent) showLogo();
       console.log();
-      runInit(restArgs);
+      await runInit(restArgs);
       break;
     case 'experimental_install': {
       if (!inAgent) showLogo();
@@ -394,7 +394,8 @@ main()
       !diagnostics.SKILLS_INVALID_LOCAL_LOCK.is(error) &&
       !diagnostics.SKILLS_INVALID_GLOBAL_LOCK.is(error) &&
       !diagnostics.SKILLS_OPTION_REQUIRES_VALUE.is(error) &&
-      !diagnostics.SKILLS_OPTION_TAKES_NO_VALUE.is(error)
+      !diagnostics.SKILLS_OPTION_TAKES_NO_VALUE.is(error) &&
+      !diagnostics.SKILLS_INIT_FAILED.is(error)
     ) {
       throw error;
     }

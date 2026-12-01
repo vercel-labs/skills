@@ -399,6 +399,9 @@ const baseDiagnostics = defineDiagnostics({
     },
 
     // Programmatic API (src/api). Thrown, or carried as `code` by per-skill failures.
+    SKILLS_INIT_FAILED: {
+      why: (p: { path: string; detail: string }) => `Could not initialize ${p.path}: ${p.detail}`,
+    },
     SKILLS_SOURCE_FETCH_FAILED: {
       why: (p: { source: string; detail: string }) => `Could not fetch ${p.source}: ${p.detail}`,
     },

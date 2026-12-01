@@ -4,6 +4,7 @@
 // #region Functions
 export async function detectAgents(_) {}
 export function getSupportedAgents() {}
+export async function initSkill(_, _) {}
 export async function installSkills(_, _) {}
 export function isDiagnostic(_, ..._) {}
 export function listSkills(_) {}

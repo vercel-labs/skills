@@ -37,6 +37,7 @@ The package is ESM only and requires Node.js 22.20 or later.
 | `getSupportedAgents()`          | Every supported agent (including `universal`): id, name, skills directories.     |
 | `detectAgents(options?)`        | Agents installed on this machine or in `cwd`, limited by `config.agents`.        |
 | `resolveSource(source, opts?)`  | Fetch a source and list its skills without installing. Returns a `SkillSource`.  |
+| `initSkill(name?, options?)`    | Create the same `SKILL.md` template as `skills init`.                            |
 | `installSkills(source, opts?)`  | Install skills from a source string or a `SkillSource`.                          |
 | `listSkills(options?)`          | Skills installed in the project, globally, or both, with their lock-file source. |
 | `removeSkills(names, options?)` | Remove skills by name (or lock source; `*` for all lock-tracked skills).         |
@@ -102,6 +103,17 @@ installed (`SKILLS_NO_MATCHING_SKILLS`) or several (`SKILLS_AMBIGUOUS_SKILL_SELE
 when a new name is not a safe folder name (lowercase letters, digits, `.`, `_`
 and `-`), or when two skills would end up with the same name
 (`SKILLS_INVALID_OPTION_VALUE`).
+
+### Initializing a skill
+
+```ts
+const { path } = await initSkill('my-skill', { cwd });
+```
+
+The result returns the absolute path to `<cwd>/my-skill/SKILL.md`. Omit the
+name to write `SKILL.md` directly in `cwd` and use the directory name in the
+template. If the file already exists, the call returns its path and preserves
+its contents.
 
 ## Behavior
 
