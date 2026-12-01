@@ -110,10 +110,11 @@ and `-`), or when two skills would end up with the same name
 const { path } = await initSkill('my-skill', { cwd });
 ```
 
-The result returns the absolute path to `<cwd>/my-skill/SKILL.md`. Omit the
-name to write `SKILL.md` directly in `cwd` and use the directory name in the
-template. If the file already exists, the call returns its path and preserves
-its contents.
+This writes the same template as `skills init my-skill` to
+`<cwd>/my-skill/SKILL.md` and returns its absolute path. Without a name, it
+writes `<cwd>/SKILL.md` and uses the folder name as the skill name. When the
+file already exists, the call keeps it as it is and returns its path. When the
+file cannot be written, the call throws `SKILLS_INIT_FAILED`.
 
 ## Behavior
 
@@ -236,6 +237,7 @@ Codes most API callers handle:
 | `SKILLS_GIT_AUTH_FAILED`, `SKILLS_GIT_SAML_SSO_BLOCKED` | Access was denied, or the repository does not exist.                 |
 | `SKILLS_GIT_CLONE_FAILED`                               | Cloning failed otherwise (including a missing ref).                  |
 | `SKILLS_SOURCE_FETCH_FAILED`                            | Fetching failed with an error that has no specific code.             |
+| `SKILLS_INIT_FAILED`                                    | `initSkill` could not create the folder or write `SKILL.md`.         |
 | `SKILLS_SOURCE_DISPOSED`                                | A `SkillSource` was used after `dispose()`.                          |
 | `SKILLS_NO_VALID_SKILLS`                                | The source contains no skills.                                       |
 | `SKILLS_NO_MATCHING_SKILLS`                             | A requested skill name is not in the source.                         |
