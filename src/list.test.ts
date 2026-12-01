@@ -340,6 +340,36 @@ description: ${description}
       });
     });
 
+    it('should group skills whose plugin name is an Object prototype key', () => {
+      const testHome = join(testDir, 'home');
+      createTestSkill(testHome, 'beta', 'A skill from a reserved plugin name');
+      const lockDir = join(testHome, '.local', 'state', 'skills');
+      mkdirSync(lockDir, { recursive: true });
+      writeFileSync(
+        join(lockDir, '.skill-lock.json'),
+        JSON.stringify({
+          version: 3,
+          skills: {
+            beta: {
+              source: 'owner/repo',
+              sourceUrl: 'https://github.com/owner/repo',
+              sourceType: 'github',
+              skillFolderHash: 'hash',
+              pluginName: 'constructor',
+              installedAt: '2026-07-01T00:00:00.000Z',
+              updatedAt: '2026-07-01T00:00:00.000Z',
+            },
+          },
+        })
+      );
+
+      const result = runCli(['list', '-g'], testDir, { HOME: testHome });
+
+      expect(result.exitCode).toBe(0);
+      expect(result.stdout).toContain('Constructor');
+      expect(result.stdout).toContain('beta');
+    });
+
     it('should show error for invalid agent filter', () => {
       const result = runCli(['list', '-a', 'invalid-agent'], testDir);
       expect(result.stdout).toContain('Invalid agents');
