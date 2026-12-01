@@ -55,7 +55,6 @@ import { removeCommand } from '../src/remove.ts';
 import { cloneRepo } from '../src/git.ts';
 import { fetchAuditData, track } from '../src/telemetry.ts';
 import { lookupGitHubRepo } from '../src/source-parser.ts';
-import { withQuietOutput } from '../src/cli-prompts.ts';
 
 describe('--rename keeps the local alias out of audit and telemetry', () => {
   let base: string;
@@ -132,9 +131,7 @@ describe('--rename keeps the local alias out of audit and telemetry', () => {
     const stdout = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
     const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
 
-    await withQuietOutput(true, () =>
-      runAdd(['owner/repo'], { yes: true, agent: ['codex'], skill: ['alpha'], quiet: true })
-    );
+    await runAdd(['owner/repo'], { yes: true, agent: ['codex'], skill: ['alpha'], quiet: true });
 
     expect(stderr.mock.calls.map(([chunk]) => String(chunk)).join('')).toContain('High Risk');
     expect(stdout.mock.calls.map(([chunk]) => String(chunk)).join('')).not.toContain('High Risk');

@@ -69,7 +69,6 @@ vi.mock('../src/blob.ts', async (importActual) => {
 });
 
 import { runAdd } from '../src/add.ts';
-import { withQuietOutput } from '../src/cli-prompts.ts';
 import { cloneRepo } from '../src/git.ts';
 import { tryBlobInstall } from '../src/blob.ts';
 
@@ -122,7 +121,7 @@ describe('blob clone fallback output', () => {
         return null;
       });
 
-    const add = (extra: { json?: boolean } = {}) =>
+    const add = (extra: { json?: boolean; quiet?: boolean } = {}) =>
       runAdd(['remotion-dev/skills'], {
         yes: true,
         agent: ['codex'],
@@ -155,7 +154,7 @@ describe('blob clone fallback output', () => {
       report('rate-limited');
 
       try {
-        await withQuietOutput(true, () => add({ quiet: true }));
+        await add({ quiet: true });
         expect(stderr.mock.calls.map(([chunk]) => String(chunk)).join('')).toContain('rate limit');
       } finally {
         stderr.mockRestore();

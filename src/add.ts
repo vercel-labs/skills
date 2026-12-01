@@ -1,6 +1,7 @@
 import {
   p,
   isQuiet,
+  withQuietOutput,
   logInfo,
   silentSpinner,
   errorOutro,
@@ -1053,7 +1054,7 @@ async function handleWellKnownSkills(
   }
 
   if (options.list) {
-    logInfo();
+    console.log();
     p.log.step(pc.bold('Available Skills'));
     for (const skill of skills) {
       p.log.message(`  ${pc.cyan(skill.installName)}`);
@@ -1062,7 +1063,7 @@ async function handleWellKnownSkills(
         p.log.message(`    ${pc.dim(`Files: ${skill.filePaths.length}`)}`);
       }
     }
-    logInfo();
+    console.log();
     p.outro('Run without --list to install');
     process.exit(0);
   }
@@ -2498,6 +2499,7 @@ function installedSkillHash(skill: Skill, target: TargetInstallResult): Promise<
 }
 
 export async function runAdd(args: string[], options: AddOptions = {}): Promise<void> {
+  if (options.quiet && !isQuiet()) return withQuietOutput(() => runAdd(args, options));
   const source = args[0];
   let installTipShown = false;
 
@@ -2609,25 +2611,20 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
     }
   }
 
-  if (options.quiet && options.json) {
+  if (options.quiet && (options.json || options.list)) {
     const error = diagnostics.SKILLS_INVALID_OPTION_VALUE({
       option: '--quiet',
-      expected: 'used without --json',
+      expected: `used without ${options.json ? '--json' : '--list'}`,
     });
+    if (!jsonMode) p.log.error(formatError(error));
     emitJsonAndExit(1, formatError(error));
   }
-  if (options.quiet && options.list) {
-    const error = diagnostics.SKILLS_INVALID_OPTION_VALUE({
-      option: '--quiet',
-      expected: 'used without --list',
-    });
-    p.log.error(formatError(error));
-    emitJsonAndExit(1, error.message);
-  }
-  // --json is machine-oriented: never prompt.
+  // --json is machine-oriented: never prompt. Require an explicit
+  // non-interactive mode instead of hanging on (or cancelling) a prompt.
   if (jsonMode && !options.yes) {
     emitJsonAndExit(1, 'The --json flag requires --yes (or --all) to run non-interactively.');
   }
+
   if (jsonMode && options.list) {
     emitJsonAndExit(1, 'The --json flag cannot be combined with --list.');
   }
@@ -2786,7 +2783,7 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
     }
 
     if (options.list) {
-      logInfo();
+      console.log();
       p.log.step(pc.bold('Available Skills'));
 
       // Group available skills by plugin for list output
@@ -2812,24 +2809,24 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
           .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
           .join(' ');
 
-        logInfo(pc.bold(title));
+        console.log(pc.bold(title));
         for (const skill of groupedSkills[group]!) {
           p.log.message(`  ${pc.cyan(getSkillDisplayName(skill))}`);
           p.log.message(`    ${pc.dim(skill.description)}`);
         }
-        logInfo();
+        console.log();
       }
 
       // Print ungrouped
       if (ungroupedSkills.length > 0) {
-        if (sortedGroups.length > 0) logInfo(pc.bold('General'));
+        if (sortedGroups.length > 0) console.log(pc.bold('General'));
         for (const skill of ungroupedSkills) {
           p.log.message(`  ${pc.cyan(getSkillDisplayName(skill))}`);
           p.log.message(`    ${pc.dim(skill.description)}`);
         }
       }
 
-      logInfo();
+      console.log();
       p.outro('Use --skill <name> to install specific skills');
       await cleanup(tempDir);
       emitJsonAndExit(0);

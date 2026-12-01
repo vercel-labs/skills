@@ -1,4 +1,11 @@
-import { p, logInfo, diagnosticDetail, confirmationLines } from './cli-prompts.ts';
+import {
+  p,
+  isQuiet,
+  logInfo,
+  withQuietOutput,
+  diagnosticDetail,
+  confirmationLines,
+} from './cli-prompts.ts';
 import { pc } from './color.ts';
 import { realpathSync } from 'fs';
 import { readdir, rm, lstat, realpath } from 'fs/promises';
@@ -97,7 +104,10 @@ function isSameDir(a: string, b: string): boolean {
   }
 }
 
-export async function removeCommand(skillNames: string[], options: RemoveOptions) {
+export async function removeCommand(skillNames: string[], options: RemoveOptions): Promise<void> {
+  if (options.quiet && !isQuiet()) {
+    return withQuietOutput(() => removeCommand(skillNames, options));
+  }
   // Auto-enable non-interactive mode when running inside an AI agent
   const agentResult = await detectAgent();
   if (agentResult.isAgent) {

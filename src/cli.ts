@@ -5,7 +5,6 @@ import { basename, join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { stringify as stringifyYaml } from 'yaml';
 import { runAdd, parseAddOptions, initTelemetry } from './add.ts';
-import { withQuietOutput } from './cli-prompts.ts';
 import { diagnostics, formatError } from './diagnostics.ts';
 import { runFind } from './find.ts';
 import { runInstallFromLock } from './install.ts';
@@ -394,7 +393,7 @@ async function main(): Promise<void> {
         process.exitCode = 1;
         break;
       }
-      await withQuietOutput(addOpts.quiet === true, () => runAdd(addSource, addOpts));
+      await runAdd(addSource, addOpts);
       break;
     }
     case 'use': {
@@ -410,9 +409,7 @@ async function main(): Promise<void> {
     case 'rm':
     case 'r': {
       const { skills, options: removeOptions } = parseRemoveOptions(restArgs);
-      await withQuietOutput(removeOptions.quiet === true, () =>
-        removeCommand(skills, removeOptions)
-      );
+      await removeCommand(skills, removeOptions);
       break;
     }
     case 'sync':

@@ -4,8 +4,8 @@ import * as prompts from '@clack/prompts';
 const quietMode = new AsyncLocalStorage<boolean>();
 
 /** Run one CLI command with informational output disabled, without changing API calls. */
-export function withQuietOutput<T>(quiet: boolean, fn: () => Promise<T>): Promise<T> {
-  return quietMode.run(quiet, fn);
+export function withQuietOutput<T>(fn: () => Promise<T>): Promise<T> {
+  return quietMode.run(true, fn);
 }
 
 export function isQuiet(): boolean {
