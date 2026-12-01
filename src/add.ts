@@ -21,9 +21,8 @@ import {
   getSkillDisplayName,
   filterSkills,
   filterSkillsForAdd,
-  isInternalSkill,
   isSkillGlob,
-  matchesSkillGlob,
+  matchSkillGlob,
   shouldInstallInternalSkills,
 } from './skills.ts';
 import {
@@ -767,9 +766,7 @@ export interface AddOptions {
 
 /** An explicitly named skill opts into internal discovery; bulk globs do not. */
 function includesNamedInternalSkills(selectors: string[] | undefined): boolean {
-  return Boolean(
-    selectors?.length && !selectors.includes('*') && selectors.some((name) => !isSkillGlob(name))
-  );
+  return !!selectors && !selectors.includes('*') && selectors.some((name) => !isSkillGlob(name));
 }
 
 /** One entry per skill in `add --json` output. */
@@ -1090,12 +1087,7 @@ async function handleWellKnownSkills(
           (skill) => skill.installName.toLowerCase() === name || skill.name.toLowerCase() === name
         );
         if (named.length > 0 || !isSkillGlob(selector)) return named;
-        return skills.filter(
-          (skill) =>
-            (!isInternalSkill(skill.metadata) || shouldInstallInternalSkills()) &&
-            (matchesSkillGlob(skill.installName, selector) ||
-              matchesSkillGlob(skill.name, selector))
-        );
+        return matchSkillGlob(skills, selector, (skill) => [skill.installName, skill.name]);
       })
     );
     selectedEntries = skills.filter((skill) => selected.has(skill));

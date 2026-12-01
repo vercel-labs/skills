@@ -385,27 +385,31 @@ export function isSkillGlob(selector: string): boolean {
   return /[*?[\]{}]/.test(selector) || /[!+@]\(/.test(selector);
 }
 
-/** Match names consistently on all platforms, independently of filesystem case rules. */
-export function matchesSkillGlob(name: string, selector: string): boolean {
-  return posix.matchesGlob(name.toLowerCase(), selector.toLowerCase());
-}
-
 /**
- * `add --skill` accepts globs in addition to the API's exact name selectors.
+ * Skills whose names match a glob, compared case-insensitively on every platform.
  * A glob is a bulk selection, so it does not opt internal skills in.
  */
+export function matchSkillGlob<T extends { metadata?: unknown }>(
+  skills: T[],
+  selector: string,
+  namesOf: (skill: T) => string[]
+): T[] {
+  const pattern = selector.toLowerCase();
+  return skills.filter(
+    (skill) =>
+      (!isInternalSkill(skill.metadata) || shouldInstallInternalSkills()) &&
+      namesOf(skill).some((name) => posix.matchesGlob(name.toLowerCase(), pattern))
+  );
+}
+
+/** `add --skill` accepts globs in addition to the API's exact name selectors. */
 export function filterSkillsForAdd(skills: Skill[], selectors: string[]): Skill[] {
-  const selected = new Set<Skill>();
-  for (const selector of selectors) {
-    const named = filterSkills(skills, [selector]);
-    if (named.length > 0 || !isSkillGlob(selector)) {
-      for (const skill of named) selected.add(skill);
-      continue;
-    }
-    for (const skill of skills) {
-      if (isInternalSkill(skill.metadata) && !shouldInstallInternalSkills()) continue;
-      if (matchesSkillGlob(getSkillDisplayName(skill), selector)) selected.add(skill);
-    }
-  }
+  const selected = new Set(
+    selectors.flatMap((selector) => {
+      const named = filterSkills(skills, [selector]);
+      if (named.length > 0 || !isSkillGlob(selector)) return named;
+      return matchSkillGlob(skills, selector, (skill) => [getSkillDisplayName(skill)]);
+    })
+  );
   return skills.filter((skill) => selected.has(skill));
 }
