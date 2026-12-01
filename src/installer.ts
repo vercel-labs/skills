@@ -6,6 +6,7 @@ import {
   symlink,
   lstat,
   rm,
+  readlink,
   readFile,
   writeFile,
   stat,
@@ -32,7 +33,7 @@ import { stringify } from 'yaml';
 import { parseSkillMd } from './skills.ts';
 import { warn } from './warnings.ts';
 import { isExcluded, isExcludedPath } from './skill-hash.ts';
-import { sanitizeName } from './sanitize.ts';
+import { sanitizeMetadata, sanitizeName } from './sanitize.ts';
 
 export { sanitizeName };
 
@@ -241,7 +242,7 @@ async function cleanAndCreateDirectory(path: string): Promise<void> {
  * Returns the real path of the parent + the original basename.
  * If realpath fails (parent doesn't exist), returns the original resolved path.
  */
-async function resolveParentSymlinks(path: string): Promise<string> {
+export async function resolveParentSymlinks(path: string): Promise<string> {
   const resolved = resolve(path);
   const dir = dirname(resolved);
   const base = basename(resolved);
@@ -415,8 +416,7 @@ export async function installSkillForAgent(
           skipReason: 'missing-agent-project-directory',
         };
       }
-      await cleanAndCreateDirectory(agentDir);
-      await copyDirectory(sourceDir, agentDir, agentType);
+      await replaceWithSkillCopy(sourceDir, agentDir, agentType, !unit.plugin);
 
       return {
         success: true,
@@ -448,13 +448,11 @@ export async function installSkillForAgent(
       if (installMode === 'link') {
         // Link mode: the canonical dir itself points at the source, nothing is copied.
         if (!(await createSymlink(sourceDir, canonicalDir))) {
-          await cleanAndCreateDirectory(canonicalDir);
-          await copyDirectory(sourceDir, canonicalDir, agentType);
+          await replaceWithSkillCopy(sourceDir, canonicalDir, agentType, !unit.plugin);
         }
       } else {
         // Symlink mode: copy to canonical location and symlink to agent location
-        await cleanAndCreateDirectory(canonicalDir);
-        await copyDirectory(sourceDir, canonicalDir, agentType);
+        await replaceWithSkillCopy(sourceDir, canonicalDir, agentType, !unit.plugin);
       }
     }
 
@@ -491,8 +489,7 @@ export async function installSkillForAgent(
 
     if (!symlinkCreated) {
       // Symlink failed, fall back to copy
-      await cleanAndCreateDirectory(agentDir);
-      await copyDirectory(sourceDir, agentDir, agentType);
+      await replaceWithSkillCopy(sourceDir, agentDir, agentType, !unit.plugin);
 
       return {
         success: true,
@@ -579,6 +576,66 @@ function isWithinRoot(root: string, target: string): boolean {
 }
 
 /**
+ * What copyDirectory does with the symlink at `linkPath` under the skill root
+ * `root` (a realpath): copy its target, or skip a dangling link (`broken`) or
+ * one whose target leaves the root (`outside`).
+ */
+async function symlinkVerdict(
+  root: string,
+  linkPath: string
+): Promise<'copy' | 'broken' | 'outside'> {
+  let realTarget: string;
+  try {
+    realTarget = await realpath(linkPath);
+  } catch {
+    return 'broken';
+  }
+  return isWithinRoot(root, realTarget) ? 'copy' : 'outside';
+}
+
+const SKIPPED_SYMLINK = {
+  broken: diagnostics.SKILLS_BROKEN_SYMLINK,
+  outside: diagnostics.SKILLS_SYMLINK_OUTSIDE_SKILL,
+};
+
+/**
+ * Refuse a skill whose copy would hold no SKILL.md. Discovery reads SKILL.md
+ * through symlinks, but copyDirectory skips a link that leaves the skill
+ * directory, so a skill folder made of such links would otherwise install as
+ * an empty folder and be recorded as a success.
+ */
+async function assertSkillMdCopyable(skillDir: string): Promise<void> {
+  const skillMd = join(skillDir, 'SKILL.md');
+  const notCopyable = (reason: string) => diagnostics.SKILLS_SKILL_MD_NOT_COPYABLE({ reason });
+  const entry = await lstat(skillMd).catch(() => null);
+  if (!entry) throw notCopyable('SKILL.md is missing');
+  if (!entry.isSymbolicLink()) return;
+  switch (await symlinkVerdict(await realpath(skillDir), skillMd)) {
+    case 'broken':
+      throw notCopyable('SKILL.md is a broken symlink');
+    case 'outside':
+      throw notCopyable(
+        `SKILL.md is a symlink to ${sanitizeMetadata(await readlink(skillMd))} outside the skill directory`
+      );
+  }
+}
+
+/**
+ * Replace `dest` with a copy of the skill at `src`, leaving `dest` alone when
+ * the copy would have no SKILL.md. Skills-dir plugins have no root SKILL.md.
+ */
+async function replaceWithSkillCopy(
+  src: string,
+  dest: string,
+  agentType?: AgentType,
+  requireSkillMd = true
+): Promise<void> {
+  if (requireSkillMd) await assertSkillMdCopyable(src);
+  await cleanAndCreateDirectory(dest);
+  await copyDirectory(src, dest, agentType);
+}
+
+/**
  * Recursively copy a skill directory, dereferencing symlinks so the installed
  * skill is self-contained after the temporary clone is cleaned up.
  *
@@ -621,19 +678,12 @@ export async function copyDirectory(
         let isDirectory = entry.isDirectory();
 
         if (entry.isSymbolicLink()) {
-          let realTarget: string;
-          try {
-            realTarget = await realpath(srcPath);
-          } catch {
-            // Broken/dangling symlink (target does not exist, or a link loop).
-            warn(diagnostics.SKILLS_BROKEN_SYMLINK({ path: srcPath }));
+          const verdict = await symlinkVerdict(root, srcPath);
+          if (verdict !== 'copy') {
+            warn(SKIPPED_SYMLINK[verdict]({ path: srcPath }));
             return;
           }
-          if (!isWithinRoot(root, realTarget)) {
-            warn(diagnostics.SKILLS_SYMLINK_OUTSIDE_SKILL({ path: srcPath }));
-            return;
-          }
-          isDirectory = (await stat(realTarget)).isDirectory();
+          isDirectory = (await stat(srcPath)).isDirectory();
           if (isDirectory && isExcluded(entry.name, true)) return;
         }
 
@@ -977,7 +1027,8 @@ export async function installWellKnownSkillForAgent(
           basename(filePath).toLowerCase() === 'skill.md' &&
           typeof content === 'string'
           ? stripIgnoredEveFrontmatter(content)
-          : content
+          : content,
+        { mode: skill.executables?.has(filePath) ? 0o755 : undefined }
       );
     }
   }
@@ -1050,7 +1101,11 @@ export async function installWellKnownSkillForAgent(
  * (array of { path, contents }) instead of a Map.
  */
 export async function installBlobSkillForAgent(
-  skill: { installName: string; files: Array<{ path: string; contents: string }> },
+  skill: {
+    installName: string;
+    files: Array<{ path: string; contents: string }>;
+    executables?: ReadonlySet<string>;
+  },
   agentType: AgentType,
   options: InstallOptions = {}
 ): Promise<InstallResult> {
@@ -1139,7 +1194,7 @@ export async function installBlobSkillForAgent(
         agentType === 'eve' && basename(file.path).toLowerCase() === 'skill.md'
           ? stripIgnoredEveFrontmatter(file.contents)
           : file.contents,
-        'utf-8'
+        { encoding: 'utf-8', mode: skill.executables?.has(file.path) ? 0o755 : undefined }
       );
     }
   }

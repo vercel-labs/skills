@@ -219,6 +219,9 @@ npx skills update -p
 
 # Non-interactive (auto-detects scope: project if in a project, else global)
 npx skills update -y
+
+# Also install newly discovered skills from tracked Git sources
+npx skills update -p -y --discover
 ```
 
 | Option          | Description                                                               |
@@ -226,7 +229,15 @@ npx skills update -y
 | `-g, --global`  | Only update global skills                                                 |
 | `-p, --project` | Only update project skills                                                |
 | `-y, --yes`     | Skip scope prompt (auto-detect: project if in a project dir, else global) |
+| `--discover`    | Install new skills from tracked Git sources                                |
 | `[skills...]`   | Update specific skills by name instead of all                             |
+
+`--discover` uses the regular `add` search to find new skills in tracked Git sources at their
+recorded refs. It skips internal skills, ambiguous names, and existing install paths, and uses the
+same target selection as `update`.
+With positional skill names, only their tracked sources are scanned. Well-known sources keep
+showing their existing installation suggestion; direct downloads are not scanned.
+`skills check` remains read-only.
 
 A skill installed from a direct download is downloaded again and reinstalled when its content hash differs from the lock, or when its folder is missing.
 

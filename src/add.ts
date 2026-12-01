@@ -25,6 +25,7 @@ import {
   getSkillInstallUnit,
   getInstallPath,
   findCategoryDirSkills,
+  getAgentBaseDir,
   installWellKnownSkillForAgent,
   sanitizeName,
   setInstalledSkillName,
@@ -97,6 +98,7 @@ import {
 import { collectSkillsShFiles, computeSkillsShTreeHash } from './skills-sh-hash.ts';
 import packageJson from '../package.json' with { type: 'json' };
 import { parseCliArgs } from './cli-args.ts';
+import { getUpdateNotice } from './update-notice.ts';
 import {
   downloadNotionUrl,
   isNotionPackUrl,
@@ -483,10 +485,10 @@ export async function nonInteractiveTargetAgents(
  * directories; a single directory, or Eve (which owns each (sub)agent dir),
  * gets a plain copy.
  */
-export function defaultInstallMode(targets: InstallTarget[]): InstallMode {
+export function defaultInstallMode(targets: InstallTarget[], global: boolean): InstallMode {
   const allEve = targets.every((t) => t.agent === 'eve');
   const uniqueDirs = new Set(
-    targets.map((t) => (t.subagent ? `eve:subagent:${t.subagent}` : agents[t.agent].skillsDir))
+    targets.map((t) => getAgentBaseDir(t.agent, global, undefined, t.subagent))
   );
   return uniqueDirs.size <= 1 || allEve ? 'copy' : 'symlink';
 }
@@ -1160,10 +1162,7 @@ async function handleWellKnownSkills(
     // Already validated by runAdd, the only caller.
     targetAgents = options.agent as AgentType[];
   } else {
-    spinner.start('Loading agents…');
-    const installedAgents = await detectInstalledAgents();
-    const totalAgents = Object.keys(agents).length;
-    spinner.stop(`${totalAgents} agents`);
+    const installedAgents = await detectAgentsWithSpinner(spinner);
 
     if (installedAgents.length === 0) {
       if (options.yes) {
@@ -1247,15 +1246,16 @@ async function handleWellKnownSkills(
 
   // Surface an unusable lock before touching disk rather than after installing.
   if (!installGlobally) await readLocalLock();
+  const updateNotice = startUpdateNotice(installGlobally, selectedSkills);
 
-  // Determine install mode (symlink vs copy)
-  let installMode: InstallMode = options.copy ? 'copy' : 'symlink';
+  let installMode: InstallMode = options.copy
+    ? 'copy'
+    : defaultInstallMode(
+        targetAgents.map((agent) => ({ agent })),
+        installGlobally
+      );
 
-  // Only prompt for install mode when there are multiple unique target directories.
-  // When all selected agents share the same skillsDir, symlink vs copy is meaningless.
-  const uniqueDirs = new Set(targetAgents.map((a) => agents[a].skillsDir));
-
-  if (!options.copy && !options.yes && uniqueDirs.size > 1) {
+  if (!options.copy && !options.yes && installMode === 'symlink') {
     const modeChoice = await p.select({
       message: 'Installation method',
       options: [
@@ -1273,9 +1273,6 @@ async function handleWellKnownSkills(
     }
 
     installMode = modeChoice as InstallMode;
-  } else if (uniqueDirs.size <= 1) {
-    // Single target directory — default to copy (no symlink needed)
-    installMode = 'copy';
   }
 
   const cwd = process.cwd();
@@ -1360,6 +1357,7 @@ async function handleWellKnownSkills(
     });
     selectedSkills = selectedSkills.filter((skill) => !fromSource.has(skill));
     if (selectedSkills.length === 0) {
+      await printUpdateNotice(updateNotice);
       console.log();
       p.outro(
         pc.green('Done!') +
@@ -1532,9 +1530,11 @@ async function handleWellKnownSkills(
     for (const r of failed) {
       p.log.message(`  ${pc.red('✗')} ${r.skill} → ${r.agent}: ${pc.dim(r.error)}`);
     }
+    process.exitCode = 1;
   }
 
   warnCategoryConflicts(categoryConflicts);
+  await printUpdateNotice(updateNotice);
 
   console.log();
   p.outro(
@@ -1548,12 +1548,26 @@ async function handleWellKnownSkills(
 
 type Spinner = ReturnType<typeof p.spinner>;
 
+async function detectAgentsWithSpinner(spinner: Spinner): Promise<AgentType[]> {
+  spinner.start('Loading agents…');
+  const installedAgents = await detectInstalledAgents();
+  if (installedAgents.length > 1) {
+    const names = installedAgents.map((agent) => agents[agent].displayName).join(', ');
+    const totalAgents = Object.keys(agents).length;
+    spinner.stop(`Detected ${installedAgents.length} of ${totalAgents} supported agents: ${names}`);
+  } else {
+    spinner.clear();
+  }
+  return installedAgents;
+}
+
 // Clack spinners poll the terminal and write frames/cursor sequences; use this
 // when stdout is reserved (--json) or another spinner already owns the line.
 const silentSpinner = {
   start: () => {},
   stop: () => {},
   message: () => {},
+  clear: () => {},
 } as unknown as Spinner;
 
 export interface ResolvedSkills {
@@ -1940,7 +1954,11 @@ export async function installToTargets(
         // Blob-based install: write files from snapshot
         const blobSkill = skill as BlobSkill;
         result = await installBlobSkillForAgent(
-          { installName: blobSkill.name, files: blobSkill.files },
+          {
+            installName: blobSkill.name,
+            files: blobSkill.files,
+            executables: blobSkill.executables,
+          },
           agent,
           installOptions
         );
@@ -2950,10 +2968,7 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
       // Already validated at the start of runAdd.
       targetAgents = options.agent as AgentType[];
     } else {
-      spinner.start('Loading agents…');
-      const installedAgents = await detectInstalledAgents();
-      const totalAgents = Object.keys(agents).length;
-      spinner.stop(`${totalAgents} agents`);
+      const installedAgents = await detectAgentsWithSpinner(spinner);
 
       if (installedAgents.includes('eve') && (options.yes || !agentResult.isAgent)) {
         const useEve = options.yes
@@ -3117,9 +3132,14 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
 
     // Surface an unusable lock before touching disk rather than after installing.
     if (!installGlobally) await readLocalLock();
+    const updateNotice = jsonMode
+      ? Promise.resolve(null)
+      : startUpdateNotice(installGlobally, selectedSkills);
 
     // Only prompt for install mode when a symlink would actually mean something.
-    let installMode: InstallMode = options.copy ? 'copy' : defaultInstallMode(installTargets);
+    let installMode: InstallMode = options.copy
+      ? 'copy'
+      : defaultInstallMode(installTargets, installGlobally);
 
     if (!options.copy && !options.yes && installMode === 'symlink') {
       const modeChoice = await p.select({
@@ -3143,7 +3163,8 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
     }
     // Recorded only when chosen: otherwise `update` derives the same mode from its targets.
     const lockedInstallMode =
-      installMode === 'copy' && (options.copy || defaultInstallMode(installTargets) === 'symlink')
+      installMode === 'copy' &&
+      (options.copy || defaultInstallMode(installTargets, installGlobally) === 'symlink')
         ? { installMode: 'copy' as const }
         : {};
 
@@ -3574,9 +3595,11 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
       for (const r of failed) {
         p.log.message(`  ${pc.red('✗')} ${r.skill} → ${r.agent}: ${pc.dim(r.error)}`);
       }
+      process.exitCode = 1;
     }
 
     warnCategoryConflicts(categoryConflicts);
+    await printUpdateNotice(updateNotice);
 
     console.log();
     p.outro(
@@ -3610,6 +3633,24 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
     restoreStdout();
     await cleanup(tempDir);
   }
+}
+
+/**
+ * Start checking whether the other skills in the scope being installed into
+ * have upstream updates. It runs while the install does; the skills being
+ * installed are left out because their lock entries are about to be rewritten.
+ */
+function startUpdateNotice(
+  global: boolean,
+  installing: Array<{ name: string; installName?: string }>
+): Promise<string | null> {
+  const exclude = installing.flatMap((skill) => [skill.name, skill.installName ?? skill.name]);
+  return getUpdateNotice(global, { exclude }).catch(() => null);
+}
+
+async function printUpdateNotice(pending: Promise<string | null>): Promise<void> {
+  const notice = await pending;
+  if (notice) p.log.info(notice);
 }
 
 // Cleanup helper

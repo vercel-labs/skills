@@ -130,6 +130,31 @@ describe('global skill lock', () => {
     expect(await readdir(join(stateDir, 'skills'))).toEqual(['.skill-lock.json']);
   });
 
+  it('writes every key sorted', async () => {
+    await writeFile(lockPath, JSON.stringify({ version: 3, skills: { zeta: entry, beta: entry } }));
+
+    await addSkillToLock('alpha', entry);
+    await saveSelectedAgents(['cursor', 'claude-code']);
+
+    const written = JSON.parse(await readFile(lockPath, 'utf-8'));
+    expect(Object.keys(written)).toEqual(['lastSelectedAgents', 'skills', 'version']);
+    expect(Object.keys(written.skills)).toEqual(['alpha', 'beta', 'zeta']);
+    for (const skill of Object.values<object>(written.skills)) {
+      const keys = Object.keys(skill);
+      expect(keys).toEqual([...keys].sort());
+    }
+    expect(written.lastSelectedAgents).toEqual(['cursor', 'claude-code']);
+  });
+
+  it('keeps every entry when skills are added concurrently', async () => {
+    const names = Array.from({ length: 8 }, (_, i) => `skill-${i}`);
+
+    await Promise.all(names.map((name) => addSkillToLock(name, entry)));
+
+    expect(Object.keys((await readSkillLock()).skills)).toEqual(names);
+    expect(await readdir(join(stateDir, 'skills'))).toEqual(['.skill-lock.json']);
+  });
+
   it.skipIf(process.platform === 'win32')('writes through a symlinked lock', async () => {
     const target = join(stateDir, 'dotfiles-lock.json');
     await writeFile(target, JSON.stringify({ version: 3, skills: {} }));

@@ -83,6 +83,26 @@ describe('removeCommand canonical protection', () => {
     ).toBe(true);
   });
 
+  it("should remove from every agent when --agent '*' is passed", async () => {
+    const skillName = 'test-skill-wildcard';
+    const canonicalPath = join(tempDir, '.agents/skills', skillName);
+    const claudePath = join(tempDir, '.claude/skills', skillName);
+    const continuePath = join(tempDir, '.continue/skills', skillName);
+
+    await mkdir(canonicalPath, { recursive: true });
+    await writeFile(join(canonicalPath, 'SKILL.md'), '# Test');
+    await symlink(canonicalPath, claudePath, 'junction');
+    await symlink(canonicalPath, continuePath, 'junction');
+
+    vi.mocked(agentsModule.detectInstalledAgents).mockResolvedValue(['claude-code', 'continue']);
+
+    await removeCommand([skillName], { agent: ['*'], yes: true });
+
+    await expect(lstat(claudePath)).rejects.toThrow();
+    await expect(lstat(continuePath)).rejects.toThrow();
+    await expect(lstat(canonicalPath)).rejects.toThrow();
+  });
+
   it('should remove canonical storage if NO other agents are using it', async () => {
     const skillName = 'test-skill-2';
     const canonicalPath = join(tempDir, '.agents/skills', skillName);

@@ -223,6 +223,10 @@ const baseDiagnostics = defineDiagnostics({
       why: (p: { path: string }) =>
         `Timed out waiting for ${p.path}: another skills process is updating skills-lock.json. If none is running, delete the file, then retry.`,
     },
+    SKILLS_GLOBAL_LOCK_BUSY: {
+      why: (p: { path: string }) =>
+        `Timed out waiting for ${p.path}: another skills process is updating the global skill lock. If none is running, delete the file, then retry.`,
+    },
     SKILLS_SYMLINK_OUTSIDE_SKILL: {
       why: (p: { path: string }) =>
         `Skipping symlink that points outside the skill directory: ${p.path}`,
@@ -232,6 +236,10 @@ const baseDiagnostics = defineDiagnostics({
     SKILLS_SYMLINK_CYCLE: {
       why: (p: { path: string }) => `Skipping symlink that creates a directory cycle: ${p.path}`,
       data: (p: { path: string }) => ({ path: p.path }),
+    },
+    SKILLS_SKILL_MD_NOT_COPYABLE: {
+      why: (p: { reason: string }) => `${p.reason}, so the installed skill would have no SKILL.md`,
+      fix: 'Install from the folder that SKILL.md links to, or make SKILL.md a real file in the skill folder',
     },
 
     SKILLS_PACKAGE_SKILLS_NOT_ARRAY: {
