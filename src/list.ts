@@ -241,7 +241,7 @@ export async function runList(args: string[]): Promise<void> {
   console.log();
 
   // Group skills by plugin
-  const groupedSkills: Record<string, InstalledSkill[]> = {};
+  const groupedSkills: Record<string, InstalledSkill[]> = Object.create(null);
   const ungroupedSkills: InstalledSkill[] = [];
 
   for (const skill of installedSkills) {

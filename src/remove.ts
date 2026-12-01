@@ -25,6 +25,7 @@ import {
   getEveSubagentSkillsDir,
   isDirEntryOrSymlinkToDir,
   pathsOverlap,
+  resolveParentSymlinks,
   sanitizeName,
 } from './installer.ts';
 
@@ -111,6 +112,11 @@ export async function removeCommand(skillNames: string[], options: RemoveOptions
   if (skillNames.includes('*')) {
     options.all = true;
     skillNames = skillNames.filter((name) => name !== '*');
+  }
+
+  // `--agent '*'` is the documented synonym for selecting every agent.
+  if (options.agent?.includes('*')) {
+    options.agent = Object.keys(agents);
   }
 
   // Footgun: `remove --skill foo --all` used to ignore `foo` and wipe everything,
@@ -473,6 +479,13 @@ export async function removeInstalledSkills(
               if (realCleanupPath && realCleanupPath === realCanonicalPath) {
                 continue;
               }
+            } else if (
+              (await resolveParentSymlinks(pathToCleanup)) ===
+              (await resolveParentSymlinks(canonicalPath))
+            ) {
+              // The canonical skill is itself a symlink, and through the parent
+              // link this entry is that same symlink, not a per-agent one.
+              continue;
             }
 
             if (
