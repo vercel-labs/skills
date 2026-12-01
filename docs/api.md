@@ -239,6 +239,7 @@ Codes most API callers handle:
 | `SKILLS_GIT_AUTH_FAILED`, `SKILLS_GIT_SAML_SSO_BLOCKED` | Access was denied, or the repository does not exist.                 |
 | `SKILLS_GIT_CLONE_FAILED`                               | Cloning failed otherwise (including a missing ref).                  |
 | `SKILLS_SOURCE_FETCH_FAILED`                            | Fetching failed with an error that has no specific code.             |
+| `SKILLS_SEARCH_FAILED`                                  | `searchSkills` could not reach skills.sh or got an error response.   |
 | `SKILLS_SOURCE_DISPOSED`                                | A `SkillSource` was used after `dispose()`.                          |
 | `SKILLS_NO_VALID_SKILLS`                                | The source contains no skills.                                       |
 | `SKILLS_NO_MATCHING_SKILLS`                             | A requested skill name is not in the source.                         |

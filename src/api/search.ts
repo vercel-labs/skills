@@ -45,8 +45,8 @@ export async function searchSkills(
       return Object.freeze({
         name: skill.name,
         source: `${url}#@${encodeURIComponent(skill.name)}`,
-        installs: skill.installs,
-        url: skill.slug ? `https://skills.sh/${skill.slug}` : undefined,
+        ...(typeof skill.installs === 'number' && { installs: skill.installs }),
+        ...(skill.slug && { url: `https://skills.sh/${skill.slug}` }),
       });
     });
     return Object.freeze({ skills: Object.freeze(hits) });

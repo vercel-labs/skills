@@ -138,6 +138,19 @@ describe('searchSkills', () => {
     expect(limited.skills).toEqual(defaults.skills.slice(0, 2));
   });
 
+  it('leaves out installs and url when skills.sh does not report them', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      Response.json({ skills: [{ id: '', source: 'vercel/next.js', name: 'bare' }] })
+    );
+
+    const { skills } = await searchSkills('bare');
+
+    expect(skills).toEqual([
+      { name: 'bare', source: 'https://github.com/vercel/next.js.git#@bare' },
+    ]);
+    expect(Object.keys(skills[0]!)).toEqual(['name', 'source']);
+  });
+
   it('rejects invalid inputs without fetching', async () => {
     const fetch = vi
       .spyOn(globalThis, 'fetch')
