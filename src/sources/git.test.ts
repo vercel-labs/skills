@@ -286,6 +286,46 @@ describe('git clone fallbacks', () => {
     );
   });
 
+  it('fetches only the submodules at the given paths', async () => {
+    const submoduleClient = createGitClientMock(vi.fn());
+    simpleGitMock
+      .mockReturnValueOnce(createGitClientMock(vi.fn()))
+      .mockReturnValueOnce(submoduleClient);
+
+    await fetchSubmodules('/tmp/skills-clone', ['skills/alpha/lib']);
+
+    expect(submoduleClient.submoduleUpdate).toHaveBeenCalledWith([
+      '--init',
+      '--recursive',
+      '--depth',
+      '1',
+      '--',
+      'skills/alpha/lib',
+    ]);
+  });
+
+  it('runs no Git command for an empty list of paths', async () => {
+    expect(await fetchSubmodules('/tmp/skills-clone', [])).toBe(true);
+
+    expect(simpleGitMock).not.toHaveBeenCalled();
+  });
+
+  it('fetches long lists of submodule paths in batches', async () => {
+    const submoduleClient = createGitClientMock(vi.fn());
+    simpleGitMock
+      .mockReturnValueOnce(createGitClientMock(vi.fn()))
+      .mockReturnValueOnce(submoduleClient);
+    const paths = Array.from({ length: 250 }, (_, index) => `skills/${index}`);
+
+    expect(await fetchSubmodules('/tmp/skills-clone', paths)).toBe(true);
+
+    const batches = submoduleClient.submoduleUpdate.mock.calls.map(([args]) =>
+      (args as string[]).slice(5)
+    );
+    expect(batches.map((batch) => batch.length)).toEqual([100, 100, 50]);
+    expect(batches.flat()).toEqual(paths);
+  });
+
   it('fetches the submodules of an SSH fallback clone over non-interactive SSH', async () => {
     const reader = createGitClientMock(vi.fn());
     reader.getConfig.mockResolvedValue({ value: 'true' });
@@ -323,7 +363,7 @@ describe('git clone fallbacks', () => {
       .mockReturnValueOnce(submoduleClient);
     const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
 
-    await fetchSubmodules('/tmp/skills-clone');
+    expect(await fetchSubmodules('/tmp/skills-clone')).toBe(false);
 
     expect(warning).toHaveBeenCalledWith(
       'Warning: failed to initialize Git submodules; installed skills may be incomplete.'

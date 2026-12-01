@@ -461,7 +461,24 @@ export async function getGitTreeHash(repoDir: string, skillPath: string): Promis
   return revParse(repoDir, folderPath ? `HEAD:${folderPath}` : 'HEAD^{tree}');
 }
 
-export async function fetchSubmodules(repoDir: string): Promise<void> {
+const SUBMODULE_PATH_BATCH = 100;
+
+export async function fetchSubmodules(
+  repoDir: string,
+  paths?: string[],
+  { warnOnFailure = true }: { warnOnFailure?: boolean } = {}
+): Promise<boolean> {
+  if (paths?.length === 0) {
+    return true;
+  }
+  const batches: string[][] = [];
+  if (paths) {
+    for (let start = 0; start < paths.length; start += SUBMODULE_PATH_BATCH) {
+      batches.push(['--', ...paths.slice(start, start + SUBMODULE_PATH_BATCH)]);
+    }
+  } else {
+    batches.push([]);
+  }
   try {
     const sshEnv = (await usedSshFallback(repoDir)) ? nonInteractiveSshEnv() : undefined;
     // An untrusted repository's .gitmodules must not clone local repositories,
@@ -473,11 +490,62 @@ export async function fetchSubmodules(repoDir: string): Promise<void> {
       GIT_ALLOW_PROTOCOL: allowFile ? TOP_LEVEL_GIT_PROTOCOLS : NETWORK_GIT_PROTOCOLS,
     });
     await git.cwd(repoDir);
-    await git.submoduleUpdate(['--init', '--recursive', '--depth', '1']);
+    for (const batch of batches) {
+      await git.submoduleUpdate(['--init', '--recursive', '--depth', '1', ...batch]);
+    }
+    return true;
   } catch {
-    console.warn(
-      'Warning: failed to initialize Git submodules; installed skills may be incomplete.'
-    );
+    if (warnOnFailure) {
+      console.warn(
+        'Warning: failed to initialize Git submodules; installed skills may be incomplete.'
+      );
+    }
+    return false;
+  }
+}
+
+export interface CloneLinks {
+  submodules: string[];
+  symlinks: string[];
+}
+
+export async function listCloneLinks(repoDir: string): Promise<CloneLinks | null> {
+  try {
+    const git = createGitClient();
+    await git.cwd(repoDir);
+    const tree = await git.raw(['ls-tree', '-r', '-z', '--full-tree', 'HEAD']);
+    const links: CloneLinks = { submodules: [], symlinks: [] };
+    for (const entry of tree.split('\0')) {
+      const path = entry.slice(entry.indexOf('\t') + 1);
+      if (entry.startsWith('160000 ')) {
+        links.submodules.push(path);
+      } else if (entry.startsWith('120000 ')) {
+        links.symlinks.push(path);
+      }
+    }
+    return links;
+  } catch {
+    return null;
+  }
+}
+
+export async function listMappedSubmodulePaths(repoDir: string): Promise<string[]> {
+  try {
+    const git = createGitClient();
+    await git.cwd(repoDir);
+    const config = await git.raw([
+      'config',
+      '--file',
+      '.gitmodules',
+      '--get-regexp',
+      '^submodule\\..*\\.path$',
+    ]);
+    return config
+      .split('\n')
+      .filter((line) => line.includes(' '))
+      .map((line) => line.slice(line.indexOf(' ') + 1));
+  } catch {
+    return [];
   }
 }
 

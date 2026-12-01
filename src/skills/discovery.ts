@@ -160,6 +160,7 @@ export interface DiscoverSkillsOptions {
   includeDuplicateNames?: boolean;
   /** Repo-relative skill folders to check however deep they sit, such as those a lock file records */
   knownSkillDirs?: string[];
+  skipFullSearch?: boolean;
 }
 
 /**
@@ -191,6 +192,37 @@ async function sourceLockedSkillNames(
     if (diagnostics.SKILLS_INVALID_LOCAL_LOCK.is(error)) return [];
     throw error;
   }
+}
+
+export interface SkillSearchDir {
+  dir: string;
+  depth: number;
+}
+
+export async function getSkillSearchDirs(searchPath: string): Promise<SkillSearchDir[]> {
+  // Search common skill locations first
+  const containerDirs = [
+    join(searchPath, 'skills'),
+    join(searchPath, 'skills/.curated'),
+    join(searchPath, 'skills/.experimental'),
+    join(searchPath, 'skills/.system'),
+    ...AGENT_PROJECT_SKILL_DIRS.map((dir) => join(searchPath, dir)),
+  ];
+
+  // Add skill container dirs the repo declares in skills.sh.json `paths`
+  containerDirs.push(...(await getSkillsShSearchDirs(searchPath)));
+
+  // Known skill container dirs are walked up to three levels deep so layouts
+  // like `skills/<category>/<category>/<skill>/SKILL.md` are discovered without
+  // requiring `--full-depth`. The repo root keeps its existing depth-1 behavior
+  // to avoid surfacing unrelated `SKILL.md` files (e.g. `examples/foo/SKILL.md`),
+  // and plugin-manifest-declared dirs stay at depth-1 to honor the manifest spec.
+  return [
+    { dir: searchPath, depth: 1 },
+    ...containerDirs.map((dir) => ({ dir, depth: DEFAULT_SKILL_CONTAINER_DEPTH })),
+    // Add skill paths declared in plugin manifests
+    ...(await getPluginSkillPaths(searchPath)).map((dir) => ({ dir, depth: 1 })),
+  ];
 }
 
 export async function discoverSkills(
@@ -280,30 +312,6 @@ export async function discoverSkills(
     }
   }
 
-  // Search common skill locations first
-  const prioritySearchDirs = [
-    searchPath,
-    join(searchPath, 'skills'),
-    join(searchPath, 'skills/.curated'),
-    join(searchPath, 'skills/.experimental'),
-    join(searchPath, 'skills/.system'),
-    ...AGENT_PROJECT_SKILL_DIRS.map((dir) => join(searchPath, dir)),
-  ];
-
-  // Add skill container dirs the repo declares in skills.sh.json `paths`
-  prioritySearchDirs.push(...(await getSkillsShSearchDirs(searchPath)));
-
-  // Known skill container dirs are walked up to three levels deep so layouts
-  // like `skills/<category>/<category>/<skill>/SKILL.md` are discovered without
-  // requiring `--full-depth`. The repo root (first entry) keeps its
-  // existing depth-1 behavior to avoid surfacing unrelated `SKILL.md`
-  // files (e.g. `examples/foo/SKILL.md`), and plugin-manifest-declared
-  // dirs (appended below) stay at depth-1 to honor the manifest spec.
-  const deepContainerDirs = new Set(prioritySearchDirs.slice(1));
-
-  // Add skill paths declared in plugin manifests
-  prioritySearchDirs.push(...(await getPluginSkillPaths(searchPath)));
-
   const tryAddSkillAt = async (skillDir: string): Promise<boolean> => {
     if (!(await hasSkillMd(skillDir))) return false;
     let skill = await parseSkillAt(skillDir);
@@ -350,13 +358,12 @@ export async function discoverSkills(
     await tryAddSkillAt(skillDir);
   }
 
-  for (const dir of prioritySearchDirs) {
-    const walkDeep = deepContainerDirs.has(dir);
-    await walkSkillDirs(dir, walkDeep ? DEFAULT_SKILL_CONTAINER_DEPTH : 1);
+  for (const { dir, depth } of await getSkillSearchDirs(searchPath)) {
+    await walkSkillDirs(dir, depth);
   }
 
   // Fall back to recursive search if nothing found, or if fullDepth is set
-  if (skills.length === 0 || options?.fullDepth) {
+  if (!options?.skipFullSearch && (skills.length === 0 || options?.fullDepth)) {
     const allSkillDirs = await findSkillDirs(searchPath);
 
     for (const skillDir of allSkillDirs) {

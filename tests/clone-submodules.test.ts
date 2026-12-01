@@ -84,6 +84,62 @@ describe('submodules of a cloned source', () => {
     rmSync(root, { recursive: true, force: true });
   });
 
+  it('fetches only the searched submodules for a named skill', () => {
+    const result = add('--skill', 'alpha');
+
+    expect(result.exitCode).toBe(0);
+    expect(fetched('skills/team')).toBe(true);
+    expect(fetched('vendor/big')).toBe(false);
+    expect(fetched('extra/hidden')).toBe(false);
+    expect(
+      readFileSync(join(project, '.agents', 'skills', 'alpha', 'lib', 'helper.sh'), 'utf-8')
+    ).toBe('echo helper\n');
+  });
+
+  it('finds a named skill that is itself a searched submodule', () => {
+    const result = add('--skill', 'team-skill');
+
+    expect(result.exitCode).toBe(0);
+    expect(fetched('skills/team')).toBe(true);
+    expect(fetched('vendor/big')).toBe(false);
+    expect(fetched('extra/hidden')).toBe(false);
+    expect(existsSync(join(project, '.agents', 'skills', 'team-skill', 'SKILL.md'))).toBe(true);
+  });
+
+  it('fetches the searched submodules when no skill is named', () => {
+    const result = add('--list');
+
+    expect(fetched('skills/team')).toBe(true);
+    expect(fetched('vendor/big')).toBe(false);
+    expect(fetched('extra/hidden')).toBe(false);
+    expect(result.stdout).toContain('alpha');
+    expect(result.stdout).toContain('team-skill');
+  });
+
+  it('fetches the searched submodules for a glob', () => {
+    const result = add('--skill', 'team-*');
+
+    expect(result.exitCode).toBe(0);
+    expect(fetched('skills/team')).toBe(true);
+    expect(fetched('vendor/big')).toBe(false);
+    expect(existsSync(join(project, '.agents', 'skills', 'team-skill', 'SKILL.md'))).toBe(true);
+  });
+
+  it('fetches searched submodules only as deep as discovery walks', () => {
+    const third = makeRepo('third', { 'README.md': 'third\n' });
+    const fourth = makeRepo('fourth', { 'README.md': 'fourth\n' });
+    const deep = makeRepo('deep', { 'skills/local/SKILL.md': skillMd('local') });
+    addSubmodule(deep, third, 'skills/x/y/third');
+    addSubmodule(deep, fourth, 'skills/p/q/r/fourth');
+    git(deep, 'commit', '-q', '-m', 'submodules');
+
+    const result = addFrom(deep, '--list');
+
+    expect(result.stdout).toContain('local');
+    expect(fetched('skills/x/y/third')).toBe(true);
+    expect(fetched('skills/p/q/r/fourth')).toBe(false);
+  });
+
   it('fetches every submodule with --full-depth', () => {
     const result = add('--skill', 'alpha', '--full-depth');
 
