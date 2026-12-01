@@ -222,6 +222,13 @@ describe('installSkills', () => {
     expect(second.installed.map((t) => t.skill)).toEqual(['beta']);
   });
 
+  it('keeps API skill selectors exact even when they look like CLI globs', async () => {
+    await expect(
+      api.installSkills(source, { cwd, skills: ['alp*'], agents: ['cursor'] })
+    ).rejects.toMatchObject({ code: 'SKILLS_NO_MATCHING_SKILLS' });
+    expect(existsSync(join(cwd, '.agents/skills/alpha'))).toBe(false);
+  });
+
   it('skips the lock file when lockfile is false', async () => {
     await api.installSkills(source, { cwd, agents: ['cursor'], lockfile: false });
     expect(existsSync(join(cwd, 'skills-lock.json'))).toBe(false);
