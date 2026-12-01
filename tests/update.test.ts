@@ -10,7 +10,7 @@ import * as remove from '../src/remove.ts';
 import * as installer from '../src/installer.ts';
 import * as p from '@clack/prompts';
 import { readFileSync } from 'fs';
-import { join } from 'path';
+import { join, resolve } from 'path';
 
 // Mock dependencies
 vi.mock('../src/git.ts');
@@ -47,7 +47,8 @@ vi.mock('fs', async (importOriginal) => {
   return {
     ...actual,
     existsSync: vi.fn().mockReturnValue(true),
-    realpathSync: vi.fn((path: string) => path),
+    // Resolve like the real call, so containment checks see native paths on Windows
+    realpathSync: vi.fn((path: string) => resolve(path)),
     readFileSync: vi.fn().mockImplementation((path, encoding) => {
       if (typeof path === 'string' && path.endsWith('.skill-lock.json')) {
         return JSON.stringify({
