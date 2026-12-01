@@ -34,6 +34,7 @@ import {
   getCanonicalPath,
   getInstallPath,
   findCategoryDirSkills,
+  getAgentBaseDir,
   installWellKnownSkillForAgent,
   sanitizeName,
   setInstalledSkillName,
@@ -493,10 +494,10 @@ export async function nonInteractiveTargetAgents(
  * directories; a single directory, or Eve (which owns each (sub)agent dir),
  * gets a plain copy.
  */
-export function defaultInstallMode(targets: InstallTarget[]): InstallMode {
+export function defaultInstallMode(targets: InstallTarget[], global: boolean): InstallMode {
   const allEve = targets.every((t) => t.agent === 'eve');
   const uniqueDirs = new Set(
-    targets.map((t) => (t.subagent ? `eve:subagent:${t.subagent}` : agents[t.agent].skillsDir))
+    targets.map((t) => getAgentBaseDir(t.agent, global, undefined, t.subagent))
   );
   return uniqueDirs.size <= 1 || allEve ? 'copy' : 'symlink';
 }
@@ -1171,10 +1172,7 @@ async function handleWellKnownSkills(
     // Already validated by runAdd, the only caller.
     targetAgents = options.agent as AgentType[];
   } else {
-    spinner.start('Loading agents…');
-    const installedAgents = await detectInstalledAgents();
-    const totalAgents = Object.keys(agents).length;
-    spinner.stop(`${totalAgents} agents`);
+    const installedAgents = await detectAgentsWithSpinner(spinner);
 
     if (installedAgents.length === 0) {
       if (options.yes) {
@@ -1260,14 +1258,14 @@ async function handleWellKnownSkills(
   if (!installGlobally) await readLocalLock();
   const updateNotice = startUpdateNotice(installGlobally, selectedSkills);
 
-  // Determine install mode (symlink vs copy)
-  let installMode: InstallMode = options.copy ? 'copy' : 'symlink';
+  let installMode: InstallMode = options.copy
+    ? 'copy'
+    : defaultInstallMode(
+        targetAgents.map((agent) => ({ agent })),
+        installGlobally
+      );
 
-  // Only prompt for install mode when there are multiple unique target directories.
-  // When all selected agents share the same skillsDir, symlink vs copy is meaningless.
-  const uniqueDirs = new Set(targetAgents.map((a) => agents[a].skillsDir));
-
-  if (!options.copy && !options.yes && uniqueDirs.size > 1) {
+  if (!options.copy && !options.yes && installMode === 'symlink') {
     const modeChoice = await p.select({
       message: 'Installation method',
       options: [
@@ -1285,9 +1283,6 @@ async function handleWellKnownSkills(
     }
 
     installMode = modeChoice as InstallMode;
-  } else if (uniqueDirs.size <= 1) {
-    // Single target directory — default to copy (no symlink needed)
-    installMode = 'copy';
   }
 
   const cwd = process.cwd();
@@ -1545,6 +1540,7 @@ async function handleWellKnownSkills(
     for (const r of failed) {
       diagnosticDetail(`  ${pc.red('✗')} ${r.skill} → ${r.agent}: ${pc.dim(r.error)}`);
     }
+    process.exitCode = 1;
   }
 
   warnCategoryConflicts(categoryConflicts);
@@ -1561,6 +1557,19 @@ async function handleWellKnownSkills(
 }
 
 type Spinner = ReturnType<typeof p.spinner>;
+
+async function detectAgentsWithSpinner(spinner: Spinner): Promise<AgentType[]> {
+  spinner.start('Loading agents…');
+  const installedAgents = await detectInstalledAgents();
+  if (installedAgents.length > 1) {
+    const names = installedAgents.map((agent) => agents[agent].displayName).join(', ');
+    const totalAgents = Object.keys(agents).length;
+    spinner.stop(`Detected ${installedAgents.length} of ${totalAgents} supported agents: ${names}`);
+  } else {
+    spinner.clear();
+  }
+  return installedAgents;
+}
 
 export interface ResolvedSkills {
   skills: Skill[];
@@ -1933,7 +1942,11 @@ export async function installToTargets(
         // Blob-based install: write files from snapshot
         const blobSkill = skill as BlobSkill;
         result = await installBlobSkillForAgent(
-          { installName: blobSkill.name, files: blobSkill.files },
+          {
+            installName: blobSkill.name,
+            files: blobSkill.files,
+            executables: blobSkill.executables,
+          },
           agent,
           installOptions
         );
@@ -2955,10 +2968,7 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
       // Already validated at the start of runAdd.
       targetAgents = options.agent as AgentType[];
     } else {
-      spinner.start('Loading agents…');
-      const installedAgents = await detectInstalledAgents();
-      const totalAgents = Object.keys(agents).length;
-      spinner.stop(`${totalAgents} agents`);
+      const installedAgents = await detectAgentsWithSpinner(spinner);
 
       if (installedAgents.includes('eve') && (options.yes || !agentResult.isAgent)) {
         const useEve = options.yes
@@ -3127,7 +3137,9 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
       : startUpdateNotice(installGlobally, selectedSkills);
 
     // Only prompt for install mode when a symlink would actually mean something.
-    let installMode: InstallMode = options.copy ? 'copy' : defaultInstallMode(installTargets);
+    let installMode: InstallMode = options.copy
+      ? 'copy'
+      : defaultInstallMode(installTargets, installGlobally);
 
     if (!options.copy && !options.yes && installMode === 'symlink') {
       const modeChoice = await p.select({
@@ -3151,7 +3163,8 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
     }
     // Recorded only when chosen: otherwise `update` derives the same mode from its targets.
     const lockedInstallMode =
-      installMode === 'copy' && (options.copy || defaultInstallMode(installTargets) === 'symlink')
+      installMode === 'copy' &&
+      (options.copy || defaultInstallMode(installTargets, installGlobally) === 'symlink')
         ? { installMode: 'copy' as const }
         : {};
 
@@ -3579,6 +3592,7 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
       for (const r of failed) {
         diagnosticDetail(`  ${pc.red('✗')} ${r.skill} → ${r.agent}: ${pc.dim(r.error)}`);
       }
+      process.exitCode = 1;
     }
 
     warnCategoryConflicts(categoryConflicts);
