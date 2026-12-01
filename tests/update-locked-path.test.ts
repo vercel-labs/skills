@@ -36,6 +36,8 @@ describe('a skill published as links to a deeper real folder', () => {
     repo = join(root, 'repo');
     mkdirSync(join(repo, REAL_DIR, 'references'), { recursive: true });
     mkdirSync(join(repo, ALIAS_DIR), { recursive: true });
+    // Keep cloned Markdown fixtures byte-identical on Windows.
+    writeFileSync(join(repo, '.gitattributes'), '*.md text eol=lf\n');
     writeFileSync(join(repo, REAL_DIR, 'SKILL.md'), SKILL_MD);
     writeFileSync(join(repo, REAL_DIR, 'references', 'a.md'), 'a\n');
     symlinkSync('../../../plugins/x/skills/alpha/SKILL.md', join(repo, ALIAS_DIR, 'SKILL.md'));
