@@ -13,6 +13,7 @@ import { execFileSync } from 'child_process';
 import { join, relative } from 'path';
 import { pathToFileURL } from 'url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { runCli } from '../src/utils/test-utils.ts';
 
 type Api = typeof import('../src/index.ts');
 type DiagnosticCode = import('../src/index.ts').DiagnosticCode;
@@ -452,6 +453,28 @@ describe('listSkills and removeSkills', () => {
     expect(Object.isFrozen(listed.lockFiles)).toBe(true);
     expect(existsSync(listed.lockFiles.project)).toBe(false);
     expect(existsSync(listed.lockFiles.global)).toBe(false);
+  });
+
+  it('lists an explicitly installed internal skill in the CLI and API', async () => {
+    writeFileSync(
+      join(source, 'skills', 'alpha', 'SKILL.md'),
+      '---\nname: alpha\ndescription: Internal skill\nmetadata:\n  internal: true\n---\n'
+    );
+    const { installed } = await api.installSkills(source, {
+      cwd,
+      skills: ['alpha'],
+      includeInternal: true,
+      agents: ['claude-code'],
+      mode: 'copy',
+    });
+    expect(installed).toHaveLength(1);
+
+    const cli = runCli(['list', '--json'], cwd);
+    expect(cli.exitCode).toBe(0);
+    expect(JSON.parse(cli.stdout)).toMatchObject([{ name: 'alpha', status: 'tracked' }]);
+
+    const { skills } = await api.listSkills({ cwd, scope: 'project' });
+    expect(skills).toMatchObject([{ name: 'alpha', path: installed[0]!.path }]);
   });
 
   it.each([

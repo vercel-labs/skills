@@ -971,7 +971,7 @@ export async function listInstalledSkills(
         }
 
         // Parse the skill
-        const skill = await parseSkillMd(skillMdPath);
+        const skill = await parseSkillMd(skillMdPath, { includeInternal: true });
         options.onSkillDirectory?.(skillDir, skill?.name);
         if (!skill) {
           continue;
@@ -1052,7 +1052,9 @@ export async function listInstalledSkills(
                 try {
                   const candidateSkillMd = join(candidateDir, 'SKILL.md');
                   await stat(candidateSkillMd);
-                  const candidateSkill = await parseSkillMd(candidateSkillMd);
+                  const candidateSkill = await parseSkillMd(candidateSkillMd, {
+                    includeInternal: true,
+                  });
                   if (candidateSkill && candidateSkill.name === skill.name) {
                     found = true;
                     break;
