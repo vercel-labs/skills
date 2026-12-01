@@ -1,5 +1,15 @@
 import { describe, it, expect } from 'vitest';
-import { mkdtemp, mkdir, readdir, rm, utimes, writeFile, readFile } from 'node:fs/promises';
+import {
+  lstat,
+  mkdtemp,
+  mkdir,
+  readdir,
+  rm,
+  symlink,
+  utimes,
+  writeFile,
+  readFile,
+} from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawn } from 'node:child_process';
@@ -178,6 +188,36 @@ describe('local-lock', () => {
         await rm(dir, { recursive: true, force: true });
       }
     });
+
+    it.skipIf(process.platform === 'win32')(
+      'writes through a symlinked lock instead of replacing the link (#2814)',
+      async () => {
+        const dir = await mkdtemp(join(tmpdir(), 'lock-test-'));
+        try {
+          const shared = join(dir, 'shared');
+          const project = join(dir, 'project');
+          await mkdir(shared);
+          await mkdir(project);
+          const target = join(shared, 'skills-lock.json');
+          const linkPath = join(project, 'skills-lock.json');
+          await writeFile(target, JSON.stringify({ version: 2, skills: {} }));
+          await symlink(target, linkPath);
+
+          await addSkillToLocalLock(
+            'demo',
+            { source: 'org/demo', sourceType: 'github', computedHash: 'abc' },
+            project
+          );
+
+          expect((await lstat(linkPath)).isSymbolicLink()).toBe(true);
+          expect(JSON.parse(await readFile(target, 'utf-8')).skills).toHaveProperty('demo');
+          expect(await readdir(shared)).toEqual(['skills-lock.json']);
+          expect(await readdir(project)).toEqual(['skills-lock.json']);
+        } finally {
+          await rm(dir, { recursive: true, force: true });
+        }
+      }
+    );
   });
 
   describe('addSkillToLocalLock', () => {
