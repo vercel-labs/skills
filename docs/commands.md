@@ -70,7 +70,7 @@ For GitHub tree lookups, `skills` first tries the API anonymously, then an expli
 | ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `-g, --global`            | Install to user directory instead of project                                                                                                                |
 | `-a, --agent <agents...>` | <!-- agent-names:start -->Target specific agents (e.g., `claude-code`, `codex`). See [Supported Agents](agents.md#supported-agents)<!-- agent-names:end --> |
-| `-s, --skill <skills...>` | Install specific skills by name (use `'*'` for all skills)                                                                                                  |
+| `-s, --skill <skills...>` | Install skills by name or glob pattern (use `'*'` for all skills)                                                                                           |
 | `-l, --list`              | List available skills without installing                                                                                                                    |
 | `--copy`                  | Copy files instead of symlinking to agent directories                                                                                                       |
 | `--rename <name>`         | Install the one selected skill under a new name (see [Renaming a skill](#renaming-a-skill))                                                                 |
@@ -89,6 +89,9 @@ npx skills add vercel-labs/agent-skills --skill frontend-design --skill skill-cr
 
 # Install a skill with spaces in the name (must be quoted)
 npx skills add owner/repo --skill "Convex Best Practices"
+
+# Install matching skills (quote patterns to prevent shell expansion)
+npx skills add owner/repo --skill 'core-*'
 
 # Install to specific agents
 npx skills add vercel-labs/agent-skills -a claude-code -a opencode
@@ -242,6 +245,8 @@ showing their existing installation suggestion; direct downloads are not scanned
 `skills check` remains read-only.
 
 A skill installed from a direct download is downloaded again and reinstalled when its content hash differs from the lock, or when its folder is missing.
+
+After updating, a skill from a public GitHub repository that the security audits on [skills.sh](https://skills.sh) flag (medium risk or higher, or Socket alerts) is listed with a link to its audit page. `DISABLE_TELEMETRY=1` turns these audit requests off.
 
 Run `npx skills update -p -y --prune` to remove verified, unchanged project skills deleted upstream.
 The option only removes project skills when the original Git commit is available and every

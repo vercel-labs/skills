@@ -22,7 +22,11 @@ import {
 import { searchMultiselect } from '../../ui/search-multiselect.ts';
 import type { Diagnostic } from 'nostics';
 import { diagnostics, formatError, gitCloneDiagnostics } from '../../diagnostics.ts';
-import { getSkillDisplayName, filterSkills } from '../../skills/discovery.ts';
+import {
+  getSkillDisplayName,
+  filterSkillsForAdd,
+  shouldInstallInternalSkills,
+} from '../../skills/discovery.ts';
 import { isSkillInstalled, getCanonicalPath, type InstallMode } from '../../agents/installer.ts';
 import { agents, getEveSubagents } from '../../agents/definitions.ts';
 import { track, fetchAuditData, type AuditResponse } from '../../utils/telemetry.ts';
@@ -65,6 +69,7 @@ import {
   lockedSourceName,
   projectLockEntry,
   recordGlobalLock,
+  includesNamedInternalSkills,
   reportLockWriteFailure,
   resolveSkills,
   sourceSkillHash,
@@ -383,15 +388,9 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
       }
     }
 
-    // Include internal skills when a specific skill is explicitly requested
-    // (via --skill or @skill syntax). The '*' wildcard is a bulk request, not
-    // an explicit one, so internal skills stay hidden from it unless
-    // INSTALL_INTERNAL_SKILLS is set.
-    const includeInternal = !!(
-      options.skill &&
-      options.skill.length > 0 &&
-      !options.skill.includes('*')
-    );
+    // A name opts into internal discovery; glob selectors are bulk requests.
+    const includeInternal =
+      includesNamedInternalSkills(options.skill) || shouldInstallInternalSkills();
 
     if (parsed.type === 'local') {
       spinner.start('Validating local path…');
@@ -406,7 +405,12 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
 
     const resolved = await resolveSkills(
       parsed,
-      { includeInternal, fullDepth: options.fullDepth, requestedSkills: options.skill },
+      {
+        includeInternal,
+        fullDepth: options.fullDepth,
+        requestedSkills: options.skill,
+        cliSkillPatterns: true,
+      },
       spinner
     );
     // Notion is staged as a local dir; lock each skill to the page or pack it came from.
@@ -478,12 +482,12 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
       selectedSkills = skills;
       logChosen(selectedSkills);
     } else if (options.skill && options.skill.length > 0) {
-      selectedSkills = filterSkills(skills, options.skill);
+      selectedSkills = filterSkillsForAdd(skills, options.skill);
 
       // Requested names that matched nothing are reported as skipped entries.
       if (jsonMode) {
         for (const requested of options.skill) {
-          if (filterSkills(skills, [requested]).length === 0) {
+          if (filterSkillsForAdd(skills, [requested]).length === 0) {
             jsonResults.push({
               name: requested,
               status: 'skipped',

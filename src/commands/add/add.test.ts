@@ -753,6 +753,107 @@ description: Second skill
     expect(result.stdout).toContain('skill-one');
   });
 
+  it.each([
+    { selectors: ['CORE-*'], expected: ['core-one', 'core-two'] },
+    { selectors: ['core-@(one|two)'], expected: ['core-one', 'core-two'] },
+    {
+      selectors: ['core-*', 'private-special'],
+      expected: ['core-one', 'core-two', 'private-special'],
+    },
+  ])(
+    'installs matching skills for glob selectors $selectors without exposing other internal skills',
+    ({ selectors, expected }) => {
+      const sourceDir = join(testDir, 'source');
+      const projectDir = join(testDir, 'project');
+      for (const name of ['core-one', 'core-two', 'core-internal', 'private-special', 'other']) {
+        const skillDir = join(sourceDir, 'skills', name);
+        mkdirSync(skillDir, { recursive: true });
+        const internal = name === 'core-internal' || name === 'private-special';
+        writeFileSync(
+          join(skillDir, 'SKILL.md'),
+          `---\nname: ${name}\ndescription: Test skill\n${internal ? 'metadata:\n  internal: true\n' : ''}---\n`
+        );
+      }
+      mkdirSync(projectDir, { recursive: true });
+
+      const result = runCli(
+        ['add', sourceDir, '--skill', ...selectors, '--agent', 'universal', '-y'],
+        projectDir,
+        { INSTALL_INTERNAL_SKILLS: '0' }
+      );
+
+      expect(result.exitCode).toBe(0);
+      for (const name of ['core-one', 'core-two', 'core-internal', 'private-special', 'other']) {
+        expect(existsSync(join(projectDir, '.agents', 'skills', name, 'SKILL.md'))).toBe(
+          expected.includes(name)
+        );
+      }
+    }
+  );
+
+  it('prefers a literal skill name that also looks like a glob', () => {
+    const sourceDir = join(testDir, 'source');
+    const projectDir = join(testDir, 'project');
+    for (const [index, name] of ['core[api]', 'corea'].entries()) {
+      const dir = join(sourceDir, 'skills', 'candidate-' + index);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, 'SKILL.md'), "---\nname: '" + name + "'\ndescription: Test\n---\n");
+    }
+    mkdirSync(projectDir, { recursive: true });
+
+    const result = runCli(
+      ['add', sourceDir, '--skill', 'core[api]', '--agent', 'universal', '-y'],
+      projectDir
+    );
+
+    expect(result.exitCode).toBe(0);
+    const lock = JSON.parse(readFileSync(join(projectDir, 'skills-lock.json'), 'utf8'));
+    expect(Object.keys(lock.skills)).toEqual(['core[api]']);
+  });
+
+  it('reports an unmatched skill glob without writing an installation or lock', () => {
+    const sourceDir = join(testDir, 'source');
+    const projectDir = join(testDir, 'project');
+    mkdirSync(join(sourceDir, 'skills', 'core-one'), { recursive: true });
+    mkdirSync(projectDir, { recursive: true });
+    writeFileSync(
+      join(sourceDir, 'skills', 'core-one', 'SKILL.md'),
+      '---\nname: core-one\ndescription: Test skill\n---\n'
+    );
+
+    const result = runCli(
+      ['add', sourceDir, '--skill', 'missing-*', '--agent', 'universal', '-y'],
+      projectDir
+    );
+
+    expect(result.exitCode).toBe(1);
+    expect(result.stdout).toContain('No matching skills');
+    expect(existsSync(join(projectDir, '.agents', 'skills'))).toBe(false);
+    expect(existsSync(join(projectDir, 'skills-lock.json'))).toBe(false);
+  });
+
+  it('includes internal skills matched by a glob when explicitly enabled', () => {
+    const sourceDir = join(testDir, 'source');
+    const projectDir = join(testDir, 'project');
+    mkdirSync(join(sourceDir, 'skills', 'core-internal'), { recursive: true });
+    mkdirSync(projectDir, { recursive: true });
+    writeFileSync(
+      join(sourceDir, 'skills', 'core-internal', 'SKILL.md'),
+      '---\nname: core-internal\ndescription: Test\nmetadata:\n  internal: true\n---\n'
+    );
+
+    const result = runCli(
+      ['add', sourceDir, '--skill', 'core-*', '--agent', 'universal', '-y'],
+      projectDir,
+      { INSTALL_INTERNAL_SKILLS: '1' }
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(existsSync(join(projectDir, '.agents', 'skills', 'core-internal', 'SKILL.md'))).toBe(
+      true
+    );
+  });
+
   it('finds a selected skill nested under two category levels when shallower skills exist', () => {
     const sourceDir = join(testDir, 'source');
     const shallowSkillDir = join(sourceDir, 'skills', 'core-skills', 'amazon-bedrock');

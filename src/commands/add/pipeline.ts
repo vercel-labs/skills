@@ -1,12 +1,23 @@
 import { p, isQuiet, silentSpinner, diagnosticDetail } from '../../ui/prompts.ts';
 import { pc } from '../../ui/color.ts';
 import { sep, join, dirname, relative, isAbsolute } from 'path';
-import { getOwnerRepo, parseOwnerRepo, isRepoPrivate } from '../../sources/parser.ts';
+import {
+  getOwnerRepo,
+  parseOwnerRepo,
+  isRepoPrivate,
+  lookupGitHubRepo,
+} from '../../sources/parser.ts';
 import { stripTerminalEscapes } from '../../skills/sanitize.ts';
 import type { Diagnostic } from 'nostics';
 import { diagnostics, warn } from '../../diagnostics.ts';
 import { cloneRepo, cleanupTempDir, getHeadCommit } from '../../sources/git.ts';
-import { discoverSkills, getSkillDisplayName, filterSkills } from '../../skills/discovery.ts';
+import {
+  discoverSkills,
+  getSkillDisplayName,
+  filterSkills,
+  filterSkillsForAdd,
+  isSkillGlob,
+} from '../../skills/discovery.ts';
 import {
   installSkillForAgent,
   installBlobSkillForAgent,
@@ -16,7 +27,13 @@ import {
   shouldSkipProjectAgentDir,
   type InstallMode,
 } from '../../agents/installer.ts';
-import { track, setVersion } from '../../utils/telemetry.ts';
+import {
+  track,
+  setVersion,
+  fetchAuditData,
+  isEnabled as isTelemetryEnabled,
+  type SkillAuditData,
+} from '../../utils/telemetry.ts';
 import {
   wellKnownProvider,
   computeWellKnownSkillDigest,
@@ -210,6 +227,8 @@ export async function resolveSkills(
     includeInternal: boolean;
     fullDepth?: boolean;
     requestedSkills?: string[];
+    /** `add` accepts glob selectors; internal and API callers keep exact matching. */
+    cliSkillPatterns?: boolean;
     includeDuplicateNames?: boolean;
   },
   spinner: Spinner
@@ -225,7 +244,10 @@ export async function resolveSkills(
 
   const missingRequestedSkill = (found: Skill[]): boolean =>
     !!options.requestedSkills?.some(
-      (name) => name !== '*' && filterSkills(found, [name]).length === 0
+      (name) =>
+        name !== '*' &&
+        (options.cliSkillPatterns ? filterSkillsForAdd(found, [name]) : filterSkills(found, [name]))
+          .length === 0
     );
   const discover = async (rootDir: string): Promise<Skill[]> => {
     discoveredRoot = rootDir;
@@ -267,7 +289,10 @@ export async function resolveSkills(
         spinner.start('Fetching skills…');
         blobResult = await tryBlobInstall(ownerRepo, {
           subpath: parsed.subpath,
-          skillFilter: parsed.skillFilter,
+          skillFilter:
+            options.cliSkillPatterns && parsed.skillFilter && isSkillGlob(parsed.skillFilter)
+              ? undefined
+              : parsed.skillFilter,
           ref: parsed.ref,
           getToken: getGitHubToken,
           includeInternal,
@@ -1049,4 +1074,56 @@ export async function cleanup(tempDir: string | null) {
       // Ignore cleanup errors
     }
   }
+}
+
+/** An explicitly named skill opts into internal discovery; bulk globs do not. */
+export function includesNamedInternalSkills(selectors: string[] | undefined): boolean {
+  return !!selectors && !selectors.includes('*') && selectors.some((name) => !isSkillGlob(name));
+}
+
+// The risks the Security Risk Assessments table shows in red or yellow.
+const FLAGGED_RISKS = new Set(['medium', 'high', 'critical']);
+
+/** What the partner audits flag for one skill, e.g. `Snyk: high risk`. */
+function flaggedAudits(data: SkillAuditData | undefined): string[] {
+  const alerts = data?.socket?.alerts ?? 0;
+  return [
+    data?.ath && FLAGGED_RISKS.has(data.ath.risk) && `Gen: ${data.ath.risk} risk`,
+    alerts > 0 && `Socket: ${alerts} alert${alerts !== 1 ? 's' : ''}`,
+    data?.snyk && FLAGGED_RISKS.has(data.snyk.risk) && `Snyk: ${data.snyk.risk} risk`,
+  ].filter((finding): finding is string => typeof finding === 'string');
+}
+
+/**
+ * Warn about `skills` that the partner audits flag, for commands that do not
+ * show the Security Risk Assessments table. As for that table, audits are
+ * only requested for repos GitHub confirms are public, once per repo, and a
+ * failed request is skipped.
+ */
+export async function warnFlaggedAudits(
+  sources: Array<{ parsed: ParsedSource; skills: Skill[] }>
+): Promise<void> {
+  const byRepo = new Map<string, { parsed: ParsedSource; skills: Skill[] }>();
+  for (const { parsed, skills } of sources) {
+    const repo = parsed.type === 'github' ? getOwnerRepo(parsed) : null;
+    if (!repo || skills.length === 0) continue;
+    const group = byRepo.get(repo) ?? { parsed, skills: [] };
+    group.skills.push(...skills);
+    byRepo.set(repo, group);
+  }
+  // DISABLE_TELEMETRY turns audits off, so skip the GitHub lookups too.
+  if (byRepo.size === 0 || !isTelemetryEnabled()) return;
+  const warnings = await mapConcurrent([...byRepo], async ([repo, { parsed, skills }]) => {
+    if ((await lookupGitHubRepo(parsed))?.private !== false) return [];
+    const audits = await fetchAuditData(repo, skills.map(sourceSkillName));
+    return skills.flatMap((skill) => {
+      const flagged = flaggedAudits(audits?.[sourceSkillName(skill)]);
+      if (flagged.length === 0) return [];
+      const url = `https://skills.sh/${repo}/${sourceSkillName(skill)}`;
+      return [
+        diagnostics.SKILLS_AUDIT_FLAGGED({ skill: getSkillDisplayName(skill), flagged, url }),
+      ];
+    });
+  });
+  for (const warning of warnings.flat()) warn(warning);
 }

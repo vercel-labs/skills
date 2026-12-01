@@ -1,5 +1,5 @@
 import { readdir, readFile, realpath, stat } from 'fs/promises';
-import { join, basename, dirname, resolve, normalize, sep, relative } from 'path';
+import { join, basename, dirname, resolve, normalize, sep, relative, posix } from 'path';
 import { AGENT_PROJECT_SKILL_DIRS } from '../agents/definitions.ts';
 import { parseFrontmatter } from './frontmatter.ts';
 import { diagnostics, warn } from '../diagnostics.ts';
@@ -393,5 +393,39 @@ export function filterSkills(skills: Skill[], inputNames: string[]): Skill[] {
         );
     for (const skill of matches) selected.add(skill);
   }
+  return skills.filter((skill) => selected.has(skill));
+}
+
+/** Whether a CLI selector is a glob, rather than an explicit skill name. */
+export function isSkillGlob(selector: string): boolean {
+  return /[*?[\]{}]/.test(selector) || /[!+@]\(/.test(selector);
+}
+
+/**
+ * Skills whose names match a glob, compared case-insensitively on every platform.
+ * A glob is a bulk selection, so it does not opt internal skills in.
+ */
+export function matchSkillGlob<T extends { metadata?: unknown }>(
+  skills: T[],
+  selector: string,
+  namesOf: (skill: T) => string[]
+): T[] {
+  const pattern = selector.toLowerCase();
+  return skills.filter(
+    (skill) =>
+      (!isInternalSkill(skill.metadata) || shouldInstallInternalSkills()) &&
+      namesOf(skill).some((name) => posix.matchesGlob(name.toLowerCase(), pattern))
+  );
+}
+
+/** `add --skill` accepts globs in addition to the API's exact name selectors. */
+export function filterSkillsForAdd(skills: Skill[], selectors: string[]): Skill[] {
+  const selected = new Set(
+    selectors.flatMap((selector) => {
+      const named = filterSkills(skills, [selector]);
+      if (named.length > 0 || !isSkillGlob(selector)) return named;
+      return matchSkillGlob(skills, selector, (skill) => [getSkillDisplayName(skill)]);
+    })
+  );
   return skills.filter((skill) => selected.has(skill));
 }

@@ -72,7 +72,7 @@ export function setDetectedAgent(agentName: string | null): void {
   detectedAgentName = agentName;
 }
 
-function isEnabled(): boolean {
+export function isEnabled(): boolean {
   return !process.env.DISABLE_TELEMETRY && !process.env.DO_NOT_TRACK;
 }
 

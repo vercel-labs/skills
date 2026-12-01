@@ -4,7 +4,7 @@ import { formatList, shortenPath } from '../../ui/format.ts';
 import { parseSource } from '../../sources/parser.ts';
 import { searchMultiselect } from '../../ui/search-multiselect.ts';
 import { diagnostics, formatError } from '../../diagnostics.ts';
-import { getSkillDisplayName } from '../../skills/discovery.ts';
+import { getSkillDisplayName, isSkillGlob, matchSkillGlob } from '../../skills/discovery.ts';
 import {
   isSkillInstalled,
   getCanonicalPath,
@@ -35,6 +35,7 @@ import {
   getLockSource,
   getSkillRepoPaths,
   globalWellKnownLockEntry,
+  includesNamedInternalSkills,
   installFetched,
   isSourcePrivate,
   recordProjectLock,
@@ -266,9 +267,7 @@ export async function handleWellKnownSkills(
   let skills: DiscoveredWellKnownSkill[] = [];
   try {
     skills = await wellKnownProvider.discoverSkills(url, {
-      includeInternal: Boolean(
-        options.skill && options.skill.length > 0 && !options.skill.includes('*')
-      ),
+      includeInternal: includesNamedInternalSkills(options.skill),
     });
   } catch (error) {
     if (diagnostics.SKILLS_WELLKNOWN_DIGEST_MISMATCH.is(error)) {
@@ -326,13 +325,17 @@ export async function handleWellKnownSkills(
     selectedEntries = skills;
     logWellKnown(selectedEntries);
   } else if (options.skill && options.skill.length > 0) {
-    selectedEntries = skills.filter((s) =>
-      options.skill!.some(
-        (name) =>
-          s.installName.toLowerCase() === name.toLowerCase() ||
-          s.name.toLowerCase() === name.toLowerCase()
-      )
+    const selected = new Set(
+      options.skill.flatMap((selector) => {
+        const name = selector.toLowerCase();
+        const named = skills.filter(
+          (skill) => skill.installName.toLowerCase() === name || skill.name.toLowerCase() === name
+        );
+        if (named.length > 0 || !isSkillGlob(selector)) return named;
+        return matchSkillGlob(skills, selector, (skill) => [skill.installName, skill.name]);
+      })
     );
+    selectedEntries = skills.filter((skill) => selected.has(skill));
 
     if (selectedEntries.length === 0) {
       p.log.error(

@@ -507,6 +507,25 @@ describe('project update reads locked skill paths', () => {
     ).toContain('# alpha');
   });
 
+  it('does not update from a SKILL.md linked outside the clone', () => {
+    if (process.platform === 'win32') return;
+    expect(add().exitCode).toBe(0);
+    const priv = join(root, 'private');
+    mkdirSync(priv, { recursive: true });
+    writeFileSync(join(priv, 'SKILL.md'), '---\nname: private\ndescription: p\n---\n# private\n');
+    rmSync(join(repo, 'skills', 'alpha', 'SKILL.md'));
+    symlinkSync(join(priv, 'SKILL.md'), join(repo, 'skills', 'alpha', 'SKILL.md'));
+    commitRepo('link alpha to a host file');
+
+    const result = update();
+
+    // Full discovery must not pick the linked file up either: its local name
+    // and metadata would reach the update and the security audit request.
+    expect(result.stdout).not.toContain('Updated alpha');
+    expect(`${result.stdout}\n${result.stderr}`).not.toContain('private');
+    expect(lock().skills.alpha?.skillPath).toBe('skills/alpha/SKILL.md');
+  });
+
   it('keeps full discovery for generic Git sources', () => {
     const bare = join(root, 'repo.git');
     execFileSync('git', ['clone', '-q', '--bare', repo, bare], { stdio: 'ignore' });
