@@ -486,33 +486,35 @@ describe('WellKnownProvider', () => {
       ).rejects.toThrow('Failed to download "references/README.md" for skill "legacy-skill".');
     });
 
-    it('keeps supporting path-relative legacy indexes like code.claude.com/docs', async () => {
-      vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
-        const href = String(url);
-        if (href === 'https://code.claude.com/docs/.well-known/agent-skills/index.json') {
+    it.each([
+      { sourceUrl: 'https://code.claude.com/docs', status: 404 },
+      { sourceUrl: 'https://skills.sh/p/example-pack', status: 429 },
+    ])(
+      'uses the scoped legacy index at $sourceUrl after HTTP $status',
+      async ({ sourceUrl, status }) => {
+        const legacyUrl = `${sourceUrl}/.well-known/skills`;
+        vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
+          const href = String(url);
+          if (href === `${sourceUrl}/.well-known/agent-skills/index.json`) {
+            return response(null, { status });
+          }
+          if (href === `${legacyUrl}/index.json`) {
+            return response({
+              skills: [{ name: 'claude', description: 'Claude Code.', files: ['SKILL.md'] }],
+            });
+          }
+          if (href === `${legacyUrl}/claude/SKILL.md`) {
+            return response('---\nname: claude\ndescription: Claude Code.\n---\n# Claude');
+          }
           return response('not found', { status: 404 });
-        }
-        if (href === 'https://code.claude.com/.well-known/agent-skills/index.json') {
-          return response('not found', { status: 404 });
-        }
-        if (href === 'https://code.claude.com/docs/.well-known/skills/index.json') {
-          return response({
-            skills: [{ name: 'claude', description: 'Claude Code.', files: ['SKILL.md'] }],
-          });
-        }
-        if (href === 'https://code.claude.com/docs/.well-known/skills/claude/SKILL.md') {
-          return response('---\nname: claude\ndescription: Claude Code.\n---\n# Claude');
-        }
-        return response('not found', { status: 404 });
-      });
+        });
 
-      const skills = await provider.fetchAllSkills('https://code.claude.com/docs');
-      expect(skills).toHaveLength(1);
-      expect(skills[0]!.installName).toBe('claude');
-      expect(skills[0]!.sourceUrl).toBe(
-        'https://code.claude.com/docs/.well-known/skills/claude/SKILL.md'
-      );
-    });
+        const skills = await provider.fetchAllSkills(sourceUrl);
+        expect(skills).toHaveLength(1);
+        expect(skills[0]!.installName).toBe('claude');
+        expect(skills[0]!.sourceUrl).toBe(`${legacyUrl}/claude/SKILL.md`);
+      }
+    );
 
     it('fails instead of falling back to the root index when a scoped path has no index', async () => {
       vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {

@@ -2,6 +2,12 @@ import { createHash } from 'crypto';
 import { lstat, readdir, readFile } from 'fs/promises';
 import { join, posix, relative } from 'path';
 
+/** The root path of the skills.sh Pack containing this URL. */
+export function getSkillsShPackPath({ hostname, pathname }: URL): string | undefined {
+  if (hostname !== 'skills.sh' && hostname !== 'www.skills.sh') return undefined;
+  return pathname.match(/^\/p\/[^/]+/)?.[0];
+}
+
 /**
  * Repo-level config file that describes a repo's skills to skills.sh.
  * The CLI reads its optional `paths` field to find extra skill containers.

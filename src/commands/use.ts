@@ -206,19 +206,7 @@ export async function runUse(
     });
 
     if (parsed.type === 'well-known') {
-      const skills = await wellKnownProvider
-        .discoverSkills(parsed.url, {
-          includeInternal,
-        })
-        .catch((error) => {
-          if (
-            diagnostics.SKILLS_WELLKNOWN_SCOPE_NOT_FOUND.is(error) ||
-            diagnostics.SKILLS_WELLKNOWN_DIGEST_MISMATCH.is(error)
-          ) {
-            fail(error);
-          }
-          return [] as DiscoveredWellKnownSkill[];
-        });
+      const skills = await wellKnownProvider.discoverSkills(parsed.url, { includeInternal });
       if (skills.length > 0) {
         selectedSkill = await selectWellKnownSkill(skills, selector, source);
       } else {

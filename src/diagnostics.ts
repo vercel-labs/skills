@@ -172,6 +172,11 @@ const baseDiagnostics = defineDiagnostics({
         (p.status === undefined ? '.' : ` (HTTP ${p.status}).`) +
         ' The skill cannot be installed without all listed files.',
     },
+    SKILLS_WELLKNOWN_INDEX_RATE_LIMITED: {
+      why: (p: { url: string }) =>
+        `Well-known skills index at ${p.url} was rate limited (HTTP 429).`,
+      fix: 'Wait for the rate limit to reset, then retry.',
+    },
     SKILLS_WELLKNOWN_INDEX_NOT_FOUND: {
       why: 'No skills found at this URL. Make sure the server has a /.well-known/agent-skills/index.json or /.well-known/skills/index.json file.',
     },
