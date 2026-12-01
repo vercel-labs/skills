@@ -102,7 +102,7 @@ function placementResolver(
     return {
       global,
       targets,
-      mode: installMode ?? defaultInstallMode(targets),
+      mode: installMode ?? defaultInstallMode(targets, global),
       createMissingAgentRoot: (agent) => hasSubagents && agent === 'eve',
     };
   };
@@ -128,6 +128,31 @@ function reportInstall(
 /** Skills present on disk in a scope; a locked skill missing here is reinstalled. */
 async function installedSkillNames(global: boolean): Promise<Set<string>> {
   return new Set((await listInstalledSkills({ global })).map((skill) => skill.name));
+}
+
+/**
+ * The clone's skills with their repo-relative SKILL.md paths, for resolving
+ * locked paths against. Discovery walks a bounded depth, so each locked
+ * folder is checked as well: a skill still there is current, not relocated
+ * to a same-name folder discovery did reach.
+ */
+async function discoverCloneSkills(
+  tempDir: string,
+  lockedPaths: Array<string | undefined>
+): Promise<{ skills: Skill[]; locations: DiscoveredSkillLocation[] }> {
+  const skills = await discoverSkills(tempDir, undefined, {
+    fullDepth: true,
+    includeDuplicateNames: true,
+    knownSkillDirs: lockedPaths.flatMap((path) => (path ? [dirname(path)] : [])),
+  });
+  return { skills, locations: cloneSkillLocations(tempDir, skills) };
+}
+
+function cloneSkillLocations(tempDir: string, skills: Skill[]): DiscoveredSkillLocation[] {
+  return skills.map((skill) => ({
+    name: skill.name,
+    skillPath: join(relative(tempDir, skill.path), 'SKILL.md').split(sep).join('/'),
+  }));
 }
 
 function targetOutcome(results: TargetInstallResult[]): { ok: boolean; failed: string[] } {
@@ -1142,22 +1167,14 @@ export async function updateGlobalSkills(
     if (note) console.log(`  ${DIM}${note}${RESET}`);
 
     try {
-      const lockedNames = lockedNamesFor(firstEntry);
-      const discover = options.discover;
-      const exactPathDisambiguates = !shouldUseFullDepthForUpdate(firstEntry);
-      const discovered = await discoverSkillsForUpdate(
+      const { skills: discovered, locations: discoveredLocations } = await discoverCloneSkills(
         tempDir,
-        lock.skills,
-        discover && exactPathDisambiguates ? lockedNames : undefined
+        lockedNamesFor(firstEntry).map((name) => lock.skills[name]?.skillPath)
       );
-      const discoveredLocations = discovered.map((skill) => ({
-        name: skill.name,
-        skillPath: join(relative(tempDir, skill.path), 'SKILL.md').split(sep).join('/'),
-      }));
 
       const resolution = await checkAndPromptForDeletions(
         source,
-        lockedNames,
+        lockedNamesFor(firstEntry),
         lock.skills,
         true,
         options,
@@ -1165,10 +1182,10 @@ export async function updateGlobalSkills(
         // Path-addressable sources reinstall only the locked directory, so a
         // same-name mirror elsewhere in the repo is not ambiguous. Generic Git
         // sources reinstall from the whole repo and remain fail-closed.
-        { exactPathDisambiguates }
+        { exactPathDisambiguates: !shouldUseFullDepthForUpdate(firstEntry) }
       );
 
-      if (discover) {
+      if (options.discover) {
         const added = await installNewGitSkills(
           discovered,
           tempDir,
@@ -1296,52 +1313,25 @@ function isRealpathWithin(realRoot: string, path: string): boolean {
 async function readLockedSkills(
   tempDir: string,
   lockSkills: Record<string, { skillPath?: string }>,
-  names: string[],
-  allowPartial = false
+  names: string[]
 ): Promise<Skill[] | null> {
   const skills: Skill[] = [];
   const realRoot = realpathSync(tempDir);
   for (const name of names) {
     const skillPath = lockSkills[name]?.skillPath;
+    if (!skillPath || !isSubpathSafe(tempDir, skillPath)) return null;
+    const skillMdPath = join(tempDir, skillPath);
+    if (!existsSync(skillMdPath)) return null;
     // The lexical check above does not see symlinks; a linked skill directory
     // or SKILL.md could point at host files outside the clone.
-    const skillMdPath =
-      skillPath && isSubpathSafe(tempDir, skillPath) ? join(tempDir, skillPath) : null;
-    if (
-      !skillMdPath ||
-      !existsSync(skillMdPath) ||
-      !isRealpathWithin(realRoot, dirname(skillMdPath)) ||
-      !isRealpathWithin(realRoot, skillMdPath)
-    ) {
-      if (allowPartial) continue;
-      return null;
-    }
+    if (!isRealpathWithin(realRoot, dirname(skillMdPath))) return null;
+    if (!isRealpathWithin(realRoot, skillMdPath)) return null;
     // An unparseable locked skill may have moved; let full discovery decide.
     const skill = await parseSkillMd(skillMdPath);
-    if (skill) skills.push(skill);
-    else if (!allowPartial) return null;
+    if (!skill) return null;
+    skills.push(skill);
   }
   return skills;
-}
-
-async function discoverSkillsForUpdate(
-  tempDir: string,
-  lockSkills: Record<string, { skillPath?: string }>,
-  lockedNames?: string[]
-): Promise<Skill[]> {
-  const skills = await discoverSkills(tempDir, undefined, {
-    fullDepth: true,
-    includeDuplicateNames: true,
-  });
-  if (!lockedNames?.length) return skills;
-  // Known paths may be deeper than the discovery scan. Keep discovered metadata
-  // for paths both searches found, and add the remaining locked skills.
-  const locked = (await readLockedSkills(tempDir, lockSkills, lockedNames, true)) ?? [];
-  const byPath = new Map(skills.map((skill) => [skill.path, skill]));
-  for (const skill of locked) {
-    if (!byPath.has(skill.path)) byPath.set(skill.path, skill);
-  }
-  return [...byPath.values()];
 }
 
 export async function updateProjectSkills(
@@ -1513,20 +1503,17 @@ export async function updateProjectSkills(
       // Generic Git sources reinstall by name, so they keep full discovery to
       // detect same-name mirrors.
       const reinstallsByName = shouldUseFullDepthForUpdate(firstEntry);
-      const discover = options.discover;
-      let discovered =
-        reinstallsByName || discover
+      // Discovery needs every skill in the clone to find new ones.
+      const locked =
+        reinstallsByName || options.discover
           ? null
           : await readLockedSkills(tempDir, localLock.skills, allLockedForSource);
-      discovered ??= await discoverSkillsForUpdate(
-        tempDir,
-        localLock.skills,
-        discover && !reinstallsByName ? allLockedForSource : undefined
-      );
-      const discoveredLocations = discovered.map((skill) => ({
-        name: skill.name,
-        skillPath: join(relative(tempDir, skill.path), 'SKILL.md').split(sep).join('/'),
-      }));
+      const { skills: discovered, locations: discoveredLocations } = locked
+        ? { skills: locked, locations: cloneSkillLocations(tempDir, locked) }
+        : await discoverCloneSkills(
+            tempDir,
+            allLockedForSource.map((name) => localLock.skills[name]?.skillPath)
+          );
 
       const resolution = await checkAndPromptForDeletions(
         source,
@@ -1542,7 +1529,7 @@ export async function updateProjectSkills(
       const skillAt = new Map(discovered.map((s, i) => [discoveredLocations[i]!.skillPath, s]));
       const resolved: ResolvedSkills = { skills: discovered, tempDir, blobResult: null };
       const commit = (await getHeadCommit(tempDir)) ?? undefined;
-      if (discover) {
+      if (options.discover) {
         const added = await installNewGitSkills(
           discovered,
           tempDir,
