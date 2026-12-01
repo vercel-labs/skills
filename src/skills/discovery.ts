@@ -12,7 +12,7 @@ import { DEFAULT_SKILL_CONTAINER_DEPTH } from '../utils/constants.ts';
 
 const SKIP_DIRS = ['node_modules', '.git', 'dist', 'build', '__pycache__'];
 
-export function normalizeSkillName(name: string): string {
+function normalizeSkillName(name: string): string {
   return name.toLowerCase().replace(/[\s_]+/g, '-');
 }
 
@@ -416,6 +416,35 @@ export function matchSkillGlob<T extends { metadata?: unknown }>(
       (!isInternalSkill(skill.metadata) || shouldInstallInternalSkills()) &&
       namesOf(skill).some((name) => posix.matchesGlob(name.toLowerCase(), pattern))
   );
+}
+
+/**
+ * Skills that `add --exclude` removes. Each pattern matches like an `add --skill`
+ * selector: a skill name (exact, then slug) wins over reading the pattern as a
+ * glob. Unlike `--skill`, a glob also matches internal skills: excluding one
+ * can only narrow the installation.
+ */
+export function matchSkillExclusions<T>(
+  skills: T[],
+  patterns: string[] | undefined,
+  namesOf: (skill: T) => string[]
+): Set<T> {
+  const excluded = new Set<T>();
+  const withName = (match: (name: string) => boolean) =>
+    skills.filter((skill) => namesOf(skill).some((name) => match(name.toLowerCase())));
+  for (const pattern of patterns ?? []) {
+    // A comma inside one pattern is written `\,` on the command line.
+    const name = pattern.replaceAll('\\,', ',').toLowerCase();
+    let matches = pattern === '*' ? skills : withName((n) => n === name);
+    if (matches.length === 0) {
+      matches = withName((n) => normalizeSkillName(n) === normalizeSkillName(name));
+    }
+    if (matches.length === 0 && isSkillGlob(name)) {
+      matches = withName((n) => posix.matchesGlob(n, name));
+    }
+    for (const skill of matches) excluded.add(skill);
+  }
+  return excluded;
 }
 
 /** `add --skill` accepts globs in addition to the API's exact name selectors. */

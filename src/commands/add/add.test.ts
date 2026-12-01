@@ -270,6 +270,26 @@ describe('add command', () => {
     expect(existsSync(join(projectDir, 'skills-lock.json'))).toBe(false);
   });
 
+  it('excludes only the literal skill when an exclusion also looks like a glob', () => {
+    const sourceDir = join(testDir, 'source');
+    const projectDir = join(testDir, 'project');
+    for (const [index, name] of ['core[api]', 'corea'].entries()) {
+      const dir = join(sourceDir, 'skills', 'candidate-' + index);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, 'SKILL.md'), "---\nname: '" + name + "'\ndescription: Test\n---\n");
+    }
+    mkdirSync(projectDir, { recursive: true });
+
+    const result = runCli(
+      ['add', sourceDir, '--exclude', 'core[api]', '--agent', 'universal', '-y'],
+      projectDir
+    );
+
+    expect(result.exitCode).toBe(0);
+    const lock = JSON.parse(readFileSync(join(projectDir, 'skills-lock.json'), 'utf8'));
+    expect(Object.keys(lock.skills)).toEqual(['corea']);
+  });
+
   it('applies exclusions when --all selects every skill and agent', () => {
     const sourceDir = join(testDir, 'source');
     const projectDir = join(testDir, 'project');

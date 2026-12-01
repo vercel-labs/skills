@@ -26,9 +26,9 @@ import { diagnostics, formatError, gitCloneDiagnostics } from '../../diagnostics
 import {
   getSkillDisplayName,
   filterSkillsForAdd,
+  matchSkillExclusions,
   shouldInstallInternalSkills,
 } from '../../skills/discovery.ts';
-import { isExcludedSkill } from '../../skills/exclusions.ts';
 import { isSkillInstalled, getCanonicalPath, type InstallMode } from '../../agents/installer.ts';
 import { agents, getEveSubagents } from '../../agents/definitions.ts';
 import { track, fetchAuditData, type AuditResponse } from '../../utils/telemetry.ts';
@@ -429,8 +429,10 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
       emitJsonAndExit(1, error.message);
     }
 
-    const isExcluded = (skill: Skill) =>
-      isExcludedSkill([getSkillDisplayName(skill)], options.exclude);
+    const excluded = matchSkillExclusions(discoveredSkills, options.exclude, (skill) => [
+      getSkillDisplayName(skill),
+    ]);
+    const isExcluded = (skill: Skill) => excluded.has(skill);
     const requested = options.skill?.includes('*') ? [] : (options.skill ?? []);
     skills = skills.filter((skill) => !isExcluded(skill));
     if (skills.length === 0 && (options.list || requested.length === 0)) {

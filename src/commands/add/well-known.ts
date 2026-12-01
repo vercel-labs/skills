@@ -4,8 +4,12 @@ import { formatList, shortenPath } from '../../ui/format.ts';
 import { parseSource } from '../../sources/parser.ts';
 import { searchMultiselect } from '../../ui/search-multiselect.ts';
 import { diagnostics, formatError } from '../../diagnostics.ts';
-import { getSkillDisplayName, isSkillGlob, matchSkillGlob } from '../../skills/discovery.ts';
-import { isExcludedSkill } from '../../skills/exclusions.ts';
+import {
+  getSkillDisplayName,
+  isSkillGlob,
+  matchSkillExclusions,
+  matchSkillGlob,
+} from '../../skills/discovery.ts';
 import {
   getCanonicalPath,
   installWellKnownSkillForAgent,
@@ -287,8 +291,11 @@ export async function handleWellKnownSkills(
   }
 
   const discoveredSkills = skills;
-  const isExcluded = (skill: DiscoveredWellKnownSkill) =>
-    isExcludedSkill([skill.name, skill.installName], options.exclude);
+  const excluded = matchSkillExclusions(skills, options.exclude, (skill) => [
+    skill.name,
+    skill.installName,
+  ]);
+  const isExcluded = (skill: DiscoveredWellKnownSkill) => excluded.has(skill);
   const requested = options.skill?.includes('*') ? [] : (options.skill ?? []);
   skills = skills.filter((skill) => !isExcluded(skill));
   if (skills.length === 0 && (options.list || requested.length === 0)) {
