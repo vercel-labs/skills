@@ -836,7 +836,6 @@ export async function installFromSource(
   return result;
 }
 
-/** Record `installed` in skills-lock.json as skills of `fetched` (with `via` when given). */
 /** The skill is on disk but untracked, so `update` and restore will not see it. */
 export function reportLockWriteFailure(skillName: string, lockPath: string, error: unknown): void {
   const reason = error instanceof Error ? error.message : String(error);
@@ -846,6 +845,7 @@ export function reportLockWriteFailure(skillName: string, lockPath: string, erro
   process.exitCode = 1;
 }
 
+/** Record `installed` in skills-lock.json as skills of `fetched` (with `via` when given). */
 export async function recordProjectLock(
   { parsed, resolved }: FetchedSource,
   installed: InstalledSkill[],

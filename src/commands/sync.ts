@@ -1,5 +1,6 @@
 import * as p from '@clack/prompts';
 import { pc } from '../ui/color.ts';
+import { agentDetectedNote } from '../ui/prompts.ts';
 import { existsSync } from 'fs';
 import { glob, lstat, readdir, readFile, readlink, realpath, rm } from 'fs/promises';
 import { basename, dirname, join, posix, relative, resolve, sep } from 'path';
@@ -668,11 +669,7 @@ export async function runSync(args: string[], options: SyncOptions = {}): Promis
   }
 
   if (agentResult.isAgent) {
-    p.log.info(
-      pc.bgCyan(pc.black(pc.bold(` ${agentResult.agent.name} `))) +
-        ' ' +
-        'Agent detected — installing non-interactively'
-    );
+    agentDetectedNote(agentResult.agent.name, 'installing');
   }
 
   const spinner = p.spinner();

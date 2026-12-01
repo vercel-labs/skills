@@ -8,6 +8,7 @@ import {
   confirmationNote,
   securityNote,
   diagnosticDetail,
+  agentDetectedNote,
 } from '../../ui/prompts.ts';
 import { pc } from '../../ui/color.ts';
 import { formatList, kebabToTitle, shortenPath } from '../../ui/format.ts';
@@ -87,11 +88,10 @@ import {
   buildSecurityLines,
   buildTargetSummaryLines,
   categoryConflictLine,
-  findCategoryConflict,
+  checkInstallPlan,
   formatEveInstallPromptMessage,
   logAutoSelectedSkills,
   startUpdateNotice,
-  type CategoryConflict,
   warnCategoryConflicts,
 } from './output.ts';
 
@@ -295,11 +295,7 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
   }
 
   if (agentResult.isAgent) {
-    p.log.info(
-      pc.bgCyan(pc.black(pc.bold(` ${agentResult.agent.name} `))) +
-        ' ' +
-        'Agent detected — installing non-interactively'
-    );
+    agentDetectedNote(agentResult.agent.name, 'installing');
   } else if (!process.stdin.isTTY) {
     showInstallTip();
   }
@@ -672,31 +668,12 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
     // Build installation summary
     const summaryLines: string[] = [];
 
-    // Check if any skill will be overwritten (parallel)
-    const overwriteChecks = await Promise.all(
-      selectedSkills.flatMap((skill) =>
-        installTargets.map(async (target) => ({
-          skillName: skill.name,
-          target,
-          installed: await isSkillInstalled(skill.name, target.agent, {
-            global: installGlobally,
-            eveSubagent: target.subagent,
-          }),
-          conflict: await findCategoryConflict(skill.name, target, installGlobally),
-        }))
-      )
+    // Check which skills would be overwritten or blocked by a category directory
+    const { overwriteStatus, categoryConflicts } = await checkInstallPlan(
+      selectedSkills.map((skill) => skill.name),
+      installTargets,
+      installGlobally
     );
-    // Keyed by skill name → target key → installed? / category conflict
-    const overwriteStatus = new Map<string, Map<string, boolean>>();
-    const categoryConflicts = new Map<string, Map<string, CategoryConflict>>();
-    for (const { skillName, target, installed, conflict } of overwriteChecks) {
-      if (!overwriteStatus.has(skillName)) {
-        overwriteStatus.set(skillName, new Map());
-        categoryConflicts.set(skillName, new Map());
-      }
-      overwriteStatus.get(skillName)!.set(targetKey(target), installed);
-      if (conflict) categoryConflicts.get(skillName)!.set(targetKey(target), conflict);
-    }
 
     // Helper to print summary lines for a list of skills
     const printSkillSummary = (skills: Skill[]) => {

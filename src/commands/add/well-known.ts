@@ -6,7 +6,6 @@ import { searchMultiselect } from '../../ui/search-multiselect.ts';
 import { diagnostics, formatError } from '../../diagnostics.ts';
 import { getSkillDisplayName, isSkillGlob, matchSkillGlob } from '../../skills/discovery.ts';
 import {
-  isSkillInstalled,
   getCanonicalPath,
   installWellKnownSkillForAgent,
   setInstalledSkillName,
@@ -48,10 +47,9 @@ import {
   reportInstallResults,
   printDone,
   categoryConflictLine,
-  findCategoryConflict,
+  checkInstallPlan,
   logAutoSelectedSkills,
   startUpdateNotice,
-  type CategoryConflict,
   warnCategoryConflicts,
 } from './output.ts';
 import {
@@ -444,27 +442,12 @@ export async function handleWellKnownSkills(
 
   // Build installation summary
   const summaryLines: string[] = [];
-  // Check if any skill will be overwritten (parallel)
-  const overwriteChecks = await Promise.all(
-    selectedSkills.flatMap((skill) =>
-      targetAgents.map(async (agent) => ({
-        skillName: skill.installName,
-        agent,
-        installed: await isSkillInstalled(skill.installName, agent, { global: installGlobally }),
-        conflict: await findCategoryConflict(skill.installName, { agent }, installGlobally),
-      }))
-    )
+  // Check which skills would be overwritten or blocked by a category directory
+  const { overwriteStatus, categoryConflicts } = await checkInstallPlan(
+    selectedSkills.map((skill) => skill.installName),
+    targetAgents.map((agent) => ({ agent })),
+    installGlobally
   );
-  const overwriteStatus = new Map<string, Map<string, boolean>>();
-  const categoryConflicts = new Map<string, Map<string, CategoryConflict>>();
-  for (const { skillName, agent, installed, conflict } of overwriteChecks) {
-    if (!overwriteStatus.has(skillName)) {
-      overwriteStatus.set(skillName, new Map());
-      categoryConflicts.set(skillName, new Map());
-    }
-    overwriteStatus.get(skillName)!.set(agent, installed);
-    if (conflict) categoryConflicts.get(skillName)!.set(agent, conflict);
-  }
 
   for (const skill of selectedSkills) {
     if (summaryLines.length > 0) summaryLines.push('');

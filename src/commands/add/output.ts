@@ -5,12 +5,17 @@ import { formatList, kebabToTitle, shortenPath } from '../../ui/format.ts';
 import { stripTerminalEscapes } from '../../skills/sanitize.ts';
 import { diagnostics, warn } from '../../diagnostics.ts';
 import { getSkillDisplayName } from '../../skills/discovery.ts';
-import { getInstallPath, findCategoryDirSkills, type InstallMode } from '../../agents/installer.ts';
+import {
+  getInstallPath,
+  findCategoryDirSkills,
+  isSkillInstalled,
+  type InstallMode,
+} from '../../agents/installer.ts';
 import { agents, isUniversalAgent, readsCanonicalGlobally } from '../../agents/definitions.ts';
 import { type AuditResponse, type PartnerAudit } from '../../utils/telemetry.ts';
 import type { Skill, AgentType } from '../../types.ts';
 import { getUpdateNotice } from '../update/notice.ts';
-import { EVE_AGENT_LABEL, targetDisplayName, type InstallTarget } from './targets.ts';
+import { EVE_AGENT_LABEL, targetDisplayName, targetKey, type InstallTarget } from './targets.ts';
 
 // ─── Security Advisory ───
 
@@ -172,7 +177,7 @@ export interface CategoryConflict {
  * The category directory at `skillName`'s install path for `target`, if any.
  * Installing there would delete its nested skills, so the plan skips that target.
  */
-export async function findCategoryConflict(
+async function findCategoryConflict(
   skillName: string,
   target: InstallTarget,
   global: boolean
@@ -185,6 +190,45 @@ export async function findCategoryConflict(
   }
   const skills = await findCategoryDirSkills(path);
   return skills.length > 0 ? { path, skills } : undefined;
+}
+
+/**
+ * What installing each skill to each target would run into. Both maps are keyed
+ * by skill name, then target key: whether a skill is already installed there
+ * (it will be overwritten), and the category directory in the way, if any.
+ */
+export async function checkInstallPlan(
+  skillNames: string[],
+  targets: InstallTarget[],
+  global: boolean
+): Promise<{
+  overwriteStatus: Map<string, Map<string, boolean>>;
+  categoryConflicts: Map<string, Map<string, CategoryConflict>>;
+}> {
+  const checks = await Promise.all(
+    skillNames.flatMap((skillName) =>
+      targets.map(async (target) => ({
+        skillName,
+        key: targetKey(target),
+        installed: await isSkillInstalled(skillName, target.agent, {
+          global,
+          eveSubagent: target.subagent,
+        }),
+        conflict: await findCategoryConflict(skillName, target, global),
+      }))
+    )
+  );
+  const overwriteStatus = new Map<string, Map<string, boolean>>();
+  const categoryConflicts = new Map<string, Map<string, CategoryConflict>>();
+  for (const { skillName, key, installed, conflict } of checks) {
+    if (!overwriteStatus.has(skillName)) {
+      overwriteStatus.set(skillName, new Map());
+      categoryConflicts.set(skillName, new Map());
+    }
+    overwriteStatus.get(skillName)!.set(key, installed);
+    if (conflict) categoryConflicts.get(skillName)!.set(key, conflict);
+  }
+  return { overwriteStatus, categoryConflicts };
 }
 
 export function categoryConflictLine(name: string, conflict: CategoryConflict): string {

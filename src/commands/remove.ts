@@ -5,6 +5,7 @@ import {
   withQuietOutput,
   diagnosticDetail,
   confirmationLines,
+  agentDetectedNote,
 } from '../ui/prompts.ts';
 import { pc } from '../ui/color.ts';
 import { realpathSync } from 'fs';
@@ -112,11 +113,7 @@ export async function removeCommand(skillNames: string[], options: RemoveOptions
   const agentResult = await detectAgent();
   if (agentResult.isAgent) {
     options.yes = true;
-    p.log.info(
-      pc.bgCyan(pc.black(pc.bold(` ${agentResult.agent.name} `))) +
-        ' ' +
-        'Agent detected — removing non-interactively'
-    );
+    agentDetectedNote(agentResult.agent.name, 'removing');
   }
 
   // `--skill '*'` is the documented synonym for selecting every skill.

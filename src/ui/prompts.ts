@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import * as prompts from '@clack/prompts';
+import { pc } from './color.ts';
 
 const quietMode = new AsyncLocalStorage<boolean>();
 
@@ -98,4 +99,11 @@ export function confirmationLines(title: string, lines: string[]): void {
     prompts.log.info(title);
     for (const line of lines) prompts.log.message(line);
   }
+}
+
+/** Tell the user an AI agent was detected, so the command runs without prompts. */
+export function agentDetectedNote(agentName: string, action: 'installing' | 'removing'): void {
+  p.log.info(
+    `${pc.bgCyan(pc.black(pc.bold(` ${agentName} `)))} Agent detected — ${action} non-interactively`
+  );
 }
