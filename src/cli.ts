@@ -179,6 +179,7 @@ ${BOLD}Add Options:${RESET}
   --all                  Shorthand for --skill '*' --agent '*' -y
   --full-depth           Search all subdirectories even when a root SKILL.md exists
   --json                 Output results as JSON (machine-readable, no ANSI codes)
+  -q, --quiet            Suppress informational output
 
 ${BOLD}Use Options:${RESET}
   -s, --skill <skill>    Specify the skill to use
@@ -190,6 +191,7 @@ ${BOLD}Remove Options:${RESET}
   -a, --agent <agents>   Remove from specific agents (omit to clean all agent links)
   -s, --skill <skills>   Specify skills to remove (use '*' for all skills)
   -y, --yes              Skip confirmation prompts
+  -q, --quiet            Suppress informational output
   --all                  Remove every installed skill (-y implied). Do not combine with named skills.
   
 ${BOLD}Experimental Sync Options:${RESET}
@@ -237,6 +239,7 @@ ${BOLD}Options:${RESET}
   -a, --agent        Remove from specific agents (omit to clean all agent links)
   -s, --skill        Specify skills to remove (use '*' for all skills)
   -y, --yes          Skip confirmation prompts
+  -q, --quiet        Suppress informational output
   --all              Remove every installed skill (-y implied). Do not combine with named skills.
 
 ${BOLD}Examples:${RESET}
@@ -383,7 +386,7 @@ async function main(): Promise<void> {
         break;
       }
       // JSON mode must keep stdout parseable — no logo
-      if (!inAgent && !addOpts.json) showLogo();
+      if (!inAgent && !addOpts.json && !addOpts.quiet) showLogo();
       if (errors.length > 0) {
         for (const error of errors) console.error(`Error: ${formatError(error)}`);
         // JSON mode promises exactly one JSON value on stdout, even here

@@ -156,6 +156,44 @@ This is a test skill.
     });
   });
 
+  it('keeps successful removals quiet and sends warnings and errors to stderr', () => {
+    createTestSkill('managed');
+    createTestSkill('personal');
+    writeProjectLock(['managed']);
+
+    const removed = runCli(['remove', '--all', '--quiet'], testDir);
+    expect(removed.exitCode).toBe(0);
+    expect(removed.stdout).toBe('');
+    expect(removed.stderr).toContain('SKILLS_REMOVE_UNTRACKED_SKIPPED');
+    expect(existsSync(join(skillsDir, 'managed'))).toBe(false);
+    expect(existsSync(join(skillsDir, 'personal'))).toBe(true);
+
+    const failed = runCli(['remove', 'personal', '--all', '-q'], testDir);
+    expect(failed.exitCode).toBe(1);
+    expect(failed.stdout).toBe('');
+    expect(failed.stderr).toContain('SKILLS_REMOVE_ALL_WITH_NAMES');
+  });
+
+  it('reports a named quiet removal from an empty project on stderr', () => {
+    const result = runCli(['remove', 'missing', '--quiet', '-y'], testDir);
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toBe('');
+    expect(result.stderr).toContain('SKILLS_NO_MATCHING_SKILLS');
+  });
+
+  it('keeps the selected skill visible before an interactive quiet confirmation', () => {
+    createTestSkill('managed');
+    writeProjectLock(['managed']);
+
+    const result = runCliWithInput(['remove', 'managed', '--quiet'], 'n', testDir);
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toContain('Are you sure');
+    expect(result.stderr).toContain('managed');
+    expect(existsSync(join(skillsDir, 'managed/SKILL.md'))).toBe(true);
+  });
+
   describe('with skills installed', () => {
     beforeEach(() => {
       createTestSkill('skill-one', 'First test skill');
