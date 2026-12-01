@@ -113,7 +113,7 @@ export async function readLocalLockForPinning(cwd?: string): Promise<LocalSkillL
   if (lock.version !== CURRENT_VERSION) {
     throw diagnostics.SKILLS_INVALID_LOCAL_LOCK({
       path: lockPath,
-      reason: `expected version ${CURRENT_VERSION} for --lockfile-only, found version ${lock.version}`,
+      reason: `expected version ${CURRENT_VERSION} to record commits, found version ${lock.version}`,
     });
   }
   return lock;

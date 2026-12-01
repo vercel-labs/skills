@@ -12,6 +12,7 @@ import {
 } from '../agents/definitions.ts';
 import { diagnostics, formatError } from '../diagnostics.ts';
 import { buildLocalUpdateSource } from './update/source.ts';
+import { pinProjectSkillCommits } from './update/update.ts';
 import { parseSource } from '../sources/parser.ts';
 import { isCI } from '../utils/ci.ts';
 import { getCanonicalPath, getInstallPath, installSkillForAgent } from '../agents/installer.ts';
@@ -257,6 +258,20 @@ export async function runInstallFromLock(args: string[]): Promise<void> {
     }
     for (const failure of result.failed) p.log.error(failure);
     if (result.failed.length > 0) process.exitCode = 1;
+  }
+
+  // Restored skills record their commit; also pin installed Git skills an older lock left unpinned
+  if (!frozen && !syncOptions.dryRun) {
+    try {
+      const pinned = await pinProjectSkillCommits(alreadyInstalled, cwd);
+      if (pinned > 0) {
+        p.log.info(
+          `Recorded the installed commit for ${pc.cyan(String(pinned))} skill${pinned !== 1 ? 's' : ''} in skills-lock.json`
+        );
+      }
+    } catch (error) {
+      p.log.warn(`Could not record installed commits: ${formatError(error)}`);
+    }
   }
 
   // Handle node_modules skills via sync

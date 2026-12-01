@@ -140,7 +140,7 @@ describe('lock commit pin', () => {
     expect(readFileSync(lockPath(), 'utf-8')).toBe(before);
   });
 
-  it('only pins matching project lock entries and is idempotent', () => {
+  it('install records missing commits only for matching skills and is idempotent', () => {
     publish('v1', ['alpha', 'outdated', 'edited', 'missing', 'partial']);
     git('branch', 'stable');
     mkdirSync(join(project, '.claude'));
@@ -164,17 +164,26 @@ describe('lock commit pin', () => {
     rmSync(join(project, '.claude', 'skills', 'partial', 'SKILL.md'));
     const before = ['alpha', 'outdated', 'edited'].map(installedBody);
 
-    const pinned = cli('update', '--lockfile-only');
-    expect(pinned.exitCode).toBe(0);
+    const install = () => cli('install', '-a', 'universal', 'claude-code');
+    const pinned = install();
+    expect(pinned.exitCode, pinned.stdout + pinned.stderr).toBe(0);
+    expect(pinned.stdout).toContain(
+      'Recorded the installed commit for 1 skill in skills-lock.json'
+    );
+    // `missing` is restored from the tracked ref and records its commit like any restore
     expect(readLock()).toEqual({
       ...beforeLock,
-      skills: { ...beforeLock.skills, alpha: { ...beforeLock.skills.alpha, commit: stable } },
+      skills: {
+        ...beforeLock.skills,
+        alpha: { ...beforeLock.skills.alpha, commit: stable },
+        missing: { ...beforeLock.skills.missing, commit: stable },
+      },
     });
     expect(['alpha', 'outdated', 'edited'].map(installedBody)).toEqual(before);
     expect(readFileSync(editedCopy, 'utf-8')).toBe(edit);
-    expect(existsSync(skillDir('missing'))).toBe(false);
+    expect(existsSync(skillDir('missing'))).toBe(true);
     const first = readFileSync(lockPath(), 'utf-8');
-    expect(cli('update', '--lockfile-only').exitCode).toBe(0);
+    expect(install().exitCode).toBe(0);
     expect(readFileSync(lockPath(), 'utf-8')).toBe(first);
   });
 
@@ -190,7 +199,7 @@ describe('lock commit pin', () => {
     const lock = readLock();
     delete lock.skills.alpha.commit;
     writeFileSync(lockPath(), JSON.stringify(lock));
-    expect(cli('update', '--lockfile-only', 'alpha').exitCode).toBe(0);
+    expect(cli('install', '-a', 'universal').exitCode).toBe(0);
     expect(lockEntry().commit).toBe(commit);
 
     // Restore from the lock alone after the upstream tip has moved again.
@@ -213,21 +222,23 @@ describe('lock commit pin', () => {
     await installBeforeUpstreamTracksSkill();
     const before = readFileSync(lockPath(), 'utf-8');
 
-    expect(cli('update', '--lockfile-only', 'alpha').exitCode).toBe(0);
+    expect(cli('install', '-a', 'universal').exitCode).toBe(0);
     expect(readFileSync(lockPath(), 'utf-8')).toBe(before);
   });
 
-  it('leaves a v1 lock untouched for the regular install migration', () => {
-    const original = JSON.stringify({ version: 1, skills: {} });
-    writeFileSync(lockPath(), original);
+  it('does not record missing commits with --frozen-lockfile', () => {
+    publish('v1');
+    expect(add().exitCode).toBe(0);
+    const lock = readLock();
+    delete lock.skills.alpha.commit;
+    const before = JSON.stringify(lock);
+    writeFileSync(lockPath(), before);
 
-    const result = cli('update', '--lockfile-only');
-    expect(result.exitCode).toBe(1);
-    expect(result.stderr).toContain('expected version 2 for --lockfile-only, found version 1');
-    expect(readFileSync(lockPath(), 'utf-8')).toBe(original);
+    expect(cli('install', '--frozen-lockfile', '-a', 'universal').exitCode).toBe(0);
+    expect(readFileSync(lockPath(), 'utf-8')).toBe(before);
   });
 
-  it('pins only the named skill and preserves other lock fields as written', () => {
+  it('pins installed skills and preserves other lock fields as written', () => {
     const commit = publish('v1', ['alpha', 'beta']);
     expect(cli('add', SOURCE, '-a', 'universal', '-y').exitCode).toBe(0);
     const before = readLock();
@@ -240,16 +251,15 @@ describe('lock commit pin', () => {
     };
     writeFileSync(lockPath(), JSON.stringify(before));
 
-    const invalid = cli('update', '--lockfile-only', '--sourc=another-repo');
-    expect(invalid.exitCode).toBe(1);
-    expect(invalid.stderr).toContain('--sourc');
-    expect(invalid.stderr).not.toMatch(/\n\s+at /);
-    expect(readLock()).toEqual(before);
-
-    expect(cli('update', '--lockfile-only', 'alpha').exitCode).toBe(0);
+    // The legacy local entry cannot be restored here, so the install fails for it alone
+    expect(cli('install', '-a', 'universal').exitCode).toBe(1);
     expect(readLock()).toEqual({
       ...before,
-      skills: { ...before.skills, alpha: { ...before.skills.alpha, commit } },
+      skills: {
+        ...before.skills,
+        alpha: { ...before.skills.alpha, commit },
+        beta: { ...before.skills.beta, commit },
+      },
     });
   });
 
@@ -269,7 +279,7 @@ describe('lock commit pin', () => {
     delete lock.skills.alpha.commit;
     writeFileSync(lockPath(), JSON.stringify(lock));
 
-    expect(cli('update', '--lockfile-only', 'alpha').exitCode).toBe(0);
+    expect(cli('install', '-a', 'universal').exitCode).toBe(0);
     expect(lockEntry().commit).toBe(commit);
     clearInstall();
     expect(cli('experimental_install', '--frozen-lockfile').exitCode).toBe(0);
@@ -280,19 +290,9 @@ describe('lock commit pin', () => {
     git('commit', '-qm', 'add shadowing root skill');
     const before = JSON.stringify(lock);
     writeFileSync(lockPath(), before);
-    expect(cli('update', '--lockfile-only', 'alpha').exitCode).toBe(0);
+    expect(cli('install', '-a', 'universal').exitCode).toBe(0);
     expect(readFileSync(lockPath(), 'utf8')).toBe(before);
   });
-
-  it.each([['check'], ['update', '--global'], ['update', '--discover'], ['update', '--prune']])(
-    'rejects --lockfile-only with %s %s',
-    (...args) => {
-      const result = cli(...args.filter(Boolean), '--lockfile-only');
-      expect(result.exitCode).toBe(1);
-      expect(result.stderr).toContain('project updates');
-      expect(existsSync(lockPath())).toBe(false);
-    }
-  );
 
   it('records the commit in the global lock and moves it forward on update', () => {
     env.HOME = join(root, 'home');

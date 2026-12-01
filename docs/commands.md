@@ -226,9 +226,6 @@ npx skills update -y
 
 # Also install newly discovered skills from tracked Git sources
 npx skills update -p -y --discover
-
-# Record missing Git commits without updating installed skills
-npx skills update --lockfile-only
 ```
 
 | Option          | Description                                                               |
@@ -238,7 +235,6 @@ npx skills update --lockfile-only
 | `-y, --yes`     | Skip scope prompt (auto-detect: project if in a project dir, else global) |
 | `--prune`       | Remove verified, unchanged project skills deleted upstream                |
 | `--discover`    | Install new skills from tracked Git sources                               |
-| `--lockfile-only` | Record missing Git commits for unchanged project skills                   |
 | `[skills...]`   | Update specific skills by name instead of all                             |
 
 `--discover` uses the regular `add` search to find new skills in tracked Git sources at their
@@ -247,14 +243,6 @@ same target selection as `update`.
 With positional skill names, only their tracked sources are scanned. Well-known sources keep
 showing their existing installation suggestion; direct downloads are not scanned.
 `skills check` remains read-only.
-
-`--lockfile-only` records the current Git commit at the tracked ref when the locked
-path, installed copies, and upstream content still match `skills-lock.json`
-and a frozen restore would select the locked skill at that commit.
-It skips entries that already have a commit or cannot be verified. It only writes
-the project lock and does not prompt. It can be limited by skill name and cannot
-be combined with `--global`, `--prune`, or `--discover`. A version 1 lock
-produces an error. Use `skills install --no-frozen-lockfile` for the regular v1 migration.
 
 A skill installed from a direct download is downloaded again and reinstalled when its content hash differs from the lock, or when its folder is missing.
 
