@@ -359,6 +359,14 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
       info ? info.private : null
     );
 
+    // Merge the source's skill selector with any --skill options.
+    if (parsed.skillFilter) {
+      options.skill = options.skill || [];
+      if (!options.skill.includes(parsed.skillFilter)) {
+        options.skill.push(parsed.skillFilter);
+      }
+    }
+
     // Handle arbitrary URLs by trying well-known discovery first, then
     // falling back to a direct SKILL.md/archive download.
     if (parsed.type === 'well-known') {
@@ -373,15 +381,6 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
         return;
       }
       directDownload = true;
-    }
-
-    // If skillFilter is present from @skill syntax (e.g., owner/repo@skill-name),
-    // merge it into options.skill
-    if (parsed.skillFilter) {
-      options.skill = options.skill || [];
-      if (!options.skill.includes(parsed.skillFilter)) {
-        options.skill.push(parsed.skillFilter);
-      }
     }
 
     // A name opts into internal discovery; glob selectors are bulk requests.

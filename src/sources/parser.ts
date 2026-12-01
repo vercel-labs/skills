@@ -487,9 +487,10 @@ function parseFragmentRef(input: string): FragmentRefResult {
   const inputWithoutFragment = input.slice(0, hashIndex);
   const fragment = input.slice(hashIndex + 1);
 
-  // Treat URL fragments as git refs only for git-like sources.
-  // This avoids changing behavior for generic well-known URLs.
-  if (!fragment || !looksLikeGitSource(inputWithoutFragment)) {
+  // Well-known URLs accept #@name as a selector and keep ordinary URL anchors.
+  const isWellKnownSelector =
+    fragment.startsWith('@') && fragment.length > 1 && isWellKnownUrl(inputWithoutFragment);
+  if (!fragment || (!looksLikeGitSource(inputWithoutFragment) && !isWellKnownSelector)) {
     return { inputWithoutFragment: input };
   }
 
@@ -730,6 +731,7 @@ export function parseSource(
     return {
       type: 'well-known',
       url: input,
+      ...(fragmentSkillFilter ? { skillFilter: fragmentSkillFilter } : {}),
     };
   }
 

@@ -106,6 +106,26 @@ export interface BaseOptions {
   config?: SkillsConfig;
 }
 
+export interface SearchOptions extends BaseOptions {
+  /** Only include repositories from this GitHub owner. */
+  owner?: string;
+  /** Maximum number of results to return. @default 10 */
+  limit?: number;
+}
+
+export interface SearchResult {
+  readonly skills: readonly SkillSearchHit[];
+}
+
+export interface SkillSearchHit {
+  readonly name: string;
+  /** Source selecting this skill, for resolveSource or installSkills. */
+  readonly source: string;
+  readonly installs?: number;
+  /** Skill page on skills.sh. */
+  readonly url?: string;
+}
+
 /** A supported agent. */
 export interface AgentInfo {
   /**

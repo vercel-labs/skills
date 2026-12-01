@@ -11,6 +11,7 @@ export { resolveSource } from './api/resolve.ts';
 export { installSkills } from './api/install.ts';
 export { listSkills } from './api/list.ts';
 export { removeSkills } from './api/remove.ts';
+export { searchSkills } from './api/search.ts';
 export { diagnostics, isDiagnostic } from './diagnostics.ts';
 export { version } from './api/version.ts';
 
@@ -37,7 +38,10 @@ export type {
   RemoveResult,
   ResolveOptions,
   Scope,
+  SearchOptions,
+  SearchResult,
   SkillInfo,
+  SkillSearchHit,
   SkillsConfig,
   SkillSource,
   SkippedSkillTarget,
