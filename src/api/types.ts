@@ -119,8 +119,10 @@ export interface SearchResult {
 
 export interface SkillSearchHit {
   readonly name: string;
-  /** Source selecting this skill, for resolveSource or installSkills. */
+  /** `owner/repo@skill`, as `skills find` shows it. Pass it to resolveSource or installSkills. */
   readonly source: string;
+  /** `exact` hits matched every query term and come before `partial` ones. */
+  readonly match: 'exact' | 'partial';
   readonly installs?: number;
   /** Skill page on skills.sh. */
   readonly url?: string;

@@ -124,6 +124,7 @@ export interface SkillsConfig extends InstallSettings {
 export interface SkillSearchHit {
   readonly name: string;
   readonly source: string;
+  readonly match: 'exact' | 'partial';
   readonly installs?: number;
   readonly url?: string;
 }

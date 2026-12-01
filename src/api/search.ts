@@ -1,9 +1,6 @@
 import { diagnostics } from '../diagnostics.ts';
-import { parseSource } from '../sources/parser.ts';
 import { fetchSearchMatches, normalizeSearchOwner, searchRankedSkills } from '../sources/search.ts';
 import type { SearchOptions, SearchResult } from './types.ts';
-
-const BARE_HOSTNAME_PATTERN = /^[a-z\d-]+(?:\.[a-z\d-]+)+$/i;
 
 /** Search skills.sh in the same order as skills find. */
 export async function searchSkills(
@@ -34,17 +31,16 @@ export async function searchSkills(
   }
 
   try {
-    const { skills } = await searchRankedSkills(query.trim(), (term) =>
+    const { skills, exactCount } = await searchRankedSkills(query.trim(), (term) =>
       fetchSearchMatches(term, owner, signal)
     );
     signal?.throwIfAborted();
-    const hits = skills.slice(0, limit).map((skill) => {
-      const repoOrHost = skill.source || skill.slug.split('/').slice(0, -1).join('/');
-      const input = BARE_HOSTNAME_PATTERN.test(repoOrHost) ? `https://${repoOrHost}` : repoOrHost;
-      const { url } = parseSource(input, { githubHost: 'github.com' });
+    const hits = skills.slice(0, limit).map((skill, index) => {
+      const repo = skill.source || skill.slug.split('/').slice(0, -1).join('/');
       return Object.freeze({
         name: skill.name,
-        source: `${url}#@${encodeURIComponent(skill.name)}`,
+        source: `${repo}@${skill.name}`,
+        match: index < exactCount ? ('exact' as const) : ('partial' as const),
         ...(typeof skill.installs === 'number' && { installs: skill.installs }),
         ...(skill.slug && { url: `https://skills.sh/${skill.slug}` }),
       });

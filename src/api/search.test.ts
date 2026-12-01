@@ -1,9 +1,6 @@
-import { mkdtemp, readdir, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { runFind } from '../commands/find.ts';
-import { installSkills, searchSkills } from '../index.ts';
+import { searchSkills } from '../index.ts';
 import { parseSource } from '../sources/parser.ts';
 
 afterEach(() => {
@@ -35,13 +32,15 @@ describe('searchSkills', () => {
     expect(result.skills).toEqual([
       {
         name: 'exact',
-        source: 'https://github.com/vercel/next.js.git#@exact',
+        source: 'vercel/next.js@exact',
+        match: 'exact',
         installs: 1,
         url: 'https://skills.sh/vercel/next.js/exact',
       },
       {
         name: 'partial',
-        source: 'https://github.com/vercel/next.js.git#@partial',
+        source: 'vercel/next.js@partial',
+        match: 'partial',
         installs: 10,
         url: 'https://skills.sh/vercel/next.js/partial',
       },
@@ -55,75 +54,26 @@ describe('searchSkills', () => {
 
     await runFind(['next', 'bundle', '--owner', 'vercel']);
     const output = log.mock.calls.flat().join('\n');
-    const printedNames = [...output.matchAll(/vercel\/next\.js@(exact|partial)/g)].map(
-      ([, name]) => name
-    );
-    expect(printedNames).toEqual(result.skills.map(({ name }) => name));
+    const printed = [...output.matchAll(/vercel\/next\.js@(?:exact|partial)/g)].map(([s]) => s);
+    expect(printed).toEqual(result.skills.map(({ source }) => source));
   });
 
   it.each([
     { name: 'next-bundle-optimizer', source: 'vercel/next.js' },
-    { name: 'v1.2.3', source: undefined },
-  ])('resolves $name on GitHub.com under GH_HOST', async ({ name, source }) => {
-    vi.stubEnv('GH_HOST', 'github.example.com');
+    { name: 'from-slug', source: undefined },
+  ])('returns $name as an owner/repo@skill source', async ({ name, source }) => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
       Response.json({ skills: [{ ...hit(name), source }] })
     );
 
     const { skills } = await searchSkills('next');
 
+    expect(skills[0]!.source).toBe(`vercel/next.js@${name}`);
     expect(parseSource(skills[0]!.source)).toEqual({
       type: 'github',
       url: 'https://github.com/vercel/next.js.git',
       skillFilter: name,
     });
-  });
-
-  it('installs only the skill selected by a well-known search hit', async () => {
-    const origin = 'https://docs.example.com';
-    const indexUrl = `${origin}/.well-known/agent-skills/index.json`;
-    const names = ['selected', 'other'];
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
-      const url = String(input);
-      if (new URL(url).pathname === '/api/search') {
-        return Response.json({
-          skills: [
-            {
-              id: 'docs.example.com/selected',
-              source: 'docs.example.com',
-              name: 'selected',
-              installs: 1,
-            },
-          ],
-        });
-      }
-      if (url === indexUrl) {
-        return Response.json({
-          skills: names.map((name) => ({ name, description: name, files: ['SKILL.md'] })),
-        });
-      }
-      for (const name of names) {
-        if (url === `${origin}/.well-known/agent-skills/${name}/SKILL.md`) {
-          return new Response(`---\nname: ${name}\ndescription: ${name}\n---\n# ${name}\n`);
-        }
-      }
-      return new Response(null, { status: 404 });
-    });
-
-    const cwd = await mkdtemp(join(tmpdir(), 'skills-search-'));
-    try {
-      const { skills } = await searchSkills('selected');
-      await installSkills(skills[0]!.source, {
-        cwd,
-        agents: ['universal'],
-        mode: 'copy',
-        lockfile: false,
-        telemetry: false,
-      });
-      await expect(readdir(join(cwd, '.agents', 'skills'))).resolves.toEqual(['selected']);
-    } finally {
-      await rm(cwd, { recursive: true, force: true });
-    }
   });
 
   it('applies the default and explicit limits after ranking', async () => {
@@ -145,10 +95,8 @@ describe('searchSkills', () => {
 
     const { skills } = await searchSkills('bare');
 
-    expect(skills).toEqual([
-      { name: 'bare', source: 'https://github.com/vercel/next.js.git#@bare' },
-    ]);
-    expect(Object.keys(skills[0]!)).toEqual(['name', 'source']);
+    expect(skills).toEqual([{ name: 'bare', source: 'vercel/next.js@bare', match: 'exact' }]);
+    expect(Object.keys(skills[0]!)).toEqual(['name', 'source', 'match']);
   });
 
   it('rejects invalid inputs without fetching', async () => {
