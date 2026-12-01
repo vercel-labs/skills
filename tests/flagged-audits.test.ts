@@ -1,5 +1,4 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Diagnostic } from 'nostics';
 import type { PartnerAudit } from '../src/utils/telemetry.ts';
 import type { Skill } from '../src/types.ts';
 
@@ -20,10 +19,9 @@ vi.mock('../src/sources/parser.ts', async (importActual) => ({
   lookupGitHubRepo,
 }));
 
-const { warnFlaggedAudits } = await import('../src/commands/add/pipeline.ts');
+const { findFlaggedAudits } = await import('../src/commands/add/pipeline.ts');
 const { formatError } = await import('../src/diagnostics.ts');
 const { parseSource } = await import('../src/sources/parser.ts');
-const { withWarnings } = await import('../src/diagnostics.ts');
 
 const skill = (name: string, renamedFrom?: string): Skill => ({
   name,
@@ -37,16 +35,11 @@ const audit = (risk: PartnerAudit['risk'], alerts?: number): PartnerAudit => ({
   ...(alerts !== undefined && { alerts }),
 });
 
-async function warningsFor(sources: Parameters<typeof warnFlaggedAudits>[0]) {
-  const warnings: Diagnostic<unknown>[] = [];
-  await withWarnings(
-    (warning) => warnings.push(warning),
-    () => warnFlaggedAudits(sources)
-  );
-  return warnings;
+async function warningsFor(sources: Parameters<typeof findFlaggedAudits>[0]) {
+  return [...(await findFlaggedAudits(sources)).values()];
 }
 
-describe('warnFlaggedAudits', () => {
+describe('findFlaggedAudits', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     isEnabled.mockReturnValue(true);

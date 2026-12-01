@@ -246,7 +246,7 @@ showing their existing installation suggestion; direct downloads are not scanned
 
 A skill installed from a direct download is downloaded again and reinstalled when its content hash differs from the lock, or when its folder is missing.
 
-After updating, a skill from a public GitHub repository that the security audits on [skills.sh](https://skills.sh) flag (medium risk or higher, or Socket alerts) is listed with a link to its audit page. `DISABLE_TELEMETRY=1` turns these audit requests off.
+Before reinstalling, `skills update` checks each update from a public GitHub repository against the security audits on [skills.sh](https://skills.sh). When they flag it (medium risk or higher, or Socket alerts), it shows the findings with a link to the audit page and asks before installing that skill. With `-y`, or without a terminal, it installs the update and shows the warning. `DISABLE_TELEMETRY=1` turns these audit requests off.
 
 Run `npx skills update -p -y --prune` to remove verified, unchanged project skills deleted upstream.
 The option only removes project skills when the original Git commit is available and every

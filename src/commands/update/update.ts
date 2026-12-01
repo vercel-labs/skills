@@ -2,6 +2,7 @@ import { constants, existsSync, lstatSync, readdirSync, realpathSync } from 'fs'
 import { access } from 'fs/promises';
 import { join, dirname, relative, sep } from 'path';
 import * as p from '@clack/prompts';
+import type { Diagnostic } from 'nostics';
 
 import {
   readSkillLock,
@@ -29,6 +30,7 @@ import {
 import { cloneRepo, cleanupTempDir, getGitTreeHash, getHeadCommit } from '../../sources/git.ts';
 import {
   discoverSkills,
+  filterSkills,
   isInternalSkill,
   isSubpathSafe,
   parseSkillMd,
@@ -51,7 +53,7 @@ import {
   recordGlobalWellKnownLock,
   recordProjectLock,
   releaseSource,
-  warnFlaggedAudits,
+  findFlaggedAudits,
   type InstallPlacement,
   type ResolvedSkills,
   type TargetInstallResult,
@@ -70,7 +72,7 @@ import { removeCommand } from '../remove.ts';
 import { sanitizeMetadata, sanitizeName } from '../../skills/sanitize.ts';
 import { track } from '../../utils/telemetry.ts';
 import { agents, getEveSubagents, isUniversalAgent } from '../../agents/definitions.ts';
-import type { AgentType, ParsedSource, Skill } from '../../types.ts';
+import type { AgentType, Skill } from '../../types.ts';
 import { BOLD, CLEAR_LINE, DIM, RESET, TEXT } from '../../ui/color.ts';
 import { pruneSkipReason, type PruneLockEntry } from './prune.ts';
 
@@ -131,6 +133,33 @@ function reportInstall(
     `  ${DIM}✗ Failed to update ${safeName}${outcome.error ? `: ${outcome.error}` : ''}${RESET}`
   );
   return false;
+}
+
+/**
+ * Hold back skills the security audits flag: show the findings and, in an
+ * interactive run, ask before installing each one. With --yes, install it.
+ */
+async function approveFlagged(
+  skills: Skill[],
+  flagged: Map<Skill, Diagnostic<unknown>>,
+  options: UpdateCheckOptions
+): Promise<boolean> {
+  for (const skill of skills) {
+    const warning = flagged.get(skill);
+    if (!warning) continue;
+    warn(warning);
+    if (options.yes || !process.stdin.isTTY) continue;
+    const name = sanitizeMetadata(skill.name);
+    const install = await p.confirm({
+      message: `Install the update for ${name} anyway?`,
+      initialValue: false,
+    });
+    if (install !== true) {
+      console.log(`  ${DIM}Skipped ${name}${RESET}`);
+      return false;
+    }
+  }
+  return true;
 }
 
 /** Skills present on disk in a scope; a locked skill missing here is reinstalled. */
@@ -1321,11 +1350,23 @@ export async function updateGlobalSkills(
     }))
   );
   const placementFor = placementResolver(true);
-  const updated: Array<{ parsed: ParsedSource; skills: Skill[] }> = [];
+  // Check every update against the security audits before installing any.
+  const toInstall = installable.map(({ name, entry }, index) =>
+    filterSkills(fetched[index]!.resolved?.skills ?? [], [entry.skillName ?? name]).map((skill) =>
+      asLocked(skill, { name, skillName: entry.skillName })
+    )
+  );
+  const flagged = await findFlaggedAudits(
+    toInstall.map((skills, index) => ({ parsed: fetched[index]!.parsed, skills }))
+  );
 
   for (const [index, { name, entry, skillFolderHash }] of installable.entries()) {
-    console.log(`${TEXT}Updating ${sanitizeMetadata(name)}…${RESET}`);
     const source = fetched[index]!;
+    if (!(await approveFlagged(toInstall[index]!, flagged, options))) {
+      await releaseSource(source);
+      continue;
+    }
+    console.log(`${TEXT}Updating ${sanitizeMetadata(name)}…${RESET}`);
     const outcome = await installFetched(source, {
       skills: [entry.skillName ?? name],
       placement: await placementFor(undefined, entry.installMode),
@@ -1337,11 +1378,9 @@ export async function updateGlobalSkills(
       // Drop a stale commit when the new one is unknown
       await addSkillToLock(name, { ...entry, skillFolderHash, commit: source.resolved?.commit });
     }
-    updated.push({ parsed: source.parsed, skills: outcome.installed.map(({ skill }) => skill) });
     if (reportInstall(name, { ok: outcome.installed.length > 0, ...outcome })) successCount++;
     else failCount++;
   }
-  await warnFlaggedAudits(updated);
 
   printSkippedSkills(skipped);
   return { successCount, failCount, checkedCount };
@@ -1525,7 +1564,6 @@ export async function updateProjectSkills(
       : cloneRepo(cloneSource, skillsForSource[0]!.entry.ref).catch(() => null)
   );
 
-  const updated: Array<{ parsed: ParsedSource; skills: Skill[] }> = [];
   for (const [index, { skillsForSource, cloneSource }] of groups.entries()) {
     const firstEntry = skillsForSource[0]!.entry;
     const source = firstEntry.sourceUrl || firstEntry.source;
@@ -1596,6 +1634,12 @@ export async function updateProjectSkills(
         failCount += added.failCount;
       }
 
+      const pending: Array<{
+        skill: (typeof skillsForSource)[number];
+        skillPath: string;
+        locked: Skill;
+        computedHash: string | null;
+      }> = [];
       for (const skill of skillsForSource) {
         if (deleted.has(skill.name)) continue;
         const skillPath = resolution.resolvedPaths.get(skill.name);
@@ -1623,7 +1667,18 @@ export async function updateProjectSkills(
           );
           continue;
         }
+        pending.push({ skill, skillPath, locked, computedHash });
+      }
 
+      // Check every update against the security audits before installing any.
+      const flagged = await findFlaggedAudits([
+        {
+          parsed: parseSource(cloneSource),
+          skills: pending.map(({ locked }) => locked),
+        },
+      ]);
+      for (const { skill, skillPath, locked, computedHash } of pending) {
+        if (!(await approveFlagged([locked], flagged, options))) continue;
         console.log(`${TEXT}Updating ${sanitizeMetadata(skill.name)}…${RESET}`);
         const results = await installToTargets(
           resolved,
@@ -1631,7 +1686,6 @@ export async function updateProjectSkills(
           await placementFor(skill.entry.subagents, skill.entry.installMode)
         );
         const outcome = targetOutcome(results);
-        if (outcome.ok) updated.push({ parsed: parseSource(cloneSource), skills: [locked] });
         if (outcome.ok && computedHash) {
           await addSkillToLocalLock(skill.name, {
             ...skill.entry,
@@ -1651,7 +1705,6 @@ export async function updateProjectSkills(
       await cleanupTempDir(tempDir);
     }
   }
-  await warnFlaggedAudits(updated);
 
   if (upToDateCount > 0) {
     if (
