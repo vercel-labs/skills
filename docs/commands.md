@@ -76,6 +76,7 @@ For GitHub tree lookups, `skills` first tries the API anonymously, then an expli
 | `--rename <name>`         | Install the one selected skill under a new name (see [Renaming a skill](#renaming-a-skill))                                                                 |
 | `-y, --yes`               | Skip all confirmation prompts                                                                                                                               |
 | `--all`                   | Install all skills to all agents without prompts                                                                                                            |
+| `-q, --quiet`             | Suppress informational output                                                                                                                               |
 
 ### Examples
 
@@ -301,6 +302,7 @@ npx skills rm my-skill
 | `-s, --skill`  | Specify skills to remove (use `'*'` for all)     |
 | `-y, --yes`    | Skip confirmation prompts                        |
 | `--all`        | Shorthand for `--skill '*' --agent '*' -y`       |
+| `-q, --quiet`  | Suppress informational output                    |
 
 `--all` (and `--skill '*'`) only removes skills recorded in the lock file
 (`skills-lock.json` for a project, the global lock with `-g`). Skill folders

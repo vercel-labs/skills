@@ -12,6 +12,7 @@ import {
 import { join } from 'path';
 import { tmpdir } from 'os';
 import { runCli, stripAnsi } from './test-utils.ts';
+import { agents } from './agents.ts';
 import { isInternalSkill, shouldInstallInternalSkills } from './skills.ts';
 import {
   parseAddOptions,
@@ -88,6 +89,46 @@ describe('add command', () => {
     expect(result.stdout).toContain('ERROR');
     expect(result.stdout).toContain('Missing required argument: source');
     expect(result.exitCode).toBe(1);
+  });
+
+  it('keeps successful non-interactive adds quiet and sends errors to stderr', () => {
+    const sourceDir = join(testDir, 'source');
+    const projectDir = join(testDir, 'project');
+    mkdirSync(sourceDir, { recursive: true });
+    mkdirSync(projectDir, { recursive: true });
+    writeFileSync(join(sourceDir, 'SKILL.md'), '---\nname: alpha\ndescription: Test\n---\n');
+
+    const added = runCli(['add', sourceDir, '-a', 'universal', '-y', '--quiet'], projectDir);
+    expect(added.exitCode).toBe(0);
+    expect(added.stdout).toBe('');
+    expect(added.stderr).toBe('');
+    expect(existsSync(join(projectDir, '.agents/skills/alpha/SKILL.md'))).toBe(true);
+
+    const failed = runCli(['add', join(testDir, 'missing'), '-y', '-q'], projectDir);
+    expect(failed.exitCode).toBe(1);
+    expect(failed.stdout).toBe('');
+    expect(failed.stderr).toContain('SKILLS_LOCAL_PATH_NOT_FOUND');
+
+    const missingSource = runCli(['add', '--quiet'], projectDir);
+    expect(missingSource.exitCode).toBe(1);
+    expect(missingSource.stdout).toBe('');
+    expect(missingSource.stderr).toContain('SKILLS_MISSING_ARGUMENT');
+  });
+
+  it('rejects quiet mode when explicit listing or JSON output is requested', () => {
+    const sourceDir = join(testDir, 'source');
+    mkdirSync(sourceDir, { recursive: true });
+    writeFileSync(join(sourceDir, 'SKILL.md'), '---\nname: alpha\ndescription: Test\n---\n');
+
+    const listing = runCli(['add', sourceDir, '--list', '-q'], testDir);
+    expect(listing.exitCode).toBe(1);
+    expect(listing.stdout).toBe('');
+    expect(listing.stderr).toContain('SKILLS_INVALID_OPTION_VALUE');
+
+    const json = runCli(['add', sourceDir, '--json', '-q'], testDir);
+    expect(json.exitCode).toBe(1);
+    expect(JSON.parse(json.stdout)).toEqual([expect.objectContaining({ status: 'failed' })]);
+    expect(json.stderr).toContain('SKILLS_INVALID_OPTION_VALUE');
   });
 
   it('should show error for non-existent local path', () => {
@@ -526,6 +567,41 @@ description: An Augment JSON test skill
     const parsed = JSON.parse(result.stdout.trim());
     expect(parsed[0].status).toBe('installed');
     expect(parsed[0].agents).not.toContain('Augment');
+  });
+
+  it.each([
+    { directories: [], names: '' },
+    { directories: ['.claude'], names: '' },
+    { directories: ['.claude', '.copilot'], names: 'Claude Code, GitHub Copilot' },
+  ])('summarizes agent detection for $directories', ({ directories, names }) => {
+    const source = join(testDir, 'source');
+    const home = join(testDir, 'home');
+    const project = join(testDir, 'project');
+    mkdirSync(source);
+    mkdirSync(home);
+    mkdirSync(project);
+    for (const directory of directories) mkdirSync(join(home, directory));
+    writeFileSync(join(source, 'SKILL.md'), '---\nname: sample\ndescription: Sample skill\n---\n');
+
+    const result = runCli(['add', source, '-y', '--copy'], project, {
+      HOME: home,
+      GROK_HOME: join(home, '.grok'),
+      SARVAM_HOME: join(home, '.sarvam'),
+      REASONIX_HOME: join(home, '.reasonix'),
+    });
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).not.toMatch(/^\s*[◇o]\s+\d+ agents\s*$/m);
+    if (names) {
+      expect(result.stdout).toContain(
+        `Detected 2 of ${Object.keys(agents).length} supported agents: ${names}`
+      );
+    } else {
+      expect(result.stdout).not.toContain('supported agents');
+      expect(result.stdout).not.toContain('Loading agents');
+      expect(result.stdout).not.toMatch(/^\s*[◇o][ \t]*\r?$/m);
+    }
+    expect(existsSync(join(project, '.agents', 'skills', 'sample', 'SKILL.md'))).toBe(true);
   });
 
   it('should exit non-zero when the agent prompt cannot run without a TTY', () => {

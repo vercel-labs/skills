@@ -1,4 +1,14 @@
-import * as p from '@clack/prompts';
+import {
+  p,
+  isQuiet,
+  withQuietOutput,
+  logInfo,
+  silentSpinner,
+  errorOutro,
+  confirmationNote,
+  securityNote,
+  diagnosticDetail,
+} from './cli-prompts.ts';
 import { pc } from './color.ts';
 import { existsSync } from 'fs';
 import { homedir } from 'os';
@@ -386,7 +396,7 @@ function categoryConflictLine(name: string, conflict: CategoryConflict): string 
 function warnCategoryConflicts(bySkill: Map<string, Map<string, CategoryConflict>>): void {
   const conflicts = [...bySkill.values()].flatMap((m) => [...m.values()]);
   if (conflicts.length === 0) return;
-  console.log();
+  logInfo();
   for (const conflict of new Map(conflicts.map((c) => [c.path, c])).values()) {
     warn(diagnostics.SKILLS_CATEGORY_DIR_CONFLICT(conflict));
   }
@@ -755,6 +765,7 @@ export interface AddOptions {
   json?: boolean;
   /** Install the one selected skill under this name instead of its own. */
   rename?: string;
+  quiet?: boolean;
 }
 
 /** One entry per skill in `add --json` output. */
@@ -982,7 +993,7 @@ async function installPackPointerSkills(
   }
 
   if (resultLines.length > 0) {
-    console.log();
+    logInfo();
     p.note(resultLines.join('\n'), pc.green('Installed from source'));
   }
   return done;
@@ -1161,10 +1172,7 @@ async function handleWellKnownSkills(
     // Already validated by runAdd, the only caller.
     targetAgents = options.agent as AgentType[];
   } else {
-    spinner.start('Loading agents…');
-    const installedAgents = await detectInstalledAgents();
-    const totalAgents = Object.keys(agents).length;
-    spinner.stop(`${totalAgents} agents`);
+    const installedAgents = await detectAgentsWithSpinner(spinner);
 
     if (installedAgents.length === 0) {
       if (options.yes) {
@@ -1335,8 +1343,8 @@ async function handleWellKnownSkills(
     }
   }
 
-  console.log();
-  p.note(summaryLines.join('\n'), 'Installation Summary');
+  logInfo();
+  confirmationNote(summaryLines.join('\n'), 'Installation Summary', !options.yes);
 
   if (!options.yes) {
     const confirmed = await p.confirm({ message: 'Proceed with installation?' });
@@ -1360,7 +1368,7 @@ async function handleWellKnownSkills(
     selectedSkills = selectedSkills.filter((skill) => !fromSource.has(skill));
     if (selectedSkills.length === 0) {
       await printUpdateNotice(updateNotice);
-      console.log();
+      logInfo();
       p.outro(
         pc.green('Done!') +
           pc.dim('  Review skills before use; they run with full agent permissions.')
@@ -1409,7 +1417,7 @@ async function handleWellKnownSkills(
 
   spinner.stop('Installation complete');
 
-  console.log();
+  logInfo();
   const successful = results.filter((r) => r.success);
   const failed = results.filter((r) => !r.success);
   const successfulSkillNames = new Set(successful.map((r) => r.skill));
@@ -1518,7 +1526,7 @@ async function handleWellKnownSkills(
     // Show symlink failure warning (only for symlink mode)
     if (symlinkFailures.length > 0) {
       p.log.warn(pc.yellow(`Symlinks failed for: ${formatList(copiedAgents)}`));
-      p.log.message(
+      diagnosticDetail(
         pc.dim(
           '  Files were copied instead. On Windows, enable Developer Mode for symlink support.'
         )
@@ -1527,10 +1535,10 @@ async function handleWellKnownSkills(
   }
 
   if (failed.length > 0) {
-    console.log();
+    logInfo();
     p.log.error(pc.red(`Failed to install ${failed.length}`));
     for (const r of failed) {
-      p.log.message(`  ${pc.red('✗')} ${r.skill} → ${r.agent}: ${pc.dim(r.error)}`);
+      diagnosticDetail(`  ${pc.red('✗')} ${r.skill} → ${r.agent}: ${pc.dim(r.error)}`);
     }
     process.exitCode = 1;
   }
@@ -1538,7 +1546,7 @@ async function handleWellKnownSkills(
   warnCategoryConflicts(categoryConflicts);
   await printUpdateNotice(updateNotice);
 
-  console.log();
+  logInfo();
   p.outro(
     pc.green('Done!') + pc.dim('  Review skills before use; they run with full agent permissions.')
   );
@@ -1550,13 +1558,18 @@ async function handleWellKnownSkills(
 
 type Spinner = ReturnType<typeof p.spinner>;
 
-// Clack spinners poll the terminal and write frames/cursor sequences; use this
-// when stdout is reserved (--json) or another spinner already owns the line.
-const silentSpinner = {
-  start: () => {},
-  stop: () => {},
-  message: () => {},
-} as unknown as Spinner;
+async function detectAgentsWithSpinner(spinner: Spinner): Promise<AgentType[]> {
+  spinner.start('Loading agents…');
+  const installedAgents = await detectInstalledAgents();
+  if (installedAgents.length > 1) {
+    const names = installedAgents.map((agent) => agents[agent].displayName).join(', ');
+    const totalAgents = Object.keys(agents).length;
+    spinner.stop(`Detected ${installedAgents.length} of ${totalAgents} supported agents: ${names}`);
+  } else {
+    spinner.clear();
+  }
+  return installedAgents;
+}
 
 export interface ResolvedSkills {
   skills: Skill[];
@@ -1748,12 +1761,14 @@ async function resolveSkills(
       } else {
         // Blob failed — fall back to git clone
         if (blobFallback?.reason === 'rate-limited') {
-          spinner.stop(
-            pc.yellow('GitHub API rate limit reached, falling back to git clone (slower)')
+          const warning = pc.yellow(
+            'GitHub API rate limit reached, falling back to git clone (slower)'
           );
+          if (isQuiet()) p.log.warn(warning);
+          else spinner.stop(warning);
           // With a token already set, the authenticated retry failed too; the tip would not help.
           if (!getGitHubToken()) {
-            p.log.message(
+            diagnosticDetail(
               pc.dim('Tip: run `gh auth login` or set GITHUB_TOKEN to use the fast path.')
             );
           }
@@ -2497,6 +2512,7 @@ function installedSkillHash(skill: Skill, target: TargetInstallResult): Promise<
 }
 
 export async function runAdd(args: string[], options: AddOptions = {}): Promise<void> {
+  if (options.quiet && !isQuiet()) return withQuietOutput(() => runAdd(args, options));
   const source = args[0];
   let installTipShown = false;
 
@@ -2563,17 +2579,22 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
   };
 
   if (!source) {
-    console.log();
-    console.log(
+    if (options.quiet) {
+      const error = diagnostics.SKILLS_MISSING_ARGUMENT({ name: 'source' });
+      if (!jsonMode) p.log.error(formatError(error));
+      emitJsonAndExit(1, formatError(error));
+    }
+    logInfo();
+    logInfo(
       pc.bgRed(pc.white(pc.bold(' ERROR '))) + ' ' + pc.red('Missing required argument: source')
     );
-    console.log();
-    console.log(pc.dim('  Usage:'));
-    console.log(`    ${pc.cyan('npx skills add')} ${pc.yellow('<source>')} ${pc.dim('[options]')}`);
-    console.log();
-    console.log(pc.dim('  Example:'));
-    console.log(`    ${pc.cyan('npx skills add')} ${pc.yellow('vercel-labs/agent-skills')}`);
-    console.log();
+    logInfo();
+    logInfo(pc.dim('  Usage:'));
+    logInfo(`    ${pc.cyan('npx skills add')} ${pc.yellow('<source>')} ${pc.dim('[options]')}`);
+    logInfo();
+    logInfo(pc.dim('  Example:'));
+    logInfo(`    ${pc.cyan('npx skills add')} ${pc.yellow('vercel-labs/agent-skills')}`);
+    logInfo();
     emitJsonAndExit(1, 'Missing required argument: source');
   }
 
@@ -2603,6 +2624,14 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
     }
   }
 
+  if (options.quiet && (options.json || options.list)) {
+    const error = diagnostics.SKILLS_INVALID_OPTION_VALUE({
+      option: '--quiet',
+      expected: `used without ${options.json ? '--json' : '--list'}`,
+    });
+    if (!jsonMode) p.log.error(formatError(error));
+    emitJsonAndExit(1, formatError(error));
+  }
   // --json is machine-oriented: never prompt. Require an explicit
   // non-interactive mode instead of hanging on (or cancelling) a prompt.
   if (jsonMode && !options.yes) {
@@ -2613,7 +2642,7 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
     emitJsonAndExit(1, 'The --json flag cannot be combined with --list.');
   }
 
-  console.log();
+  logInfo();
   if (!agentResult.isAgent) {
     p.intro(pc.bgCyan(pc.black(' skills ')));
   }
@@ -2724,7 +2753,7 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
       if (!existsSync(parsed.localPath!)) {
         spinner.stop(pc.red('Path not found'));
         const error = diagnostics.SKILLS_LOCAL_PATH_NOT_FOUND({ path: parsed.localPath! });
-        p.outro(pc.red(formatError(error)));
+        errorOutro(pc.red(formatError(error)));
         emitJsonAndExit(1, error.message);
       }
       spinner.stop('Local path validated');
@@ -2744,7 +2773,7 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
     if (skills.length === 0) {
       spinner.stop(pc.red('No skills found'));
       const error = diagnostics.SKILLS_NO_VALID_SKILLS();
-      p.outro(pc.red(formatError(error)));
+      errorOutro(pc.red(formatError(error)));
       await cleanup(tempDir);
       emitJsonAndExit(1, error.message);
     }
@@ -2939,10 +2968,7 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
       // Already validated at the start of runAdd.
       targetAgents = options.agent as AgentType[];
     } else {
-      spinner.start('Loading agents…');
-      const installedAgents = await detectInstalledAgents();
-      const totalAgents = Object.keys(agents).length;
-      spinner.stop(`${totalAgents} agents`);
+      const installedAgents = await detectAgentsWithSpinner(spinner);
 
       if (installedAgents.includes('eve') && (options.yes || !agentResult.isAgent)) {
         const useEve = options.yes
@@ -3244,8 +3270,8 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
       printSkillSummary(ungroupedSummary);
     }
 
-    console.log();
-    p.note(summaryLines.join('\n'), 'Installation Summary');
+    logInfo();
+    confirmationNote(summaryLines.join('\n'), 'Installation Summary', !options.yes);
 
     // Await and display security audit results (started earlier in parallel)
     // Wrapped in try/catch so a failed audit fetch never blocks installation.
@@ -3263,7 +3289,7 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
           ownerRepoForAudit
         );
         if (securityLines.length > 0) {
-          p.note(securityLines.join('\n'), 'Security Risk Assessments');
+          securityNote(securityLines.join('\n'), 'Security Risk Assessments');
         }
       }
     } catch {
@@ -3291,7 +3317,7 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
 
     spinner.stop('Installation complete');
 
-    console.log();
+    logInfo();
     const successful = results.filter((r) => r.success);
     const failed = results.filter((r) => !r.success);
     const successfulSkillNames = new Set(successful.map((r) => r.skill));
@@ -3552,7 +3578,7 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
       // Show symlink failure warning (only for symlink mode)
       if (symlinkFailures.length > 0) {
         p.log.warn(pc.yellow(`Symlinks failed for: ${formatList(copiedAgents)}`));
-        p.log.message(
+        diagnosticDetail(
           pc.dim(
             '  Files were copied instead. On Windows, enable Developer Mode for symlink support.'
           )
@@ -3561,10 +3587,10 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
     }
 
     if (failed.length > 0) {
-      console.log();
+      logInfo();
       p.log.error(pc.red(`Failed to install ${failed.length}`));
       for (const r of failed) {
-        p.log.message(`  ${pc.red('✗')} ${r.skill} → ${r.agent}: ${pc.dim(r.error)}`);
+        diagnosticDetail(`  ${pc.red('✗')} ${r.skill} → ${r.agent}: ${pc.dim(r.error)}`);
       }
       process.exitCode = 1;
     }
@@ -3572,7 +3598,7 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
     warnCategoryConflicts(categoryConflicts);
     await printUpdateNotice(updateNotice);
 
-    console.log();
+    logInfo();
     p.outro(
       pc.green('Done!') +
         pc.dim('  Review skills before use; they run with full agent permissions.')
@@ -3586,7 +3612,7 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
       p.log.error(pc.red('Failed to clone repository'));
       // Print each line of the error message separately for better formatting
       for (const line of formatError(error).split('\n')) {
-        p.log.message(pc.dim(line));
+        diagnosticDetail(pc.dim(line));
       }
     } else {
       p.log.error(error instanceof Error ? formatError(error) : 'Unknown error occurred');
@@ -3615,6 +3641,7 @@ function startUpdateNotice(
   global: boolean,
   installing: Array<{ name: string; installName?: string }>
 ): Promise<string | null> {
+  if (isQuiet()) return Promise.resolve(null);
   const exclude = installing.flatMap((skill) => [skill.name, skill.installName ?? skill.name]);
   return getUpdateNotice(global, { exclude }).catch(() => null);
 }
@@ -3660,7 +3687,7 @@ async function promptForFindSkills(
       return;
     }
 
-    console.log();
+    logInfo();
     p.log.message(pc.dim("One-time prompt - you won't be asked again if you dismiss."));
     const install = await p.confirm({
       message: `Install the ${pc.cyan('find-skills')} skill? It helps your agent discover and suggest skills.`,
@@ -3683,7 +3710,7 @@ async function promptForFindSkills(
         return;
       }
 
-      console.log();
+      logInfo();
       p.log.step('Installing find-skills skill…');
 
       try {
@@ -3696,7 +3723,7 @@ async function promptForFindSkills(
         });
       } catch {
         p.log.warn('Failed to install find-skills. You can try again with:');
-        p.log.message(pc.dim('  npx skills add vercel-labs/skills@find-skills -g -y --all'));
+        diagnosticDetail(pc.dim('  npx skills add vercel-labs/skills@find-skills -g -y --all'));
       }
     } else {
       // User declined - dismiss the prompt
@@ -3720,6 +3747,7 @@ const ADD_OPTIONS = {
   metadata: { type: 'string', value: 'a JSON value' },
   'full-depth': { type: 'boolean' },
   json: { type: 'boolean' },
+  quiet: { type: 'boolean', short: 'q' },
   copy: { type: 'boolean' },
   subagent: { type: 'list', value: 'a subagent name' },
   rename: { type: 'string', value: 'a skill name' },
@@ -3742,6 +3770,7 @@ export function parseAddOptions(args: string[]): {
     skill: values.skill,
     fullDepth: values['full-depth'],
     json: values.json,
+    quiet: values.quiet,
     copy: values.copy,
     subagent: values.subagent,
   };

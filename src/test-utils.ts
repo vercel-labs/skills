@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from 'child_process';
+import { spawnSync } from 'child_process';
 import { mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
@@ -114,7 +114,8 @@ export function runCli(
   args: string[],
   cwd?: string,
   env?: Record<string, string>,
-  timeout?: number
+  timeout?: number,
+  input?: string
 ): { stdout: string; stderr: string; exitCode: number } {
   const { env: testEnv, temporaryHome } = createIsolatedTestEnvironment(env);
 
@@ -122,6 +123,7 @@ export function runCli(
     const result = spawnSync(process.execPath, [CLI_PATH, ...args], {
       encoding: 'utf-8',
       cwd,
+      input,
       stdio: ['pipe', 'pipe', 'pipe'],
       env: testEnv,
       timeout: timeout ?? 30000,
@@ -147,24 +149,5 @@ export function runCliWithInput(
   cwd?: string,
   env?: Record<string, string>
 ): { stdout: string; stderr: string; exitCode: number } {
-  const { env: testEnv, temporaryHome } = createIsolatedTestEnvironment(env);
-
-  try {
-    const output = execFileSync(process.execPath, [CLI_PATH, ...args], {
-      encoding: 'utf-8',
-      cwd,
-      input: input + '\n',
-      stdio: ['pipe', 'pipe', 'pipe'],
-      env: testEnv,
-    });
-    return { stdout: stripAnsi(output), stderr: '', exitCode: 0 };
-  } catch (error: any) {
-    return {
-      stdout: stripAnsi(error.stdout || ''),
-      stderr: stripAnsi(error.stderr || ''),
-      exitCode: error.status || 1,
-    };
-  } finally {
-    rmSync(temporaryHome, { recursive: true, force: true });
-  }
+  return runCli(args, cwd, env, undefined, input + '\n');
 }
