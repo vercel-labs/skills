@@ -40,7 +40,6 @@ The package is ESM only and requires Node.js 22.20 or later.
 | `installSkills(source, opts?)`  | Install skills from a source string or a `SkillSource`.                          |
 | `listSkills(options?)`          | Skills installed in the project, globally, or both, with their lock-file source. |
 | `removeSkills(names, options?)` | Remove skills by name (or lock source; `*` for all lock-tracked skills).         |
-| `searchSkills(query, options?)` | Search skills.sh using the same ranking as `skills find`.                        |
 | `version`                       | The installed package version.                                                   |
 
 Sources take the same forms as `skills add`: GitHub shorthand (`owner/repo`,
@@ -132,20 +131,6 @@ and `-`), or when two skills would end up with the same name
 - **Cancellation.** `signal` is checked between steps (a running clone is not
   interrupted); an aborted call rejects with `signal.reason`, usually an
   `AbortError`.
-
-### Searching for skills
-
-```ts
-const { skills } = await searchSkills('next bundle', { owner: 'vercel', limit: 5 });
-```
-
-Results use the same ordering as `skills find`, with exact results before any
-partial matches. `limit` defaults to 10. Pass a hit's `source` to
-`resolveSource`, or to `installSkills` to install that hit. A source such as
-`https://github.com/vercel/next.js.git#@next-bundle-optimizer` selects the skill
-from the public GitHub repository, including when `GH_HOST` is set.
-Hits from well-known publishers use an HTTPS URL with the same `#@skill` selector.
-If the initial request fails, `searchSkills` throws `SKILLS_SEARCH_FAILED`.
 
 ## Configuration
 
@@ -239,7 +224,6 @@ Codes most API callers handle:
 | `SKILLS_GIT_AUTH_FAILED`, `SKILLS_GIT_SAML_SSO_BLOCKED` | Access was denied, or the repository does not exist.                 |
 | `SKILLS_GIT_CLONE_FAILED`                               | Cloning failed otherwise (including a missing ref).                  |
 | `SKILLS_SOURCE_FETCH_FAILED`                            | Fetching failed with an error that has no specific code.             |
-| `SKILLS_SEARCH_FAILED`                                  | `searchSkills` could not reach skills.sh or got an error response.   |
 | `SKILLS_SOURCE_DISPOSED`                                | A `SkillSource` was used after `dispose()`.                          |
 | `SKILLS_NO_VALID_SKILLS`                                | The source contains no skills.                                       |
 | `SKILLS_NO_MATCHING_SKILLS`                             | A requested skill name is not in the source.                         |

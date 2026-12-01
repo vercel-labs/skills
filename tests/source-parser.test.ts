@@ -350,17 +350,6 @@ describe('parseSource', () => {
       expect(result.url).toBe('https://internal.example.com/download?id=123');
     });
 
-    it('reads a well-known skill selector and preserves ordinary URL anchors', () => {
-      const url = 'https://internal.example.com/docs?version=1';
-      expect(parseSource(`${url}#@skill%20name`)).toEqual({
-        type: 'well-known',
-        url,
-        skillFilter: 'skill name',
-      });
-      const anchorUrl = `${url}#overview`;
-      expect(parseSource(anchorUrl)).toEqual({ type: 'well-known', url: anchorUrl });
-    });
-
     it.each([
       'https://raw.githubusercontent.com/acme/skills/main/SKILL.md',
       'https://github.com/acme/skills/releases/download/v1/skills.tgz',

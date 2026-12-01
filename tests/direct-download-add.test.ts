@@ -250,24 +250,17 @@ describe('direct download add', () => {
     expect(track).not.toHaveBeenCalledWith(expect.objectContaining({ event: 'install' }));
   });
 
-  it.each([
-    { selector: 'healthy', inline: false },
-    { selector: 'FRIENDLY SKILL', inline: false },
-    { selector: 'heal*', inline: false },
-    { selector: 'FRIENDLY*', inline: false },
-    { selector: 'healthy', inline: true },
-  ])(
-    'installs $selector (inline=$inline) without downloading an unselected broken skill',
-    async ({ selector, inline }) => {
+  it.each(['healthy', 'FRIENDLY SKILL', 'heal*', 'FRIENDLY*'])(
+    'installs the selected skill %s without downloading an unselected broken skill',
+    async (selector) => {
       const { installUrl, baseUrl, fetchSpy } = mockLegacyPack();
-      const source = inline ? `${installUrl}#@${encodeURIComponent(selector)}` : installUrl;
 
-      await runAdd([source], {
+      await runAdd([installUrl], {
         yes: true,
         agent: ['codex'],
         global: false,
         copy: true,
-        ...(inline ? {} : { skill: [selector] }),
+        skill: [selector],
       });
 
       await expect(
