@@ -465,6 +465,25 @@ export declare const diagnostics: Omit<import("nostics").Diagnostics<{
       skills: string[];
     };
   };
+  readonly SKILLS_AUDIT_FLAGGED: {
+    readonly why: (p: {
+      skill: string;
+      flagged: string[];
+      url: string;
+    }) => string;
+    readonly fix: (p: {
+      url: string;
+    }) => string;
+    readonly data: (p: {
+      skill: string;
+      flagged: string[];
+      url: string;
+    }) => {
+      skill: string;
+      flagged: string[];
+      url: string;
+    };
+  };
   readonly SKILLS_CLEANUP_OUTSIDE_TEMP_DIR: {
     readonly why: "Attempted to clean up directory outside of temp directory";
   };
@@ -731,7 +750,11 @@ export declare const diagnostics: Omit<import("nostics").Diagnostics<{
   }, "SKILLS_SKILL_SKIPPED"> | Diagnostic$1<undefined, "SKILLS_DOWNLOAD_HTTP_ERROR"> | Diagnostic$1<undefined, "SKILLS_DOWNLOAD_TOO_LARGE"> | Diagnostic$1<undefined, "SKILLS_DOWNLOAD_NO_BODY"> | Diagnostic$1<undefined, "SKILLS_DOWNLOAD_EMPTY"> | Diagnostic$1<undefined, "SKILLS_DOWNLOAD_NOT_A_SKILL"> | Diagnostic$1<undefined, "SKILLS_DOWNLOAD_NOT_LOCKED"> | Diagnostic$1<undefined, "SKILLS_ARCHIVE_INVALID"> | Diagnostic$1<undefined, "SKILLS_ARCHIVE_MULTI_DISK_ZIP"> | Diagnostic$1<undefined, "SKILLS_ARCHIVE_UNSUPPORTED_COMPRESSION"> | Diagnostic$1<undefined, "SKILLS_ARCHIVE_UNSUPPORTED_FORMAT"> | Diagnostic$1<undefined, "SKILLS_ARCHIVE_MISSING_SKILL_MD"> | Diagnostic$1<undefined, "SKILLS_WELLKNOWN_ARCHIVE_UNSAFE_PATH"> | Diagnostic$1<undefined, "SKILLS_WELLKNOWN_ARCHIVE_TOO_LARGE"> | Diagnostic$1<undefined, "SKILLS_WELLKNOWN_ARCHIVE_TOO_MANY_FILES"> | Diagnostic$1<undefined, "SKILLS_UNSAFE_SKILL_NAME"> | Diagnostic$1<{
     path: string;
     skills: string[];
-  }, "SKILLS_CATEGORY_DIR_CONFLICT"> | Diagnostic$1<undefined, "SKILLS_CLEANUP_OUTSIDE_TEMP_DIR"> | Diagnostic$1<{
+  }, "SKILLS_CATEGORY_DIR_CONFLICT"> | Diagnostic$1<{
+    skill: string;
+    flagged: string[];
+    url: string;
+  }, "SKILLS_AUDIT_FLAGGED"> | Diagnostic$1<undefined, "SKILLS_CLEANUP_OUTSIDE_TEMP_DIR"> | Diagnostic$1<{
     path: string;
   }, "SKILLS_BROKEN_SYMLINK"> | Diagnostic$1<undefined, "SKILLS_LOCK_MISSING_SOURCE_URL"> | Diagnostic$1<undefined, "SKILLS_INVALID_LOCAL_LOCK"> | Diagnostic$1<undefined, "SKILLS_INVALID_GLOBAL_LOCK"> | Diagnostic$1<undefined, "SKILLS_LOCAL_LOCK_BUSY"> | Diagnostic$1<undefined, "SKILLS_GLOBAL_LOCK_BUSY"> | Diagnostic$1<{
     path: string;

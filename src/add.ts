@@ -54,8 +54,10 @@ import {
   track,
   setVersion,
   fetchAuditData,
+  isEnabled as isTelemetryEnabled,
   type AuditResponse,
   type PartnerAudit,
+  type SkillAuditData,
 } from './telemetry.ts';
 import { detectAgent, getAgentType } from './detect-agent.ts';
 import {
@@ -243,6 +245,53 @@ function buildSecurityLines(
   lines.push(`${pc.dim('Details:')} ${pc.dim(`https://skills.sh/${source}`)}`);
 
   return lines;
+}
+
+// The risks the Security Risk Assessments table shows in red or yellow.
+const FLAGGED_RISKS = new Set(['medium', 'high', 'critical']);
+
+/** What the partner audits flag for one skill, e.g. `Snyk: high risk`. */
+function flaggedAudits(data: SkillAuditData | undefined): string[] {
+  const alerts = data?.socket?.alerts ?? 0;
+  return [
+    data?.ath && FLAGGED_RISKS.has(data.ath.risk) && `Gen: ${data.ath.risk} risk`,
+    alerts > 0 && `Socket: ${alerts} alert${alerts !== 1 ? 's' : ''}`,
+    data?.snyk && FLAGGED_RISKS.has(data.snyk.risk) && `Snyk: ${data.snyk.risk} risk`,
+  ].filter((finding): finding is string => typeof finding === 'string');
+}
+
+/**
+ * Warn about `skills` that the partner audits flag, for commands that do not
+ * show the Security Risk Assessments table. As for that table, audits are
+ * only requested for repos GitHub confirms are public, once per repo, and a
+ * failed request is skipped.
+ */
+export async function warnFlaggedAudits(
+  sources: Array<{ parsed: ParsedSource; skills: Skill[] }>
+): Promise<void> {
+  const byRepo = new Map<string, { parsed: ParsedSource; skills: Skill[] }>();
+  for (const { parsed, skills } of sources) {
+    const repo = parsed.type === 'github' ? getOwnerRepo(parsed) : null;
+    if (!repo || skills.length === 0) continue;
+    const group = byRepo.get(repo) ?? { parsed, skills: [] };
+    group.skills.push(...skills);
+    byRepo.set(repo, group);
+  }
+  // DISABLE_TELEMETRY turns audits off, so skip the GitHub lookups too.
+  if (byRepo.size === 0 || !isTelemetryEnabled()) return;
+  const warnings = await mapConcurrent([...byRepo], async ([repo, { parsed, skills }]) => {
+    if ((await lookupGitHubRepo(parsed))?.private !== false) return [];
+    const audits = await fetchAuditData(repo, skills.map(sourceSkillName));
+    return skills.flatMap((skill) => {
+      const flagged = flaggedAudits(audits?.[sourceSkillName(skill)]);
+      if (flagged.length === 0) return [];
+      const url = `https://skills.sh/${repo}/${sourceSkillName(skill)}`;
+      return [
+        diagnostics.SKILLS_AUDIT_FLAGGED({ skill: getSkillDisplayName(skill), flagged, url }),
+      ];
+    });
+  });
+  for (const warning of warnings.flat()) warn(warning);
 }
 
 /**

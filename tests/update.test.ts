@@ -15,7 +15,7 @@ import * as remove from '../src/remove.ts';
 import * as installer from '../src/installer.ts';
 import * as p from '@clack/prompts';
 import { readFileSync } from 'fs';
-import { join } from 'path';
+import { join, resolve } from 'path';
 
 // Mock dependencies
 vi.mock('../src/git.ts');
@@ -42,6 +42,7 @@ vi.mock('../src/add.ts', async (importOriginal) => {
     releaseSource: vi.fn(),
     recordProjectLock: vi.fn(),
     recordGlobalWellKnownLock: vi.fn(),
+    warnFlaggedAudits: vi.fn(),
   };
 });
 
@@ -51,7 +52,8 @@ vi.mock('fs', async (importOriginal) => {
   return {
     ...actual,
     existsSync: vi.fn().mockReturnValue(true),
-    realpathSync: vi.fn((path: string) => path),
+    // Resolve like the real call, so containment checks see native paths on Windows
+    realpathSync: vi.fn((path: string) => resolve(path)),
     readFileSync: vi.fn().mockImplementation((path, encoding) => {
       if (typeof path === 'string' && path.endsWith('.skill-lock.json')) {
         return JSON.stringify({
@@ -415,6 +417,16 @@ describe('Update Cleanup Unit Tests', () => {
         expect.objectContaining({ computedHash: 'hash-b-new' })
       );
       expect(result.successCount).toBe(1);
+      // Only the reinstalled skill is checked against the security audits
+      expect(add.warnFlaggedAudits).toHaveBeenCalledWith([
+        {
+          parsed: expect.objectContaining({
+            type: 'github',
+            url: 'https://github.com/owner/repo.git',
+          }),
+          skills: [expect.objectContaining({ name: 'skill-b' })],
+        },
+      ]);
     });
 
     it('skips an ambiguous relocated project skill without deleting it', async () => {
@@ -1460,6 +1472,14 @@ describe('Update Cleanup Unit Tests', () => {
       expect(batches[0]![0].map((r) => r.skills)).toEqual([['skill-a'], ['skill-b']]);
       expect(add.installFetched).toHaveBeenCalledTimes(2);
       expect(result.successCount).toBe(2);
+      // Both updated skills are checked against the security audits, once
+      expect(add.warnFlaggedAudits).toHaveBeenCalledTimes(1);
+      expect(add.warnFlaggedAudits).toHaveBeenCalledWith(
+        ['skill-a', 'skill-b'].map((name) => ({
+          parsed: expect.objectContaining({ type: 'github' }),
+          skills: [expect.objectContaining({ name })],
+        }))
+      );
     });
 
     describe('skills that cannot be checked', () => {

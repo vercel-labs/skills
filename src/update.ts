@@ -44,6 +44,7 @@ import {
   recordGlobalWellKnownLock,
   recordProjectLock,
   releaseSource,
+  warnFlaggedAudits,
   type InstallPlacement,
   type ResolvedSkills,
   type TargetInstallResult,
@@ -63,7 +64,7 @@ import { removeCommand } from './remove.ts';
 import { sanitizeMetadata, sanitizeName } from './sanitize.ts';
 import { track } from './telemetry.ts';
 import { agents, getEveSubagents, isUniversalAgent } from './agents.ts';
-import type { AgentType, Skill } from './types.ts';
+import type { AgentType, ParsedSource, Skill } from './types.ts';
 import { BOLD, CLEAR_LINE, DIM, RESET, TEXT, pc } from './color.ts';
 import { pruneSkipReason, type PruneLockEntry } from './update-prune.ts';
 
@@ -146,7 +147,11 @@ async function discoverCloneSkills(
     includeDuplicateNames: true,
     knownSkillDirs: lockedPaths.flatMap((path) => (path ? [dirname(path)] : [])),
   });
-  return { skills, locations: cloneSkillLocations(tempDir, skills) };
+  // A SKILL.md linked to a host file would lend its local name and metadata to
+  // the update and to the audit request that follows it.
+  const realRoot = realpathSync(tempDir);
+  const contained = skills.filter((skill) => isSkillWithin(realRoot, skill.path));
+  return { skills: contained, locations: cloneSkillLocations(tempDir, contained) };
 }
 
 function cloneSkillLocations(tempDir: string, skills: Skill[]): DiscoveredSkillLocation[] {
@@ -888,10 +893,7 @@ async function installNewGitSkills(
       );
       continue;
     }
-    if (
-      !isRealpathWithin(root, skill.path) ||
-      !isRealpathWithin(root, join(skill.path, 'SKILL.md'))
-    ) {
+    if (!isSkillWithin(root, skill.path)) {
       warn(
         diagnostics.SKILLS_SKILL_SKIPPED({
           path: sanitizeMetadata(skill.name),
@@ -1313,6 +1315,7 @@ export async function updateGlobalSkills(
     }))
   );
   const placementFor = placementResolver(true);
+  const updated: Array<{ parsed: ParsedSource; skills: Skill[] }> = [];
 
   for (const [index, { name, entry, skillFolderHash }] of installable.entries()) {
     console.log(`${TEXT}Updating ${sanitizeMetadata(name)}…${RESET}`);
@@ -1328,9 +1331,11 @@ export async function updateGlobalSkills(
       // Drop a stale commit when the new one is unknown
       await addSkillToLock(name, { ...entry, skillFolderHash, commit: source.resolved?.commit });
     }
+    updated.push({ parsed: source.parsed, skills: outcome.installed.map(({ skill }) => skill) });
     if (reportInstall(name, { ok: outcome.installed.length > 0, ...outcome })) successCount++;
     else failCount++;
   }
+  await warnFlaggedAudits(updated);
 
   printSkippedSkills(skipped);
   return { successCount, failCount, checkedCount };
@@ -1343,6 +1348,13 @@ function isRealpathWithin(realRoot: string, path: string): boolean {
   } catch {
     return false;
   }
+}
+
+/** Whether a skill directory and its SKILL.md both resolve inside the clone. */
+function isSkillWithin(realRoot: string, skillDir: string): boolean {
+  return (
+    isRealpathWithin(realRoot, skillDir) && isRealpathWithin(realRoot, join(skillDir, 'SKILL.md'))
+  );
 }
 
 async function readLockedSkills(
@@ -1359,8 +1371,7 @@ async function readLockedSkills(
     if (!existsSync(skillMdPath)) return null;
     // The lexical check above does not see symlinks; a linked skill directory
     // or SKILL.md could point at host files outside the clone.
-    if (!isRealpathWithin(realRoot, dirname(skillMdPath))) return null;
-    if (!isRealpathWithin(realRoot, skillMdPath)) return null;
+    if (!isSkillWithin(realRoot, dirname(skillMdPath))) return null;
     // An unparseable locked skill may have moved; let full discovery decide.
     const skill = await parseSkillMd(skillMdPath);
     if (!skill) return null;
@@ -1508,6 +1519,7 @@ export async function updateProjectSkills(
       : cloneRepo(cloneSource, skillsForSource[0]!.entry.ref).catch(() => null)
   );
 
+  const updated: Array<{ parsed: ParsedSource; skills: Skill[] }> = [];
   for (const [index, { skillsForSource, cloneSource }] of groups.entries()) {
     const firstEntry = skillsForSource[0]!.entry;
     const source = firstEntry.sourceUrl || firstEntry.source;
@@ -1613,6 +1625,7 @@ export async function updateProjectSkills(
           await placementFor(skill.entry.subagents, skill.entry.installMode)
         );
         const outcome = targetOutcome(results);
+        if (outcome.ok) updated.push({ parsed: parseSource(cloneSource), skills: [locked] });
         if (outcome.ok && computedHash) {
           await addSkillToLocalLock(skill.name, {
             ...skill.entry,
@@ -1632,6 +1645,7 @@ export async function updateProjectSkills(
       await cleanupTempDir(tempDir);
     }
   }
+  await warnFlaggedAudits(updated);
 
   if (upToDateCount > 0) {
     if (
