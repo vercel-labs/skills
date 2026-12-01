@@ -195,6 +195,15 @@ export async function runUse(
     const includeInternal = selector !== undefined;
 
     let selectedSkill: UseSkill;
+    const discover = (dir: string, subpath?: string) =>
+      discoverSkills(dir, subpath, { includeInternal, fullDepth: options.fullDepth });
+    const diskSkill = (skill: Skill): UseSkill => ({
+      kind: 'disk',
+      name: skill.name,
+      directoryName: skill.name,
+      rawContent: skill.rawContent,
+      path: skill.path,
+    });
 
     if (parsed.type === 'well-known') {
       const skills = await wellKnownProvider
@@ -215,18 +224,9 @@ export async function runUse(
       } else {
         const downloaded = await downloadSource(parsed.url);
         cloneTempDir = downloaded.tempDir;
-        const downloadedSkills = await discoverSkills(downloaded.rootDir, undefined, {
-          includeInternal,
-          fullDepth: options.fullDepth,
-        });
-        const selected = selectSkill(downloadedSkills, selector, source);
-        selectedSkill = {
-          kind: 'disk',
-          name: selected.name,
-          directoryName: selected.name,
-          rawContent: selected.rawContent,
-          path: selected.path,
-        };
+        selectedSkill = diskSkill(
+          selectSkill(await discover(downloaded.rootDir), selector, source)
+        );
       }
     } else {
       let skills: Skill[];
@@ -235,46 +235,33 @@ export async function runUse(
       if (parsed.type === 'download') {
         const downloaded = await downloadSource(parsed.url);
         cloneTempDir = downloaded.tempDir;
-        skills = await discoverSkills(downloaded.rootDir, undefined, {
-          includeInternal,
-          fullDepth: options.fullDepth,
-        });
+        skills = await discover(downloaded.rootDir);
       } else if (parsed.type === 'local') {
         if (!existsSync(parsed.localPath!)) {
           fail(diagnostics.SKILLS_LOCAL_PATH_NOT_FOUND({ path: parsed.localPath! }));
         }
-        skills = await discoverSkills(parsed.localPath!, parsed.subpath, {
-          includeInternal,
-          fullDepth: options.fullDepth,
-        });
-      } else if (parsed.type === 'github' && !options.fullDepth) {
-        const ownerRepo = getOwnerRepo(parsed);
-        const owner = ownerRepo?.split('/')[0]?.toLowerCase();
-        if (ownerRepo && owner && BLOB_ALLOWED_OWNERS.includes(owner)) {
-          blobResult = await tryBlobInstall(ownerRepo, {
-            subpath: parsed.subpath,
-            skillFilter: selector,
-            ref: parsed.ref,
-            getToken: getGitHubToken,
-            includeInternal,
-          });
+        skills = await discover(parsed.localPath!, parsed.subpath);
+      } else {
+        if (parsed.type === 'github' && !options.fullDepth) {
+          const ownerRepo = getOwnerRepo(parsed);
+          const owner = ownerRepo?.split('/')[0]?.toLowerCase();
+          if (ownerRepo && owner && BLOB_ALLOWED_OWNERS.includes(owner)) {
+            blobResult = await tryBlobInstall(ownerRepo, {
+              subpath: parsed.subpath,
+              skillFilter: selector,
+              ref: parsed.ref,
+              getToken: getGitHubToken,
+              includeInternal,
+            });
+          }
         }
 
         if (blobResult) {
           skills = blobResult.skills;
         } else {
           cloneTempDir = await cloneRepo(parsed.url, parsed.ref);
-          skills = await discoverSkills(cloneTempDir, parsed.subpath, {
-            includeInternal,
-            fullDepth: options.fullDepth,
-          });
+          skills = await discover(cloneTempDir, parsed.subpath);
         }
-      } else {
-        cloneTempDir = await cloneRepo(parsed.url, parsed.ref);
-        skills = await discoverSkills(cloneTempDir, parsed.subpath, {
-          includeInternal,
-          fullDepth: options.fullDepth,
-        });
       }
 
       const selected = selectSkill(skills, selector, source);
@@ -288,13 +275,7 @@ export async function runUse(
           executables: selected.executables,
         };
       } else {
-        selectedSkill = {
-          kind: 'disk',
-          name: selected.name,
-          directoryName: selected.name,
-          rawContent: selected.rawContent,
-          path: selected.path,
-        };
+        selectedSkill = diskSkill(selected);
       }
     }
 

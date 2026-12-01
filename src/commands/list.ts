@@ -229,65 +229,28 @@ export async function runList(args: string[]): Promise<void> {
     }
   }
 
-  const hasGroups = Object.keys(groupedSkills).length > 0;
-
-  if (hasGroups) {
-    // Print groups sorted alphabetically
-    const sortedGroups = Object.keys(groupedSkills).sort();
-    for (const group of sortedGroups) {
-      const title = kebabToTitle(group);
-
-      console.log(`${BOLD}${title}${RESET}`);
-      const skills = groupedSkills[group];
-      if (skills) {
-        // Calculate max lengths for alignment within this group
-        let maxNameLength = 0;
-        let maxPathLength = 0;
-        for (const skill of skills) {
-          const nameLength = sanitizeMetadata(skill.name).length;
-          const pathLength = shortenPath(skill.canonicalPath, cwd).length;
-          if (nameLength > maxNameLength) maxNameLength = nameLength;
-          if (pathLength > maxPathLength) maxPathLength = pathLength;
-        }
-        for (const skill of skills) {
-          printSkill(skill, true, maxNameLength, maxPathLength);
-        }
-      }
-      console.log();
-    }
-
-    // Print ungrouped skills if any exist
-    if (ungroupedSkills.length > 0) {
-      console.log(`${BOLD}General${RESET}`);
-      // Calculate max lengths for alignment within ungrouped skills
-      let maxNameLength = 0;
-      let maxPathLength = 0;
-      for (const skill of ungroupedSkills) {
-        const nameLength = sanitizeMetadata(skill.name).length;
-        const pathLength = shortenPath(skill.canonicalPath, cwd).length;
-        if (nameLength > maxNameLength) maxNameLength = nameLength;
-        if (pathLength > maxPathLength) maxPathLength = pathLength;
-      }
-      for (const skill of ungroupedSkills) {
-        printSkill(skill, true, maxNameLength, maxPathLength);
-      }
-      console.log();
-    }
-  } else {
-    // No groups, print flat list as before
-    // Calculate max lengths for alignment in flat list
-    let maxNameLength = 0;
-    let maxPathLength = 0;
-    for (const skill of installedSkills) {
-      const nameLength = sanitizeMetadata(skill.name).length;
-      const pathLength = shortenPath(skill.canonicalPath, cwd).length;
-      if (nameLength > maxNameLength) maxNameLength = nameLength;
-      if (pathLength > maxPathLength) maxPathLength = pathLength;
-    }
-    for (const skill of installedSkills) {
-      printSkill(skill, false, maxNameLength, maxPathLength);
-    }
+  /** Print skills aligned to the longest name and path among them. */
+  const printSkills = (skills: InstalledSkill[], indent: boolean) => {
+    const maxNameLength = Math.max(0, ...skills.map((s) => sanitizeMetadata(s.name).length));
+    const maxPathLength = Math.max(
+      0,
+      ...skills.map((s) => shortenPath(s.canonicalPath, cwd).length)
+    );
+    for (const skill of skills) printSkill(skill, indent, maxNameLength, maxPathLength);
     console.log();
+  };
+
+  // Groups sorted alphabetically, then the ungrouped rest; a flat list when nothing is grouped.
+  const sortedGroups = Object.keys(groupedSkills).sort();
+  for (const group of sortedGroups) {
+    console.log(`${BOLD}${kebabToTitle(group)}${RESET}`);
+    printSkills(groupedSkills[group]!, true);
+  }
+  if (sortedGroups.length === 0) {
+    printSkills(installedSkills, false);
+  } else if (ungroupedSkills.length > 0) {
+    console.log(`${BOLD}General${RESET}`);
+    printSkills(ungroupedSkills, true);
   }
 
   if (missingSkills.length > 0) {

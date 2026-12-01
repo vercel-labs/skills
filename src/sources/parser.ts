@@ -28,37 +28,14 @@ export function getOwnerRepo(parsed: ParsedSource): string | null {
     return null;
   }
 
-  // Handle SSH URLs with a scheme (e.g., ssh://git@host:7999/owner/repo.git)
-  if (parsed.url.startsWith('ssh://')) {
-    try {
-      const url = new URL(parsed.url);
-      let path = url.pathname.slice(1);
-      path = path.replace(/\.git$/, '');
-
-      if (path.includes('/')) {
-        return path;
-      }
-      return null;
-    } catch {
-      return null;
-    }
-  }
-
-  // Handle HTTP(S) URLs
-  if (!parsed.url.startsWith('http://') && !parsed.url.startsWith('https://')) {
-    return null;
-  }
+  // Handle ssh:// (e.g., ssh://git@host:7999/owner/repo.git) and HTTP(S) URLs
+  if (!/^(ssh|https?):\/\//.test(parsed.url)) return null;
 
   try {
-    const url = new URL(parsed.url);
     // Get pathname, remove leading slash and trailing .git
-    let path = url.pathname.slice(1);
-    path = path.replace(/\.git$/, '');
-
+    const path = new URL(parsed.url).pathname.slice(1).replace(/\.git$/, '');
     // Must have at least owner/repo (one slash)
-    if (path.includes('/')) {
-      return path;
-    }
+    if (path.includes('/')) return path;
   } catch {
     // Invalid URL
   }

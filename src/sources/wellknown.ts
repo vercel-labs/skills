@@ -174,6 +174,15 @@ export interface FetchAllSkillsOptions {
   includeInternal?: boolean;
 }
 
+/** A fetched and normalized index, with the base URL and well-known path it was found at. */
+interface ResolvedWellKnownIndex {
+  index: WellKnownIndex;
+  entries: NormalizedWellKnownEntry[];
+  resolvedBaseUrl: string;
+  resolvedWellKnownPath: string;
+  indexUrl: string;
+}
+
 /**
  * Well-known skills provider using RFC 8615 well-known URIs.
  *
@@ -232,13 +241,7 @@ export class WellKnownProvider implements HostProvider {
   async fetchIndex(
     baseUrl: string,
     options?: { updateCheck?: boolean }
-  ): Promise<{
-    index: WellKnownIndex;
-    entries: NormalizedWellKnownEntry[];
-    resolvedBaseUrl: string;
-    resolvedWellKnownPath: string;
-    indexUrl: string;
-  } | null> {
+  ): Promise<ResolvedWellKnownIndex | null> {
     const candidates = await this.fetchIndexCandidates(baseUrl, options);
     return candidates[0] ?? null;
   }
@@ -246,15 +249,7 @@ export class WellKnownProvider implements HostProvider {
   private async fetchIndexCandidates(
     baseUrl: string,
     options?: { updateCheck?: boolean }
-  ): Promise<
-    Array<{
-      index: WellKnownIndex;
-      entries: NormalizedWellKnownEntry[];
-      resolvedBaseUrl: string;
-      resolvedWellKnownPath: string;
-      indexUrl: string;
-    }>
-  > {
+  ): Promise<ResolvedWellKnownIndex[]> {
     try {
       const parsed = new URL(baseUrl);
       const basePath = parsed.pathname.replace(/\/$/, '');
@@ -282,13 +277,7 @@ export class WellKnownProvider implements HostProvider {
         }
       }
 
-      const candidates: Array<{
-        index: WellKnownIndex;
-        entries: NormalizedWellKnownEntry[];
-        resolvedBaseUrl: string;
-        resolvedWellKnownPath: string;
-        indexUrl: string;
-      }> = [];
+      const candidates: ResolvedWellKnownIndex[] = [];
 
       for (const { indexUrl, baseUrl: resolvedBase, wellKnownPath } of urlsToTry) {
         try {
@@ -303,8 +292,7 @@ export class WellKnownProvider implements HostProvider {
           if (!normalized) continue;
 
           candidates.push({
-            index: normalized.index,
-            entries: normalized.entries,
+            ...normalized,
             resolvedBaseUrl: resolvedBase,
             resolvedWellKnownPath: wellKnownPath,
             indexUrl,
@@ -603,27 +591,14 @@ export class WellKnownProvider implements HostProvider {
         });
       }
 
-      if (entry.type === 'skill-md') {
-        const content = new TextDecoder().decode(bytes);
-        const { data } = parseFrontmatter(content);
-        if (typeof data.name !== 'string' || typeof data.description !== 'string') return null;
-
-        const files = new Map<string, WellKnownFileContent>();
-        files.set('SKILL.md', content);
-
-        return this.createSkill({
-          name: data.name,
-          description: data.description,
-          content,
-          installName: entry.name,
-          sourceUrl: entry.artifactUrl,
-          metadata: data.metadata,
-          files,
-          indexEntry: entry.indexEntry,
-        });
-      }
-
-      const { files, executables } = this.extractArchive(bytes, entry.artifactUrl, contentType);
+      // A `skill-md` artifact is the SKILL.md itself; anything else is an archive holding one.
+      const { files, executables } =
+        entry.type === 'skill-md'
+          ? {
+              files: new Map<string, WellKnownFileContent>([['SKILL.md', bytes]]),
+              executables: undefined,
+            }
+          : this.extractArchive(bytes, entry.artifactUrl, contentType);
       const skillMdBytes = files.get('SKILL.md');
       if (!skillMdBytes) return null;
 
