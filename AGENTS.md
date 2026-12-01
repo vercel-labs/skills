@@ -121,7 +121,7 @@ __snapshots__/tsnapi/          # Public API snapshot, checked by every build
 ### How `skills check` and `skills update` Work
 
 1. Read `~/.agents/.skill-lock.json` for installed skills
-2. Filter to GitHub-backed skills that have both `skillFolderHash` and `skillPath`
+2. Filter to Git-backed skills that have `skillPath`. A missing `skillFolderHash` marks an entry migrated from an older lock; it is checked and the hash is filled in on the first update.
 3. For each skill, call `fetchSkillFolderHash(source, skillPath, token)`. Tree requests start anonymously, then use an explicit `GITHUB_TOKEN`/`GH_TOKEN`, then `gh api` without exporting the GitHub CLI credential.
 4. `fetchSkillFolderHash` calls the GitHub Trees API (`/git/trees/<branch>?recursive=1` for `main`, then `master` fallback); update checks fall back to an authenticated Git clone when API access is unavailable.
 5. Compare latest folder tree SHA with lock file `skillFolderHash`; mismatch means update available
@@ -132,7 +132,7 @@ __snapshots__/tsnapi/          # Public API snapshot, checked by every build
 
 The lock file format is v3. Key field: `skillFolderHash` (GitHub tree SHA for the skill folder).
 
-If reading an older lock file version, it's wiped. Users must reinstall skills to populate the new format.
+v1 and v2 locks are migrated on read. Entries keep their source, path, and timestamps, and gain an empty `skillFolderHash`. The first `update` fills in the hash for Git-backed entries; entries without a `skillPath` are reported as not checkable instead of being dropped.
 
 ## Key Integration Points
 

@@ -82,12 +82,27 @@ export function getSkillLockPath(): string {
   return join(homedir(), AGENTS_DIR, LOCK_FILE);
 }
 
+/**
+ * Older lock files store the same source fields but no `skillFolderHash`.
+ * Keep their entries so `list` and `remove` still see the skills, and let
+ * `update` refresh each GitHub entry once to fill in the missing hash.
+ */
+function migrateLock(lock: SkillLockFile): SkillLockFile {
+  if (lock.version >= CURRENT_VERSION) return lock;
+
+  for (const entry of Object.values(lock.skills)) {
+    if (typeof entry.skillFolderHash !== 'string') entry.skillFolderHash = '';
+    delete (entry as SkillLockEntry & { contentHash?: string }).contentHash;
+  }
+  return { ...lock, version: CURRENT_VERSION };
+}
+
 export async function readSkillLock(): Promise<SkillLockFile> {
   const lock = await readLockFile<SkillLockFile>(getSkillLockPath(), {
     empty: createEmptyLockFile,
     invalid: diagnostics.SKILLS_INVALID_GLOBAL_LOCK,
   });
-  return lock.version < CURRENT_VERSION ? createEmptyLockFile() : lock;
+  return migrateLock(lock);
 }
 
 /**

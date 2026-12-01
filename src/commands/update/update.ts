@@ -1113,7 +1113,11 @@ export async function updateGlobalSkills(
       continue;
     }
 
-    if (!entry.skillFolderHash || !entry.skillPath) {
+    // A missing hash marks an entry migrated from an older lock. Git sources
+    // can still be checked from their skill path, and the reinstall fills the
+    // hash in. Other source types have no way to recover it.
+    const gitSource = ['github', 'gitlab', 'git'].includes(entry.sourceType);
+    if (!entry.skillPath || (!entry.skillFolderHash && !gitSource)) {
       skipped.push({
         name: skillName,
         reason: getSkipReason(entry),
@@ -1249,7 +1253,9 @@ export async function updateGlobalSkills(
         const skillPath = resolution.resolvedPaths.get(skillName);
         if (!skillPath) continue;
 
-        const usesGitTreeHash = isGitHubSource && /^[0-9a-f]{40}$/i.test(entry.skillFolderHash);
+        const usesGitTreeHash =
+          isGitHubSource &&
+          (!entry.skillFolderHash || /^[0-9a-f]{40}$/i.test(entry.skillFolderHash));
         const latestHash = usesGitTreeHash
           ? await getGitTreeHash(tempDir, skillPath)
           : await computeSkillFolderHash(join(tempDir, dirname(skillPath)));
