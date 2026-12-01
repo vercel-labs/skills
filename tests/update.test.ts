@@ -526,6 +526,18 @@ describe('Update Cleanup Unit Tests', () => {
         expect(add.installToTargets).toHaveBeenCalledTimes(1);
         expect(result.successCount).toBe(1);
       });
+
+      it('installs the update with a warning and no prompt without a terminal', async () => {
+        Object.defineProperty(process.stdin, 'isTTY', { value: false, configurable: true });
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+        const result = await updateProjectSkills();
+
+        expect(p.confirm).not.toHaveBeenCalled();
+        expect(warn.mock.calls.flat().join(' ')).toContain('SKILLS_AUDIT_FLAGGED');
+        expect(add.installToTargets).toHaveBeenCalledTimes(1);
+        expect(result.successCount).toBe(1);
+      });
     });
 
     it('skips an ambiguous relocated project skill without deleting it', async () => {
