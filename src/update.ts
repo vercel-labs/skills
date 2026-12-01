@@ -1026,6 +1026,17 @@ function isRealpathWithin(realRoot: string, path: string): boolean {
   }
 }
 
+/**
+ * Whether a skill directory and its SKILL.md both resolve inside the clone.
+ * A SKILL.md linked to a host file would otherwise lend its local name and
+ * metadata to the update, and to the audit request that follows it.
+ */
+function isSkillWithin(realRoot: string, skillDir: string): boolean {
+  return (
+    isRealpathWithin(realRoot, skillDir) && isRealpathWithin(realRoot, join(skillDir, 'SKILL.md'))
+  );
+}
+
 async function readLockedSkills(
   tempDir: string,
   lockSkills: Record<string, { skillPath?: string }>,
@@ -1040,8 +1051,7 @@ async function readLockedSkills(
     if (!existsSync(skillMdPath)) return null;
     // The lexical check above does not see symlinks; a linked skill directory
     // or SKILL.md could point at host files outside the clone.
-    if (!isRealpathWithin(realRoot, dirname(skillMdPath))) return null;
-    if (!isRealpathWithin(realRoot, skillMdPath)) return null;
+    if (!isSkillWithin(realRoot, dirname(skillMdPath))) return null;
     // An unparseable locked skill may have moved; let full discovery decide.
     const skill = await parseSkillMd(skillMdPath);
     if (!skill) return null;
@@ -1222,10 +1232,12 @@ export async function updateProjectSkills(
       let discovered = reinstallsByName
         ? null
         : await readLockedSkills(tempDir, localLock.skills, allLockedForSource);
-      discovered ??= await discoverSkills(tempDir, undefined, {
-        fullDepth: true,
-        includeDuplicateNames: true,
-      });
+      if (!discovered) {
+        const realRoot = realpathSync(tempDir);
+        discovered = (
+          await discoverSkills(tempDir, undefined, { fullDepth: true, includeDuplicateNames: true })
+        ).filter((skill) => isSkillWithin(realRoot, skill.path));
+      }
       const discoveredLocations = discovered.map((skill) => ({
         name: skill.name,
         skillPath: join(relative(tempDir, skill.path), 'SKILL.md').split(sep).join('/'),
