@@ -4,7 +4,17 @@
  * sorted keys, atomic replacement, and a cross-process mutex for updates.
  * The schemas themselves live in `local-lock.ts` and `skill-lock.ts`.
  */
-import { access, link, open, readFile, rename, stat, unlink, writeFile } from 'fs/promises';
+import {
+  access,
+  link,
+  open,
+  readFile,
+  realpath,
+  rename,
+  stat,
+  unlink,
+  writeFile,
+} from 'fs/promises';
 import type { Stats } from 'fs';
 import { constants } from 'fs';
 import { randomBytes } from 'crypto';
@@ -99,10 +109,15 @@ export async function writeFileAtomic(path: string, content: string): Promise<vo
     }
   }
 
-  const tempPath = `${path}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
+  // If `path` is a symlink (e.g. a shared lock tracked in another repo), the
+  // rename must replace the link's target, not the link itself. Otherwise the
+  // symlink is silently turned into a regular file and the real lock is left
+  // stale. Resolve it once here so every caller gets the same behaviour.
+  const target = await realpath(path).catch(() => path);
+  const tempPath = `${target}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
   try {
     await writeFile(tempPath, content, 'utf-8');
-    await renameWithWindowsRetry(tempPath, path);
+    await renameWithWindowsRetry(tempPath, target);
   } catch (error) {
     await unlink(tempPath).catch(() => {});
     throw error;
@@ -150,7 +165,11 @@ export async function withFileLock<T>(
       await handle.close().catch(() => {});
       break;
     } catch (error) {
-      if (!isNodeErrorCode(error, 'EEXIST')) throw error;
+      // On Windows, creating the mutex while its previous holder is still
+      // deleting it fails with EPERM/EBUSY instead of EEXIST. It is still held.
+      const pendingDelete =
+        process.platform === 'win32' && isNodeErrorCode(error, 'EPERM', 'EBUSY');
+      if (!pendingDelete && !isNodeErrorCode(error, 'EEXIST')) throw error;
       const lockStat = await stat(mutexPath).catch(() => null);
       if (lockStat && Date.now() - lockStat.mtimeMs > STALE_LOCK_MS) {
         await breakStaleLock(mutexPath, lockStat);
