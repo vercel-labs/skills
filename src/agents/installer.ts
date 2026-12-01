@@ -862,6 +862,8 @@ export async function listInstalledSkills(
     global?: boolean;
     cwd?: string;
     agentFilter?: AgentType[];
+    /** Observe candidate directories, including installed copies with a missing or invalid SKILL.md. */
+    onSkillDirectory?: (path: string, name?: string) => void;
   } = {}
 ): Promise<InstalledSkill[]> {
   const cwd = options.cwd || process.cwd();
@@ -963,12 +965,14 @@ export async function listInstalledSkills(
         try {
           await stat(skillMdPath);
         } catch {
+          options.onSkillDirectory?.(skillDir);
           // SKILL.md doesn't exist, skip this directory
           continue;
         }
 
         // Parse the skill
         const skill = await parseSkillMd(skillMdPath);
+        options.onSkillDirectory?.(skillDir, skill?.name);
         if (!skill) {
           continue;
         }

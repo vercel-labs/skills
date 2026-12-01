@@ -155,6 +155,7 @@ ${BOLD}Update Options:${RESET}
   -y, --yes              Skip scope prompt (auto-detect: project if in a project, else global)
   --prune                Remove verified project skills deleted upstream
   --discover             Install new skills from tracked Git sources
+  --lockfile-only        Pin unchanged project skills in skills-lock.json
 
 ${BOLD}Project:${RESET}
   experimental_install Restore skills from skills-lock.json (alias: install, i)
@@ -364,11 +365,15 @@ async function main(): Promise<void> {
       await runList(restArgs);
       break;
     case 'check':
-      await runUpdate(restArgs, 'check');
-      break;
     case 'update':
     case 'upgrade':
-      await runUpdate(restArgs);
+      try {
+        await runUpdate(restArgs, command === 'check' ? 'check' : 'update');
+      } catch (error) {
+        if (!diagnostics.is(error)) throw error;
+        console.error(`Error: ${formatError(error)}`);
+        process.exitCode = 1;
+      }
       break;
     case '--help':
     case '-h':

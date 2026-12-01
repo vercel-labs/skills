@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
 import { execFileSync } from 'child_process';
@@ -139,6 +139,160 @@ describe('lock commit pin', () => {
     expect(cli('update', '-p', '-y').exitCode).toBe(0);
     expect(readFileSync(lockPath(), 'utf-8')).toBe(before);
   });
+
+  it('only pins matching project lock entries and is idempotent', () => {
+    publish('v1', ['alpha', 'outdated', 'edited', 'missing', 'partial']);
+    git('branch', 'stable');
+    mkdirSync(join(project, '.claude'));
+    expect(
+      cli('add', `${SOURCE}#stable`, '-a', 'universal', 'claude-code', '--copy', '-y').exitCode
+    ).toBe(0);
+    publish('main changed', ['alpha']);
+    git('checkout', '-q', 'stable');
+    const stable = publish('stable changed', ['outdated']);
+    const beforeLock = readLock();
+    for (const name of Object.keys(beforeLock.skills)) {
+      delete beforeLock.skills[name].commit;
+    }
+    writeFileSync(lockPath(), JSON.stringify(beforeLock));
+    const skillDir = (name: string) => join(project, '.agents', 'skills', name);
+    const editedCopy = join(project, '.claude', 'skills', 'edited', 'SKILL.md');
+    const edit = installedBody('edited').replace('name: edited', 'name: locally-renamed');
+    writeFileSync(editedCopy, edit);
+    rmSync(skillDir('missing'), { recursive: true });
+    rmSync(join(project, '.claude', 'skills', 'missing'), { recursive: true });
+    rmSync(join(project, '.claude', 'skills', 'partial', 'SKILL.md'));
+    const before = ['alpha', 'outdated', 'edited'].map(installedBody);
+
+    const pinned = cli('update', '--lockfile-only');
+    expect(pinned.exitCode).toBe(0);
+    expect(readLock()).toEqual({
+      ...beforeLock,
+      skills: { ...beforeLock.skills, alpha: { ...beforeLock.skills.alpha, commit: stable } },
+    });
+    expect(['alpha', 'outdated', 'edited'].map(installedBody)).toEqual(before);
+    expect(readFileSync(editedCopy, 'utf-8')).toBe(edit);
+    expect(existsSync(skillDir('missing'))).toBe(false);
+    const first = readFileSync(lockPath(), 'utf-8');
+    expect(cli('update', '--lockfile-only').exitCode).toBe(0);
+    expect(readFileSync(lockPath(), 'utf-8')).toBe(first);
+  });
+
+  it('pins a skill the frozen restore finds through full-depth discovery', () => {
+    publish('v1');
+    writeFileSync(join(repo, 'SKILL.md'), '---\nname: root-skill\ndescription: Root skill\n---\n');
+    writeFileSync(join(repo, 'skills', 'alpha', 'reference.md'), 'Reference content\n');
+    git('add', '.');
+    git('commit', '-qm', 'publish a distinct root skill and a reference');
+    const commit = git('rev-parse', 'HEAD');
+    expect(add().exitCode).toBe(0);
+
+    const lock = readLock();
+    delete lock.skills.alpha.commit;
+    writeFileSync(lockPath(), JSON.stringify(lock));
+    expect(cli('update', '--lockfile-only', 'alpha').exitCode).toBe(0);
+    expect(lockEntry().commit).toBe(commit);
+
+    // Restore from the lock alone after the upstream tip has moved again.
+    publish('v2');
+    const clean = join(root, 'clean');
+    mkdirSync(clean);
+    const pinned = readFileSync(lockPath());
+    writeFileSync(join(clean, 'skills-lock.json'), pinned);
+    const restore = runCli(['install', '--frozen-lockfile', '-a', 'universal'], clean, env);
+    expect(restore.exitCode, restore.stdout + restore.stderr).toBe(0);
+    for (const path of ['SKILL.md', 'reference.md']) {
+      expect(readFileSync(join(clean, '.agents', 'skills', 'alpha', path))).toEqual(
+        readFileSync(join(project, '.agents', 'skills', 'alpha', path))
+      );
+    }
+    expect(readFileSync(join(clean, 'skills-lock.json'))).toEqual(pinned);
+  });
+
+  it('only pins paths that remain visible to a frozen restore', async () => {
+    await installBeforeUpstreamTracksSkill();
+    const before = readFileSync(lockPath(), 'utf-8');
+
+    expect(cli('update', '--lockfile-only', 'alpha').exitCode).toBe(0);
+    expect(readFileSync(lockPath(), 'utf-8')).toBe(before);
+  });
+
+  it('leaves a v1 lock untouched for the regular install migration', () => {
+    const original = JSON.stringify({ version: 1, skills: {} });
+    writeFileSync(lockPath(), original);
+
+    const result = cli('update', '--lockfile-only');
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toContain('expected version 2 for --lockfile-only, found version 1');
+    expect(readFileSync(lockPath(), 'utf-8')).toBe(original);
+  });
+
+  it('pins only the named skill and preserves other lock fields as written', () => {
+    const commit = publish('v1', ['alpha', 'beta']);
+    expect(cli('add', SOURCE, '-a', 'universal', '-y').exitCode).toBe(0);
+    const before = readLock();
+    delete before.skills.alpha.commit;
+    delete before.skills.beta.commit;
+    before.skills.legacy = {
+      sourceType: 'local',
+      source: 'D:/shared/skills/legacy',
+      computedHash: '',
+    };
+    writeFileSync(lockPath(), JSON.stringify(before));
+
+    const invalid = cli('update', '--lockfile-only', '--sourc=another-repo');
+    expect(invalid.exitCode).toBe(1);
+    expect(invalid.stderr).toContain('--sourc');
+    expect(invalid.stderr).not.toMatch(/\n\s+at /);
+    expect(readLock()).toEqual(before);
+
+    expect(cli('update', '--lockfile-only', 'alpha').exitCode).toBe(0);
+    expect(readLock()).toEqual({
+      ...before,
+      skills: { ...before.skills, alpha: { ...before.skills.alpha, commit } },
+    });
+  });
+
+  it('pins an explicitly installed internal skill only while a clean restore can select it', () => {
+    publish('v1');
+    const skillMd = join(repo, 'skills', 'alpha', 'SKILL.md');
+    const internal = readFileSync(skillMd, 'utf8').replace(
+      'description: alpha',
+      'description: alpha\nmetadata:\n  internal: true'
+    );
+    writeFileSync(skillMd, internal);
+    git('commit', '-qam', 'mark internal');
+    const commit = git('rev-parse', 'HEAD');
+    expect(add().exitCode).toBe(0);
+    const installed = installedBody();
+    const lock = readLock();
+    delete lock.skills.alpha.commit;
+    writeFileSync(lockPath(), JSON.stringify(lock));
+
+    expect(cli('update', '--lockfile-only', 'alpha').exitCode).toBe(0);
+    expect(lockEntry().commit).toBe(commit);
+    clearInstall();
+    expect(cli('experimental_install', '--frozen-lockfile').exitCode).toBe(0);
+    expect(installedBody()).toBe(installed);
+
+    writeFileSync(join(repo, 'SKILL.md'), internal + 'different root skill\n');
+    git('add', 'SKILL.md');
+    git('commit', '-qm', 'add shadowing root skill');
+    const before = JSON.stringify(lock);
+    writeFileSync(lockPath(), before);
+    expect(cli('update', '--lockfile-only', 'alpha').exitCode).toBe(0);
+    expect(readFileSync(lockPath(), 'utf8')).toBe(before);
+  });
+
+  it.each([['check'], ['update', '--global'], ['update', '--discover'], ['update', '--prune']])(
+    'rejects --lockfile-only with %s %s',
+    (...args) => {
+      const result = cli(...args.filter(Boolean), '--lockfile-only');
+      expect(result.exitCode).toBe(1);
+      expect(result.stderr).toContain('project updates');
+      expect(existsSync(lockPath())).toBe(false);
+    }
+  );
 
   it('records the commit in the global lock and moves it forward on update', () => {
     env.HOME = join(root, 'home');

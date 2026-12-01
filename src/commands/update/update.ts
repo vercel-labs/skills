@@ -1,6 +1,6 @@
 import { constants, existsSync, lstatSync, readdirSync, realpathSync } from 'fs';
 import { access } from 'fs/promises';
-import { join, dirname, relative, sep } from 'path';
+import { basename, join, dirname, relative, sep } from 'path';
 import * as p from '@clack/prompts';
 
 import {
@@ -16,6 +16,8 @@ import {
   readLocalLock,
   getLockedSkillState,
   addSkillToLocalLock,
+  pinLocalSkillCommits,
+  readLocalLockForPinning,
   type LocalSkillLockEntry,
 } from '../../lock/local.ts';
 import {
@@ -208,6 +210,7 @@ export type UpdateScope = 'project' | 'global' | 'both';
 export interface UpdateCheckOptions {
   global?: boolean;
   project?: boolean;
+  lockfileOnly?: boolean;
   yes?: boolean;
   prune?: boolean;
   /** Install newly discovered skills from tracked Git sources. */
@@ -228,9 +231,10 @@ function parseUpdateSource(installUrl: string, sourceType: string) {
 }
 
 export function parseUpdateOptions(args: string[]): UpdateCheckOptions {
-  const { values, positionals, errors } = parseCliArgs(args, {
+  const { values, positionals, unknown, errors } = parseCliArgs(args, {
     global: { type: 'boolean', short: 'g' },
     project: { type: 'boolean', short: 'p' },
+    'lockfile-only': { type: 'boolean' },
     yes: { type: 'boolean', short: 'y' },
     prune: { type: 'boolean' },
     discover: { type: 'boolean' },
@@ -239,6 +243,10 @@ export function parseUpdateOptions(args: string[]): UpdateCheckOptions {
   const options: UpdateCheckOptions = {};
   if (values.global) options.global = true;
   if (values.project) options.project = true;
+  if (values['lockfile-only']) {
+    if (unknown[0]) throw diagnostics.SKILLS_UNKNOWN_OPTION({ option: unknown[0] });
+    options.lockfileOnly = true;
+  }
   if (values.yes) options.yes = true;
   if (values.prune) options.prune = true;
   if (values.discover) options.discover = true;
@@ -405,14 +413,14 @@ export function printSkippedSkills(skipped: SkippedSkill[]): void {
   }
 }
 
-export async function getProjectSkillsForUpdate(
-  skillFilter?: string[]
-): Promise<Array<{ name: string; source: string; entry: LocalSkillLockEntry }>> {
-  const localLock = await readLocalLock();
+function getProjectSkillsForUpdate(
+  lockedSkills: Record<string, LocalSkillLockEntry>,
+  options: UpdateCheckOptions
+) {
   const skills: Array<{ name: string; source: string; entry: LocalSkillLockEntry }> = [];
 
-  for (const [name, entry] of Object.entries(localLock.skills)) {
-    if (!matchesSkillFilter(name, skillFilter)) continue;
+  for (const [name, entry] of Object.entries(lockedSkills)) {
+    if (!matchesSkillFilter(name, options.skills)) continue;
     if (entry.sourceType === 'node_modules' || entry.sourceType === 'local') {
       continue;
     }
@@ -1424,10 +1432,86 @@ async function readLockedSkills(
   return skills;
 }
 
+async function pinProjectSkillCommits(options: UpdateCheckOptions): Promise<void> {
+  const cwd = process.cwd();
+  const lock = await readLocalLockForPinning(cwd);
+  const entries = getProjectSkillsForUpdate(lock.skills, options).filter(
+    ({ entry }) =>
+      ['github', 'gitlab', 'git'].includes(entry.sourceType) &&
+      entry.skillPath &&
+      entry.computedHash &&
+      !entry.commit
+  );
+  const groups = new Map<string, typeof entries>();
+  for (const item of entries) {
+    const key = trackedGitSourceKey(item.entry);
+    const group = groups.get(key) ?? [];
+    group.push(item);
+    groups.set(key, group);
+  }
+  const installedAt = new Map<string, Set<string>>();
+  if (entries.length > 0) {
+    await listInstalledSkills({
+      global: false,
+      cwd,
+      onSkillDirectory: (path, name = basename(path)) => {
+        for (const key of [sanitizeName(basename(path)), sanitizeName(name)]) {
+          const paths = installedAt.get(key) ?? new Set<string>();
+          paths.add(path);
+          installedAt.set(key, paths);
+        }
+      },
+    });
+  }
+
+  const groupsOfPins = await mapConcurrent([...groups.values()], async (group) => {
+    const first = group[0]!.entry;
+    const url = buildLocalCloneSource(first);
+    const tempDir = url ? await cloneRepo(url, first.ref).catch(() => null) : null;
+    if (!tempDir) {
+      for (const { name } of group) {
+        warn(
+          diagnostics.SKILLS_SKILL_SKIPPED({
+            path: sanitizeMetadata(name),
+            reason: 'the Git source could not be checked',
+          })
+        );
+      }
+      return [];
+    }
+    try {
+      const commit = await getHeadCommit(tempDir);
+      if (!commit) return [];
+      const pins: Array<{ name: string; entry: LocalSkillLockEntry; commit: string }> = [];
+      for (const { name, entry } of group) {
+        const paths = installedAt.get(sanitizeName(name));
+        if (!paths) continue;
+        const states = await Promise.all(
+          Array.from(paths, (path) => getLockedSkillState(name, entry, cwd, path))
+        );
+        if (states.some((state) => state !== 'tracked')) continue;
+        const skill = await findRestorableProjectSkill(tempDir, name, entry, commit);
+        if (!skill) continue;
+        const hash = await sourceSkillHash(
+          asLocked(skill, { name, skillName: entry.skillName })
+        ).catch(() => null);
+        if (hash === entry.computedHash) pins.push({ name, entry, commit });
+      }
+      return pins;
+    } finally {
+      await cleanupTempDir(tempDir);
+    }
+  });
+
+  const pinned = await pinLocalSkillCommits(groupsOfPins.flat(), cwd);
+  console.log(`${TEXT}Pinned ${pinned} project skill(s) in skills-lock.json${RESET}`);
+}
+
 export async function updateProjectSkills(
   options: UpdateCheckOptions = {}
 ): Promise<{ successCount: number; failCount: number; foundCount: number }> {
-  const projectSkills = await getProjectSkillsForUpdate(options.skills);
+  const { skills: lockedSkills } = await readLocalLock();
+  const projectSkills = getProjectSkillsForUpdate(lockedSkills, options);
   let successCount = 0;
   let failCount = 0;
 
@@ -1767,6 +1851,16 @@ export async function runUpdate(
   mode: 'update' | 'check' = 'update'
 ): Promise<void> {
   const options = parseUpdateOptions(args);
+  if (options.lockfileOnly) {
+    if (mode !== 'update' || options.global || options.prune || options.discover) {
+      throw diagnostics.SKILLS_INVALID_OPTION_VALUE({
+        option: '--lockfile-only',
+        expected: 'used for project updates without --prune or --discover',
+      });
+    }
+    await pinProjectSkillCommits(options);
+    return;
+  }
   let outdatedCount = 0;
   let modifiedCount = 0;
   if (mode === 'check') {
