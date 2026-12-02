@@ -37,6 +37,7 @@ The package is ESM only and requires Node.js 22.20 or later.
 | `getSupportedAgents()`          | Every supported agent (including `universal`): id, name, skills directories.     |
 | `detectAgents(options?)`        | Agents installed on this machine or in `cwd`, limited by `config.agents`.        |
 | `resolveSource(source, opts?)`  | Fetch a source and list its skills without installing. Returns a `SkillSource`.  |
+| `initSkill(name?, options?)`    | Create the `skills init` SKILL.md template. Returns `path` and `created`.        |
 | `installSkills(source, opts?)`  | Install skills from a source string or a `SkillSource`.                          |
 | `listSkills(options?)`          | Skills installed in the project, globally, or both, with their lock-file source. |
 | `removeSkills(names, options?)` | Remove skills by name (or lock source; `*` for all lock-tracked skills).         |
@@ -224,6 +225,8 @@ Codes most API callers handle:
 | `SKILLS_GIT_AUTH_FAILED`, `SKILLS_GIT_SAML_SSO_BLOCKED` | Access was denied, or the repository does not exist.                 |
 | `SKILLS_GIT_CLONE_FAILED`                               | Cloning failed otherwise (including a missing ref).                  |
 | `SKILLS_SOURCE_FETCH_FAILED`                            | Fetching failed with an error that has no specific code.             |
+| `SKILLS_INIT_FAILED`                                    | `initSkill` could not create the folder or write `SKILL.md`.         |
+| `SKILLS_INIT_NAME_OUTSIDE_CWD`                          | The `initSkill` name points outside `cwd` (`../x`, absolute paths).  |
 | `SKILLS_SOURCE_DISPOSED`                                | A `SkillSource` was used after `dispose()`.                          |
 | `SKILLS_NO_VALID_SKILLS`                                | The source contains no skills.                                       |
 | `SKILLS_NO_MATCHING_SKILLS`                             | A requested skill name is not in the source.                         |
