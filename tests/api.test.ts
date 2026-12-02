@@ -14,7 +14,7 @@ import { execFileSync } from 'child_process';
 import { join, relative } from 'path';
 import { pathToFileURL } from 'url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { runCli } from '../src/utils/test-utils.ts';
+import { ambientAgentEnvKeys, runCli } from '../src/utils/test-utils.ts';
 
 type Api = typeof import('../src/index.ts');
 type DiagnosticCode = import('../src/index.ts').DiagnosticCode;
@@ -45,6 +45,7 @@ let root: string;
 let cwd: string;
 let source: string;
 let savedEnv: Record<string, string | undefined>;
+let ambientEnv: Record<string, string | undefined>;
 let api: Api;
 
 function writeSkill(dir: string, name: string): void {
@@ -68,6 +69,9 @@ beforeEach(async () => {
     [...ENV_KEYS, ...AGENT_HOME_KEYS].map((key) => [key, process.env[key]])
   );
   for (const key of AGENT_HOME_KEYS) delete process.env[key];
+  // Hide the surrounding agent session or CI run from agent detection.
+  ambientEnv = Object.fromEntries(ambientAgentEnvKeys().map((key) => [key, process.env[key]]));
+  for (const key of Object.keys(ambientEnv)) delete process.env[key];
   process.env.HOME = join(root, 'home');
   process.env.USERPROFILE = process.env.HOME;
   process.env.XDG_CONFIG_HOME = join(root, 'home', '.config');
@@ -85,6 +89,7 @@ afterEach(() => {
     if (savedEnv[key] === undefined) delete process.env[key];
     else process.env[key] = savedEnv[key];
   }
+  for (const [key, value] of Object.entries(ambientEnv)) process.env[key] = value;
   vi.doUnmock('../src/commands/add/pipeline.ts');
   rmSync(root, { recursive: true, force: true });
 });

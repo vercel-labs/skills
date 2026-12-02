@@ -7,34 +7,57 @@ import { stripTerminalEscapes } from '../skills/sanitize.ts';
 // const PROJECT_ROOT = join(import.meta.dirname, '..');
 const CLI_PATH = join(import.meta.dirname, '..', 'cli.ts');
 
-// Keep synchronized with the environment checks in @vercel/detect-agent@1.2.3
-// and the additional Cursor checks in agents/detect.ts. Filesystem-based detection
-// such as /opt/.devin is intentionally outside this environment-isolation helper.
-const AGENT_DETECTION_ENV_VARS = new Set(
+// CLI subprocesses only inherit OS/runtime essentials. Everything else (agent markers, CI flags,
+// proxies, tokens, XDG and agent home overrides) is dropped so tests behave the same in any
+// shell, agent session or CI. Pass per-test variables through `overrides`. E2E tests keep their
+// own, network-aware allowlist in e2e/env.ts.
+const CLI_TEST_ENV_PASSTHROUGH = new Set(
   [
-    'AI_AGENT',
-    'ANTIGRAVITY_AGENT',
-    'AUGMENT_AGENT',
-    'CLAUDE_CODE',
-    'CLAUDE_CODE_IS_COWORK',
-    'CLAUDECODE',
-    'CODEX_CI',
-    'CODEX_SANDBOX',
-    'CODEX_THREAD_ID',
-    'COPILOT_ALLOW_ALL',
-    'COPILOT_GITHUB_TOKEN',
-    'COPILOT_MODEL',
-    'CURSOR_AGENT',
-    'CURSOR_EXTENSION_HOST_ROLE',
-    'CURSOR_TRACE_ID',
-    'GEMINI_CLI',
-    'OPENCODE_CLIENT',
-    'REPL_ID',
+    'PATH',
+    'Path',
+    'PATHEXT',
+    'SystemRoot',
+    'ComSpec',
+    'WINDIR',
+    'HOME',
+    'USERPROFILE',
+    'HOMEDRIVE',
+    'HOMEPATH',
+    'APPDATA',
+    'LOCALAPPDATA',
+    'TMPDIR',
+    'TEMP',
+    'TMP',
+    'LANG',
+    'LC_ALL',
+    'TERM',
+    'TZ',
+    'SHELL',
+    'USER',
+    'USERNAME',
   ].map((name) => name.toUpperCase())
 );
 
-// Keep synchronized with isCI() in utils/ci.ts, so tests behave the same locally and in CI
-const CI_DETECTION_ENV_VARS = new Set([
+// Variables that make in-process code detect an agent session or a CI run. For tests that do not
+// spawn the CLI and therefore cannot rely on the allowlist above.
+const AMBIENT_AGENT_ENV_VARS = new Set([
+  'AI_AGENT',
+  'ANTIGRAVITY_AGENT',
+  'AUGMENT_AGENT',
+  'CLAUDE_CODE',
+  'CLAUDE_CODE_IS_COWORK',
+  'CLAUDECODE',
+  'CODEX_CI',
+  'CODEX_SANDBOX',
+  'CODEX_THREAD_ID',
+  'COPILOT_ALLOW_ALL',
+  'COPILOT_GITHUB_TOKEN',
+  'COPILOT_MODEL',
+  'CURSOR_AGENT',
+  'CURSOR_EXTENSION_HOST_ROLE',
+  'CURSOR_TRACE_ID',
+  'GEMINI_CLI',
+  'REPL_ID',
   'CI',
   'GITHUB_ACTIONS',
   'GITLAB_CI',
@@ -44,14 +67,18 @@ const CI_DETECTION_ENV_VARS = new Set([
   'JENKINS_URL',
   'TEAMCITY_VERSION',
 ]);
+const AMBIENT_AGENT_ENV_PREFIX = /^(OPENCODE|CLAUDE|CODEX|CURSOR|COPILOT)/i;
 
-function createCliTestEnvironment(overrides?: Record<string, string>): NodeJS.ProcessEnv {
+/** Names in `env` that mark the surrounding agent session or CI run. */
+export function ambientAgentEnvKeys(env: NodeJS.ProcessEnv = process.env): string[] {
+  return Object.keys(env).filter(
+    (name) => AMBIENT_AGENT_ENV_VARS.has(name.toUpperCase()) || AMBIENT_AGENT_ENV_PREFIX.test(name)
+  );
+}
+
+export function createCliTestEnvironment(overrides?: Record<string, string>): NodeJS.ProcessEnv {
   const env = Object.fromEntries(
-    Object.entries(process.env).filter(
-      ([name]) =>
-        !AGENT_DETECTION_ENV_VARS.has(name.toUpperCase()) &&
-        !CI_DETECTION_ENV_VARS.has(name.toUpperCase())
-    )
+    Object.entries(process.env).filter(([name]) => CLI_TEST_ENV_PASSTHROUGH.has(name.toUpperCase()))
   );
 
   return { ...env, ...overrides };

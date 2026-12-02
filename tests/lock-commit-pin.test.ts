@@ -12,6 +12,16 @@ import { runCli } from '../src/utils/test-utils.ts';
 // The global lock only tracks sources with an owner/repo path.
 const SOURCE = 'https://git.example.test/owner/skills.git';
 
+const PROXY_ENV_VARS = [
+  'HTTP_PROXY',
+  'HTTPS_PROXY',
+  'NO_PROXY',
+  'http_proxy',
+  'https_proxy',
+  'no_proxy',
+  'NODE_USE_ENV_PROXY',
+];
+
 describe('lock commit pin', () => {
   let root: string;
   let project: string;
@@ -315,6 +325,12 @@ describe('lock commit pin', () => {
       const github = 'example/skills';
       const ssh = `${transport}${github}.git`;
       const other = 'https://git.example.test/owner/another.git';
+      // The github.com ssh fixture makes `skills check` query api.github.com, so proxied
+      // environments need their proxy variables. runCli otherwise drops them.
+      for (const name of PROXY_ENV_VARS) {
+        const value = process.env[name];
+        if (value !== undefined) env[name] = value;
+      }
       env.GIT_CONFIG_COUNT = '2';
       env.GIT_CONFIG_VALUE_0 = ssh;
       env.GIT_CONFIG_KEY_1 = env.GIT_CONFIG_KEY_0!;
