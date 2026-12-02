@@ -1,6 +1,7 @@
 import { readdir, readFile, realpath, stat } from 'fs/promises';
-import { join, sep } from 'path';
+import { join, relative, sep } from 'path';
 import { createHash } from 'crypto';
+import { findCloneRoot } from '../sources/clone-marker.ts';
 
 /**
  * The content hash recorded as `computedHash` in skills-lock.json (v2).
@@ -63,7 +64,8 @@ function normalizeLineEndings(content: Buffer): Buffer {
 /**
  * Hash the files the installer would write for the skill folder at `skillDir`:
  * excluded names are skipped, symlinks count as the content they point to, and
- * links that are broken, cyclic, or leave the folder are left out.
+ * links that are broken, cyclic, leave linkRoot(), or enter a `.git` folder are
+ * left out.
  */
 export async function computeSkillFolderHash(skillDir: string): Promise<string> {
   return hashSkillFiles(await collectSkillFolderFiles(skillDir));
@@ -71,7 +73,7 @@ export async function computeSkillFolderHash(skillDir: string): Promise<string> 
 
 /** The files computeSkillFolderHash() hashes for the skill folder at `skillDir`. */
 export async function collectSkillFolderFiles(skillDir: string): Promise<HashedFile[]> {
-  const root = await realpath(skillDir);
+  const root = await linkRoot(skillDir);
   const files: HashedFile[] = [];
   await collectFiles(skillDir, '', root, new Set(), files);
   return files;
@@ -97,7 +99,9 @@ async function collectFiles(
       let isDirectory = entry.isDirectory();
       if (entry.isSymbolicLink()) {
         const target = await realpath(fullPath).catch(() => null);
-        if (!target || (target !== root && !target.startsWith(root + sep))) return;
+        if (!target || !isAllowedLinkTarget(root, target)) {
+          return;
+        }
         isDirectory = (await stat(target)).isDirectory();
         if (isDirectory && isExcluded(entry.name, true)) return;
       } else if (!isDirectory && !entry.isFile()) {
@@ -110,4 +114,23 @@ async function collectFiles(
       }
     })
   );
+}
+
+export async function linkRoot(skillDir: string): Promise<string> {
+  return (await findCloneRoot(skillDir)) ?? (await realpath(skillDir));
+}
+
+/**
+ * Whether `target` (an absolute, symlink-resolved path) is the root itself
+ * or lives inside it, outside any `.git` folder. Both arguments must already
+ * be realpath-resolved so the prefix comparison is not defeated by `..`
+ * segments or intermediate symlinks.
+ */
+export function isAllowedLinkTarget(root: string, target: string): boolean {
+  if (target !== root && !target.startsWith(root + sep)) {
+    return false;
+  }
+  return !relative(root, target)
+    .split(sep)
+    .some((part) => part.toLowerCase() === '.git');
 }

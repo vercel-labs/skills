@@ -6,6 +6,7 @@ import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { diagnostics } from '../diagnostics.ts';
 import { isGitHubHost } from './github-host.ts';
+import { markClone } from './clone-marker.ts';
 
 const DEFAULT_CLONE_TIMEOUT_MS = 300_000; // 5 minutes
 const NETWORK_GIT_PROTOCOLS = 'https:http:ssh:git';
@@ -352,6 +353,12 @@ function authError(url: string, repo: GitHubRepoInfo | null, message: string, ca
 }
 
 export async function cloneRepo(url: string, ref?: string): Promise<string> {
+  const tempDir = await cloneIntoTempDir(url, ref);
+  await markClone(tempDir);
+  return tempDir;
+}
+
+async function cloneIntoTempDir(url: string, ref?: string): Promise<string> {
   if (/^ext::/i.test(url)) {
     throw diagnostics.SKILLS_UNSUPPORTED_GIT_TRANSPORT({ transport: 'ext' });
   }

@@ -1,13 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from 'fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import { dirname, join } from 'path';
 import { tmpdir } from 'os';
 import { execFileSync } from 'child_process';
@@ -79,15 +71,13 @@ describe('a skill published as links to a deeper real folder', () => {
     writeFileSync(lockPath(), JSON.stringify({ version: 2, skills: { alpha: entry } }));
   }
 
-  unixOnly('add refuses the link folder instead of installing an empty skill', () => {
+  unixOnly('add installs the link folder with the files it links to', () => {
     const result = runCli(['add', repoUrl, '--skill', 'alpha', '-a', 'claude-code', '-y'], project);
 
-    expect(result.exitCode).toBe(1);
-    expect(result.stdout + result.stderr).toMatch(
-      /SKILL\.md is a symlink to \S+ outside the skill directory/
-    );
-    expect(existsSync(installed())).toBe(false);
-    expect(existsSync(lockPath())).toBe(false);
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(readText(join(installed(), 'SKILL.md'))).toBe(SKILL_MD);
+    expect(readText(join(installed(), 'references', 'a.md'))).toBe('a\n');
+    expect(lockedSkillPath()).toBe(`${ALIAS_DIR}/SKILL.md`);
   });
 
   it('update leaves an unchanged skill at its locked real folder', async () => {
