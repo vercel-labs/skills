@@ -8,7 +8,13 @@ import { diagnostics } from '../diagnostics.ts';
 import { isGitHubHost } from './github-host.ts';
 
 const DEFAULT_CLONE_TIMEOUT_MS = 300_000; // 5 minutes
-const ALLOWED_GIT_PROTOCOLS = 'https:http:ssh:git:file';
+const NETWORK_GIT_PROTOCOLS = 'https:http:ssh:git';
+// Top-level clones keep `file` so explicit local sources and user Git config
+// (e.g. `url.<base>.insteadOf` pointing at a local mirror) keep working.
+// Submodules get it only on explicit caller opt-in and `gh` never does: an
+// untrusted repository must not be able to clone local repositories through
+// `.gitmodules`.
+const TOP_LEVEL_GIT_PROTOCOLS = `${NETWORK_GIT_PROTOCOLS}:file`;
 const CLONE_TIMEOUT_MS = (() => {
   const raw = process.env.SKILLS_CLONE_TIMEOUT_MS;
   if (!raw) return DEFAULT_CLONE_TIMEOUT_MS;
@@ -84,7 +90,7 @@ async function cloneAtSha(
   if (!isCommitSha(sha)) {
     throw diagnostics.SKILLS_GIT_CLONE_FAILED({ url, detail: 'Refusing unsafe git ref' });
   }
-  const git = createGitClient(extraEnv);
+  const git = createGitClient({ ...extraEnv, GIT_ALLOW_PROTOCOL: TOP_LEVEL_GIT_PROTOCOLS });
   await git.cwd(tempDir);
   await git.init();
   // `--` keeps the URL from being read as an option; `addRemote` cannot add it.
@@ -175,7 +181,7 @@ function createGitClient(extraEnv?: NodeJS.ProcessEnv) {
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     GIT_TERMINAL_PROMPT: '0',
-    GIT_ALLOW_PROTOCOL: ALLOWED_GIT_PROTOCOLS,
+    GIT_ALLOW_PROTOCOL: NETWORK_GIT_PROTOCOLS,
     // When git-lfs IS installed, tell it not to download LFS content
     // during checkout. See #952 for context and empirical impact.
     GIT_LFS_SKIP_SMUDGE: '1',
@@ -269,9 +275,36 @@ async function resetTempDir(dir: string): Promise<void> {
   await mkdir(dir, { recursive: true });
 }
 
+/**
+ * Whether the caller's own environment opts in to `file:` transport with
+ * `protocol.file.allow=always` (via GIT_CONFIG_COUNT/KEY/VALUE or
+ * GIT_CONFIG_PARAMETERS). Only that exact opt-in counts.
+ */
+function hasExplicitFileProtocolOptIn(env: NodeJS.ProcessEnv): boolean {
+  const count = Number.parseInt(env.GIT_CONFIG_COUNT ?? '', 10);
+  if (Number.isFinite(count)) {
+    for (let i = 0; i < Math.min(count, 1000); i++) {
+      if (
+        env[`GIT_CONFIG_KEY_${i}`]?.toLowerCase() === 'protocol.file.allow' &&
+        env[`GIT_CONFIG_VALUE_${i}`]?.toLowerCase() === 'always'
+      ) {
+        return true;
+      }
+    }
+  }
+  return /(?:^|')protocol\.file\.allow=always(?:'|$)/i.test(env.GIT_CONFIG_PARAMETERS ?? '');
+}
+
 async function initializeSubmodules(repoDir: string, extraEnv?: NodeJS.ProcessEnv): Promise<void> {
   try {
-    const git = createGitClient(extraEnv);
+    // An untrusted repository's .gitmodules must not clone local repositories,
+    // so `file` is allowed only when the caller explicitly opted in with
+    // `protocol.file.allow=always`. Other transports (ext, fd) stay blocked.
+    const allowFile = hasExplicitFileProtocolOptIn({ ...process.env, ...extraEnv });
+    const git = createGitClient({
+      ...extraEnv,
+      GIT_ALLOW_PROTOCOL: allowFile ? TOP_LEVEL_GIT_PROTOCOLS : NETWORK_GIT_PROTOCOLS,
+    });
     await git.cwd(repoDir);
     await git.submoduleUpdate(['--init', '--recursive', '--depth', '1']);
   } catch {
@@ -304,7 +337,7 @@ async function tryGhClone(repo: GitHubRepoInfo, tempDir: string, ref?: string): 
     env: {
       ...process.env,
       GIT_TERMINAL_PROMPT: '0',
-      GIT_ALLOW_PROTOCOL: ALLOWED_GIT_PROTOCOLS,
+      GIT_ALLOW_PROTOCOL: NETWORK_GIT_PROTOCOLS,
     },
   });
   return true;
@@ -333,7 +366,11 @@ export async function cloneRepo(url: string, ref?: string): Promise<string> {
   const repo = parseGitHubRepoUrl(url);
 
   try {
-    await createGitClient().clone(url, tempDir, cloneOptions);
+    await createGitClient({ GIT_ALLOW_PROTOCOL: TOP_LEVEL_GIT_PROTOCOLS }).clone(
+      url,
+      tempDir,
+      cloneOptions
+    );
     await initializeSubmodules(tempDir);
     return tempDir;
   } catch (error) {

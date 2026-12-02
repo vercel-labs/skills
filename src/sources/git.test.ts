@@ -193,6 +193,93 @@ describe('git clone fallbacks', () => {
     ]);
   });
 
+  it('excludes the file protocol from submodule initialization', async () => {
+    const client = createGitClientMock(vi.fn().mockResolvedValue(undefined));
+    const submoduleClient = createGitClientMock(vi.fn());
+    simpleGitMock.mockReturnValueOnce(client).mockReturnValueOnce(submoduleClient);
+
+    const tempDir = await cloneRepo('https://github.com/Giphy/giphy-codex-skills.git');
+    createdDirs.push(tempDir);
+
+    expect(submoduleClient.env).toHaveBeenCalledWith(
+      expect.objectContaining({ GIT_ALLOW_PROTOCOL: 'https:http:ssh:git' })
+    );
+  });
+
+  it.each([
+    [
+      {
+        GIT_CONFIG_COUNT: '1',
+        GIT_CONFIG_KEY_0: 'protocol.file.allow',
+        GIT_CONFIG_VALUE_0: 'always',
+      },
+    ],
+    [{ GIT_CONFIG_PARAMETERS: "'protocol.file.allow=always'" }],
+  ])('allows the file protocol for submodules only on explicit opt-in: %j', async (env) => {
+    for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value);
+    const submoduleClient = createGitClientMock(vi.fn());
+    simpleGitMock
+      .mockReturnValueOnce(createGitClientMock(vi.fn().mockResolvedValue(undefined)))
+      .mockReturnValueOnce(submoduleClient);
+
+    const tempDir = await cloneRepo('https://gitlab.com/acme/skills.git');
+    createdDirs.push(tempDir);
+
+    expect(submoduleClient.env).toHaveBeenCalledWith(
+      expect.objectContaining({ GIT_ALLOW_PROTOCOL: 'https:http:ssh:git:file' })
+    );
+  });
+
+  it.each([
+    [
+      {
+        GIT_CONFIG_COUNT: '1',
+        GIT_CONFIG_KEY_0: 'protocol.file.allow',
+        GIT_CONFIG_VALUE_0: 'user',
+      },
+    ],
+    [
+      {
+        GIT_CONFIG_COUNT: '1',
+        GIT_CONFIG_KEY_0: 'protocol.ext.allow',
+        GIT_CONFIG_VALUE_0: 'always',
+      },
+    ],
+  ])('keeps submodules network-only without the exact opt-in: %j', async (env) => {
+    for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value);
+    const submoduleClient = createGitClientMock(vi.fn());
+    simpleGitMock
+      .mockReturnValueOnce(createGitClientMock(vi.fn().mockResolvedValue(undefined)))
+      .mockReturnValueOnce(submoduleClient);
+
+    const tempDir = await cloneRepo('https://gitlab.com/acme/skills.git');
+    createdDirs.push(tempDir);
+
+    expect(submoduleClient.env).toHaveBeenCalledWith(
+      expect.objectContaining({ GIT_ALLOW_PROTOCOL: 'https:http:ssh:git' })
+    );
+  });
+
+  it('excludes the file protocol from submodules after the SSH fallback', async () => {
+    const primaryClone = vi
+      .fn()
+      .mockRejectedValue(new Error('fatal: Authentication failed for the remote'));
+    const sshClient = createGitClientMock(vi.fn().mockResolvedValue(undefined));
+    const submoduleClient = createGitClientMock(vi.fn());
+    simpleGitMock
+      .mockReturnValueOnce(createGitClientMock(primaryClone))
+      .mockReturnValueOnce(sshClient)
+      .mockReturnValueOnce(submoduleClient);
+    mockExecFileError('gh unavailable');
+
+    const tempDir = await cloneRepo('https://github.com/Giphy/giphy-codex-skills.git');
+    createdDirs.push(tempDir);
+
+    expect(submoduleClient.env).toHaveBeenCalledWith(
+      expect.objectContaining({ GIT_ALLOW_PROTOCOL: 'https:http:ssh:git' })
+    );
+  });
+
   it('warns but completes the clone when submodule initialization fails', async () => {
     const clone = vi.fn().mockResolvedValue(undefined);
     const submoduleClient = createGitClientMock(vi.fn());
