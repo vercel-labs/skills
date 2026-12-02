@@ -721,6 +721,30 @@ Instructions here.
     expect(existsSync(join(projectDir, 'agent', 'skills', 'eve-skill', 'SKILL.md'))).toBe(true);
   });
 
+  it('should not pick Eve alone for a global install in an Eve project', () => {
+    const sourceDir = join(testDir, 'source');
+    const skillDir = join(sourceDir, 'eve-skill');
+    mkdirSync(skillDir, { recursive: true });
+    writeFileSync(
+      join(skillDir, 'SKILL.md'),
+      `---\nname: eve-skill\ndescription: Global install from an Eve project\n---\n\n# Eve Skill\n`
+    );
+
+    const projectDir = join(testDir, 'project');
+    const home = join(testDir, 'home');
+    mkdirSync(join(projectDir, 'agent'), { recursive: true });
+    mkdirSync(join(home, '.codex'), { recursive: true });
+    writeFileSync(join(projectDir, 'package.json'), JSON.stringify({ dependencies: { eve: '1' } }));
+
+    const result = runCli(['add', sourceDir, '-g', '-y', '--copy'], projectDir, { HOME: home });
+
+    expect(result.exitCode, result.stdout + result.stderr).toBe(0);
+    expect(result.stdout).not.toContain('does not support global skill installation');
+    expect(result.stdout).toMatch(/Skipping [^\n]*\bEve\b[^\n]*: no global skills directory/);
+    expect(existsSync(join(home, '.agents', 'skills', 'eve-skill', 'SKILL.md'))).toBe(true);
+    expect(existsSync(join(projectDir, 'agent', 'skills', 'eve-skill'))).toBe(false);
+  });
+
   it('should filter skills by name with --skill flag', () => {
     // Create multiple test skills
     const skill1Dir = join(testDir, 'skills', 'skill-one');

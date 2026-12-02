@@ -2,6 +2,7 @@ import { readFile, readdir } from 'fs/promises';
 import { createHash } from 'crypto';
 import { existsSync } from 'fs';
 import { isAbsolute, join, relative, resolve, sep } from 'path';
+import { isDeepStrictEqual } from 'util';
 import { diagnostics } from '../diagnostics.ts';
 import { computeSkillFolderHash } from '../skills/hash.ts';
 import { sanitizeName } from '../skills/sanitize.ts';
@@ -67,6 +68,12 @@ export interface LocalSkillLockEntry {
    * non-Eve installs and for plain Eve root installs (treated as `['']`).
    */
   subagents?: string[];
+  /**
+   * Hash of the copy sync wrote to `agent/skills/<name>`. It differs from
+   * computedHash because Eve rewrites SKILL.md frontmatter on install, and lets
+   * sync recognize an untouched Eve copy when it prunes the skill.
+   */
+  eveHash?: string;
   wellKnownDigest?: string;
   /** Set when the user chose copies over symlinks, so `update` reinstalls copies. */
   installMode?: 'copy';
@@ -98,6 +105,26 @@ export function getInstalledSkillDir(skillName: string, cwd?: string): string {
   return join(cwd || process.cwd(), AGENTS_DIR, SKILLS_SUBDIR, sanitizeName(skillName));
 }
 
+function readRawLocalLock(lockPath: string): Promise<LocalSkillLockFile> {
+  return readLockFile<LocalSkillLockFile>(lockPath, {
+    empty: createEmptyLocalLock,
+    invalid: diagnostics.SKILLS_INVALID_LOCAL_LOCK,
+  });
+}
+
+/** Pin commits against the lock as written, including paths from other platforms. */
+export async function readLocalLockForPinning(cwd?: string): Promise<LocalSkillLockFile> {
+  const lockPath = getLocalLockPath(cwd);
+  const lock = await readRawLocalLock(lockPath);
+  if (lock.version !== CURRENT_VERSION) {
+    throw diagnostics.SKILLS_INVALID_LOCAL_LOCK({
+      path: lockPath,
+      reason: `expected version ${CURRENT_VERSION} to record commits, found version ${lock.version}`,
+    });
+  }
+  return lock;
+}
+
 /**
  * Read the local skill lock file.
  * Returns an empty lock when the file does not exist; throws
@@ -116,10 +143,7 @@ export async function readLocalLock(
   const lockDir = cwd || process.cwd();
   const lockPath = getLocalLockPath(lockDir);
 
-  const parsed = await readLockFile<LocalSkillLockFile>(lockPath, {
-    empty: createEmptyLocalLock,
-    invalid: diagnostics.SKILLS_INVALID_LOCAL_LOCK,
-  });
+  const parsed = await readRawLocalLock(lockPath);
 
   if (parsed.version !== CURRENT_VERSION && parsed.version !== 1) {
     throw diagnostics.SKILLS_INVALID_LOCAL_LOCK({
@@ -275,6 +299,27 @@ export async function addSkillToLocalLock(
     const lock = await readLocalLock(lockDir);
     lock.skills = { ...lock.skills, [skillName]: entry };
     await writeLocalLockUnlocked(lock, lockDir, lockPath);
+  });
+}
+
+/** Pin entries that still match what the caller verified before fetching. */
+export async function pinLocalSkillCommits(
+  pins: readonly { name: string; entry: LocalSkillLockEntry; commit: string }[],
+  cwd?: string
+): Promise<number> {
+  if (pins.length === 0) return 0;
+  const lockPath = getLocalLockPath(cwd);
+  return withLocalLock(lockPath, async () => {
+    const lock = await readLocalLockForPinning(cwd);
+    let pinned = 0;
+    for (const { name, entry, commit } of pins) {
+      const current = lock.skills[name];
+      if (!current || current.commit || !isDeepStrictEqual(current, entry)) continue;
+      lock.skills[name] = { ...current, commit };
+      pinned++;
+    }
+    if (pinned > 0) await writeLockFile(lockPath, lock);
+    return pinned;
   });
 }
 

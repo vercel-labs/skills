@@ -1,4 +1,4 @@
-import { readFile, stat } from 'fs/promises';
+import { readFile, realpath, stat } from 'fs/promises';
 import { join, dirname, resolve, normalize, sep } from 'path';
 
 /**
@@ -8,7 +8,17 @@ import { join, dirname, resolve, normalize, sep } from 'path';
 function isContainedIn(targetPath: string, basePath: string): boolean {
   const normalizedBase = normalize(resolve(basePath));
   const normalizedTarget = normalize(resolve(targetPath));
-  return normalizedTarget.startsWith(normalizedBase + sep) || normalizedTarget === normalizedBase;
+  const prefix = normalizedBase.endsWith(sep) ? normalizedBase : normalizedBase + sep;
+  return normalizedTarget.startsWith(prefix) || normalizedTarget === normalizedBase;
+}
+
+async function readContainedFile(basePath: string, relativePath: string): Promise<string | null> {
+  const realBase = await realpath(basePath).catch(() => null);
+  if (!realBase) return null;
+  const targetPath = join(basePath, relativePath);
+  const realTarget = await realpath(targetPath).catch(() => null);
+  if (!realTarget || !isContainedIn(realTarget, realBase)) return null;
+  return readFile(realTarget, 'utf-8');
 }
 
 /**
@@ -79,7 +89,8 @@ export async function findSkillsDirPlugin(
     if (await hasSkillMd(dir)) return null;
 
     try {
-      const content = await readFile(join(dir, '.claude-plugin/plugin.json'), 'utf-8');
+      const content = await readContainedFile(dir, '.claude-plugin/plugin.json');
+      if (content === null) continue;
       const manifest: PluginManifest = JSON.parse(content);
       if (typeof manifest.name === 'string' && manifest.name.trim()) {
         return { root: dir, name: manifest.name };
@@ -103,7 +114,8 @@ async function forEachLocalPlugin(
   visit: (pluginBase: string, plugin: PluginManifest) => void
 ): Promise<void> {
   try {
-    const content = await readFile(join(basePath, '.claude-plugin/marketplace.json'), 'utf-8');
+    const content = await readContainedFile(basePath, '.claude-plugin/marketplace.json');
+    if (content === null) throw new Error('outside base');
     const manifest: MarketplaceManifest = JSON.parse(content);
     const pluginRoot = manifest.metadata?.pluginRoot;
 
@@ -126,8 +138,8 @@ async function forEachLocalPlugin(
   }
 
   try {
-    const content = await readFile(join(basePath, '.claude-plugin/plugin.json'), 'utf-8');
-    visit(basePath, JSON.parse(content) as PluginManifest);
+    const content = await readContainedFile(basePath, '.claude-plugin/plugin.json');
+    if (content !== null) visit(basePath, JSON.parse(content) as PluginManifest);
   } catch {
     // File doesn't exist or invalid JSON
   }

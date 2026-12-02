@@ -103,7 +103,7 @@ async function remove(names: readonly string[], options: RemoveOptions): Promise
 
   if (config.telemetry) {
     setVersion(version);
-    trackRemovals(results, targetAgents, global);
+    await trackRemovals(results, targetAgents, global);
     await flushTelemetry(3000);
   }
 
