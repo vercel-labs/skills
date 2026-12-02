@@ -68,6 +68,12 @@ export interface LocalSkillLockEntry {
    * non-Eve installs and for plain Eve root installs (treated as `['']`).
    */
   subagents?: string[];
+  /**
+   * Hash of the copy sync wrote to `agent/skills/<name>`. It differs from
+   * computedHash because Eve rewrites SKILL.md frontmatter on install, and lets
+   * sync recognize an untouched Eve copy when it prunes the skill.
+   */
+  eveHash?: string;
   wellKnownDigest?: string;
   /** Set when the user chose copies over symlinks, so `update` reinstalls copies. */
   installMode?: 'copy';

@@ -1,13 +1,24 @@
 import { describe, expect, it, vi } from 'vitest';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
   ambientAgentEnvKeys,
   createCliTestEnvironment,
+  createTestHomeEnvironment,
   runCli,
   runCliWithInput,
   stripLogo,
 } from './test-utils.ts';
 
 describe('CLI test environment', () => {
+  it('redirects Grok and Sarvam home overrides into the test home', () => {
+    const home = join(tmpdir(), 'isolated-skills-home');
+    expect(createTestHomeEnvironment(home)).toMatchObject({
+      GROK_HOME: join(home, '.grok'),
+      SARVAM_HOME: join(home, '.sarvam'),
+    });
+  });
+
   it('does not inherit the parent agent environment in runCli', () => {
     vi.stubEnv('CODEX_SANDBOX', 'sandboxed');
 

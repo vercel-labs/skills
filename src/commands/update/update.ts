@@ -2,7 +2,6 @@ import { constants, existsSync, lstatSync, readdirSync, realpathSync } from 'fs'
 import { access } from 'fs/promises';
 import { basename, join, dirname, relative, sep } from 'path';
 import * as p from '@clack/prompts';
-import type { Diagnostic } from 'nostics';
 
 import {
   readSkillLock,
@@ -46,6 +45,7 @@ import {
   buildInstallTargets,
   defaultInstallMode,
   nonInteractiveTargetAgents,
+  skipAgentsWithoutGlobalDir,
 } from '../add/targets.ts';
 import {
   downloadSkillPath,
@@ -58,11 +58,15 @@ import {
   recordGlobalWellKnownLock,
   recordProjectLock,
   releaseSource,
-  findFlaggedAudits,
   type InstallPlacement,
   type ResolvedSkills,
   type TargetInstallResult,
 } from '../add/pipeline.ts';
+import {
+  confirmFlaggedSkill,
+  findFlaggedAudits,
+  type FlaggedSkillAudit,
+} from '../../security/audit.ts';
 import {
   resolveSkillLocations,
   type DiscoveredSkillLocation,
@@ -90,29 +94,22 @@ function printFetching(sourceCount: number): void {
 }
 
 /**
- * Detected agents without a global skills dir (e.g. PromptScript, pulled in as a
- * universal agent) can't take a global reinstall; drop them like `add -g -y` does.
- */
-export function withGlobalSkillsDir(targetAgents: AgentType[]): AgentType[] {
-  const supported = targetAgents.filter((a) => agents[a].globalSkillsDir !== undefined);
-  return supported.length > 0 ? supported : targetAgents;
-}
-
-/**
  * Where a reinstalled skill goes: what `add -y` would pick, with Eve fanned
  * out over the subagents recorded at install time (`''` is the root agent)
- * and the install mode the user chose. Agent detection runs once per resolver.
+ * and the install mode the user chose. A global update does not prioritize Eve
+ * and skips agents without a global directory when another target can take it.
  */
 function placementResolver(
   global: boolean
 ): (subagents?: string[], installMode?: 'copy') => Promise<InstallPlacement> {
   let agentsPromise: Promise<AgentType[]> | undefined;
   return async (subagents, installMode) => {
-    agentsPromise ??= nonInteractiveTargetAgents();
+    agentsPromise ??= nonInteractiveTargetAgents(undefined, { preferEve: !global }).then(
+      (detected) => skipAgentsWithoutGlobalDir(detected, { global })
+    );
     let targetAgents = await agentsPromise;
-    const hasSubagents = !!subagents?.length;
+    const hasSubagents = !global && !!subagents?.length;
     if (hasSubagents && !targetAgents.includes('eve')) targetAgents = [...targetAgents, 'eve'];
-    if (global) targetAgents = withGlobalSkillsDir(targetAgents);
     const targets = buildInstallTargets(
       targetAgents,
       hasSubagents ? subagents.map((s) => (s === '' ? undefined : s)) : [undefined]
@@ -149,23 +146,17 @@ function reportInstall(
  */
 async function approveFlagged(
   skills: Skill[],
-  flagged: Map<Skill, Diagnostic<unknown>>,
+  flagged: Map<Skill, FlaggedSkillAudit>,
   options: UpdateCheckOptions
 ): Promise<boolean> {
+  const prompt = !options.yes && Boolean(process.stdin.isTTY);
   for (const skill of skills) {
-    const warning = flagged.get(skill);
-    if (!warning) continue;
-    warn(warning);
-    if (options.yes || !process.stdin.isTTY) continue;
-    const name = sanitizeMetadata(skill.name);
-    const install = await p.confirm({
-      message: `Install the update for ${name} anyway?`,
-      initialValue: false,
+    const allowed = await confirmFlaggedSkill(flagged.get(skill), {
+      prompt,
+      message: (name) => `Install the update for ${name} anyway?`,
+      onDecline: (name) => console.log(`  ${DIM}Skipped ${name}${RESET}`),
     });
-    if (install !== true) {
-      console.log(`  ${DIM}Skipped ${name}${RESET}`);
-      return false;
-    }
+    if (!allowed) return false;
   }
   return true;
 }
@@ -247,6 +238,8 @@ export interface UpdateCheckOptions {
   prune?: boolean;
   /** Install newly discovered skills from tracked Git sources. */
   discover?: boolean;
+  /** Skip skills.sh security audit checks. */
+  bypassAudit?: boolean;
   /** Only look at entries from this lock source. */
   source?: string;
   /** Optional skill name(s) to filter on (positional args) */
@@ -271,6 +264,7 @@ export function parseUpdateOptions(args: string[]): UpdateCheckOptions {
     yes: { type: 'boolean', short: 'y' },
     prune: { type: 'boolean' },
     discover: { type: 'boolean' },
+    'bypass-audit': { type: 'boolean' },
     source: { type: 'string', value: 'a skill source' },
   });
   for (const option of unknown) errors.push(diagnostics.SKILLS_UNKNOWN_OPTION({ option }));
@@ -284,6 +278,7 @@ export function parseUpdateOptions(args: string[]): UpdateCheckOptions {
   if (values.yes) options.yes = true;
   if (values.prune) options.prune = true;
   if (values.discover) options.discover = true;
+  if (values['bypass-audit']) options.bypassAudit = true;
   if (values.source?.[0]) options.source = values.source[0];
   if (positionals.length > 0) options.skills = positionals;
   return options;
@@ -1423,9 +1418,11 @@ export async function updateGlobalSkills(
       asLocked(skill, { name, skillName: entry.skillName })
     )
   );
-  const flagged = await findFlaggedAudits(
-    toInstall.map((skills, index) => ({ parsed: fetched[index]!.parsed, skills }))
-  );
+  const flagged = options.bypassAudit
+    ? new Map<Skill, FlaggedSkillAudit>()
+    : await findFlaggedAudits(
+        toInstall.map((skills, index) => ({ parsed: fetched[index]!.parsed, skills }))
+      );
 
   for (const [index, { name, entry, skillFolderHash }] of installable.entries()) {
     const source = fetched[index]!;
@@ -1849,12 +1846,15 @@ export async function updateProjectSkills(
       }
 
       // Check every update against the security audits before installing any.
-      const flagged = await findFlaggedAudits([
-        {
-          parsed: parseSource(cloneSource),
-          skills: pending.map(({ locked }) => locked),
-        },
-      ]);
+      const flagged =
+        options.bypassAudit || pending.length === 0
+          ? new Map<Skill, FlaggedSkillAudit>()
+          : await findFlaggedAudits([
+              {
+                parsed: parseSource(cloneSource),
+                skills: pending.map(({ locked }) => locked),
+              },
+            ]);
       for (const { skill, skillPath, locked, computedHash } of pending) {
         if (!(await approveFlagged([locked], flagged, options))) continue;
         console.log(`${TEXT}Updating ${sanitizeMetadata(skill.name)}…${RESET}`);

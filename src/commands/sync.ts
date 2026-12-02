@@ -35,7 +35,7 @@ import {
 } from '../lock/local.ts';
 import type { Skill, AgentType } from '../types.ts';
 import type { Diagnostic } from 'nostics';
-import { diagnostics, formatError } from '../diagnostics.ts';
+import { diagnostics, formatError, warn } from '../diagnostics.ts';
 import { parseCliArgs, throwFirstError } from './args.ts';
 import { track } from '../utils/telemetry.ts';
 import { isCI } from '../utils/ci.ts';
@@ -414,6 +414,25 @@ async function foreignDestination(
   return `${shortenPath(dest, cwd)} already exists and was not installed by sync`;
 }
 
+/**
+ * Whether prune must keep the real directory `dest` although sync owns the name.
+ * Agent dirs outside a dot-directory (OpenClaw's `skills`, `data/skills`,
+ * `agent/skills`) are ordinary repo folders, so only an unmodified copy of what
+ * sync installed is removed there, as `skills remove` does (#1771).
+ */
+async function isUnmanagedRepoDir(
+  dest: string,
+  cwd: string,
+  lockEntry: LocalSkillLockEntry | undefined
+): Promise<boolean> {
+  const firstSegment = relative(cwd, dest).split(sep)[0] ?? '';
+  if (firstSegment.startsWith('.')) return false;
+  const stats = await lstat(dest).catch(() => null);
+  if (!stats || stats.isSymbolicLink()) return false;
+  const hash = await computeSkillFolderHash(dest).catch(() => undefined);
+  return hash === undefined || (hash !== lockEntry?.computedHash && hash !== lockEntry?.eveHash);
+}
+
 async function linksIntoNodeModules(path: string): Promise<boolean> {
   try {
     if (!(await lstat(path)).isSymbolicLink()) return false;
@@ -465,9 +484,12 @@ async function pruneStaleSkills(
       ...allAgents.map((agent) => getInstallPath(name, agent, { cwd })),
     ]);
     for (const dest of destinations) {
-      if (!(await foreignDestination(dest, canonicalDir, lockEntry, cwd))) {
-        await rm(dest, { recursive: true, force: true });
+      if (await foreignDestination(dest, canonicalDir, lockEntry, cwd)) continue;
+      if (dest !== canonicalDir && (await isUnmanagedRepoDir(dest, cwd, lockEntry))) {
+        warn(diagnostics.SKILLS_REMOVE_UNMANAGED_DIR_KEPT({ path: shortenPath(dest, cwd) }));
+        continue;
       }
+      await rm(dest, { recursive: true, force: true });
     }
     if (key) {
       delete lock.skills[key];
@@ -961,6 +983,10 @@ export async function runSync(args: string[], options: SyncOptions = {}): Promis
     if (!frozen && successfulSkillNames.has(skill.name)) {
       try {
         const computedHash = await computeSkillFolderHash(skill.path);
+        const eveCopy = successful.find(
+          (r) => r.skill === skill.name && r.agent === agents.eve.displayName
+        );
+        const eveHash = eveCopy && (await computeSkillFolderHash(eveCopy.path));
         await addSkillToLocalLock(
           skill.name,
           {
@@ -970,6 +996,7 @@ export async function runSync(args: string[], options: SyncOptions = {}): Promis
             ...(skill.packageVersion && { version: skill.packageVersion }),
             ...(skill.via && { via: skill.via }),
             computedHash,
+            ...(eveHash && eveHash !== computedHash && { eveHash }),
           },
           cwd
         );
