@@ -28,6 +28,7 @@ import {
   buildGitHubCompareUrl,
   matchesUpdateSource,
   shouldUseFullDepthForUpdate,
+  lockedSubpathForUpdate,
 } from './source.ts';
 import { cloneRepo, cleanupTempDir, getGitTreeHash, getHeadCommit } from '../../sources/git.ts';
 import {
@@ -65,7 +66,6 @@ import {
   resolveSkillLocations,
   type DiscoveredSkillLocation,
   type SkillLocationResolution,
-  type SkillLocationResolutionOptions,
 } from './relocation.ts';
 import { getCanonicalPath, getInstallPath, listInstalledSkills } from '../../agents/installer.ts';
 import { parseCliArgs, throwFirstError } from '../args.ts';
@@ -516,15 +516,9 @@ export async function checkAndPromptForDeletions(
   isGlobal: boolean,
   options: UpdateCheckOptions,
   discovered: DiscoveredSkillLocation[],
-  locationOptions: SkillLocationResolutionOptions = {},
   currentCheckout?: string
 ): Promise<SkillLocationResolution> {
-  const resolution = resolveSkillLocations(
-    allLockedForSource,
-    lockSkills,
-    discovered,
-    locationOptions
-  );
+  const resolution = resolveSkillLocations(allLockedForSource, lockSkills, discovered);
 
   if (resolution.ambiguousSkills.length > 0) {
     console.log();
@@ -1295,11 +1289,7 @@ export async function updateGlobalSkills(
         lock.skills,
         true,
         options,
-        discoveredLocations,
-        // Path-addressable sources reinstall only the locked directory, so a
-        // same-name mirror elsewhere in the repo is not ambiguous. Generic Git
-        // sources reinstall from the whole repo and remain fail-closed.
-        { exactPathDisambiguates: !shouldUseFullDepthForUpdate(firstEntry) }
+        discoveredLocations
       );
 
       if (options.discover) {
@@ -1390,11 +1380,15 @@ export async function updateGlobalSkills(
     return [];
   });
   const fetched = await fetchSources(
-    installable.map(({ entry, name, installUrl }) => ({
-      parsed: parseUpdateSource(installUrl, entry.sourceType),
-      skills: [entry.skillName ?? name],
-      fullDepth: shouldUseFullDepthForUpdate(entry),
-    }))
+    installable.map(({ entry, name, installUrl }) => {
+      const parsed = parseUpdateSource(installUrl, entry.sourceType);
+      const lockedSubpath = lockedSubpathForUpdate(entry);
+      return {
+        parsed: lockedSubpath ? { ...parsed, subpath: lockedSubpath } : parsed,
+        skills: [entry.skillName ?? name],
+        fullDepth: shouldUseFullDepthForUpdate(entry),
+      };
+    })
   );
   const placementFor = placementResolver(true);
   const updated: Array<{ parsed: ParsedSource; skills: Skill[] }> = [];
@@ -1737,16 +1731,13 @@ export async function updateProjectSkills(
 
     let checked = false;
     try {
-      // Every lock entry for the source must be path-addressable: deletion checks
-      // resolve all of them, including skills filtered out of this run.
-      // Generic Git sources reinstall by name, so they keep full discovery to
-      // detect same-name mirrors.
-      const reinstallsByName = shouldUseFullDepthForUpdate(firstEntry);
+      // Every lock entry for the source must be readable at its locked path:
+      // deletion checks resolve all of them, including skills filtered out of
+      // this run. Otherwise full discovery finds relocations and deletions.
       // Discovery needs every skill in the clone to find new ones.
-      const locked =
-        reinstallsByName || options.discover
-          ? null
-          : await readLockedSkills(tempDir, localLock.skills, allLockedForSource);
+      const locked = options.discover
+        ? null
+        : await readLockedSkills(tempDir, localLock.skills, allLockedForSource);
       const { skills: discovered, locations: discoveredLocations } = locked
         ? { skills: locked, locations: cloneSkillLocations(tempDir, locked) }
         : await discoverCloneSkills(
@@ -1761,7 +1752,6 @@ export async function updateProjectSkills(
         false,
         options,
         discoveredLocations,
-        { exactPathDisambiguates: !reinstallsByName },
         tempDir
       );
       checked = true;
