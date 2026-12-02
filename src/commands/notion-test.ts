@@ -157,11 +157,28 @@ function parseDirectory(value: unknown, label: string): NotionDirectory {
     throw diagnostics.SKILLS_NOTION_INVALID_DIRECTORY_RESPONSE({ label });
   }
 
+  const url = assertString(value.url, `${label} directory url`);
+  if (!isAllowedDirectoryUrl(url)) {
+    throw diagnostics.SKILLS_NOTION_INVALID_DIRECTORY_RESPONSE({ label });
+  }
+
   return {
     id: assertString(value.id, `${label} directory id`),
     version_id: assertString(value.version_id, `${label} directory version_id`),
-    url: assertString(value.url, `${label} directory url`),
+    url,
   };
+}
+
+/** Directory downloads must use https:, or http: only for loopback hosts (local test servers). */
+function isAllowedDirectoryUrl(value: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return false;
+  }
+  if (url.protocol === 'https:') return true;
+  return url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
 }
 
 function downloadNotionDirectory(url: string): Promise<DownloadedSource> {
