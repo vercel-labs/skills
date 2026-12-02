@@ -31,7 +31,16 @@ import {
 } from '../../skills/discovery.ts';
 import { isSkillInstalled, getCanonicalPath, type InstallMode } from '../../agents/installer.ts';
 import { agents, getEveSubagents } from '../../agents/definitions.ts';
-import { track, fetchAuditData, type AuditResponse } from '../../utils/telemetry.ts';
+import { track } from '../../utils/telemetry.ts';
+import {
+  buildJsonSecurity,
+  buildSecurityLines,
+  fetchAuditData,
+  hasFlaggedAudits,
+  isAuditEnabled,
+  type AuditResponse,
+  type JsonSecurityInfo,
+} from '../../security/audit.ts';
 import { detectAgent, getAgentType } from '../../agents/detect.ts';
 import { getSkillLockPath, isPromptDismissed, dismissPrompt } from '../../lock/global.ts';
 import {
@@ -86,7 +95,6 @@ import {
   groupByPlugin,
   pushByPlugin,
   printDone,
-  buildSecurityLines,
   buildTargetSummaryLines,
   categoryConflictLine,
   checkInstallPlan,
@@ -119,6 +127,8 @@ export interface AddOptions {
   /** Install the one selected skill under this name instead of its own. */
   rename?: string;
   quiet?: boolean;
+  /** Skip skills.sh security audit checks. */
+  bypassAudit?: boolean;
 }
 
 /** One entry per skill in `add --json` output. */
@@ -132,12 +142,7 @@ interface AddJsonResult {
   scope?: 'project' | 'global';
   agents?: string[];
   mode?: InstallMode;
-  security?: {
-    gen?: string;
-    socket?: string;
-    snyk?: string;
-    details?: string;
-  } | null;
+  security?: JsonSecurityInfo | null;
   reason?: string;
   error?: string;
   /** Present when the blob fast path failed and the install fell back to a git clone. */
@@ -145,23 +150,6 @@ interface AddJsonResult {
 }
 
 const EXCLUDED_SKILL_REASON = 'Excluded by --exclude';
-
-/** Build the `security` field for a JSON entry from partner audit data. */
-function buildJsonSecurity(
-  auditData: AuditResponse | null,
-  skillName: string,
-  source: string | null
-): AddJsonResult['security'] {
-  const data = auditData?.[skillName];
-  if (!data || Object.keys(data).length === 0) return null;
-  const socketAlerts = data.socket?.alerts ?? 0;
-  return {
-    ...(data.ath && { gen: data.ath.risk }),
-    ...(data.socket && { socket: `${socketAlerts} alert${socketAlerts !== 1 ? 's' : ''}` }),
-    ...(data.snyk && { snyk: data.snyk.risk }),
-    ...(source && { details: `https://skills.sh/${source}` }),
-  };
-}
 
 export async function runAdd(args: string[], options: AddOptions = {}): Promise<void> {
   if (options.quiet && !isQuiet()) return withQuietOutput(() => runAdd(args, options));
@@ -262,6 +250,9 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
     options.agent = ['*'];
     options.yes = true;
   }
+
+  // The agents named on the command line; the agent-context defaults below are not named.
+  const namedAgents = options.agent;
 
   // Auto-enable non-interactive mode when running inside an AI agent
   const agentResult = await detectAgent();
@@ -372,7 +363,13 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
         // feed the JSON accumulator yet.
         emitJsonAndExit(1, '--json is not yet supported for well-known skill sources.');
       }
-      const installedTo = await handleWellKnownSkills(source, parsed.url, options, spinner);
+      const installedTo = await handleWellKnownSkills(
+        source,
+        parsed.url,
+        options,
+        spinner,
+        namedAgents
+      );
       if (installedTo) {
         await promptForFindSkills(options, installedTo);
         return;
@@ -588,11 +585,12 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
     // this callback runs, and a local --rename alias must not leave the machine.
     const ownerRepoForAudit = getOwnerRepo(parsed);
     const auditSlugs = selectedSkills.map(sourceSkillName);
-    const auditPromise = ownerRepoForAudit
-      ? repoPrivacyPromise.then((isPrivate) =>
-          isPrivate === false ? fetchAuditData(ownerRepoForAudit, auditSlugs) : null
-        )
-      : Promise.resolve(null);
+    const auditPromise =
+      !options.bypassAudit && isAuditEnabled() && ownerRepoForAudit
+        ? repoPrivacyPromise.then((isPrivate) =>
+            isPrivate === false ? fetchAuditData(ownerRepoForAudit, auditSlugs) : null
+          )
+        : Promise.resolve(null);
 
     try {
       selectedSkills = applyRename(selectedSkills, options.rename);
@@ -667,7 +665,7 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
 
     targetAgents = skipAgentsWithoutGlobalDir(targetAgents, {
       global: installGlobally,
-      agent: options.agent,
+      agent: namedAgents,
     });
     const installTargets = buildInstallTargets(targetAgents, eveSubagentTargets);
 
@@ -747,10 +745,12 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
     // Await and display security audit results (started earlier in parallel)
     // Wrapped in try/catch so a failed audit fetch never blocks installation.
     let auditDataForJson: AuditResponse | null = null;
+    let hasFlaggedAudit = false;
     try {
       const auditData = await auditPromise;
       auditDataForJson = auditData;
       if (auditData && ownerRepoForAudit) {
+        hasFlaggedAudit = hasFlaggedAudits(auditData, auditSlugs);
         const securityLines = buildSecurityLines(
           auditData,
           selectedSkills.map((s) => ({
@@ -768,7 +768,10 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
     }
 
     if (!options.yes) {
-      const confirmed = await p.confirm({ message: 'Proceed with installation?' });
+      const confirmed = await p.confirm({
+        message: 'Proceed with installation?',
+        ...(hasFlaggedAudit && { initialValue: false }),
+      });
 
       if (p.isCancel(confirmed) || !confirmed) {
         await cleanup(tempDir);
@@ -947,7 +950,7 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
           scope: installGlobally ? 'global' : 'project',
           agents: skillResults.filter((r) => !r.skipped).map((r) => r.agent),
           mode: writtenResult?.mode ?? installMode,
-          security: buildJsonSecurity(auditDataForJson, name, ownerRepoForAudit),
+          security: buildJsonSecurity(auditDataForJson, sourceSkillName(skill), ownerRepoForAudit),
           ...(resolved.blobFallback && { fallback: resolved.blobFallback }),
         });
       }
@@ -1087,6 +1090,7 @@ const ADD_OPTIONS = {
   copy: { type: 'boolean' },
   subagent: { type: 'list', value: 'a subagent name' },
   rename: { type: 'string', value: 'a skill name' },
+  'bypass-audit': { type: 'boolean' },
 } as const;
 
 // A ']' can be the first member of a bracket expression, or part of a POSIX
@@ -1164,6 +1168,7 @@ export function parseAddOptions(args: string[]): {
     quiet: values.quiet,
     copy: values.copy,
     subagent: values.subagent,
+    bypassAudit: values['bypass-audit'],
   };
 
   if (values.exclude && options.exclude?.length === 0) {

@@ -36,6 +36,11 @@ vi.mock('picocolors', async (importOriginal) => {
 vi.mock('../src/utils/telemetry.ts', () => ({
   track: vi.fn(),
   setVersion: vi.fn(),
+  isEnabled: vi.fn(() => false),
+}));
+
+vi.mock('../src/security/audit.ts', async (importActual) => ({
+  ...(await importActual<typeof import('../src/security/audit.ts')>()),
   fetchAuditData: vi.fn().mockResolvedValue(null),
 }));
 
@@ -188,6 +193,56 @@ describe('direct download add', () => {
     ).resolves.toContain('# Direct skill');
     expect(existsSync(join(project, 'skills-lock.json'))).toBe(false);
   });
+
+  it.each([
+    'https://downloads.example.com/artifacts/direct-skill',
+    'https://skills.sh/p/example-pack/.well-known/skills/direct-skill/SKILL.md',
+  ])('installs a direct download from %s after an index probe returns 429', async (directUrl) => {
+    const skillMd = '---\nname: direct-skill\ndescription: Direct skill\n---\n\n# Direct skill\n';
+    const indexUrl = `${directUrl}/.well-known/agent-skills/index.json`;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
+      if (String(url) === indexUrl) return new Response(null, { status: 429 });
+      if (String(url) === directUrl) return new Response(skillMd);
+      return new Response(null, { status: 404 });
+    });
+
+    await runAdd([directUrl], { yes: true, agent: ['codex'], global: false, copy: true });
+
+    await expect(
+      readFile(join(project, '.agents', 'skills', 'direct-skill', 'SKILL.md'), 'utf-8')
+    ).resolves.toBe(skillMd);
+  });
+
+  it.each([404, 200])(
+    'preserves scoped pack HTTP 429 when the root index returns HTTP %s',
+    async (rootStatus) => {
+      const packUrl = 'https://skills.sh/p/example-pack';
+      const indexUrl = packUrl + '/.well-known/agent-skills/index.json';
+      const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
+        const href = String(url);
+        if (href === indexUrl) return new Response(null, { status: 429 });
+        if (
+          rootStatus === 200 &&
+          href === 'https://skills.sh/.well-known/agent-skills/index.json'
+        ) {
+          return Response.json({
+            skills: [{ name: 'unrelated', description: 'Root skill', files: ['SKILL.md'] }],
+          });
+        }
+        return new Response(null, { status: 404 });
+      });
+
+      await expect(
+        runAdd([packUrl], { yes: true, agent: ['codex'], global: false, copy: true })
+      ).rejects.toThrow('process.exit called');
+
+      expect(process.exit).toHaveBeenCalledWith(1);
+      expect(p.log.error).toHaveBeenCalledWith(expect.stringContaining('HTTP 429'));
+      expect(fetch.mock.calls.map(([url]) => String(url))).not.toContain(packUrl);
+      expect(existsSync(join(project, '.agents', 'skills'))).toBe(false);
+      expect(existsSync(join(project, 'skills-lock.json'))).toBe(false);
+    }
+  );
 
   it('stops before installing or falling back when a pack file cannot be downloaded', async () => {
     const { installUrl, fetchSpy } = mockLegacyPack();

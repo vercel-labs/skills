@@ -2,4 +2,4 @@
 'skills': patch
 ---
 
-`skills update` warns about updated skills that the security audits on skills.sh flag, with a link to each skill's audit page, the same results `skills add` shows before installing. As with `add`, audits are only requested for public GitHub repositories, once per repository.
+`skills update` checks updates against the security audits on skills.sh before reinstalling them. For a flagged skill it shows the findings, with a link to its audit page, and asks before installing it; with `-y` it installs the update and warns. As with `add`, audits are only requested for public GitHub repositories, once per repository.

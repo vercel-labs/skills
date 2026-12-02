@@ -9,6 +9,7 @@ export function isDiagnostic(_, ..._) {}
 export function listSkills(_) {}
 export function removeSkills(_, _) {}
 export async function resolveSource(_, _) {}
+export async function searchSkills(_, _) {}
 // #endregion
 
 // #region Variables
