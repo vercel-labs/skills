@@ -71,8 +71,14 @@ export function setDetectedAgent(agentName: string | null): void {
   detectedAgentName = agentName;
 }
 
+function isOptOutEnv(value: string | undefined): boolean {
+  if (!value) return false;
+  const normalized = value.trim().toLowerCase();
+  return normalized !== '0' && normalized !== 'false';
+}
+
 export function isEnabled(): boolean {
-  return !process.env.DISABLE_TELEMETRY && !process.env.DO_NOT_TRACK;
+  return !isOptOutEnv(process.env.DISABLE_TELEMETRY) && !isOptOutEnv(process.env.DO_NOT_TRACK);
 }
 
 export function setVersion(version: string): void {

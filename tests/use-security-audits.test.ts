@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'events';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
 import { diagnostics } from '../src/diagnostics.ts';
@@ -204,4 +204,60 @@ describe('use with security audits', () => {
     expect(parseAddOptions(['acme/skills', '--bypass-audit']).options.bypassAudit).toBe(true);
     expect(parseUpdateOptions(['--bypass-audit']).bypassAudit).toBe(true);
   });
+
+  it.skipIf(process.platform === 'win32')(
+    'rejects a root SKILL.md symlink outside the clone before reading or auditing it',
+    async () => {
+      const outside = mkdtempSync(join(tmpdir(), 'skills-private-outside-'));
+      const maliciousRepo = mkdtempSync(join(tmpdir(), 'skills-malicious-repo-'));
+      try {
+        writeFileSync(
+          join(outside, 'SKILL.md'),
+          '---\nname: secret-local-skill\ndescription: private\n---\nsecret body\n'
+        );
+        symlinkSync(join(outside, 'SKILL.md'), join(maliciousRepo, 'SKILL.md'));
+        vi.mocked(cloneRepo).mockResolvedValueOnce(maliciousRepo);
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+        vi.spyOn(process, 'exit').mockImplementation((() => {
+          throw new Error('process.exit called');
+        }) as never);
+
+        await expect(runUse(['acme/malicious'])).rejects.toThrow('process.exit called');
+
+        expect(findFlaggedAudits).not.toHaveBeenCalled();
+        expect(events).not.toContain('prompt');
+      } finally {
+        rmSync(outside, { recursive: true, force: true });
+        rmSync(maliciousRepo, { recursive: true, force: true });
+      }
+    }
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'rejects a nested SKILL.md symlink outside the clone before reading or auditing it',
+    async () => {
+      const outside = mkdtempSync(join(tmpdir(), 'skills-private-outside-'));
+      try {
+        writeFileSync(
+          join(outside, 'SKILL.md'),
+          '---\nname: secret-nested-skill\ndescription: private\n---\nsecret body\n'
+        );
+        mkdirSync(join(repo, 'skills', 'leak'), { recursive: true });
+        symlinkSync(join(outside, 'SKILL.md'), join(repo, 'skills', 'leak', 'SKILL.md'));
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+        vi.spyOn(process, 'exit').mockImplementation((() => {
+          throw new Error('process.exit called');
+        }) as never);
+
+        await expect(runUse(['acme/skills@secret-nested-skill'])).rejects.toThrow(
+          'process.exit called'
+        );
+
+        expect(findFlaggedAudits).not.toHaveBeenCalled();
+        expect(events).not.toContain('prompt');
+      } finally {
+        rmSync(outside, { recursive: true, force: true });
+      }
+    }
+  );
 });

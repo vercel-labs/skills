@@ -187,23 +187,6 @@ async function sourceLockedSkillNames(basePath: string): Promise<string[]> {
   }
 }
 
-/**
- * Canonical key for a SKILL.md path.
- *
- * A repo can expose one skill tree at several paths (for example
- * `.agents/skills` with `.claude` symlinked to `.agents`). Those are the same
- * skill, so they must collapse to one discovery entry: reporting both makes the
- * relocated/ambiguous check in `resolveSkillLocations` skip the skill, which
- * silently blocks updates and deletions for it.
- */
-async function canonicalSkillMdPath(skillMdPath: string): Promise<string> {
-  try {
-    return await realpath(skillMdPath);
-  } catch {
-    return skillMdPath;
-  }
-}
-
 export async function discoverSkills(
   basePath: string,
   subpath?: string,
@@ -220,6 +203,14 @@ export async function discoverSkills(
   if (subpath && !isSubpathSafe(basePath, subpath)) {
     throw diagnostics.SKILLS_SUBPATH_OUTSIDE_REPO({ subpath });
   }
+
+  const realBase = await realpath(basePath).catch(() => null);
+  const isWithinRealBase = (realTarget: string): boolean => {
+    if (realBase === null) return false;
+    if (realTarget === realBase) return true;
+    const prefix = realBase.endsWith(sep) ? realBase : realBase + sep;
+    return realTarget.startsWith(prefix);
+  };
 
   const searchPath = subpath ? join(basePath, subpath) : basePath;
 
@@ -250,11 +241,17 @@ export async function discoverSkills(
     return lockedSkillNames.has(skillName) || lockedSkillNames.has(directoryName);
   };
 
+  // Resolve each candidate SKILL.md to its real path before reading it:
+  // 1. Rejects symlinks pointing outside the source root (including root SKILL.md),
+  //    so untrusted repositories cannot read or leak local files' metadata.
+  // 2. Deduplicates internal symlink aliases (e.g. `.claude` -> `.agents`) so one
+  //    skill tree exposed at two paths collapses to one discovery entry.
   const parseSkillAt = async (skillDir: string): Promise<Skill | null> => {
     const skillMdPath = resolve(skillDir, 'SKILL.md');
-    const dedupeKey = await canonicalSkillMdPath(skillMdPath);
-    if (parsedSkillPaths.has(dedupeKey)) return null;
-    parsedSkillPaths.add(dedupeKey);
+    const realSkillMd = await realpath(skillMdPath).catch(() => null);
+    if (!realSkillMd || !isWithinRealBase(realSkillMd)) return null;
+    if (parsedSkillPaths.has(realSkillMd)) return null;
+    parsedSkillPaths.add(realSkillMd);
     return parseSkillMd(skillMdPath, options);
   };
 
@@ -338,12 +335,11 @@ export async function discoverSkills(
   // them, the locked folder wins the dedupe on SKILL.md's real path.
   // The walk never enters a linked directory, so a known folder that links
   // outside the base must not be read either.
-  const realBase = await realpath(basePath).catch(() => null);
   for (const dir of options?.knownSkillDirs ?? []) {
     if (!realBase || !isSubpathSafe(basePath, dir)) continue;
     const skillDir = join(basePath, dir);
     const realDir = await realpath(skillDir).catch(() => null);
-    if (realDir !== realBase && !realDir?.startsWith(realBase + sep)) continue;
+    if (!realDir || !isWithinRealBase(realDir)) continue;
     await tryAddSkillAt(skillDir);
   }
 

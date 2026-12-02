@@ -53,6 +53,7 @@ vi.mock('../src/agents/detect.ts', () => ({
 vi.mock('../src/utils/telemetry.ts', () => ({
   track: vi.fn(),
   setVersion: vi.fn(),
+  isEnabled: vi.fn(() => false),
 }));
 vi.mock('../src/security/audit.ts', async (importActual) => ({
   ...(await importActual<typeof import('../src/security/audit.ts')>()),

@@ -36,6 +36,7 @@ import {
   buildSecurityLines,
   fetchAuditData,
   hasFlaggedAudits,
+  isAuditEnabled,
   type AuditResponse,
   type JsonSecurityInfo,
 } from '../../security/audit.ts';
@@ -556,7 +557,7 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
     const ownerRepoForAudit = getOwnerRepo(parsed);
     const auditSlugs = selectedSkills.map(sourceSkillName);
     const auditPromise =
-      !options.bypassAudit && ownerRepoForAudit
+      !options.bypassAudit && isAuditEnabled() && ownerRepoForAudit
         ? repoPrivacyPromise.then((isPrivate) =>
             isPrivate === false ? fetchAuditData(ownerRepoForAudit, auditSlugs) : null
           )

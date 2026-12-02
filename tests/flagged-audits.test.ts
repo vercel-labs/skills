@@ -148,6 +148,9 @@ describe('findFlaggedAudits', () => {
     ]);
     vi.stubEnv('DISABLE_TELEMETRY', '1');
     await flaggedFor([{ parsed: parseSource('acme/skills'), skills: [skill('gamma')] }]);
+    vi.stubEnv('DISABLE_TELEMETRY', '');
+    vi.stubEnv('DO_NOT_TRACK', '1');
+    await flaggedFor([{ parsed: parseSource('acme/skills'), skills: [skill('delta')] }]);
 
     expect(lookupGitHubRepo).not.toHaveBeenCalled();
     expect(fetchMock).not.toHaveBeenCalled();

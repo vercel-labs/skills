@@ -29,7 +29,8 @@ vi.mock('@clack/prompts', async (importOriginal) => {
   };
 });
 
-vi.mock('../src/utils/telemetry.ts', () => ({
+vi.mock('../src/utils/telemetry.ts', async (importActual) => ({
+  ...(await importActual<typeof import('../src/utils/telemetry.ts')>()),
   track: vi.fn(),
   setVersion: vi.fn(),
 }));
@@ -70,6 +71,8 @@ describe('--rename keeps the local alias out of audit and telemetry', () => {
   let origCwd: string;
 
   beforeEach(async () => {
+    vi.stubEnv('DISABLE_TELEMETRY', '');
+    vi.stubEnv('DO_NOT_TRACK', '');
     base = await mkdtemp(join(tmpdir(), 'rename-telemetry-'));
     origCwd = process.cwd();
     vi.spyOn(process, 'exit').mockImplementation((() => {
@@ -95,6 +98,7 @@ describe('--rename keeps the local alias out of audit and telemetry', () => {
   });
 
   afterEach(async () => {
+    vi.unstubAllEnvs();
     process.chdir(origCwd);
     await rm(base, { recursive: true, force: true });
     vi.restoreAllMocks();
@@ -177,6 +181,14 @@ describe('--rename keeps the local alias out of audit and telemetry', () => {
     expect(prompts.confirm).toHaveBeenCalledWith({
       message: 'Proceed with installation?',
     });
+  });
+
+  it('skips security audit requests when DO_NOT_TRACK=1 is set', async () => {
+    vi.stubEnv('DO_NOT_TRACK', '1');
+
+    await runAdd(['owner/repo'], { yes: true, agent: ['codex'], skill: ['alpha'] });
+
+    expect(fetchAuditData).not.toHaveBeenCalled();
   });
 
   it('includes enriched security findings in --json output even with --rename', async () => {

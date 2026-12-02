@@ -7,6 +7,7 @@ import { getOwnerRepo, lookupGitHubRepo } from '../sources/parser.ts';
 import type { ParsedSource, Skill } from '../types.ts';
 import { pc } from '../ui/color.ts';
 import { mapConcurrent } from '../utils/concurrency.ts';
+import { isEnabled as isTelemetryEnabled } from '../utils/telemetry.ts';
 
 const AUDIT_URL = 'https://www.skills.sh/tele/audit';
 const AUDIT_DETAIL_URL = 'https://skills.sh/api/v1/skills/audit';
@@ -84,7 +85,7 @@ type AuditDetail = Pick<
 };
 
 export function isAuditEnabled(): boolean {
-  return !process.env.DISABLE_TELEMETRY && !process.env.DO_NOT_TRACK;
+  return isTelemetryEnabled();
 }
 
 export function isFlaggedAudit(audit: PartnerAudit | undefined): audit is PartnerAudit {
