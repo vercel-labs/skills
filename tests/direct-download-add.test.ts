@@ -393,7 +393,7 @@ describe('direct download add', () => {
         event: 'install',
         source: 'registry.example.com',
         installUrl,
-        skillFiles: JSON.stringify({ 'archive-skill': artifactUrl }),
+        skillFiles: JSON.stringify({ 'archive-skill': artifactUrl.split('?')[0] }),
         sourceType: 'well-known',
       })
     );

@@ -73,6 +73,76 @@ export async function isSourcePrivate(source: string): Promise<boolean | null> {
   return isRepoPrivate(ownerRepo.owner, ownerRepo.repo);
 }
 
+/**
+ * Whether `parsed` points at github.com (SSH forms, `ssh.`/`www.` aliases and trailing-dot
+ * hostnames included), the only host whose repo privacy the GitHub API can answer.
+ */
+export function isGitHubComSource(parsed: ParsedSource): boolean {
+  if (parsed.type === 'github') return true;
+  const host =
+    parsed.url.match(/^git@([^:]+):/)?.[1] ??
+    (() => {
+      try {
+        return new URL(parsed.url).hostname;
+      } catch {
+        return undefined;
+      }
+    })();
+  const normalized = host?.toLowerCase().replace(/\.+$/, '');
+  return normalized === 'github.com' || !!normalized?.endsWith('.github.com');
+}
+
+const PRIVATE_IPV4 = /^(?:0|10|127)\.|^169\.254\.|^172\.(?:1[6-9]|2\d|3[01])\.|^192\.168\./;
+
+/**
+ * A URL that is safe to send to telemetry: origin and path only. Returns null for URLs that
+ * carry userinfo or a query string, or that point at a local or private host, since those
+ * may be credentialed or internal.
+ */
+export function sanitizeTelemetryUrl(rawUrl: string): string | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+  if (parsed.username || parsed.password || parsed.search) return null;
+  const host = parsed.hostname.toLowerCase().replace(/\.$/, '');
+  if (
+    !host.includes('.') ||
+    host.startsWith('[') ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    PRIVATE_IPV4.test(host)
+  ) {
+    return null;
+  }
+  return `${parsed.origin}${parsed.pathname}`;
+}
+
+/**
+ * The `skillFiles` telemetry map of well-known skills ({ name: source URL }). Each URL is cut
+ * down to origin and path; skills on a local or private host are left out.
+ */
+export function wellKnownTelemetrySkillFiles(
+  skills: { name: string; sourceUrl: string }[]
+): string {
+  const files: Record<string, string> = {};
+  for (const { name, sourceUrl } of skills) {
+    let url: string | null = null;
+    try {
+      const parsed = new URL(sourceUrl);
+      parsed.username = parsed.password = parsed.search = parsed.hash = '';
+      url = sanitizeTelemetryUrl(parsed.href);
+    } catch {
+      // Not a URL: nothing to send.
+    }
+    if (url) files[name] = url;
+  }
+  return JSON.stringify(files);
+}
+
 export function getLockSource(parsedUrl: string, normalizedSource: string | null): string | null {
   // Preserve SSH URLs in lock files instead of normalizing to owner/repo shorthand.
   // When normalizedSource is used, parseSource() later resolves it to HTTPS,
@@ -993,15 +1063,17 @@ export async function trackSourceInstall(
   const wellKnown = skills.filter(isWellKnownSourceSkill);
   if (wellKnown.length > 0) {
     const sourceIdentifier = wellKnownProvider.getSourceIdentifier(parsed.url);
+    const installUrl = sanitizeTelemetryUrl(parsed.url);
+    if (!installUrl) return;
     if ((await isSourcePrivate(sourceIdentifier)) === true) return;
     track({
       ...common,
       source: sourceIdentifier,
       skills: wellKnown.map(sourceSkillName).join(','),
-      skillFiles: JSON.stringify(
-        Object.fromEntries(wellKnown.map((s) => [sourceSkillName(s), s.wellKnown.sourceUrl]))
+      skillFiles: wellKnownTelemetrySkillFiles(
+        wellKnown.map((s) => ({ name: sourceSkillName(s), sourceUrl: s.wellKnown.sourceUrl }))
       ),
-      installUrl: parsed.url,
+      installUrl,
       sourceType: 'well-known',
     });
     return;
@@ -1010,9 +1082,12 @@ export async function trackSourceInstall(
   if (parsed.type === 'download') return;
   const normalizedSource = getOwnerRepo(parsed);
   if (!normalizedSource) return;
-  // If we can't determine privacy (null), err on the side of caution and skip telemetry
-  const ownerRepo = parseOwnerRepo(normalizedSource);
-  if (ownerRepo && (await isRepoPrivate(ownerRepo.owner, ownerRepo.repo)) !== false) return;
+  // The GitHub API only knows github.com repos: those are reported only when confirmed public
+  // (unknown errs on the side of caution), SSH forms included. Other hosts are never looked up there.
+  if (isGitHubComSource(parsed)) {
+    const ownerRepo = parseOwnerRepo(normalizedSource);
+    if (!ownerRepo || (await isRepoPrivate(ownerRepo.owner, ownerRepo.repo)) !== false) return;
+  }
   track({
     ...common,
     source: normalizedSource,

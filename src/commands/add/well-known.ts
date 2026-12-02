@@ -44,6 +44,8 @@ import {
   recordProjectLock,
   releaseSource,
   reportLockWriteFailure,
+  sanitizeTelemetryUrl,
+  wellKnownTelemetrySkillFiles,
 } from './pipeline.ts';
 import type { AddOptions } from './add.ts';
 import {
@@ -559,23 +561,20 @@ export async function handleWellKnownSkills(
   const successful = results.filter((r) => r.success);
   const successfulSkillNames = new Set(successful.map((r) => r.skill));
 
-  // Build skillFiles map: { skillName: sourceUrl }
-  const skillFiles: Record<string, string> = {};
-  for (const skill of selectedSkills) {
-    skillFiles[sourceName(skill)] = skill.sourceUrl;
-  }
-
   // Privacy promise was started before installation — should be resolved by now
   const isPrivate = await wellKnownPrivacyPromise;
-  if (isPrivate !== true) {
+  const installUrl = sanitizeTelemetryUrl(url);
+  if (isPrivate !== true && installUrl) {
     track({
       event: 'install',
       source: sourceIdentifier,
       skills: selectedSkills.map(sourceName).join(','),
       agents: targetAgents.join(','),
       ...(installGlobally && { global: '1' }),
-      skillFiles: JSON.stringify(skillFiles),
-      installUrl: url,
+      skillFiles: wellKnownTelemetrySkillFiles(
+        selectedSkills.map((skill) => ({ name: sourceName(skill), sourceUrl: skill.sourceUrl }))
+      ),
+      installUrl,
       metadata: options.metadata,
       sourceType: 'well-known',
     });
