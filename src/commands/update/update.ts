@@ -273,6 +273,7 @@ export function parseUpdateOptions(args: string[]): UpdateCheckOptions {
     'bypass-audit': { type: 'boolean' },
     source: { type: 'string', value: 'a skill source' },
   });
+  for (const option of unknown) errors.push(diagnostics.SKILLS_UNKNOWN_OPTION({ option }));
   throwFirstError(errors);
   if (values.source && values.source.length > 1) {
     throw diagnostics.SKILLS_DUPLICATE_OPTION({ option: '--source' });
@@ -284,10 +285,7 @@ export function parseUpdateOptions(args: string[]): UpdateCheckOptions {
   if (values.prune) options.prune = true;
   if (values.discover) options.discover = true;
   if (values['bypass-audit']) options.bypassAudit = true;
-  if (values.source?.[0]) {
-    if (unknown[0]) throw diagnostics.SKILLS_UNKNOWN_OPTION({ option: unknown[0] });
-    options.source = values.source[0];
-  }
+  if (values.source?.[0]) options.source = values.source[0];
   if (positionals.length > 0) options.skills = positionals;
   return options;
 }
