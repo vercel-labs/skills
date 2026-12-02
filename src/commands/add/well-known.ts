@@ -259,7 +259,8 @@ export async function handleWellKnownSkills(
   source: string,
   url: string,
   options: AddOptions,
-  spinner: Spinner
+  spinner: Spinner,
+  namedAgents: string[] | undefined
 ): Promise<AgentType[] | null> {
   spinner.start('Discovering skills from well-known endpoint...');
 
@@ -427,7 +428,7 @@ export async function handleWellKnownSkills(
 
   targetAgents = skipAgentsWithoutGlobalDir(targetAgents, {
     global: installGlobally,
-    agent: options.agent,
+    agent: namedAgents,
   });
 
   // Surface an unusable lock before touching disk rather than after installing.
