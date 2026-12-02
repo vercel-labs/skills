@@ -55,8 +55,13 @@ export function parseFindOptions(args: string[]): ParseFindOptionsResult {
   return { query: positionals.join(' '), options, errors };
 }
 
-export function searchSkillsAPI(query: string, owner?: string): Promise<SearchSkill[]> {
-  return fetchSearchMatches(query, owner).catch(() => []);
+export async function searchSkillsAPI(query: string, owner?: string): Promise<SearchSkill[]> {
+  try {
+    return await fetchSearchMatches(query, owner);
+  } catch (error) {
+    if (diagnostics.SKILLS_SEARCH_FAILED.is(error)) throw error;
+    throw diagnostics.SKILLS_SEARCH_FAILED({ detail: formatError(error), cause: error });
+  }
 }
 
 export function searchSkills(query: string, owner?: string) {
@@ -76,6 +81,8 @@ async function runSearchPrompt(initialQuery = '', owner?: string): Promise<Searc
   let selectedIndex = 0;
   let query = initialQuery;
   let loading = false;
+  let searchError: string | undefined;
+  let searchId = 0;
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
   let lastRenderedLines = 0;
 
@@ -114,6 +121,8 @@ async function runSearchPrompt(initialQuery = '', owner?: string): Promise<Searc
       lines.push(`${DIM}Start typing to search (min 2 chars)${RESET}`);
     } else if (results.length === 0 && loading) {
       lines.push(`${DIM}Searching…${RESET}`);
+    } else if (searchError) {
+      lines.push(`${DIM}Search failed: ${searchError}${RESET}`);
     } else if (results.length === 0) {
       lines.push(`${DIM}No skills found${RESET}`);
     } else {
@@ -146,6 +155,8 @@ async function runSearchPrompt(initialQuery = '', owner?: string): Promise<Searc
   }
 
   function triggerSearch(q: string): void {
+    const id = ++searchId;
+    searchError = undefined;
     // Always clear any pending debounce timer
     if (debounceTimer) {
       clearTimeout(debounceTimer);
@@ -172,14 +183,20 @@ async function runSearchPrompt(initialQuery = '', owner?: string): Promise<Searc
 
     debounceTimer = setTimeout(async () => {
       try {
-        results = (await searchSkills(q, owner)).skills;
+        const matches = (await searchSkills(q, owner)).skills;
+        if (id !== searchId) return;
+        results = matches;
         selectedIndex = 0;
-      } catch {
+      } catch (error) {
+        if (id !== searchId) return;
         results = [];
+        searchError = formatError(error);
       } finally {
-        loading = false;
-        debounceTimer = null;
-        render();
+        if (id === searchId) {
+          loading = false;
+          debounceTimer = null;
+          render();
+        }
       }
     }, debounceMs);
   }
@@ -192,6 +209,7 @@ async function runSearchPrompt(initialQuery = '', owner?: string): Promise<Searc
 
   return new Promise((resolve) => {
     function cleanup(): void {
+      searchId++;
       process.stdin.removeListener('keypress', handleKeypress);
       if (process.stdin.isTTY) {
         process.stdin.setRawMode(false);

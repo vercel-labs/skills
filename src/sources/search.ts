@@ -69,12 +69,13 @@ export async function searchRankedSkills(
   }
 
   const subqueries = terms.map((_, i) => terms.filter((_, j) => j !== i).join(' '));
-  const partialLists = await Promise.all(subqueries.map((q) => fetchMatches(q).catch(() => [])));
+  const partialLists = await Promise.allSettled(subqueries.map((q) => fetchMatches(q)));
 
   const seen = new Set(exact.map((skill) => skill.slug));
   const candidates = new Map<string, { skill: SearchSkill; hits: number; bestRank: number }>();
   for (const list of partialLists) {
-    list.forEach((skill, rank) => {
+    if (list.status === 'rejected') continue;
+    list.value.forEach((skill, rank) => {
       if (seen.has(skill.slug)) return;
       const entry = candidates.get(skill.slug);
       if (entry) {
@@ -84,6 +85,11 @@ export async function searchRankedSkills(
         candidates.set(skill.slug, { skill, hits: 1, bestRank: rank });
       }
     });
+  }
+
+  if (exact.length === 0 && candidates.size === 0) {
+    const failed = partialLists.find((list) => list.status === 'rejected');
+    if (failed) throw failed.reason;
   }
 
   const partial = [...candidates.values()]

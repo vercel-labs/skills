@@ -51,6 +51,15 @@ describe('searchSkillsAPI', () => {
     expect(url.searchParams.has('limit')).toBe(false);
   });
 
+  it('reports a network rejection as a search failure', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('fetch failed')));
+
+    await expect(searchSkillsAPI('next')).rejects.toMatchObject({
+      code: 'SKILLS_SEARCH_FAILED',
+      message: 'Could not search for skills: fetch failed',
+    });
+  });
+
   it('preserves API relevance order over install counts', async () => {
     const skills = [
       {
@@ -171,6 +180,36 @@ describe('searchSkills', () => {
 
     expect(result.exactCount).toBe(0);
     expect(result.skills.map((s) => s.name)).toEqual(['both', 'only-ab']);
+  });
+
+  it.each(['analyzer', 'next analyzer'])(
+    'rejects a failed search for %s instead of reporting no matches',
+    async (query) => {
+      vi.stubGlobal('fetch', async (input: string) => {
+        const term = new URL(input).searchParams.get('q');
+        return term === 'analyzer'
+          ? { ok: false, status: 503 }
+          : { ok: true, json: async () => ({ skills: [] }) };
+      });
+      vi.stubEnv('DISABLE_TELEMETRY', '1');
+      const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+      await expect(runFind([query])).rejects.toMatchObject({ code: 'SKILLS_SEARCH_FAILED' });
+      expect(log).not.toHaveBeenCalled();
+    }
+  );
+
+  it('keeps available matches when a fallback request fails', async () => {
+    vi.stubGlobal('fetch', async (input: string) => {
+      const term = new URL(input).searchParams.get('q');
+      if (term === 'analyzer') return { ok: false, status: 503 };
+      return { ok: true, json: async () => ({ skills: term === 'next' ? [skill('next')] : [] }) };
+    });
+
+    const result = await searchSkills('next analyzer');
+
+    expect(result.exactCount).toBe(0);
+    expect(result.skills.map((entry) => entry.name)).toEqual(['next']);
   });
 
   it('labels partial matches in non-interactive output', async () => {
