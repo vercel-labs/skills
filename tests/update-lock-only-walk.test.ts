@@ -134,6 +134,7 @@ describe('project update reads locked skill paths', () => {
     const result = update();
 
     expect(result.stdout).toContain('appear to have been deleted upstream');
+    expect(result.stdout).toContain('npx skills update -p --prune');
     expect(result.stdout).not.toContain('Updated alpha');
     expect(lock().skills.alpha?.skillPath).toBe('skills/alpha/SKILL.md');
   });
@@ -146,6 +147,7 @@ describe('project update reads locked skill paths', () => {
     const result = runCli(['update', '-p', '-y', '--prune'], project);
 
     expect(result.exitCode).toBe(0);
+    expect(result.stdout).not.toContain('npx skills update -p --prune');
     expect(existsSync(join(project, '.claude', 'skills', 'alpha'))).toBe(false);
     expect(existsSync(join(project, '.agents', 'skills', 'alpha'))).toBe(false);
     expect(lock().skills.alpha).toBeUndefined();
