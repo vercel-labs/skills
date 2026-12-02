@@ -1,11 +1,17 @@
-import { mkdtempSync } from 'node:fs';
+import { mkdirSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 // Agent definitions resolve home folders (`homedir()`, CLAUDE_CONFIG_DIR, CODEX_HOME, ...)
 // once, when they are imported. Tests that stub HOME afterwards would still write into the
 // developer's real agent folders, so point every test worker at a throwaway home first.
-const home = mkdtempSync(join(tmpdir(), 'skills-test-home-'));
+// On Windows the system temp folder sits under AppData, which would leak into every agent
+// path and break tests that check paths are not platform-specific, so use a git-ignored
+// cache folder in the workspace there instead.
+const base =
+  process.platform === 'win32' ? join(process.cwd(), 'node_modules', '.cache') : tmpdir();
+mkdirSync(base, { recursive: true });
+const home = mkdtempSync(join(base, 'skills-test-home-'));
 process.env.HOME = home;
 process.env.USERPROFILE = home;
 
