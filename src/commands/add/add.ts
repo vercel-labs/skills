@@ -149,8 +149,6 @@ interface AddJsonResult {
   fallback?: BlobFallback;
 }
 
-const EXCLUDED_SKILL_REASON = 'Excluded by --exclude';
-
 async function selectAddSkills(
   discovered: Skill[],
   requested: string[],
@@ -219,9 +217,9 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
    */
   const emitJsonAndExit: (code: number, errorMessage?: string) => never = (code, errorMessage) => {
     if (jsonMode) {
-      if (errorMessage !== undefined) console.error(errorMessage);
-      if (code !== 0 && jsonResults.length === 0) {
-        jsonResults.push({ status: 'failed', error: errorMessage ?? 'Installation failed' });
+      if (errorMessage !== undefined) {
+        console.error(errorMessage);
+        jsonResults.push({ status: 'failed', error: errorMessage });
       }
       emitJson();
     }
@@ -527,7 +525,7 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
           jsonResults.push({
             name,
             status: 'skipped',
-            reason: excluded ? EXCLUDED_SKILL_REASON : 'No matching skill found in source',
+            reason: excluded ? 'Excluded by --exclude' : 'No matching skill found in source',
           });
         }
       }
@@ -545,7 +543,8 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
         });
         p.log.error(formatError(error));
         await cleanup(tempDir);
-        emitJsonAndExit(1, error.message);
+        // Each missing selector already has its own skipped result.
+        emitJsonAndExit(1);
       }
 
       p.log.info(
@@ -932,12 +931,14 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
     // JSON output: one entry per skill, collapsing per-skill×agent results.
     // A skill is failed if any target failed, otherwise installed.
     if (jsonMode) {
+      let hasFailure = failed.length > 0 || skipped.some((entry) => !entry.excluded);
       const jsonSource =
         normalizedSource ?? (parsed.type === 'local' ? parsed.localPath! : parsed.url);
       for (const skill of selectedSkills) {
         const name = getSkillDisplayName(skill);
         const skillResults = results.filter((r) => r.skill === name);
         if (skillResults.length === 0) {
+          hasFailure = true;
           jsonResults.push({
             name,
             status: 'skipped',
@@ -973,15 +974,7 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
         });
       }
       emitJson();
-      // Explicit exclusions are intentional skips, unlike missing skill names.
-      if (
-        failed.length > 0 ||
-        jsonResults.some(
-          (result) => result.status === 'skipped' && result.reason !== EXCLUDED_SKILL_REASON
-        )
-      ) {
-        process.exitCode = 1;
-      }
+      if (hasFailure) process.exitCode = 1;
       return; // the finally block handles tempDir cleanup
     }
 
