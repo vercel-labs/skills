@@ -589,12 +589,25 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
       if (!targetAgents.includes('eve')) targetAgents = [...targetAgents, 'eve'];
     }
 
+    // Check if any selected agents support global installation
+    const supportsGlobal = targetAgents.some((a) => agents[a].globalSkillsDir !== undefined);
+
+    if (scope === undefined && !options.yes && supportsGlobal) {
+      scope = await promptForInstallScope(() => cleanup(tempDir));
+    }
+    const installGlobally = scope ?? false;
+
+    targetAgents = skipAgentsWithoutGlobalDir(targetAgents, {
+      global: installGlobally,
+      agent: namedAgents,
+    });
+
     // Eve supports subagents, each with their own skills directory at
     // agent/subagents/<name>/skills in addition to the root agent/skills.
     // When Eve is a target, choose which of those to install into.
     let eveSubagentTargets: Array<string | undefined> = [undefined];
     if (targetAgents.includes('eve')) {
-      const availableSubagents = getEveSubagents(process.cwd());
+      const availableSubagents = installGlobally ? [] : getEveSubagents(process.cwd());
 
       if (options.subagent && options.subagent.length > 0) {
         // Non-interactive: 'root' or '.' selects the root agent.
@@ -627,18 +640,6 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
       }
     }
 
-    // Check if any selected agents support global installation
-    const supportsGlobal = targetAgents.some((a) => agents[a].globalSkillsDir !== undefined);
-
-    if (scope === undefined && !options.yes && supportsGlobal) {
-      scope = await promptForInstallScope(() => cleanup(tempDir));
-    }
-    const installGlobally = scope ?? false;
-
-    targetAgents = skipAgentsWithoutGlobalDir(targetAgents, {
-      global: installGlobally,
-      agent: namedAgents,
-    });
     const installTargets = buildInstallTargets(targetAgents, eveSubagentTargets);
 
     // Surface an unusable lock before touching disk rather than after installing.

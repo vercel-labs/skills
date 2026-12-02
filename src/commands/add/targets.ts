@@ -409,7 +409,10 @@ export async function chooseTargetAgents(
     const selected = await promptForAgents(
       'Which agents do you want to install to?',
       allAgents
-        .filter((agent) => !eve || agent !== 'eve')
+        .filter(
+          (agent) =>
+            (!eve || agent !== 'eve') && (!scope || agents[agent].globalSkillsDir !== undefined)
+        )
         .map((agent) => ({ value: agent, label: agents[agent].displayName }))
     );
     if (isCancelled(selected)) await cancel();
