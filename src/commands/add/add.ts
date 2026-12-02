@@ -429,7 +429,7 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
       emitJsonAndExit(1, error.message);
     }
 
-    const excluded = matchSkillExclusions(discoveredSkills, options.exclude, (skill) => [
+    const excluded = await matchSkillExclusions(discoveredSkills, options.exclude, (skill) => [
       getSkillDisplayName(skill),
     ]);
     const isExcluded = (skill: Skill) => excluded.has(skill);
@@ -1089,36 +1089,58 @@ const ADD_OPTIONS = {
   rename: { type: 'string', value: 'a skill name' },
 } as const;
 
-// Split comma-separated selectors without splitting commas inside glob groups.
-function splitExcludePatterns(value: string): string[] {
-  const parts: string[] = [];
-  const groups: string[] = [];
-  let start = 0;
-  let escaped = false;
-  for (let i = 0; i < value.length; i++) {
-    const char = value[i]!;
-    if (escaped) {
-      escaped = false;
-      continue;
-    }
-    if (char === '\\') {
-      escaped = true;
-      continue;
-    }
-    if (groups.at(-1) === '[') {
-      if (char === ']') groups.pop();
-      continue;
-    }
-    if (char === '{' || char === '[' || char === '(') groups.push(char);
-    else if ((char === '}' && groups.at(-1) === '{') || (char === ')' && groups.at(-1) === '('))
-      groups.pop();
-    else if (char === ',' && groups.length === 0) {
-      parts.push(value.slice(start, i).trim());
-      start = i + 1;
+// A ']' can be the first member of a bracket expression, or part of a POSIX
+// class such as [:digit:]. Only a complete expression hides its contents.
+function characterClassEnds(value: string): Map<number, number> {
+  const ends = new Map<number, number>();
+  let start = -1;
+  let firstMember = 0;
+  for (const token of value.matchAll(/\\[\s\S]|\[:[a-z]+:\]|\[|\]/gi)) {
+    if (token[0] === '[' && start === -1) {
+      start = token.index;
+      const negated = value[start + 1] === '!' || value[start + 1] === '^';
+      firstMember = start + (negated ? 2 : 1);
+    } else if (token[0] === ']' && start !== -1 && token.index > firstMember) {
+      ends.set(start, token.index);
+      start = -1;
     }
   }
-  parts.push(value.slice(start).trim());
-  return parts.filter(Boolean);
+  return ends;
+}
+
+function splitExcludePatterns(value: string): string[] {
+  const classes = characterClassEnds(value);
+  const braces: number[] = [];
+  const extglobs: number[] = [];
+  const commas: number[] = [];
+  for (let i = 0; i < value.length; i++) {
+    const char = value[i]!;
+    const classEnd = classes.get(i);
+    if (classEnd !== undefined) i = classEnd;
+    else if (char === '\\') i++;
+    else if (char === ',') commas.push(i);
+    else if (char === '{') braces.push(i);
+    else if ('?*+@!'.includes(char) && value[i + 1] === '(') {
+      extglobs.push(i);
+      i++;
+    } else if (char === '}' || char === ')') {
+      const start = (char === '}' ? braces : extglobs).pop();
+      // An unmatched opener is literal. Discard commas only once its group closes.
+      if (start !== undefined) {
+        while (commas.length && commas[commas.length - 1]! > start) commas.pop();
+      }
+    }
+  }
+
+  let start = 0;
+  commas.push(value.length);
+  return commas
+    .map((end) => {
+      const pattern = value.slice(start, end).trim();
+      start = end + 1;
+      return pattern;
+    })
+    .filter(Boolean);
 }
 
 // Parse command line options from args array. Unknown options are ignored:

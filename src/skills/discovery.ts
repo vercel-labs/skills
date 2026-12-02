@@ -377,22 +377,23 @@ export function getSkillDisplayName(skill: Skill): string {
   return skill.name || basename(skill.path);
 }
 
+function matchSkillName<T>(skills: T[], input: string, namesOf: (skill: T) => string[]): T[] {
+  const name = input.toLowerCase();
+  const exact = skills.filter((skill) => namesOf(skill).some((n) => n.toLowerCase() === name));
+  if (exact.length) return exact;
+  const slug = normalizeSkillName(input);
+  return skills.filter((skill) => namesOf(skill).some((n) => normalizeSkillName(n) === slug));
+}
+
 /**
  * Filter skills by name, falling back to slug matching when no exact name matches.
  */
 export function filterSkills(skills: Skill[], inputNames: string[]): Skill[] {
-  const selected = new Set<Skill>();
-  for (const input of inputNames) {
-    const exact = skills.filter(
-      (skill) => getSkillDisplayName(skill).toLowerCase() === input.toLowerCase()
-    );
-    const matches = exact.length
-      ? exact
-      : skills.filter(
-          (skill) => normalizeSkillName(getSkillDisplayName(skill)) === normalizeSkillName(input)
-        );
-    for (const skill of matches) selected.add(skill);
-  }
+  const selected = new Set(
+    inputNames.flatMap((input) =>
+      matchSkillName(skills, input, (skill) => [getSkillDisplayName(skill)])
+    )
+  );
   return skills.filter((skill) => selected.has(skill));
 }
 
@@ -424,23 +425,27 @@ export function matchSkillGlob<T extends { metadata?: unknown }>(
  * glob. Unlike `--skill`, a glob also matches internal skills: excluding one
  * can only narrow the installation.
  */
-export function matchSkillExclusions<T>(
+export async function matchSkillExclusions<T>(
   skills: T[],
   patterns: string[] | undefined,
   namesOf: (skill: T) => string[]
-): Set<T> {
+): Promise<Set<T>> {
   const excluded = new Set<T>();
-  const withName = (match: (name: string) => boolean) =>
-    skills.filter((skill) => namesOf(skill).some((name) => match(name.toLowerCase())));
   for (const pattern of patterns ?? []) {
     // A comma inside one pattern is written `\,` on the command line.
     const name = pattern.replaceAll('\\,', ',').toLowerCase();
-    let matches = pattern === '*' ? skills : withName((n) => n === name);
-    if (matches.length === 0) {
-      matches = withName((n) => normalizeSkillName(n) === normalizeSkillName(name));
-    }
+    let matches = pattern === '*' ? skills : matchSkillName(skills, name, namesOf);
     if (matches.length === 0 && isSkillGlob(name)) {
-      matches = withName((n) => posix.matchesGlob(n, name));
+      // path.matchesGlob treats backslashes as path separators. Keep escapes
+      // in the pattern so a literal comma survives brace expansion.
+      const { Minimatch } = await import('minimatch');
+      const glob = new Minimatch(pattern.toLowerCase(), {
+        platform: 'linux',
+        nocase: true,
+        nonegate: true,
+        nocomment: true,
+      });
+      matches = skills.filter((skill) => namesOf(skill).some((n) => glob.match(n.toLowerCase())));
     }
     for (const skill of matches) excluded.add(skill);
   }

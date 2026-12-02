@@ -291,7 +291,7 @@ export async function handleWellKnownSkills(
   }
 
   const discoveredSkills = skills;
-  const excluded = matchSkillExclusions(skills, options.exclude, (skill) => [
+  const excluded = await matchSkillExclusions(skills, options.exclude, (skill) => [
     skill.name,
     skill.installName,
   ]);
