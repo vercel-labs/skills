@@ -153,6 +153,16 @@ export type NormalizedWellKnownEntry =
       indexEntry: WellKnownSkillEntryV2;
     };
 
+function legacySkillUrls(entry: Extract<NormalizedWellKnownEntry, { version: '0.1.0' }>) {
+  const directory = `${entry.baseUrl.replace(/\/$/, '')}/${entry.wellKnownPath}/${entry.name}`;
+  return { directory, skillMd: `${directory}/SKILL.md` };
+}
+
+/** The URL an installation records for this index entry. */
+export function wellKnownEntrySourceUrl(entry: NormalizedWellKnownEntry): string {
+  return entry.version === '0.2.0' ? entry.artifactUrl : legacySkillUrls(entry).skillMd;
+}
+
 /**
  * Represents a skill with all installable files fetched from a well-known endpoint.
  */
@@ -526,8 +536,7 @@ export class WellKnownProvider implements HostProvider {
     entry: Extract<NormalizedWellKnownEntry, { version: '0.1.0' }>
   ): Promise<DiscoveredWellKnownSkill | null> {
     try {
-      const skillBaseUrl = `${entry.baseUrl.replace(/\/$/, '')}/${entry.wellKnownPath}/${entry.name}`;
-      const skillMdUrl = `${skillBaseUrl}/SKILL.md`;
+      const { directory: skillBaseUrl, skillMd: skillMdUrl } = legacySkillUrls(entry);
       const response = await fetch(skillMdUrl, {
         signal: AbortSignal.timeout(FILE_FETCH_TIMEOUT_MS),
       });

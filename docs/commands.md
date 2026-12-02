@@ -233,6 +233,7 @@ npx skills update -p -y --discover
 | `-g, --global`  | Only update global skills                                                 |
 | `-p, --project` | Only update project skills                                                |
 | `-y, --yes`     | Skip scope prompt (auto-detect: project if in a project dir, else global) |
+| `--source`      | Only check or update skills from this lock source (`owner/repo` or URL)   |
 | `--prune`       | Remove verified, unchanged project skills deleted upstream                |
 | `--discover`    | Install new skills from tracked Git sources                               |
 | `[skills...]`   | Update specific skills by name instead of all                             |
