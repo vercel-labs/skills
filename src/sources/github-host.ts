@@ -1,11 +1,15 @@
 const DEFAULT_GITHUB_HOST = 'github.com';
 
+/** RFC 1123 hostname: dot-separated labels that never start or end with `-`. */
+const VALID_HOSTNAME =
+  /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/i;
+
 /**
  * Return the GitHub host selected by the GitHub CLI.
  *
  * GH_HOST is expected to be a hostname, not a URL.
  * Invalid values fall back to github.com instead of being interpolated into
- * clone URLs.
+ * clone URLs or passed to `gh` as flags.
  */
 export function getGitHubHost(): string {
   const configuredHost = process.env.GH_HOST?.trim();
@@ -25,7 +29,7 @@ export function getGitHubHost(): string {
     ) {
       return DEFAULT_GITHUB_HOST;
     }
-    return parsed.hostname;
+    return VALID_HOSTNAME.test(parsed.hostname) ? parsed.hostname : DEFAULT_GITHUB_HOST;
   } catch {
     return DEFAULT_GITHUB_HOST;
   }
