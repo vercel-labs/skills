@@ -77,6 +77,7 @@ For GitHub tree lookups, `skills` first tries the API anonymously, then an expli
 | `-y, --yes`               | Skip all confirmation prompts                                                                                                                               |
 | `--all`                   | Install all skills to all agents without prompts                                                                                                            |
 | `-q, --quiet`             | Suppress informational output                                                                                                                               |
+| `--bypass-audit`          | Skip skills.sh security audit checks                                                                                                                        |
 
 ### Examples
 
@@ -154,6 +155,8 @@ npx skills use vercel-labs/agent-skills --skill web-design-guidelines --agent cl
 ```
 
 `skills use` resolves sources the same way as `skills add`, writes the selected skill files to a temporary directory, and prints only the generated prompt to stdout unless `--agent` is provided. With `--agent`, it starts one supported agent interactively with the generated prompt.
+
+Before that, a skill from a public GitHub repository that the security audits on [skills.sh](https://skills.sh) flag is reported on stderr with finding details and direct review links, as `skills add` and `skills update` show. When `--agent` is used in an interactive terminal, `skills use` asks before starting the agent. Pass `--bypass-audit` (or set `DO_NOT_TRACK=1` / `DISABLE_TELEMETRY=1`) to skip security audit checks.
 
 ## `skills list`
 
@@ -236,6 +239,7 @@ npx skills update -p -y --discover
 | `--source`      | Only check or update skills from this lock source (`owner/repo` or URL)   |
 | `--prune`       | Remove verified, unchanged project skills deleted upstream                |
 | `--discover`    | Install new skills from tracked Git sources                               |
+| `--bypass-audit`| Skip skills.sh security audit checks                                      |
 | `[skills...]`   | Update specific skills by name instead of all                             |
 
 `--discover` uses the regular `add` search to find new skills in tracked Git sources at their
@@ -247,7 +251,7 @@ showing their existing installation suggestion; direct downloads are not scanned
 
 A skill installed from a direct download is downloaded again and reinstalled when its content hash differs from the lock, or when its folder is missing.
 
-Before reinstalling, `skills update` checks each update from a public GitHub repository against the security audits on [skills.sh](https://skills.sh). When they flag it (medium risk or higher, or Socket alerts), it shows the findings with a link to the audit page and asks before installing that skill. With `-y`, or without a terminal, it installs the update and shows the warning. `DISABLE_TELEMETRY=1` turns these audit requests off.
+Before reinstalling, `skills update` checks each update from a public GitHub repository against the security audits on [skills.sh](https://skills.sh). When they flag it (medium risk or higher, Socket alerts, or a warn/fail status), it shows the finding details and review links and asks before installing that skill. With `-y`, or without a terminal, it installs the update and shows the warning. Pass `--bypass-audit` (or set `DO_NOT_TRACK=1` / `DISABLE_TELEMETRY=1`) to skip these audit checks.
 
 Run `npx skills update -p -y --prune` to remove verified, unchanged project skills deleted upstream.
 The option only removes project skills when the original Git commit is available and every
