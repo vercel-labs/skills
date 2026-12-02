@@ -32,6 +32,14 @@ export interface InstalledSkillInfo {
   readonly agents: readonly string[];
   readonly source?: string;
   readonly renamedFrom?: string;
+  readonly status: 'tracked' | 'modified' | 'untracked' | 'missing';
+  readonly targets: readonly InstalledSkillTarget[];
+  readonly lock?: {
+    readonly sourceType: SourceType;
+    readonly ref?: string;
+    readonly commit?: string;
+  };
+  readonly metadata?: Readonly<Record<string, unknown>>;
 }
 export interface InstalledSkillTarget {
   readonly skill: string;
@@ -155,7 +163,7 @@ export type ProgressEvent = {
 };
 export type ProgressHandler = (_: ProgressEvent) => void;
 export type Scope = 'project' | 'global';
-export type SourceType = 'github' | 'gitlab' | 'git' | 'local' | 'well-known' | 'download';
+export type SourceType = 'github' | 'gitlab' | 'git' | 'local' | 'well-known' | 'download' | 'node_modules';
 export type WarningHandler = (_: Diagnostic<unknown>) => void;
 // #endregion
 

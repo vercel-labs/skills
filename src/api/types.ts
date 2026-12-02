@@ -21,8 +21,12 @@ export type Scope = 'project' | 'global';
  */
 export type InstallMode = 'auto' | 'symlink' | 'copy';
 
-/** The kind of source a skill came from. */
-export type SourceType = 'github' | 'gitlab' | 'git' | 'local' | 'well-known' | 'download';
+/**
+ * The kind of source a skill came from. `node_modules` only appears in the
+ * lock details of skills that `experimental_sync` installed.
+ */
+export type SourceType =
+  'github' | 'gitlab' | 'git' | 'local' | 'well-known' | 'download' | 'node_modules';
 
 /** Settings that can come from shared config and be overridden per call. */
 export interface InstallSettings {
@@ -247,12 +251,12 @@ export interface ListOptions extends BaseOptions {
   agents?: readonly string[];
 }
 
-/** A skill installed on disk. */
+/** A skill on disk or recorded in the lock file. */
 export interface InstalledSkillInfo {
   readonly name: string;
   readonly description: string;
   readonly scope: Scope;
-  /** The skill directory (the canonical copy when agents share one). */
+  /** The skill directory, or its expected canonical directory when missing. */
   readonly path: string;
   /** Detected agents that have the skill. */
   readonly agents: readonly string[];
@@ -260,6 +264,18 @@ export interface InstalledSkillInfo {
   readonly source?: string;
   /** The name the source publishes the skill under, when it was installed under another name. */
   readonly renamedFrom?: string;
+  /** As reported by `skills list --json`. */
+  readonly status: 'tracked' | 'modified' | 'untracked' | 'missing';
+  /** The skill's on-disk agent placements. Empty when the skill is missing. */
+  readonly targets: readonly InstalledSkillTarget[];
+  /** Details from the lock entry, when tracked. */
+  readonly lock?: {
+    readonly sourceType: SourceType;
+    readonly ref?: string;
+    readonly commit?: string;
+  };
+  /** The installed SKILL.md's frontmatter metadata, when present. */
+  readonly metadata?: Readonly<Record<string, unknown>>;
 }
 
 export interface ListResult {
