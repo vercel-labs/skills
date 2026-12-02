@@ -1095,14 +1095,14 @@ function flaggedAudits(data: SkillAuditData | undefined): string[] {
 }
 
 /**
- * Warn about `skills` that the partner audits flag, for commands that do not
- * show the Security Risk Assessments table. As for that table, audits are
- * only requested for repos GitHub confirms are public, once per repo, and a
- * failed request is skipped.
+ * A warning for each of `skills` that the partner audits flag, for commands
+ * that do not show the Security Risk Assessments table. As for that table,
+ * audits are only requested for repos GitHub confirms are public, once per
+ * repo, and a failed request is skipped.
  */
-export async function warnFlaggedAudits(
+export async function findFlaggedAudits(
   sources: Array<{ parsed: ParsedSource; skills: Skill[] }>
-): Promise<void> {
+): Promise<Map<Skill, Diagnostic<unknown>>> {
   const byRepo = new Map<string, { parsed: ParsedSource; skills: Skill[] }>();
   for (const { parsed, skills } of sources) {
     const repo = parsed.type === 'github' ? getOwnerRepo(parsed) : null;
@@ -1112,18 +1112,21 @@ export async function warnFlaggedAudits(
     byRepo.set(repo, group);
   }
   // DISABLE_TELEMETRY turns audits off, so skip the GitHub lookups too.
-  if (byRepo.size === 0 || !isTelemetryEnabled()) return;
-  const warnings = await mapConcurrent([...byRepo], async ([repo, { parsed, skills }]) => {
+  if (byRepo.size === 0 || !isTelemetryEnabled()) return new Map();
+  const found = await mapConcurrent([...byRepo], async ([repo, { parsed, skills }]) => {
     if ((await lookupGitHubRepo(parsed))?.private !== false) return [];
     const audits = await fetchAuditData(repo, skills.map(sourceSkillName));
-    return skills.flatMap((skill) => {
+    return skills.flatMap((skill): Array<[Skill, Diagnostic<unknown>]> => {
       const flagged = flaggedAudits(audits?.[sourceSkillName(skill)]);
       if (flagged.length === 0) return [];
       const url = `https://skills.sh/${repo}/${sourceSkillName(skill)}`;
       return [
-        diagnostics.SKILLS_AUDIT_FLAGGED({ skill: getSkillDisplayName(skill), flagged, url }),
+        [
+          skill,
+          diagnostics.SKILLS_AUDIT_FLAGGED({ skill: getSkillDisplayName(skill), flagged, url }),
+        ],
       ];
     });
   });
-  for (const warning of warnings.flat()) warn(warning);
+  return new Map(found.flat());
 }

@@ -18,6 +18,31 @@ import * as p from '@clack/prompts';
 import { readFileSync } from 'fs';
 import { stripAnsi } from '../src/utils/test-utils.ts';
 import { join, resolve } from 'path';
+import { diagnostics } from '../src/diagnostics.ts';
+import type { Skill } from '../src/types.ts';
+
+const { filterSkills } = await vi.importActual<typeof import('../src/skills/discovery.ts')>(
+  '../src/skills/discovery.ts'
+);
+
+/** Audits that flag the named skills, for findFlaggedAudits. */
+function flagSkills(...names: string[]) {
+  vi.mocked(add.findFlaggedAudits).mockImplementation(async (sources) => {
+    const flagged = sources
+      .flatMap((source) => source.skills)
+      .filter((s) => names.includes(s.name));
+    return new Map(
+      flagged.map((skill: Skill) => [
+        skill,
+        diagnostics.SKILLS_AUDIT_FLAGGED({
+          skill: skill.name,
+          flagged: ['Snyk: high risk'],
+          url: `https://skills.sh/owner/repo/${skill.name}`,
+        }),
+      ])
+    );
+  });
+}
 
 // Mock dependencies
 vi.mock('../src/sources/git.ts');
@@ -47,7 +72,7 @@ vi.mock('../src/commands/add/pipeline.ts', async (importOriginal) => {
     releaseSource: vi.fn(),
     recordProjectLock: vi.fn(),
     recordGlobalWellKnownLock: vi.fn(),
-    warnFlaggedAudits: vi.fn(),
+    findFlaggedAudits: vi.fn(),
   };
 });
 
@@ -120,6 +145,8 @@ function fetchedParsed() {
 describe('Update Cleanup Unit Tests', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(skills.filterSkills).mockImplementation(filterSkills);
+    vi.mocked(add.findFlaggedAudits).mockResolvedValue(new Map());
     process.exitCode = undefined;
     process.env.DISABLE_TELEMETRY = '1';
     vi.mocked(addTargets.nonInteractiveTargetAgents).mockResolvedValue(['cursor']);
@@ -422,8 +449,8 @@ describe('Update Cleanup Unit Tests', () => {
         expect.objectContaining({ computedHash: 'hash-b-new' })
       );
       expect(result.successCount).toBe(1);
-      // Only the reinstalled skill is checked against the security audits
-      expect(add.warnFlaggedAudits).toHaveBeenCalledWith([
+      // Only the changed skill is checked against the security audits, before it is installed
+      expect(add.findFlaggedAudits).toHaveBeenCalledWith([
         {
           parsed: expect.objectContaining({
             type: 'github',
@@ -432,6 +459,86 @@ describe('Update Cleanup Unit Tests', () => {
           skills: [expect.objectContaining({ name: 'skill-b' })],
         },
       ]);
+      expect(vi.mocked(add.findFlaggedAudits).mock.invocationCallOrder[0]).toBeLessThan(
+        vi.mocked(add.installToTargets).mock.invocationCallOrder[0]!
+      );
+    });
+
+    describe('when the security audits flag an update', () => {
+      beforeEach(() => {
+        vi.mocked(localLock.readLocalLock).mockResolvedValue({
+          version: 2,
+          skills: {
+            'skill-b': {
+              source: 'owner/repo',
+              sourceType: 'github',
+              skillPath: 'skills/skill-b/SKILL.md',
+              computedHash: 'hash-b-old',
+            },
+          },
+        });
+        vi.mocked(git.cloneRepo).mockResolvedValue('/tmp/repo');
+        vi.mocked(skills.discoverSkills).mockResolvedValue([
+          { name: 'skill-b', path: '/tmp/repo/skills/skill-b', description: 'B', rawContent: '' },
+        ]);
+        vi.mocked(localLock.computeSkillFolderHash).mockResolvedValue('hash-b-new');
+        flagSkills('skill-b');
+      });
+
+      it('shows the findings and skips the update when the user declines', async () => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        vi.mocked(p.confirm).mockResolvedValue(false);
+
+        const result = await updateProjectSkills();
+
+        expect(warn.mock.calls.flat().join(' ')).toContain('SKILLS_AUDIT_FLAGGED');
+        expect(p.confirm).toHaveBeenCalledWith(
+          expect.objectContaining({
+            message: 'Install the update for skill-b anyway?',
+            initialValue: false,
+          })
+        );
+        expect(add.installToTargets).not.toHaveBeenCalled();
+        expect(localLock.addSkillToLocalLock).not.toHaveBeenCalled();
+        expect(result).toMatchObject({ successCount: 0, failCount: 0 });
+      });
+
+      it('installs the update when the user agrees', async () => {
+        vi.spyOn(console, 'warn').mockImplementation(() => {});
+        vi.mocked(p.confirm).mockResolvedValue(true);
+
+        const result = await updateProjectSkills();
+
+        expect(add.installToTargets).toHaveBeenCalledWith(
+          expect.anything(),
+          [expect.objectContaining({ name: 'skill-b' })],
+          expect.anything()
+        );
+        expect(result.successCount).toBe(1);
+      });
+
+      it('installs the update with a warning and no prompt under --yes', async () => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+        const result = await updateProjectSkills({ yes: true });
+
+        expect(p.confirm).not.toHaveBeenCalled();
+        expect(warn.mock.calls.flat().join(' ')).toContain('SKILLS_AUDIT_FLAGGED');
+        expect(add.installToTargets).toHaveBeenCalledTimes(1);
+        expect(result.successCount).toBe(1);
+      });
+
+      it('installs the update with a warning and no prompt without a terminal', async () => {
+        Object.defineProperty(process.stdin, 'isTTY', { value: false, configurable: true });
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+        const result = await updateProjectSkills();
+
+        expect(p.confirm).not.toHaveBeenCalled();
+        expect(warn.mock.calls.flat().join(' ')).toContain('SKILLS_AUDIT_FLAGGED');
+        expect(add.installToTargets).toHaveBeenCalledTimes(1);
+        expect(result.successCount).toBe(1);
+      });
     });
 
     it('skips an ambiguous relocated project skill without deleting it', async () => {
@@ -1528,14 +1635,59 @@ describe('Update Cleanup Unit Tests', () => {
       expect(batches[0]![0].map((r) => r.skills)).toEqual([['skill-a'], ['skill-b']]);
       expect(add.installFetched).toHaveBeenCalledTimes(2);
       expect(result.successCount).toBe(2);
-      // Both updated skills are checked against the security audits, once
-      expect(add.warnFlaggedAudits).toHaveBeenCalledTimes(1);
-      expect(add.warnFlaggedAudits).toHaveBeenCalledWith(
-        ['skill-a', 'skill-b'].map((name) => ({
-          parsed: expect.objectContaining({ type: 'github' }),
-          skills: [expect.objectContaining({ name })],
+      // Every update is checked against the security audits once, before any is installed
+      expect(add.findFlaggedAudits).toHaveBeenCalledTimes(1);
+      expect(vi.mocked(add.findFlaggedAudits).mock.invocationCallOrder[0]).toBeLessThan(
+        Math.min(...vi.mocked(add.installFetched).mock.invocationCallOrder)
+      );
+    });
+
+    it('holds a flagged global update the user declines', async () => {
+      vi.mocked(skillLock.readSkillLock).mockResolvedValue({
+        version: 3,
+        skills: {
+          'skill-a': {
+            source: 'owner/repo',
+            skillPath: 'skills/skill-a/SKILL.md',
+            sourceType: 'github',
+            skillFolderHash: 'old-a',
+            installedAt: '',
+            updatedAt: '',
+          },
+        },
+      });
+      vi.mocked(blob.fetchRepoTree).mockResolvedValue({
+        sha: 'rootsha',
+        branch: 'main',
+        tree: [{ path: 'skills/skill-a/SKILL.md', type: 'blob', sha: 'sha1' }],
+      });
+      vi.mocked(blob.getSkillFolderHashFromTree).mockReturnValue('new-hash');
+      vi.mocked(add.fetchSources).mockImplementation(async (requests) =>
+        requests.map(({ parsed }) => ({
+          parsed,
+          resolved: {
+            skills: [{ name: 'skill-a', description: 'A', path: '/tmp/skill-a' }],
+            tempDir: null,
+            blobResult: null,
+          },
         }))
       );
+      flagSkills('skill-a');
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      vi.mocked(p.confirm).mockResolvedValue(false);
+
+      const result = await updateGlobalSkills();
+
+      expect(add.findFlaggedAudits).toHaveBeenCalledWith([
+        {
+          parsed: expect.objectContaining({ type: 'github' }),
+          skills: [expect.objectContaining({ name: 'skill-a' })],
+        },
+      ]);
+      expect(add.installFetched).not.toHaveBeenCalled();
+      expect(add.releaseSource).toHaveBeenCalledTimes(1);
+      expect(skillLock.addSkillToLock).not.toHaveBeenCalled();
+      expect(result).toMatchObject({ successCount: 0, failCount: 0 });
     });
 
     it('updates a global entry migrated without a folder hash', async () => {
