@@ -402,6 +402,10 @@ const baseDiagnostics = defineDiagnostics({
     SKILLS_INIT_FAILED: {
       why: (p: { path: string; detail: string }) => `Could not initialize ${p.path}: ${p.detail}`,
     },
+    SKILLS_INIT_NAME_OUTSIDE_CWD: {
+      why: (p: { name: string }) => `Skill name ${p.name} points outside the working directory.`,
+      fix: 'Use a folder name inside the working directory, e.g. my-skill.',
+    },
     SKILLS_SOURCE_FETCH_FAILED: {
       why: (p: { source: string; detail: string }) => `Could not fetch ${p.source}: ${p.detail}`,
     },

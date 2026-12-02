@@ -96,6 +96,8 @@ export type WarningHandler = (warning: Diagnostic<unknown>) => void;
 export interface InitResult {
   /** Absolute path to the created or existing SKILL.md. */
   readonly path: string;
+  /** `false` when the SKILL.md already existed and was left as it is. */
+  readonly created: boolean;
 }
 
 /** Runtime context shared by every operation. Never comes from a config file. */

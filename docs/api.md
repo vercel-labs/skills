@@ -37,7 +37,6 @@ The package is ESM only and requires Node.js 22.20 or later.
 | `getSupportedAgents()`          | Every supported agent (including `universal`): id, name, skills directories.     |
 | `detectAgents(options?)`        | Agents installed on this machine or in `cwd`, limited by `config.agents`.        |
 | `resolveSource(source, opts?)`  | Fetch a source and list its skills without installing. Returns a `SkillSource`.  |
-| `initSkill(name?, options?)`    | Create the same `SKILL.md` template as `skills init`.                            |
 | `installSkills(source, opts?)`  | Install skills from a source string or a `SkillSource`.                          |
 | `listSkills(options?)`          | Skills installed in the project, globally, or both, with their lock-file source. |
 | `removeSkills(names, options?)` | Remove skills by name (or lock source; `*` for all lock-tracked skills).         |
@@ -103,18 +102,6 @@ installed (`SKILLS_NO_MATCHING_SKILLS`) or several (`SKILLS_AMBIGUOUS_SKILL_SELE
 when a new name is not a safe folder name (lowercase letters, digits, `.`, `_`
 and `-`), or when two skills would end up with the same name
 (`SKILLS_INVALID_OPTION_VALUE`).
-
-### Initializing a skill
-
-```ts
-const { path } = await initSkill('my-skill', { cwd });
-```
-
-This writes the same template as `skills init my-skill` to
-`<cwd>/my-skill/SKILL.md` and returns its absolute path. Without a name, it
-writes `<cwd>/SKILL.md` and uses the folder name as the skill name. When the
-file already exists, the call keeps it as it is and returns its path. When the
-file cannot be written, the call throws `SKILLS_INIT_FAILED`.
 
 ## Behavior
 
@@ -237,7 +224,6 @@ Codes most API callers handle:
 | `SKILLS_GIT_AUTH_FAILED`, `SKILLS_GIT_SAML_SSO_BLOCKED` | Access was denied, or the repository does not exist.                 |
 | `SKILLS_GIT_CLONE_FAILED`                               | Cloning failed otherwise (including a missing ref).                  |
 | `SKILLS_SOURCE_FETCH_FAILED`                            | Fetching failed with an error that has no specific code.             |
-| `SKILLS_INIT_FAILED`                                    | `initSkill` could not create the folder or write `SKILL.md`.         |
 | `SKILLS_SOURCE_DISPOSED`                                | A `SkillSource` was used after `dispose()`.                          |
 | `SKILLS_NO_VALID_SKILLS`                                | The source contains no skills.                                       |
 | `SKILLS_NO_MATCHING_SKILLS`                             | A requested skill name is not in the source.                         |

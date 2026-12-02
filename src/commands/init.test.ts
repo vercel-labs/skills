@@ -1,8 +1,8 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { existsSync, rmSync, readFileSync, mkdirSync } from 'fs';
+import { existsSync, rmSync, readFileSync, mkdirSync, readdirSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
-import { runCliOutput, stripLogo } from '../utils/test-utils.ts';
+import { runCli, runCliOutput, stripLogo } from '../utils/test-utils.ts';
 import { parseFrontmatter } from '../skills/frontmatter.ts';
 
 describe('init command', () => {
@@ -114,6 +114,19 @@ describe('init command', () => {
     expect(output).toContain(
       'URL:     Host the file, then npx skills add https://example.com/my-skill/SKILL.md'
     );
+  });
+
+  it.each(['../outside', 'absolute'])('refuses %s because it resolves outside cwd', (name) => {
+    const cwd = join(testDir, 'project');
+    mkdirSync(cwd);
+    const arg = name === 'absolute' ? join(testDir, 'abs') : name;
+
+    const result = runCli(['init', arg], cwd);
+
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toContain('points outside the working directory');
+    expect(readdirSync(testDir)).toEqual(['project']);
+    expect(readdirSync(cwd)).toEqual([]);
   });
 
   it('should show error if skill already exists', () => {

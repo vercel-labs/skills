@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join, relative } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -30,6 +30,7 @@ describe('initSkill', () => {
     const result = await initSkill('my skill # best', { cwd: relative(process.cwd(), apiDir) });
 
     expect(result.path).toBe(join(apiDir, 'my skill # best', 'SKILL.md'));
+    expect(result.created).toBe(true);
     expect(Object.isFrozen(result)).toBe(true);
     expect(await readFile(result.path)).toEqual(
       await readFile(join(cliDir, 'my skill # best', 'SKILL.md'))
@@ -50,8 +51,29 @@ describe('initSkill', () => {
     const path = join(root, 'SKILL.md');
     await writeFile(path, 'My own skill instructions');
 
-    await expect(initSkill(undefined, { cwd: root })).resolves.toEqual({ path });
+    await expect(initSkill(undefined, { cwd: root })).resolves.toEqual({ path, created: false });
     await expect(readFile(path, 'utf8')).resolves.toBe('My own skill instructions');
+  });
+
+  it.each(['../outside', '..', 'nested/../../outside'])(
+    'refuses %s because it resolves outside cwd',
+    async (name) => {
+      const cwd = join(root, 'project');
+      await mkdir(cwd);
+
+      await expect(initSkill(name, { cwd })).rejects.toMatchObject({
+        code: 'SKILLS_INIT_NAME_OUTSIDE_CWD',
+      });
+      await expect(readdir(root)).resolves.toEqual(['project']);
+      await expect(readdir(cwd)).resolves.toEqual([]);
+    }
+  );
+
+  it('refuses an absolute path', async () => {
+    await expect(initSkill(join(root, 'abs'), { cwd: root })).rejects.toMatchObject({
+      code: 'SKILLS_INIT_NAME_OUTSIDE_CWD',
+    });
+    await expect(readdir(root)).resolves.toEqual([]);
   });
 
   it('reports a filesystem failure as a diagnostic', async () => {

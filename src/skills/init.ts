@@ -1,5 +1,5 @@
 import { mkdir, writeFile } from 'node:fs/promises';
-import { basename, join, resolve } from 'node:path';
+import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { stringify as stringifyYaml } from 'yaml';
 import { diagnostics } from '../diagnostics.ts';
 
@@ -9,7 +9,16 @@ export async function initializeSkill(cwd: string, name?: string, signal?: Abort
   const project = resolve(cwd);
   const skillName = name || basename(project);
   const hasName = name !== undefined;
-  const skillDir = hasName ? join(project, skillName) : project;
+  const skillDir = hasName ? resolve(project, skillName) : project;
+  const fromProject = relative(project, skillDir);
+  if (
+    isAbsolute(skillName) ||
+    isAbsolute(fromProject) ||
+    fromProject === '..' ||
+    fromProject.startsWith(`..${sep}`)
+  ) {
+    throw diagnostics.SKILLS_INIT_NAME_OUTSIDE_CWD({ name: skillName });
+  }
   const path = join(skillDir, 'SKILL.md');
   const displayPath = hasName ? `${skillName}/SKILL.md` : 'SKILL.md';
 

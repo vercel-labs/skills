@@ -395,7 +395,8 @@ main()
       !diagnostics.SKILLS_INVALID_GLOBAL_LOCK.is(error) &&
       !diagnostics.SKILLS_OPTION_REQUIRES_VALUE.is(error) &&
       !diagnostics.SKILLS_OPTION_TAKES_NO_VALUE.is(error) &&
-      !diagnostics.SKILLS_INIT_FAILED.is(error)
+      !diagnostics.SKILLS_INIT_FAILED.is(error) &&
+      !diagnostics.SKILLS_INIT_NAME_OUTSIDE_CWD.is(error)
     ) {
       throw error;
     }
