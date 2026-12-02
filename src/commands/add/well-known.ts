@@ -61,11 +61,10 @@ import {
 import {
   defaultInstallMode,
   exitInstallationCancelled,
+  finalizeTargetAgents,
   isCancelled,
-  promptForInstallScope,
   chooseTargetAgents,
   promptForInstallMode,
-  skipAgentsWithoutGlobalDir,
 } from './targets.ts';
 
 function isSkillsShPackUrl(url: string): boolean {
@@ -262,7 +261,7 @@ export async function handleWellKnownSkills(
   url: string,
   options: AddOptions,
   spinner: Spinner,
-  namedAgents: string[] | undefined
+  explicitlySelected: ReadonlySet<AgentType>
 ): Promise<AgentType[] | null> {
   spinner.start('Discovering skills from well-known endpoint...');
 
@@ -417,20 +416,9 @@ export async function handleWellKnownSkills(
   const sourceName = (skill: WellKnownSkill) => renamedFrom ?? skill.installName;
 
   const chosen = await chooseTargetAgents(options, spinner);
-  let targetAgents = chosen.agents;
-  let scope = chosen.scope;
-
-  // Check if any selected agents support global installation
-  const supportsGlobal = targetAgents.some((a) => agents[a].globalSkillsDir !== undefined);
-
-  if (scope === undefined && !options.yes && supportsGlobal) {
-    scope = await promptForInstallScope();
-  }
-  const installGlobally = scope ?? false;
-
-  targetAgents = skipAgentsWithoutGlobalDir(targetAgents, {
-    global: installGlobally,
-    agent: namedAgents,
+  const { targetAgents, installGlobally } = await finalizeTargetAgents(chosen, {
+    yes: options.yes,
+    explicitlySelected,
   });
 
   // Surface an unusable lock before touching disk rather than after installing.
