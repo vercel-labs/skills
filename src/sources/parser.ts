@@ -64,6 +64,7 @@ export const GITHUB_FULL_NAME = /^[A-Za-z0-9-]+\/(?!\.\.?$)[A-Za-z0-9._-]+$/;
  * exist, is not visible anonymously, or the API is unreachable.
  */
 export async function fetchGitHubRepoInfo(owner: string, repo: string) {
+  if (!GITHUB_FULL_NAME.test(`${owner}/${repo}`)) return null;
   try {
     const res = await fetch(`https://api.github.com/repos/${owner}/${repo}`);
     if (!res.ok) {
