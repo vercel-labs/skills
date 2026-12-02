@@ -10,6 +10,57 @@ import { isInternalSkill, shouldInstallInternalSkills } from '../skills/discover
 const DISCOVERY_SCHEMA_V2 = 'https://schemas.agentskills.io/discovery/0.2.0/schema.json';
 const MAX_ARCHIVE_UNPACKED_BYTES = 50 * 1024 * 1024;
 const MAX_ARCHIVE_FILES = 1000;
+const MAX_INDEX_BYTES = 1024 * 1024;
+const MAX_SKILL_MD_BYTES = 2 * 1024 * 1024;
+const TAR_BLOCK_BYTES = 512;
+// Tar adds a header per entry plus end-of-archive blocks on top of the file bytes.
+const MAX_TAR_BYTES = MAX_ARCHIVE_UNPACKED_BYTES + (MAX_ARCHIVE_FILES + 4) * TAR_BLOCK_BYTES;
+
+/** Read a response body, failing as soon as it grows past `maxBytes`. */
+async function readResponseBytes(response: Response, maxBytes: number): Promise<Uint8Array> {
+  const declared = Number(response.headers.get('content-length'));
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    throw diagnostics.SKILLS_WELLKNOWN_ARCHIVE_TOO_LARGE();
+  }
+
+  if (!response.body) {
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    if (bytes.byteLength > maxBytes) throw diagnostics.SKILLS_WELLKNOWN_ARCHIVE_TOO_LARGE();
+    return bytes;
+  }
+
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw diagnostics.SKILLS_WELLKNOWN_ARCHIVE_TOO_LARGE();
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return bytes;
+}
+
+/** Artifacts must use https:, or http: only when the index itself was fetched over http:. */
+function isAllowedArtifactUrl(artifactUrl: string, indexUrl: string): boolean {
+  const { protocol } = new URL(artifactUrl);
+  return protocol === 'https:' || (protocol === 'http:' && new URL(indexUrl).protocol === 'http:');
+}
 const DISCOVERY_TIMEOUT_MS = 10_000;
 /** Bounds each skill file download, matching download.ts. */
 const FILE_FETCH_TIMEOUT_MS = 30_000;
@@ -306,7 +357,9 @@ export class WellKnownProvider implements HostProvider {
             continue;
           }
 
-          const rawIndex = (await response.json()) as unknown;
+          const rawIndex = JSON.parse(
+            new TextDecoder().decode(await readResponseBytes(response, MAX_INDEX_BYTES))
+          ) as unknown;
           const normalized = this.normalizeIndex(rawIndex, indexUrl, wellKnownPath);
           if (!normalized) continue;
 
@@ -354,6 +407,7 @@ export class WellKnownProvider implements HostProvider {
         if (!this.isValidSkillEntryV2(entry)) continue;
 
         const artifactUrl = new URL(entry.url, indexUrl).toString();
+        if (!isAllowedArtifactUrl(artifactUrl, indexUrl)) continue;
         entries.push({
           version: '0.2.0',
           name: entry.name,
@@ -542,7 +596,9 @@ export class WellKnownProvider implements HostProvider {
       });
       if (!response.ok) return null;
 
-      const content = await response.text();
+      const content = new TextDecoder().decode(
+        await readResponseBytes(response, MAX_SKILL_MD_BYTES)
+      );
       const { data } = parseFrontmatter(content);
       if (typeof data.name !== 'string' || typeof data.description !== 'string') return null;
 
@@ -562,6 +618,7 @@ export class WellKnownProvider implements HostProvider {
         ...skill,
         filePaths: ['SKILL.md', ...otherFiles],
         async load() {
+          const fileBudget = { bytes: new TextEncoder().encode(content).byteLength };
           const fileResults = await Promise.all(
             otherFiles.map(async (filePath) => {
               let status: number | undefined;
@@ -570,7 +627,12 @@ export class WellKnownProvider implements HostProvider {
                   signal: AbortSignal.timeout(FILE_FETCH_TIMEOUT_MS),
                 });
                 if (fileResponse.ok) {
-                  return [filePath, new Uint8Array(await fileResponse.arrayBuffer())] as const;
+                  const bytes = await readResponseBytes(
+                    fileResponse,
+                    MAX_ARCHIVE_UNPACKED_BYTES - fileBudget.bytes
+                  );
+                  fileBudget.bytes += bytes.byteLength;
+                  return [filePath, bytes] as const;
                 }
                 status = fileResponse.status;
               } catch {
@@ -601,7 +663,7 @@ export class WellKnownProvider implements HostProvider {
       if (!response.ok) return null;
 
       const contentType = response.headers.get('content-type') ?? '';
-      const bytes = new Uint8Array(await response.arrayBuffer());
+      const bytes = await readResponseBytes(response, MAX_ARCHIVE_UNPACKED_BYTES);
       const actualDigest = this.computeDigest(bytes);
       if (actualDigest !== entry.digest) {
         throw diagnostics.SKILLS_WELLKNOWN_DIGEST_MISMATCH({
@@ -798,11 +860,12 @@ export class WellKnownProvider implements HostProvider {
     if (/^[A-Za-z]:/.test(rawPath)) return null;
     if (rawPath.includes('\\')) return null;
 
-    const parts = rawPath.split('/').filter(Boolean);
-    if (parts.length === 0) return null;
-    if (parts.some((part) => part === '.' || part === '..')) return null;
+    const parts = rawPath.split('/');
+    if (parts.some((part) => part === '..')) return null;
+    const normalized = parts.filter((part) => part && part !== '.');
+    if (normalized.length === 0) return null;
 
-    return parts.join('/');
+    return normalized.join('/');
   }
 
   private addArchiveFile(
@@ -830,7 +893,18 @@ export class WellKnownProvider implements HostProvider {
     files: Map<string, WellKnownFileContent>;
     executables: Set<string>;
   } {
-    const tar = gunzipSync(Buffer.from(bytes));
+    let tar: Buffer;
+    try {
+      tar = gunzipSync(Buffer.from(bytes), { maxOutputLength: MAX_TAR_BYTES });
+    } catch (error) {
+      if (
+        error instanceof RangeError ||
+        (error as NodeJS.ErrnoException | undefined)?.code === 'ERR_BUFFER_TOO_LARGE'
+      ) {
+        throw diagnostics.SKILLS_WELLKNOWN_ARCHIVE_TOO_LARGE();
+      }
+      throw error;
+    }
     const files = new Map<string, WellKnownFileContent>();
     const executables = new Set<string>();
     const runningTotal = { bytes: 0 };
@@ -859,6 +933,9 @@ export class WellKnownProvider implements HostProvider {
 
       const isFile = typeFlag === 0 || typeFlag === 0x30;
       if (isFile) {
+        if (offset + size > tar.length) {
+          throw diagnostics.SKILLS_ARCHIVE_INVALID({ reason: 'Truncated tar archive' });
+        }
         const content = tar.subarray(offset, offset + size);
         const filePath = this.addArchiveFile(files, path, new Uint8Array(content), runningTotal);
         if (mode & 0o111) executables.add(filePath);
