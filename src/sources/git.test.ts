@@ -40,13 +40,13 @@ function createGitClientMock(clone: ReturnType<typeof vi.fn>) {
 }
 
 // A client mock for the commit-SHA fetch path (cloneAtSha):
-// cwd().init().addRemote().fetch().checkout().
+// cwd().init().raw().fetch().checkout().
 function createShaClientMock(overrides: Partial<Record<string, ReturnType<typeof vi.fn>>> = {}) {
   const env = vi.fn();
   const client = {
     cwd: overrides.cwd ?? vi.fn().mockResolvedValue(undefined),
     init: overrides.init ?? vi.fn().mockResolvedValue(undefined),
-    addRemote: overrides.addRemote ?? vi.fn().mockResolvedValue(undefined),
+    raw: overrides.raw ?? vi.fn().mockResolvedValue(undefined),
     fetch: overrides.fetch ?? vi.fn().mockResolvedValue(undefined),
     checkout: overrides.checkout ?? vi.fn().mockResolvedValue(undefined),
     env,
@@ -153,29 +153,16 @@ describe('git clone fallbacks', () => {
           'core.longpaths=true',
         ],
         unsafe: {
-          allowUnsafeAlias: true,
           allowUnsafeAskPass: true,
-          allowUnsafeCommandBinaries: true,
           allowUnsafeConfigEnvCount: true,
           allowUnsafeConfigPaths: true,
           allowUnsafeCredentialHelper: true,
-          allowUnsafeDiffExternal: true,
-          allowUnsafeDiffTextConv: true,
           allowUnsafeEditor: true,
-          allowUnsafeExec: true,
           allowUnsafeFilter: true,
-          allowUnsafeFsMonitor: true,
-          allowUnsafeGpgProgram: true,
           allowUnsafeGitProxy: true,
-          allowUnsafeHooksPath: true,
-          allowUnsafeInclude: true,
-          allowUnsafeMergeDriver: true,
-          allowUnsafePack: true,
           allowUnsafePager: true,
           allowUnsafeProtocolOverride: true,
           allowUnsafeSshCommand: true,
-          allowUnsafeSubmodule: true,
-          allowUnsafeTemplateDir: true,
           allowUnsafeUrlRewrite: true,
         },
         allowEnvironment: expect.arrayContaining([
@@ -314,6 +301,7 @@ describe('git clone fallbacks', () => {
     expect(sshClone).toHaveBeenCalledWith('git@github.com:Giphy/giphy-codex-skills.git', tempDir, [
       '--depth',
       '1',
+      '--',
     ]);
     expect(sshClient.env).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -408,6 +396,70 @@ describe('git clone fallbacks', () => {
     expect(execFileMock).not.toHaveBeenCalled();
   });
 
+  it.each(['-oProxyCommand=x', '--upload-pack=x', '', 'https://example.com/a\nb', 'a\0b'])(
+    'rejects an unsafe clone URL before invoking git: %j',
+    async (url) => {
+      await expect(cloneRepo(url)).rejects.toThrow(/Refusing unsafe git URL/);
+      expect(simpleGitMock).not.toHaveBeenCalled();
+      expect(execFileMock).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each(['-x', '--upload-pack=x', '', 'main\nother'])(
+    'rejects an unsafe ref before invoking git: %j',
+    async (ref) => {
+      await expect(cloneRepo('https://github.com/acme/skills.git', ref)).rejects.toThrow(
+        /Refusing unsafe git ref/
+      );
+      expect(simpleGitMock).not.toHaveBeenCalled();
+      expect(execFileMock).not.toHaveBeenCalled();
+    }
+  );
+
+  it('ends clone options with -- so the URL is never parsed as an option', async () => {
+    const clone = vi.fn().mockResolvedValue(undefined);
+    simpleGitMock
+      .mockReturnValueOnce(createGitClientMock(clone))
+      .mockReturnValueOnce(createGitClientMock(vi.fn()));
+
+    const tempDir = await cloneRepo('https://gitlab.com/acme/skills.git', 'main');
+    createdDirs.push(tempDir);
+
+    expect(clone).toHaveBeenCalledWith('https://gitlab.com/acme/skills.git', tempDir, [
+      '--depth',
+      '1',
+      '--branch',
+      'main',
+      '--',
+    ]);
+  });
+
+  it('does not enable the high-risk simple-git unsafe flags', async () => {
+    simpleGitMock
+      .mockReturnValueOnce(createGitClientMock(vi.fn().mockResolvedValue(undefined)))
+      .mockReturnValueOnce(createGitClientMock(vi.fn()));
+
+    const tempDir = await cloneRepo('https://gitlab.com/acme/skills.git');
+    createdDirs.push(tempDir);
+
+    const unsafe = simpleGitMock.mock.calls[0]![0].unsafe;
+    for (const flag of [
+      'allowUnsafePack',
+      'allowUnsafeExec',
+      'allowUnsafeTemplateDir',
+      'allowUnsafeHooksPath',
+      'allowUnsafeSubmodule',
+      'allowUnsafeAlias',
+    ]) {
+      expect(unsafe).not.toHaveProperty(flag);
+    }
+  });
+
+  it('returns null for GitHub URLs whose owner starts with a dash', () => {
+    expect(parseGitHubRepoUrl('https://github.com/-evil/repo.git')).toBeNull();
+    expect(parseGitHubRepoUrl('git@github.com:-evil/repo.git')).toBeNull();
+  });
+
   it('falls back to a commit-SHA fetch when --branch reports a missing ref', async () => {
     const primaryClone = vi
       .fn()
@@ -428,6 +480,14 @@ describe('git clone fallbacks', () => {
       '1',
       '--branch',
       FULL_SHA,
+      '--',
+    ]);
+    expect(shaClient.raw).toHaveBeenCalledWith([
+      'remote',
+      'add',
+      '--',
+      'origin',
+      'https://gitlab.com/group/repo.git',
     ]);
     expect(shaClient.fetch).toHaveBeenCalledWith(['--depth', '1', 'origin', FULL_SHA]);
     expect(shaClient.checkout).toHaveBeenCalledWith('FETCH_HEAD');

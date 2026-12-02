@@ -54,6 +54,17 @@ export function isMissingRefError(message: string): boolean {
 }
 
 /**
+ * Reject clone URLs and refs that Git could parse as options or that carry
+ * control characters. Clone arguments also get a `--` separator; this check is
+ * the second layer and fails early with a clear error.
+ */
+function assertSafeGitArg(value: string, label: 'URL' | 'ref', url: string): void {
+  if (value === '' || value.startsWith('-') || /[\u0000-\u001f\u007f]/.test(value)) {
+    throw diagnostics.SKILLS_GIT_CLONE_FAILED({ url, detail: `Refusing unsafe git ${label}` });
+  }
+}
+
+/**
  * Clone a repository pinned to a specific commit SHA.
  *
  * `git clone --branch` cannot target a bare SHA, and a `--depth 1` clone does
@@ -69,10 +80,15 @@ async function cloneAtSha(
   tempDir: string,
   extraEnv?: NodeJS.ProcessEnv
 ): Promise<void> {
+  assertSafeGitArg(url, 'URL', url);
+  if (!isCommitSha(sha)) {
+    throw diagnostics.SKILLS_GIT_CLONE_FAILED({ url, detail: 'Refusing unsafe git ref' });
+  }
   const git = createGitClient(extraEnv);
   await git.cwd(tempDir);
   await git.init();
-  await git.addRemote('origin', url);
+  // `--` keeps the URL from being read as an option; `addRemote` cannot add it.
+  await git.raw(['remote', 'add', '--', 'origin', url]);
   await git.fetch(['--depth', '1', 'origin', sha]);
   await git.checkout('FETCH_HEAD');
 }
@@ -84,12 +100,18 @@ interface GitHubRepoInfo {
   sshUrl: string;
 }
 
+/** GitHub owners cannot start with `-`, and repo names cannot be `.` or `..`. */
+function isSafeGitHubName(owner: string, repo: string): boolean {
+  return /^[A-Za-z0-9][A-Za-z0-9-]*$/.test(owner) && /^(?!\.\.?$)[A-Za-z0-9._-]+$/.test(repo);
+}
+
 export function parseGitHubRepoUrl(url: string): GitHubRepoInfo | null {
   const sshMatch = url.match(/^git@([^:]+):([^/]+)\/([^/]+?)(?:\.git)?$/i);
   if (sshMatch && isGitHubHost(sshMatch[1]!)) {
     const host = sshMatch[1]!;
     const owner = sshMatch[2]!;
     const repo = sshMatch[3]!;
+    if (!isSafeGitHubName(owner, repo)) return null;
     return {
       owner,
       repo,
@@ -107,6 +129,7 @@ export function parseGitHubRepoUrl(url: string): GitHubRepoInfo | null {
 
     const owner = match[1]!;
     const repo = match[2]!;
+    if (!isSafeGitHubName(owner, repo)) return null;
     return {
       owner,
       repo,
@@ -195,10 +218,20 @@ function createGitClient(extraEnv?: NodeJS.ProcessEnv) {
       'filter.lfs.process=',
       'core.longpaths=true',
     ],
-    // simple-git v3.36+ rejects all `filter.*` configuration by default.
-    // These values are hard-coded above and only disable the LFS filter for
-    // this clone; no caller-controlled filter command is ever allowed.
-    //
+    // simple-git rejects Git options and environment variables that can run
+    // commands. Only the flags below are enabled, and each is needed for a
+    // value that is hard-coded here or inherited from the caller's own
+    // environment; the clone URL and ref can never reach them (they are
+    // validated and follow a `--` separator).
+    //   Filter: the hard-coded `filter.lfs.*` overrides above.
+    //   SshCommand: the hard-coded GIT_SSH_COMMAND SSH fallback.
+    //   AskPass, Editor, Pager, GitProxy, CredentialHelper, ConfigEnvCount,
+    //   ConfigPaths: inherited environment (credentials, proxies, ...).
+    //   UrlRewrite, ProtocolOverride: only so caller-controlled GIT_CONFIG_*
+    //   values such as `url.<base>.insteadOf` and `protocol.file.allow` keep
+    //   working. Clone URLs and refs can never set them.
+    // Pack, Exec, TemplateDir, HooksPath, Submodule, Alias and the other
+    // argv-only flags stay disabled.
     // Calling `.env()` below replaces simple-git's normally inherited process
     // environment. Preserve that existing Git behavior for credentials,
     // configuration, SSH, proxies, editors, pagers, and related tooling. These
@@ -212,29 +245,16 @@ function createGitClient(extraEnv?: NodeJS.ProcessEnv) {
     // unchanged, as it did with v3.
     allowEnvironment: Object.keys(env),
     unsafe: {
-      allowUnsafeAlias: true,
       allowUnsafeAskPass: true,
-      allowUnsafeCommandBinaries: true,
       allowUnsafeConfigEnvCount: true,
       allowUnsafeConfigPaths: true,
       allowUnsafeCredentialHelper: true,
-      allowUnsafeDiffExternal: true,
-      allowUnsafeDiffTextConv: true,
       allowUnsafeEditor: true,
-      allowUnsafeExec: true,
       allowUnsafeFilter: true,
-      allowUnsafeFsMonitor: true,
-      allowUnsafeGpgProgram: true,
       allowUnsafeGitProxy: true,
-      allowUnsafeHooksPath: true,
-      allowUnsafeInclude: true,
-      allowUnsafeMergeDriver: true,
-      allowUnsafePack: true,
       allowUnsafePager: true,
-      allowUnsafeProtocolOverride: true,
       allowUnsafeSshCommand: true,
-      allowUnsafeSubmodule: true,
-      allowUnsafeTemplateDir: true,
+      allowUnsafeProtocolOverride: true,
       allowUnsafeUrlRewrite: true,
     },
   });
@@ -303,8 +323,12 @@ export async function cloneRepo(url: string, ref?: string): Promise<string> {
     throw diagnostics.SKILLS_UNSUPPORTED_GIT_TRANSPORT({ transport: 'ext' });
   }
 
+  assertSafeGitArg(url, 'URL', url);
+  if (ref !== undefined) assertSafeGitArg(ref, 'ref', url);
+
   const tempDir = await mkdtemp(join(tmpdir(), 'skills-'));
-  const cloneOptions = ref ? ['--depth', '1', '--branch', ref] : ['--depth', '1'];
+  // The trailing `--` ends options so the URL is never parsed as one.
+  const cloneOptions = ref ? ['--depth', '1', '--branch', ref, '--'] : ['--depth', '1', '--'];
   const refCanBeSha = !!ref && isCommitSha(ref);
   const repo = parseGitHubRepoUrl(url);
 
