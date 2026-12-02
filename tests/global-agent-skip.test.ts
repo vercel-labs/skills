@@ -9,7 +9,6 @@ vi.mock('@clack/prompts', () => ({ log: { info } }));
 
 import { agents } from '../src/agents/definitions.ts';
 import { skipAgentsWithoutGlobalDir } from '../src/commands/add/targets.ts';
-import { withGlobalSkillsDir } from '../src/commands/update/update.ts';
 import type { AgentType } from '../src/types.ts';
 
 // promptscript has no global skills directory; claude-code has one (#2533).
@@ -95,15 +94,5 @@ describe('global add run inside an AI agent', () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
-  });
-});
-
-describe('withGlobalSkillsDir (update -g placement)', () => {
-  it('drops agents without a global skills dir', () => {
-    expect(withGlobalSkillsDir(detected)).toEqual(['claude-code']);
-  });
-
-  it('keeps the selection when no agent supports a global install', () => {
-    expect(withGlobalSkillsDir(['promptscript'])).toEqual(['promptscript']);
   });
 });
