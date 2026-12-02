@@ -29,7 +29,9 @@ export function getGitHubHost(): string {
     ) {
       return DEFAULT_GITHUB_HOST;
     }
-    return VALID_HOSTNAME.test(parsed.hostname) ? parsed.hostname : DEFAULT_GITHUB_HOST;
+    // A single trailing dot is the valid fully qualified form of a hostname.
+    const hostname = parsed.hostname.endsWith('.') ? parsed.hostname.slice(0, -1) : parsed.hostname;
+    return VALID_HOSTNAME.test(hostname) ? hostname : DEFAULT_GITHUB_HOST;
   } catch {
     return DEFAULT_GITHUB_HOST;
   }
@@ -37,6 +39,6 @@ export function getGitHubHost(): string {
 
 /** Whether a host is GitHub.com or the configured GitHub Enterprise host. */
 export function isGitHubHost(host: string): boolean {
-  const normalizedHost = host.toLowerCase();
+  const normalizedHost = host.toLowerCase().replace(/\.$/, '');
   return normalizedHost === DEFAULT_GITHUB_HOST || normalizedHost === getGitHubHost().toLowerCase();
 }

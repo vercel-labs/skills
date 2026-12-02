@@ -11,6 +11,11 @@ describe('getGitHubHost', () => {
     expect(getGitHubHost()).toBe('github.com');
   });
 
+  it('normalizes a single trailing dot', () => {
+    vi.stubEnv('GH_HOST', 'github.example.com.');
+    expect(getGitHubHost()).toBe('github.example.com');
+  });
+
   it.each(['github.example.com', 'ghe.internal', 'ghe', 'a-b.example.com'])(
     'accepts %j',
     (host) => {
@@ -21,6 +26,8 @@ describe('getGitHubHost', () => {
 
   it.each([
     '-h.example.com',
+    'github.example.com..',
+    '.github.example.com',
     'example-.com',
     'ghe.-bad.com',
     'https://evil.com',
@@ -45,5 +52,11 @@ describe('isGitHubHost', () => {
     expect(isGitHubHost('GitHub.com')).toBe(true);
     expect(isGitHubHost('GHE.Internal')).toBe(true);
     expect(isGitHubHost('other.example.com')).toBe(false);
+  });
+
+  it('ignores a single trailing dot', () => {
+    vi.stubEnv('GH_HOST', 'github.example.com');
+    expect(isGitHubHost('github.example.com.')).toBe(true);
+    expect(isGitHubHost('github.com.')).toBe(true);
   });
 });
