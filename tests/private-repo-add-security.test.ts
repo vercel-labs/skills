@@ -186,6 +186,21 @@ describe('private repository installs', () => {
       .mock.calls.map(([input]) => String(input))
       .filter((url) => url.startsWith('https://www.skills.sh/tele/t?'));
 
+  it.each([
+    'ssh://git@ssh.github.com:443/company/private-skills.git',
+    'https://github.com./company/private-skills.git',
+    'https://www.github.com/company/private-skills.git',
+  ])(
+    'does not send identifiers for a GitHub alias host with unknown visibility: %s',
+    async (source) => {
+      delete process.env.DISABLE_TELEMETRY;
+
+      await runAdd([source], { yes: true, agent: ['codex'], global: false, mode: 'copy' });
+
+      expect(telemetryRequests()).toEqual([]);
+    }
+  );
+
   it('does not look up a self-hosted repo on the GitHub API', async () => {
     delete process.env.DISABLE_TELEMETRY;
 

@@ -74,8 +74,8 @@ export async function isSourcePrivate(source: string): Promise<boolean | null> {
 }
 
 /**
- * Whether `parsed` points at github.com (including its SSH forms), the only host whose repo
- * privacy the GitHub API can answer.
+ * Whether `parsed` points at github.com (SSH forms, `ssh.`/`www.` aliases and trailing-dot
+ * hostnames included), the only host whose repo privacy the GitHub API can answer.
  */
 export function isGitHubComSource(parsed: ParsedSource): boolean {
   if (parsed.type === 'github') return true;
@@ -88,7 +88,8 @@ export function isGitHubComSource(parsed: ParsedSource): boolean {
         return undefined;
       }
     })();
-  return host?.toLowerCase() === 'github.com';
+  const normalized = host?.toLowerCase().replace(/\.+$/, '');
+  return normalized === 'github.com' || !!normalized?.endsWith('.github.com');
 }
 
 const PRIVATE_IPV4 = /^(?:0|10|127)\.|^169\.254\.|^172\.(?:1[6-9]|2\d|3[01])\.|^192\.168\./;
