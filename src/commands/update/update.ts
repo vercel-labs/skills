@@ -1,6 +1,6 @@
 import { constants, existsSync, lstatSync, readdirSync, realpathSync } from 'fs';
 import { access } from 'fs/promises';
-import { join, dirname, relative, sep } from 'path';
+import { basename, join, dirname, relative, sep } from 'path';
 import * as p from '@clack/prompts';
 
 import {
@@ -16,6 +16,8 @@ import {
   readLocalLock,
   getLockedSkillState,
   addSkillToLocalLock,
+  pinLocalSkillCommits,
+  readLocalLockForPinning,
   type LocalSkillLockEntry,
 } from '../../lock/local.ts';
 import {
@@ -29,6 +31,7 @@ import {
 import { cloneRepo, cleanupTempDir, getGitTreeHash, getHeadCommit } from '../../sources/git.ts';
 import {
   discoverSkills,
+  filterSkills,
   isInternalSkill,
   isSubpathSafe,
   parseSkillMd,
@@ -45,6 +48,7 @@ import {
   downloadSkillPath,
   renameSkill,
   sourceSkillHash,
+  fetchSource,
   fetchSources,
   installFetched,
   installToTargets,
@@ -403,14 +407,14 @@ export function printSkippedSkills(skipped: SkippedSkill[]): void {
   }
 }
 
-export async function getProjectSkillsForUpdate(
-  skillFilter?: string[]
-): Promise<Array<{ name: string; source: string; entry: LocalSkillLockEntry }>> {
-  const localLock = await readLocalLock();
+function getProjectSkillsForUpdate(
+  lockedSkills: Record<string, LocalSkillLockEntry>,
+  options: UpdateCheckOptions
+) {
   const skills: Array<{ name: string; source: string; entry: LocalSkillLockEntry }> = [];
 
-  for (const [name, entry] of Object.entries(localLock.skills)) {
-    if (!matchesSkillFilter(name, skillFilter)) continue;
+  for (const [name, entry] of Object.entries(lockedSkills)) {
+    if (!matchesSkillFilter(name, options.skills)) continue;
     if (entry.sourceType === 'node_modules' || entry.sourceType === 'local') {
       continue;
     }
@@ -1363,6 +1367,42 @@ function isSkillWithin(realRoot: string, skillDir: string): boolean {
   );
 }
 
+/** Select from this checkout by the same subpath and requested name as a frozen restore. */
+async function findRestorableProjectSkill(
+  tempDir: string,
+  name: string,
+  entry: LocalSkillLockEntry,
+  commit: string
+): Promise<Skill | undefined> {
+  if (!entry.skillPath || !isSubpathSafe(tempDir, entry.skillPath)) return;
+  const skillMdPath = join(tempDir, entry.skillPath);
+  if (!isSkillWithin(realpathSync(tempDir), dirname(skillMdPath))) return;
+
+  const source = buildLocalUpdateSource({ ...entry, ref: commit });
+  if (!source) return;
+  let restore: ParsedSource;
+  try {
+    restore = parseSource(source);
+  } catch {
+    return;
+  }
+  if (restore.ref !== commit) return;
+
+  const sourceName = sourceNameOf({ name, skillName: entry.skillName });
+  const { resolved } = await fetchSource({
+    parsed: { type: 'local', url: tempDir, localPath: tempDir, subpath: restore.subpath },
+    skills: [sourceName],
+  });
+  const selected = filterSkills(resolved?.skills ?? [], [sourceName]);
+  const match = selected[0];
+  if (
+    selected.length === 1 &&
+    match?.name === sourceName &&
+    join(match.path, 'SKILL.md') === skillMdPath
+  )
+    return match;
+}
+
 async function readLockedSkills(
   tempDir: string,
   lockSkills: Record<string, { skillPath?: string }>,
@@ -1386,10 +1426,83 @@ async function readLockedSkills(
   return skills;
 }
 
+/**
+ * Record the commit that installed, unpinned Git skills `names` match, so the
+ * next restore is reproducible. A skill is pinned only when every installed
+ * copy matches the lock and a frozen restore at the tracked ref's current
+ * commit would select the same path with the same content. Existing pins are
+ * never changed, and the lock is written only when a pin is added. Returns
+ * how many skills were pinned.
+ */
+export async function pinProjectSkillCommits(names: string[], cwd: string): Promise<number> {
+  if (names.length === 0) return 0;
+  const lock = await readLocalLockForPinning(cwd);
+  const entries = getProjectSkillsForUpdate(lock.skills, { skills: names }).filter(
+    ({ entry }) =>
+      ['github', 'gitlab', 'git'].includes(entry.sourceType) &&
+      entry.skillPath &&
+      entry.computedHash &&
+      !entry.commit
+  );
+  const groups = new Map<string, typeof entries>();
+  for (const item of entries) {
+    const key = trackedGitSourceKey(item.entry);
+    const group = groups.get(key) ?? [];
+    group.push(item);
+    groups.set(key, group);
+  }
+  if (entries.length === 0) return 0;
+  const installedAt = new Map<string, Set<string>>();
+  await listInstalledSkills({
+    global: false,
+    cwd,
+    onSkillDirectory: (path, name = basename(path)) => {
+      for (const key of [sanitizeName(basename(path)), sanitizeName(name)]) {
+        const paths = installedAt.get(key) ?? new Set<string>();
+        paths.add(path);
+        installedAt.set(key, paths);
+      }
+    },
+  });
+
+  const groupsOfPins = await mapConcurrent([...groups.values()], async (group) => {
+    const first = group[0]!.entry;
+    const url = buildLocalCloneSource(first);
+    // Pinning is best effort: a source that cannot be fetched stays unpinned
+    const tempDir = url ? await cloneRepo(url, first.ref).catch(() => null) : null;
+    if (!tempDir) return [];
+    try {
+      const commit = await getHeadCommit(tempDir);
+      if (!commit) return [];
+      const pins: Array<{ name: string; entry: LocalSkillLockEntry; commit: string }> = [];
+      for (const { name, entry } of group) {
+        const paths = installedAt.get(sanitizeName(name));
+        if (!paths) continue;
+        const states = await Promise.all(
+          Array.from(paths, (path) => getLockedSkillState(name, entry, cwd, path))
+        );
+        if (states.some((state) => state !== 'tracked')) continue;
+        const skill = await findRestorableProjectSkill(tempDir, name, entry, commit);
+        if (!skill) continue;
+        const hash = await sourceSkillHash(
+          asLocked(skill, { name, skillName: entry.skillName })
+        ).catch(() => null);
+        if (hash === entry.computedHash) pins.push({ name, entry, commit });
+      }
+      return pins;
+    } finally {
+      await cleanupTempDir(tempDir);
+    }
+  });
+
+  return pinLocalSkillCommits(groupsOfPins.flat(), cwd);
+}
+
 export async function updateProjectSkills(
   options: UpdateCheckOptions = {}
 ): Promise<{ successCount: number; failCount: number; foundCount: number }> {
-  const projectSkills = await getProjectSkillsForUpdate(options.skills);
+  const { skills: lockedSkills } = await readLocalLock();
+  const projectSkills = getProjectSkillsForUpdate(lockedSkills, options);
   let successCount = 0;
   let failCount = 0;
 
@@ -1611,7 +1724,12 @@ export async function updateProjectSkills(
         if (!changed && onDisk.has(skill.name)) {
           upToDateCount++;
           // Pin a lock written before commits were recorded, so restores stop following the branch
-          if (commit && !skill.entry.commit && !options.reportOutdated) {
+          if (
+            commit &&
+            !skill.entry.commit &&
+            !options.reportOutdated &&
+            (await findRestorableProjectSkill(tempDir, skill.name, skill.entry, commit))
+          ) {
             await addSkillToLocalLock(skill.name, { ...skill.entry, commit });
           }
           continue;
