@@ -1,17 +1,9 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { PartnerAudit } from '../src/utils/telemetry.ts';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { PartnerAudit } from '../src/security/audit.ts';
 import type { Skill } from '../src/types.ts';
 
-const { fetchAuditData, isEnabled, lookupGitHubRepo } = vi.hoisted(() => ({
-  fetchAuditData: vi.fn(),
-  isEnabled: vi.fn(() => true),
+const { lookupGitHubRepo } = vi.hoisted(() => ({
   lookupGitHubRepo: vi.fn(),
-}));
-
-vi.mock('../src/utils/telemetry.ts', async (importActual) => ({
-  ...(await importActual<typeof import('../src/utils/telemetry.ts')>()),
-  fetchAuditData,
-  isEnabled,
 }));
 
 vi.mock('../src/sources/parser.ts', async (importActual) => ({
@@ -19,7 +11,7 @@ vi.mock('../src/sources/parser.ts', async (importActual) => ({
   lookupGitHubRepo,
 }));
 
-const { findFlaggedAudits } = await import('../src/commands/add/pipeline.ts');
+const { findFlaggedAudits } = await import('../src/security/audit.ts');
 const { formatError } = await import('../src/diagnostics.ts');
 const { parseSource } = await import('../src/sources/parser.ts');
 
@@ -35,32 +27,64 @@ const audit = (risk: PartnerAudit['risk'], alerts?: number): PartnerAudit => ({
   ...(alerts !== undefined && { alerts }),
 });
 
-async function warningsFor(sources: Parameters<typeof findFlaggedAudits>[0]) {
+async function flaggedFor(sources: Parameters<typeof findFlaggedAudits>[0]) {
   return [...(await findFlaggedAudits(sources)).values()];
 }
 
 describe('findFlaggedAudits', () => {
+  const fetchMock = vi.fn();
+
   beforeEach(() => {
     vi.clearAllMocks();
-    isEnabled.mockReturnValue(true);
+    vi.stubEnv('DISABLE_TELEMETRY', '');
+    vi.stubEnv('DO_NOT_TRACK', '');
+    vi.stubGlobal('fetch', fetchMock);
+    fetchMock.mockReset();
     lookupGitHubRepo.mockResolvedValue({ private: false, fullName: null });
   });
 
-  it('warns about skills the audits flag, with a link to their audit page', async () => {
-    fetchAuditData.mockResolvedValue({
-      alpha: { ath: audit('high'), socket: audit('safe', 2), snyk: audit('low') },
-      beta: { ath: audit('safe'), socket: audit('safe', 0), snyk: audit('low') },
-      gamma: { snyk: audit('medium') },
-    });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  });
 
-    const warnings = await warningsFor([
+  it('warns about skills the audits flag, with findings and links', async () => {
+    fetchMock
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            alpha: { ath: audit('high'), socket: audit('safe', 2), snyk: audit('low') },
+            beta: { ath: audit('safe'), socket: audit('safe', 0), snyk: audit('low') },
+            gamma: { snyk: audit('medium') },
+          })
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            audits: [
+              {
+                provider: 'Socket',
+                slug: 'socket',
+                status: 'warn',
+                summary: 'Broad permissions detected.',
+                riskLevel: 'HIGH',
+                categories: ['ANOMALY'],
+              },
+            ],
+          })
+        )
+      )
+      .mockResolvedValueOnce(new Response('', { status: 404 }));
+
+    const flagged = await flaggedFor([
       {
         parsed: parseSource('acme/skills'),
         skills: [skill('alpha'), skill('beta'), skill('gamma')],
       },
     ]);
 
-    expect(warnings.map((warning) => warning.data)).toEqual([
+    expect(flagged.map((entry) => entry.diagnostic.data)).toEqual([
       {
         skill: 'alpha',
         flagged: ['Gen: high risk', 'Socket: 2 alerts'],
@@ -72,15 +96,20 @@ describe('findFlaggedAudits', () => {
         url: 'https://skills.sh/acme/skills/gamma',
       },
     ]);
-    expect(formatError(warnings[0])).toContain(
+    expect(formatError(flagged[0]!.diagnostic)).toContain(
       'Security audits on skills.sh flag alpha: Gen: high risk, Socket: 2 alerts'
     );
+    expect(flagged[0]!.findings[1]).toMatchObject({
+      provider: 'Socket',
+      summary: 'Broad permissions detected.',
+      reviewUrl: 'https://skills.sh/acme/skills/alpha/security/socket',
+    });
   });
 
   it('asks once per repository', async () => {
-    fetchAuditData.mockResolvedValue({});
+    fetchMock.mockResolvedValue(new Response(JSON.stringify({})));
 
-    await warningsFor([
+    await flaggedFor([
       { parsed: parseSource('acme/skills'), skills: [skill('alpha')] },
       {
         parsed: parseSource('https://github.com/acme/skills/tree/main/beta'),
@@ -90,9 +119,12 @@ describe('findFlaggedAudits', () => {
     ]);
 
     expect(lookupGitHubRepo).toHaveBeenCalledTimes(2);
-    expect(fetchAuditData.mock.calls).toEqual([
-      ['acme/skills', ['alpha', 'beta']],
-      ['other/repo', ['gamma']],
+    const urls = fetchMock.mock.calls.map(([url]) => new URL(String(url)));
+    expect(
+      urls.map((url) => [url.searchParams.get('source'), url.searchParams.get('skills')])
+    ).toEqual([
+      ['acme/skills', 'alpha,beta'],
+      ['other/repo', 'gamma'],
     ]);
   });
 
@@ -100,36 +132,43 @@ describe('findFlaggedAudits', () => {
     lookupGitHubRepo.mockResolvedValueOnce({ private: true, fullName: null });
     lookupGitHubRepo.mockResolvedValueOnce(null);
 
-    const warnings = await warningsFor([
+    const flagged = await flaggedFor([
       { parsed: parseSource('acme/private'), skills: [skill('alpha')] },
       { parsed: parseSource('acme/unknown'), skills: [skill('beta')] },
     ]);
 
-    expect(fetchAuditData).not.toHaveBeenCalled();
-    expect(warnings).toEqual([]);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(flagged).toEqual([]);
   });
 
   it('skips sources without audits and runs with telemetry disabled', async () => {
-    await warningsFor([
+    await flaggedFor([
       { parsed: parseSource('./local-skills'), skills: [skill('alpha')] },
       { parsed: parseSource('https://gitlab.com/acme/skills'), skills: [skill('beta')] },
     ]);
-    isEnabled.mockReturnValue(false);
-    await warningsFor([{ parsed: parseSource('acme/skills'), skills: [skill('gamma')] }]);
+    vi.stubEnv('DISABLE_TELEMETRY', '1');
+    await flaggedFor([{ parsed: parseSource('acme/skills'), skills: [skill('gamma')] }]);
+    vi.stubEnv('DISABLE_TELEMETRY', '');
+    vi.stubEnv('DO_NOT_TRACK', '1');
+    await flaggedFor([{ parsed: parseSource('acme/skills'), skills: [skill('delta')] }]);
 
     expect(lookupGitHubRepo).not.toHaveBeenCalled();
-    expect(fetchAuditData).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('looks up a renamed skill by its source name', async () => {
-    fetchAuditData.mockResolvedValue({ alpha: { snyk: audit('critical') } });
+    fetchMock
+      .mockResolvedValueOnce(new Response(JSON.stringify({ alpha: { snyk: audit('critical') } })))
+      .mockResolvedValueOnce(new Response('', { status: 404 }));
 
-    const warnings = await warningsFor([
+    const flagged = await flaggedFor([
       { parsed: parseSource('acme/skills'), skills: [skill('mine', 'alpha')] },
     ]);
 
-    expect(fetchAuditData).toHaveBeenCalledWith('acme/skills', ['alpha']);
-    expect(warnings.map((warning) => warning.data)).toEqual([
+    const compactUrl = new URL(String(fetchMock.mock.calls[0]![0]));
+    expect(compactUrl.searchParams.get('source')).toBe('acme/skills');
+    expect(compactUrl.searchParams.get('skills')).toBe('alpha');
+    expect(flagged.map((entry) => entry.diagnostic.data)).toEqual([
       {
         skill: 'mine',
         flagged: ['Snyk: critical risk'],

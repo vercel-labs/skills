@@ -15,6 +15,7 @@ import { discoverSkills, filterSkills, getSkillDisplayName } from '../skills/dis
 import { getOwnerRepo, parseSource } from '../sources/parser.ts';
 import type { AgentType, Skill } from '../types.ts';
 import { downloadSource } from '../sources/download.ts';
+import { confirmFlaggedSkill, findFlaggedAudits } from '../security/audit.ts';
 import {
   wellKnownProvider,
   type DiscoveredWellKnownSkill,
@@ -25,6 +26,7 @@ export interface UseOptions {
   skill?: string;
   agent?: string[];
   fullDepth?: boolean;
+  bypassAudit?: boolean;
   help?: boolean;
 }
 
@@ -92,6 +94,7 @@ const SUPPORTED_USE_AGENTS = Object.keys(USE_AGENT_CONFIGS) as AgentType[];
 const USE_OPTIONS = {
   help: { type: 'boolean', short: 'h' },
   'full-depth': { type: 'boolean' },
+  'bypass-audit': { type: 'boolean' },
   skill: { type: 'string', short: 's', value: 'a skill name' },
   agent: { type: 'list', short: 'a', value: 'an agent name' },
 } as const;
@@ -101,6 +104,7 @@ export function parseUseOptions(args: string[]): ParseUseOptionsResult {
   const options: UseOptions = {
     help: values.help,
     fullDepth: values['full-depth'],
+    bypassAudit: values['bypass-audit'],
     skill: values.skill?.[0],
     agent: values.agent,
   };
@@ -253,6 +257,19 @@ export async function runUse(
       }
 
       const selected = selectSkill(skills, selector, source);
+      if (!options.bypassAudit) {
+        const flagged = (await findFlaggedAudits([{ parsed, skills: [selected] }])).get(selected);
+        const allowed = await confirmFlaggedSkill(flagged, {
+          prompt: Boolean(useAgent && process.stdin.isTTY),
+          message: (name) => `Use ${name} with ${agents[useAgent!].displayName} anyway?`,
+          onDecline: (name) => console.error(`Skipped ${name}`),
+        });
+        if (!allowed) {
+          await cleanupClone(cloneTempDir);
+          cloneTempDir = null;
+          return;
+        }
+      }
       if (blobResult && isBlobSkill(selected)) {
         selectedSkill = {
           kind: 'blob',
@@ -344,6 +361,7 @@ Options:
   -s, --skill <skill>   Select the skill to use
   -a, --agent <agent>   Start one supported agent interactively (${SUPPORTED_USE_AGENTS.join(', ')})
   --full-depth          Search nested directories like skills add --full-depth
+  --bypass-audit        Skip skills.sh security audit checks
   -h, --help            Show this help message
 
 Examples:

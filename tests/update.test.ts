@@ -8,6 +8,7 @@ import {
 } from '../src/commands/update/update.ts';
 import * as add from '../src/commands/add/pipeline.ts';
 import * as addTargets from '../src/commands/add/targets.ts';
+import * as securityAudit from '../src/security/audit.ts';
 import * as git from '../src/sources/git.ts';
 import * as skills from '../src/skills/discovery.ts';
 import * as blob from '../src/sources/blob.ts';
@@ -28,19 +29,42 @@ const { filterSkills } = await vi.importActual<typeof import('../src/skills/disc
 
 /** Audits that flag the named skills, for findFlaggedAudits. */
 function flagSkills(...names: string[]) {
-  vi.mocked(add.findFlaggedAudits).mockImplementation(async (sources) => {
+  vi.mocked(securityAudit.findFlaggedAudits).mockImplementation(async (sources) => {
     const flagged = sources
       .flatMap((source) => source.skills)
       .filter((s) => names.includes(s.name));
     return new Map(
-      flagged.map((skill: Skill) => [
-        skill,
-        diagnostics.SKILLS_AUDIT_FLAGGED({
-          skill: skill.name,
-          flagged: ['Snyk: high risk'],
-          url: `https://skills.sh/owner/repo/${skill.name}`,
-        }),
-      ])
+      flagged.map((skill: Skill) => {
+        const url = `https://skills.sh/owner/repo/${skill.name}`;
+        const reviewUrl = `${url}/security/snyk`;
+        return [
+          skill,
+          {
+            skill,
+            source: 'owner/repo',
+            slug: skill.name,
+            url,
+            findings: [
+              {
+                providerKey: 'snyk' as const,
+                provider: 'Snyk',
+                shortSummary: 'Snyk: high risk',
+                label: 'FAIL · HIGH',
+                status: 'fail',
+                severity: 'high',
+                summary: 'Untrusted shell command execution.',
+                categories: ['COMMAND_EXECUTION'],
+                reviewUrl,
+              },
+            ],
+            diagnostic: diagnostics.SKILLS_AUDIT_FLAGGED({
+              skill: skill.name,
+              flagged: ['Snyk: high risk'],
+              url,
+            }),
+          },
+        ];
+      })
     );
   });
 }
@@ -73,9 +97,12 @@ vi.mock('../src/commands/add/pipeline.ts', async (importOriginal) => {
     releaseSource: vi.fn(),
     recordProjectLock: vi.fn(),
     recordGlobalWellKnownLock: vi.fn(),
-    findFlaggedAudits: vi.fn(),
   };
 });
+vi.mock('../src/security/audit.ts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/security/audit.ts')>()),
+  findFlaggedAudits: vi.fn(),
+}));
 
 // Mock fs to prevent actual file checks during test
 vi.mock('fs', async (importOriginal) => {
@@ -147,7 +174,7 @@ describe('Update Cleanup Unit Tests', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(skills.filterSkills).mockImplementation(filterSkills);
-    vi.mocked(add.findFlaggedAudits).mockResolvedValue(new Map());
+    vi.mocked(securityAudit.findFlaggedAudits).mockResolvedValue(new Map());
     process.exitCode = undefined;
     process.env.DISABLE_TELEMETRY = '1';
     vi.mocked(addTargets.nonInteractiveTargetAgents).mockResolvedValue(['cursor']);
@@ -451,7 +478,7 @@ describe('Update Cleanup Unit Tests', () => {
       );
       expect(result.successCount).toBe(1);
       // Only the changed skill is checked against the security audits, before it is installed
-      expect(add.findFlaggedAudits).toHaveBeenCalledWith([
+      expect(securityAudit.findFlaggedAudits).toHaveBeenCalledWith([
         {
           parsed: expect.objectContaining({
             type: 'github',
@@ -460,7 +487,7 @@ describe('Update Cleanup Unit Tests', () => {
           skills: [expect.objectContaining({ name: 'skill-b' })],
         },
       ]);
-      expect(vi.mocked(add.findFlaggedAudits).mock.invocationCallOrder[0]).toBeLessThan(
+      expect(vi.mocked(securityAudit.findFlaggedAudits).mock.invocationCallOrder[0]).toBeLessThan(
         vi.mocked(add.installToTargets).mock.invocationCallOrder[0]!
       );
     });
@@ -492,7 +519,10 @@ describe('Update Cleanup Unit Tests', () => {
 
         const result = await updateProjectSkills();
 
-        expect(warn.mock.calls.flat().join(' ')).toContain('SKILLS_AUDIT_FLAGGED');
+        const warnText = stripAnsi(warn.mock.calls.flat().join('\n'));
+        expect(warnText).toContain('SKILLS_AUDIT_FLAGGED');
+        expect(warnText).toContain('Untrusted shell command execution.');
+        expect(warnText).toContain('https://skills.sh/owner/repo/skill-b/security/snyk');
         expect(p.confirm).toHaveBeenCalledWith(
           expect.objectContaining({
             message: 'Install the update for skill-b anyway?',
@@ -537,6 +567,18 @@ describe('Update Cleanup Unit Tests', () => {
 
         expect(p.confirm).not.toHaveBeenCalled();
         expect(warn.mock.calls.flat().join(' ')).toContain('SKILLS_AUDIT_FLAGGED');
+        expect(add.installToTargets).toHaveBeenCalledTimes(1);
+        expect(result.successCount).toBe(1);
+      });
+
+      it('skips security audit checks under --bypass-audit', async () => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+        const result = await updateProjectSkills({ bypassAudit: true });
+
+        expect(securityAudit.findFlaggedAudits).not.toHaveBeenCalled();
+        expect(p.confirm).not.toHaveBeenCalled();
+        expect(warn).not.toHaveBeenCalled();
         expect(add.installToTargets).toHaveBeenCalledTimes(1);
         expect(result.successCount).toBe(1);
       });
@@ -1637,8 +1679,8 @@ describe('Update Cleanup Unit Tests', () => {
       expect(add.installFetched).toHaveBeenCalledTimes(2);
       expect(result.successCount).toBe(2);
       // Every update is checked against the security audits once, before any is installed
-      expect(add.findFlaggedAudits).toHaveBeenCalledTimes(1);
-      expect(vi.mocked(add.findFlaggedAudits).mock.invocationCallOrder[0]).toBeLessThan(
+      expect(securityAudit.findFlaggedAudits).toHaveBeenCalledTimes(1);
+      expect(vi.mocked(securityAudit.findFlaggedAudits).mock.invocationCallOrder[0]).toBeLessThan(
         Math.min(...vi.mocked(add.installFetched).mock.invocationCallOrder)
       );
     });
@@ -1679,7 +1721,7 @@ describe('Update Cleanup Unit Tests', () => {
 
       const result = await updateGlobalSkills();
 
-      expect(add.findFlaggedAudits).toHaveBeenCalledWith([
+      expect(securityAudit.findFlaggedAudits).toHaveBeenCalledWith([
         {
           parsed: expect.objectContaining({ type: 'github' }),
           skills: [expect.objectContaining({ name: 'skill-a' })],
