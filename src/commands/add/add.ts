@@ -151,6 +151,31 @@ interface AddJsonResult {
 
 const EXCLUDED_SKILL_REASON = 'Excluded by --exclude';
 
+async function selectAddSkills(
+  discovered: Skill[],
+  requested: string[],
+  exclusions: string[] | undefined
+) {
+  const excluded = await matchSkillExclusions(discovered, exclusions, (skill) => [
+    getSkillDisplayName(skill),
+  ]);
+  const available = discovered.filter((skill) => !excluded.has(skill));
+  const included = new Set<Skill>();
+  const skipped: Array<{ name: string; excluded: boolean }> = [];
+  for (const name of requested) {
+    // Resolve exact matches and slug fallback against the complete source.
+    const matches = filterSkillsForAdd(discovered, [name]);
+    const kept = matches.filter((skill) => !excluded.has(skill));
+    for (const skill of kept) included.add(skill);
+    if (kept.length === 0) skipped.push({ name, excluded: matches.length > 0 });
+  }
+  return {
+    available,
+    selected: requested.length > 0 ? available.filter((skill) => included.has(skill)) : available,
+    skipped,
+  };
+}
+
 export async function runAdd(args: string[], options: AddOptions = {}): Promise<void> {
   if (options.quiet && !isQuiet()) return withQuietOutput(() => runAdd(args, options));
   const source = args[0];
@@ -401,6 +426,10 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
       spinner.stop('Local path validated');
     }
 
+    const requested = options.skill?.includes('*') ? [] : (options.skill ?? []);
+    const select = (skills: Skill[]) =>
+      selectAddSkills(skills, options.list ? [] : requested, options.exclude);
+    let snapshotSelection: Awaited<ReturnType<typeof selectAddSkills>> | undefined;
     const resolved = await resolveSkills(
       parsed,
       {
@@ -408,17 +437,24 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
         fullDepth: options.fullDepth,
         requestedSkills: options.skill,
         cliSkillPatterns: true,
+        selectBlobSkills: options.exclude?.length
+          ? async (candidates) => {
+              snapshotSelection = await select(candidates);
+              return options.list ? [] : snapshotSelection.selected;
+            }
+          : undefined,
       },
       spinner
     );
     // Notion is staged as a local dir; lock each skill to the page or pack it came from.
     if (notionDownloads) resolved.downloads = notionDownloads;
     const { blobResult, skills: discoveredSkills } = resolved;
-    let skills = discoveredSkills;
+    // Use the selection from metadata only if the snapshot path succeeded.
+    const snapshot = blobResult ? snapshotSelection : undefined;
     // a Notion source already owns tempDir; a local resolve has none of its own
     tempDir = resolved.tempDir ?? tempDir;
 
-    if (skills.length === 0) {
+    if (discoveredSkills.length === 0 && !snapshot) {
       spinner.stop(pc.red('No skills found'));
       const error = diagnostics.SKILLS_NO_VALID_SKILLS();
       errorOutro(pc.red(formatError(error)));
@@ -426,12 +462,8 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
       emitJsonAndExit(1, error.message);
     }
 
-    const excluded = await matchSkillExclusions(discoveredSkills, options.exclude, (skill) => [
-      getSkillDisplayName(skill),
-    ]);
-    const isExcluded = (skill: Skill) => excluded.has(skill);
-    const requested = options.skill?.includes('*') ? [] : (options.skill ?? []);
-    skills = skills.filter((skill) => !isExcluded(skill));
+    const selection = snapshot ?? (await select(discoveredSkills));
+    const { available: skills, skipped } = selection;
     if (skills.length === 0 && (options.list || requested.length === 0)) {
       spinner.stop('All discovered skills were excluded');
       p.outro('All discovered skills were excluded; nothing was installed.');
@@ -439,7 +471,7 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
       emitJsonAndExit(0);
     }
 
-    if (!blobResult) {
+    if (!blobResult || snapshot) {
       spinner.stop(`Found ${pc.green(skills.length)} skill${skills.length > 1 ? 's' : ''}`);
     }
 
@@ -483,38 +515,25 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
       emitJsonAndExit(0);
     }
 
-    let selectedSkills: Skill[];
+    let selectedSkills = snapshot ? discoveredSkills : selection.selected;
     const logChosen = (chosen: Skill[]): void =>
       logAutoSelectedSkills(
         chosen.map((s) => ({ label: getSkillDisplayName(s), description: s.description }))
       );
 
-    if (options.skill?.includes('*')) {
-      // --skill '*' selects all skills
-      selectedSkills = skills;
-      logChosen(selectedSkills);
-    } else if (requested.length > 0) {
-      const included = new Set<Skill>();
-      const missing: string[] = [];
-      for (const name of requested) {
-        // Resolve exact matches and slug fallback against the complete source.
-        const matches = filterSkillsForAdd(discoveredSkills, [name]);
-        const kept = matches.filter((skill) => !isExcluded(skill));
-        for (const skill of kept) included.add(skill);
-        if (kept.length > 0) continue;
-        if (matches.length === 0) missing.push(name);
-        if (jsonMode) {
+    if (requested.length > 0) {
+      if (jsonMode) {
+        for (const { name, excluded } of skipped) {
           jsonResults.push({
             name,
             status: 'skipped',
-            reason:
-              matches.length > 0 ? EXCLUDED_SKILL_REASON : 'No matching skill found in source',
+            reason: excluded ? EXCLUDED_SKILL_REASON : 'No matching skill found in source',
           });
         }
       }
-      selectedSkills = skills.filter((skill) => included.has(skill));
 
       if (selectedSkills.length === 0) {
+        const missing = skipped.filter((entry) => !entry.excluded).map((entry) => entry.name);
         if (missing.length === 0) {
           p.outro('All requested skills were excluded; nothing was installed.');
           await cleanup(tempDir);
@@ -532,12 +551,11 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
       p.log.info(
         `Selected ${selectedSkills.length} skill${selectedSkills.length !== 1 ? 's' : ''}: ${selectedSkills.map((s) => pc.cyan(getSkillDisplayName(s))).join(', ')}`
       );
-    } else if (skills.length === 1 || options.yes) {
-      selectedSkills = skills;
+    } else if (options.skill?.includes('*') || selectedSkills.length === 1 || options.yes) {
       logChosen(selectedSkills);
     } else {
       // Sort skills by plugin name first, then by skill name
-      const sortedSkills = [...skills].sort((a, b) => {
+      const sortedSkills = [...selectedSkills].sort((a, b) => {
         if (a.pluginName && !b.pluginName) return -1;
         if (!a.pluginName && b.pluginName) return 1;
         if (a.pluginName && b.pluginName && a.pluginName !== b.pluginName) {
