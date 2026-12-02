@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'fs';
 import { join } from 'path';
-import { runCli, runCliOutput, stripLogo, hasLogo } from './test-utils.ts';
+import { runCli, runCliOutput, stripLogo, hasLogo } from './utils/test-utils.ts';
 
 describe('skills CLI', () => {
   describe('--help', () => {
@@ -63,8 +63,8 @@ describe('skills CLI', () => {
     it('should show error for unknown command', () => {
       const output = runCliOutput(['unknown-command']);
       expect(output).toMatchInlineSnapshot(`
-        "Unknown command: unknown-command
-        Run skills --help for usage.
+        "[SKILLS_UNKNOWN_COMMAND] Unknown command: unknown-command
+        ╰▶ fix: Run skills --help for usage.
         "
       `);
     });
@@ -96,6 +96,7 @@ describe('skills CLI', () => {
       ['list --help routes to top-level help', 'list'],
       ['init --help routes to top-level help', 'init'],
       ['find --help routes to top-level help', 'find'],
+      ['install --help routes to top-level help', 'install'],
       ['experimental_install --help routes to top-level help', 'experimental_install'],
       ['sync --help routes to top-level help', 'sync'],
       ['experimental_sync --help routes to top-level help', 'experimental_sync'],

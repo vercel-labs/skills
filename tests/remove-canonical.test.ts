@@ -2,12 +2,12 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdir, rm, writeFile, lstat, symlink } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
-import { removeCommand } from '../src/remove.ts';
-import * as agentsModule from '../src/agents.ts';
+import { removeCommand } from '../src/commands/remove.ts';
+import * as agentsModule from '../src/agents/definitions.ts';
 
 // Mock detectInstalledAgents
-vi.mock('../src/agents.ts', async () => {
-  const actual = await vi.importActual('../src/agents.ts');
+vi.mock('../src/agents/definitions.ts', async () => {
+  const actual = await vi.importActual('../src/agents/definitions.ts');
   return {
     ...actual,
     detectInstalledAgents: vi.fn(),
@@ -81,6 +81,26 @@ describe('removeCommand canonical protection', () => {
     expect(
       (await lstat(continuePath)).isSymbolicLink() || (await lstat(continuePath)).isDirectory()
     ).toBe(true);
+  });
+
+  it("should remove from every agent when --agent '*' is passed", async () => {
+    const skillName = 'test-skill-wildcard';
+    const canonicalPath = join(tempDir, '.agents/skills', skillName);
+    const claudePath = join(tempDir, '.claude/skills', skillName);
+    const continuePath = join(tempDir, '.continue/skills', skillName);
+
+    await mkdir(canonicalPath, { recursive: true });
+    await writeFile(join(canonicalPath, 'SKILL.md'), '# Test');
+    await symlink(canonicalPath, claudePath, 'junction');
+    await symlink(canonicalPath, continuePath, 'junction');
+
+    vi.mocked(agentsModule.detectInstalledAgents).mockResolvedValue(['claude-code', 'continue']);
+
+    await removeCommand([skillName], { agent: ['*'], yes: true });
+
+    await expect(lstat(claudePath)).rejects.toThrow();
+    await expect(lstat(continuePath)).rejects.toThrow();
+    await expect(lstat(canonicalPath)).rejects.toThrow();
   });
 
   it('should remove canonical storage if NO other agents are using it', async () => {

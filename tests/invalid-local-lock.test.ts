@@ -1,13 +1,13 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
-import { runCli } from '../src/test-utils.ts';
+import { runCli } from '../src/utils/test-utils.ts';
 
 const CONFLICTED_LOCK = `<<<<<<< HEAD
-{ "version": 1, "skills": {} }
+{ "version": 2, "skills": {} }
 =======
-{ "version": 1, "skills": {} }
+{ "version": 2, "skills": {} }
 >>>>>>> feature-branch
 `;
 
@@ -27,7 +27,7 @@ describe('commands with an invalid skills-lock.json', { timeout: 30000 }, () => 
   let lockPath: string;
 
   beforeEach(() => {
-    testDir = join(realpathSync(tmpdir()), `skills-invalid-lock-${Date.now()}-${process.pid}`);
+    testDir = join(tmpdir(), `skills-invalid-lock-${Date.now()}-${process.pid}`);
     sourceDir = join(testDir, 'source');
     projectDir = join(testDir, 'project');
     lockPath = join(projectDir, 'skills-lock.json');
@@ -82,8 +82,8 @@ describe('commands with an invalid skills-lock.json', { timeout: 30000 }, () => 
 
   it.each([
     ['update', ['update', '--project', '-y']],
-    ['experimental_install', ['experimental_install']],
-    ['experimental_sync', ['experimental_sync', '-y']],
+    ['install', ['install']],
+    ['sync', ['sync', '-y']],
   ])('%s refuses', (_, args) => {
     const result = runCli(args, projectDir);
 
@@ -96,7 +96,7 @@ describe('commands with an invalid skills-lock.json', { timeout: 30000 }, () => 
     const result = runCli(['list'], projectDir);
 
     expect(result.exitCode).toBe(0);
-    expect(result.stderr).toContain(`Warning: Invalid ${lockPath}`);
+    expect(result.stderr).toContain(`Warning: [SKILLS_INVALID_LOCAL_LOCK] Invalid ${lockPath}`);
     expect(result.stdout).toContain('alpha');
     expectLockUntouched();
   });

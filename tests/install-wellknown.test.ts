@@ -1,12 +1,10 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { mkdtemp, rm, readFile } from 'node:fs/promises';
+import { mkdtemp, rm, readFile, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { restoreWellKnownGroup } from '../src/install.ts';
-import type { LocalSkillLockEntry } from '../src/local-lock.ts';
-import { getUniversalAgents } from '../src/agents.ts';
-import { wellKnownProvider, type WellKnownSkill } from '../src/providers/index.ts';
+import { runInstallFromLock } from '../src/commands/install.ts';
+import { wellKnownProvider, type WellKnownSkill } from '../src/sources/wellknown.ts';
 
 function fixture(installName: string): WellKnownSkill {
   return {
@@ -30,66 +28,77 @@ function fixture(installName: string): WellKnownSkill {
   };
 }
 
-function locked(...names: string[]): Record<string, LocalSkillLockEntry> {
-  return Object.fromEntries(
-    names.map((name) => [
-      name,
-      { source: 'example.com', sourceType: 'well-known', computedHash: 'old' },
-    ])
-  );
-}
-
-describe('restoreWellKnownGroup', () => {
+describe('well-known install restore', () => {
   let cwd: string;
+  let originalCwd: string;
 
   beforeEach(async () => {
     cwd = await mkdtemp(join(tmpdir(), 'skills-wellknown-restore-'));
+    originalCwd = process.cwd();
+    process.chdir(cwd);
+    process.exitCode = undefined;
   });
 
   afterEach(async () => {
+    process.chdir(originalCwd);
+    process.exitCode = undefined;
     vi.restoreAllMocks();
     await rm(cwd, { recursive: true, force: true });
   });
 
-  it('restores published skills and reports a missing one without exiting', async () => {
-    vi.spyOn(wellKnownProvider, 'fetchAllSkills').mockResolvedValue([
-      fixture('alpha'),
-      fixture('beta'),
-    ]);
-
-    const result = await restoreWellKnownGroup(
-      'https://example.com',
-      locked('alpha', 'removed-skill'),
-      getUniversalAgents().slice(0, 2),
-      cwd
+  async function writeLock(...names: string[]): Promise<void> {
+    await writeFile(
+      join(cwd, 'skills-lock.json'),
+      JSON.stringify({
+        version: 2,
+        skills: Object.fromEntries(
+          names.map((name) => [
+            name,
+            {
+              source: 'example.com',
+              sourceUrl: 'https://example.com',
+              sourceType: 'well-known',
+              computedHash: 'old',
+            },
+          ])
+        ),
+      })
     );
+  }
 
-    expect(result.lockUpdates).toEqual({
-      alpha: expect.objectContaining({
-        computedHash: expect.stringMatching(/^[a-f0-9]{64}$/),
-        wellKnownDigest: 'sha256:alpha',
-      }),
-    });
-    expect(result.missing).toEqual(['removed-skill']);
-    expect(result.error).toBeUndefined();
+  it('restores published skills in one fetch and reports a missing one without exiting', async () => {
+    await writeLock('alpha', 'removed-skill');
+    const fetchAllSkills = vi
+      .spyOn(wellKnownProvider, 'fetchAllSkills')
+      .mockResolvedValue([fixture('alpha'), fixture('beta')]);
+
+    await runInstallFromLock(['--no-frozen-lockfile', '--agent', 'universal']);
+
+    expect(fetchAllSkills).toHaveBeenCalledTimes(1);
+    expect(process.exitCode).toBe(1);
     expect(existsSync(join(cwd, '.agents', 'skills', 'alpha', 'SKILL.md'))).toBe(true);
+    expect(existsSync(join(cwd, '.agents', 'skills', 'removed-skill'))).toBe(false);
 
     const installed = await readFile(join(cwd, '.agents', 'skills', 'alpha', 'SKILL.md'), 'utf-8');
     expect(installed).toContain('# alpha');
-    expect(existsSync(join(cwd, '.agents', 'skills', 'removed-skill'))).toBe(false);
+
+    const lock = JSON.parse(await readFile(join(cwd, 'skills-lock.json'), 'utf-8'));
+    expect(lock.skills.alpha).toMatchObject({
+      sourceType: 'well-known',
+      computedHash: expect.stringMatching(/^[a-f0-9]{64}$/),
+      wellKnownDigest: 'sha256:alpha',
+    });
+    expect(lock.skills['removed-skill'].computedHash).toBe('old');
   });
 
-  it('reports a source that has no reachable index as an error', async () => {
+  it('reports an unreachable well-known index without exiting', async () => {
+    await writeLock('alpha');
     vi.spyOn(wellKnownProvider, 'fetchAllSkills').mockResolvedValue([]);
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('not found', { status: 404 }));
 
-    const result = await restoreWellKnownGroup(
-      'https://example.com',
-      locked('alpha'),
-      getUniversalAgents().slice(0, 1),
-      cwd
-    );
+    await runInstallFromLock(['--no-frozen-lockfile', '--agent', 'universal']);
 
-    expect(result.lockUpdates).toEqual({});
-    expect(result.missing).toEqual(['alpha']);
+    expect(process.exitCode).toBe(1);
+    expect(existsSync(join(cwd, '.agents', 'skills', 'alpha'))).toBe(false);
   });
 });

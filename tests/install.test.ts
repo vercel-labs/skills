@@ -1,45 +1,51 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { runInstallFromLock } from '../src/install.ts';
-import * as localLock from '../src/local-lock.ts';
-import * as add from '../src/add.ts';
-import { wellKnownProvider, type WellKnownSkill } from '../src/providers/index.ts';
+import { runInstallFromLock } from '../src/commands/install.ts';
+import * as localLock from '../src/lock/local.ts';
+import * as add from '../src/commands/add/pipeline.ts';
 
-vi.mock('../src/local-lock.ts');
-vi.mock('../src/add.ts');
-vi.mock('../src/sync.ts', () => ({
+vi.mock('../src/lock/local.ts');
+vi.mock('../src/commands/add/pipeline.ts');
+vi.mock('../src/commands/sync.ts', () => ({
   runSync: vi.fn(),
   parseSyncOptions: vi.fn().mockReturnValue({ options: {} }),
 }));
-vi.mock('../src/agents.ts', () => ({
+vi.mock('../src/agents/definitions.ts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/agents/definitions.ts')>()),
+  agents: { cursor: { displayName: 'Cursor', skillsDir: '.agents/skills' } },
+  detectInstalledAgents: vi.fn().mockResolvedValue([]),
   getUniversalAgents: vi.fn().mockReturnValue(['cursor']),
+  isUniversalAgent: vi.fn().mockReturnValue(true),
+}));
+vi.mock('../src/lock/global.ts', () => ({
+  getLastSelectedAgents: vi.fn().mockResolvedValue(undefined),
 }));
 // The suite itself runs in CI, where --frozen-lockfile would otherwise default on
-vi.mock('../src/ci.ts', () => ({ isCI: () => false }));
-
-function installedSkill(name: string): add.InstalledSkill {
-  return {
-    skill: { name, description: name, path: `/tmp/${name}` },
-    repoPath: `skills/${name}/SKILL.md`,
-    hash: 'hash',
-  };
-}
+vi.mock('../src/utils/ci.ts', () => ({ isCI: () => false }));
 
 describe('runInstallFromLock', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    process.exitCode = undefined;
     vi.mocked(add.fetchSources).mockImplementation(async (requests) =>
       requests.map(({ parsed }) => ({ parsed, resolved: null, error: 'not fetched' }))
     );
     vi.mocked(add.installFromSource).mockResolvedValue({
       installed: ['skill-a'],
-      installedSkills: [installedSkill('skill-a')],
       failed: [],
+      lockEntries: {
+        'skill-a': {
+          source: 'acme/skills',
+          sourceType: 'git',
+          skillPath: 'skills/skill-a/SKILL.md',
+          computedHash: 'hash',
+        },
+      },
     });
   });
 
   it('restores self-hosted GitLab project locks from sourceUrl', async () => {
     vi.mocked(localLock.readLocalLock).mockResolvedValue({
-      version: 1,
+      version: 2,
       skills: {
         'skill-a': {
           source: 'acme/skills',
@@ -57,13 +63,13 @@ describe('runInstallFromLock', () => {
       expect.objectContaining({
         parsed: expect.objectContaining({ url: 'https://gitlab.example.com/acme/skills.git' }),
       }),
-      expect.objectContaining({ agents: ['cursor'] })
+      expect.objectContaining({ agents: ['cursor'], recordLock: false })
     );
   });
 
   it('does not restore generic git shorthands as GitHub without sourceUrl', async () => {
     vi.mocked(localLock.readLocalLock).mockResolvedValue({
-      version: 1,
+      version: 2,
       skills: {
         'skill-a': {
           source: 'acme/skills',
@@ -79,75 +85,46 @@ describe('runInstallFromLock', () => {
     expect(add.installFromSource).not.toHaveBeenCalled();
   });
 
-  it('restores well-known sources without exiting on a missing skill', async () => {
-    vi.mocked(localLock.readLocalLock).mockResolvedValue({
-      version: 1,
-      skills: {
-        'skill-a': {
-          source: 'example.com',
-          sourceUrl: 'https://example.com',
-          sourceType: 'well-known',
-          computedHash: 'hash',
-          wellKnownDigest: 'sha256:old',
-        },
-      },
-    });
-    const fetchAllSkills = vi.spyOn(wellKnownProvider, 'fetchAllSkills').mockResolvedValue([
-      {
-        name: 'skill-a',
-        installName: 'skill-a',
-        indexEntry: { digest: 'sha256:new' },
-      } as unknown as WellKnownSkill,
-    ]);
-    vi.mocked(add.installWellKnownToAgents).mockResolvedValue([
-      {
-        skill: 'skill-a',
-        agent: 'Cursor',
-        success: true,
-        path: '/project/.agents/skills/skill-a',
-        canonicalPath: '/project/.agents/skills/skill-a',
-        mode: 'symlink',
-      },
-    ]);
-    vi.mocked(localLock.computeSkillFolderHash).mockResolvedValue('new-hash');
-
-    await runInstallFromLock([]);
-
-    expect(add.installFromSource).not.toHaveBeenCalled();
-    expect(fetchAllSkills).toHaveBeenCalledWith('https://example.com', { includeInternal: true });
-    expect(localLock.addSkillsToLocalLock).toHaveBeenCalledWith(
-      {
-        'skill-a': expect.objectContaining({
-          sourceType: 'well-known',
-          computedHash: 'new-hash',
-          wellKnownDigest: 'sha256:new',
-        }),
-      },
-      expect.any(String)
-    );
-  });
-
-  it('restores every skill from one repository with a single source install', async () => {
+  it('restores every skill from one repository with a single fetch and batched lock write', async () => {
     const entry = {
       source: 'acme/skills',
       sourceType: 'github',
+      commit: '1111111111111111111111111111111111111111',
       computedHash: 'hash',
     };
+    const alphaEntry = { ...entry, skillPath: 'skills/alpha/SKILL.md' };
+    const betaEntry = { ...entry, skillPath: 'skills/beta/SKILL.md' };
     vi.mocked(localLock.readLocalLock).mockResolvedValue({
-      version: 1,
+      version: 2,
       skills: {
-        alpha: { ...entry, skillPath: 'skills/alpha/SKILL.md' },
-        beta: { ...entry, skillPath: 'skills/beta/SKILL.md' },
+        alpha: alphaEntry,
+        beta: betaEntry,
       },
     });
     vi.mocked(add.installFromSource).mockResolvedValue({
       installed: ['alpha', 'beta'],
-      installedSkills: [installedSkill('alpha'), installedSkill('beta')],
       failed: [],
+      lockEntries: { alpha: alphaEntry, beta: betaEntry },
     });
 
     await runInstallFromLock([]);
 
+    expect(add.fetchSources).toHaveBeenCalledTimes(1);
+    expect(add.fetchSources).toHaveBeenCalledWith([
+      expect.objectContaining({
+        parsed: expect.objectContaining({
+          type: 'github',
+          url: 'https://github.com/acme/skills.git',
+          ref: entry.commit,
+        }),
+        skillPaths: ['skills/alpha/SKILL.md', 'skills/beta/SKILL.md'],
+      }),
+    ]);
     expect(add.installFromSource).toHaveBeenCalledTimes(1);
+    expect(localLock.addSkillsToLocalLock).toHaveBeenCalledTimes(1);
+    expect(localLock.addSkillsToLocalLock).toHaveBeenCalledWith(
+      { alpha: alphaEntry, beta: betaEntry },
+      expect.any(String)
+    );
   });
 });

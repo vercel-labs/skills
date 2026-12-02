@@ -1,19 +1,22 @@
 #!/usr/bin/env node
 
-import { writeFileSync, readFileSync, existsSync, mkdirSync } from 'fs';
-import { basename, join, dirname } from 'path';
+import { readFileSync } from 'fs';
+import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
-import { runAdd, parseAddOptions, initTelemetry } from './add.ts';
-import { runFind } from './find.ts';
-import { runInstallFromLock } from './install.ts';
-import { runList } from './list.ts';
-import { InvalidLocalLockError } from './local-lock.ts';
-import { removeCommand, parseRemoveOptions } from './remove.ts';
-import { runSync, parseSyncOptions } from './sync.ts';
-import { flushTelemetry } from './telemetry.ts';
-import { isRunningInAgent } from './detect-agent.ts';
-import { runUpdate } from './update.ts';
-import { runUse, parseUseOptions } from './use.ts';
+import { runAdd, parseAddOptions } from './commands/add/add.ts';
+import { initTelemetry } from './commands/add/pipeline.ts';
+import { diagnostics, formatError } from './diagnostics.ts';
+import { runFind } from './commands/find.ts';
+import { runInit } from './commands/init.ts';
+import { runInstallFromLock } from './commands/install.ts';
+import { runList } from './commands/list.ts';
+import { removeCommand, parseRemoveOptions } from './commands/remove.ts';
+import { runSync, parseSyncOptions } from './commands/sync.ts';
+import { flushTelemetry } from './utils/telemetry.ts';
+import { isRunningInAgent } from './agents/detect.ts';
+import { runUpdate } from './commands/update/update.ts';
+import { runUse, parseUseOptions } from './commands/use.ts';
+import { BOLD, DIM, GRAYS, RESET, TEXT } from './ui/color.ts';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -30,12 +33,6 @@ function getVersion(): string {
 const VERSION = getVersion();
 initTelemetry(VERSION);
 
-const RESET = '\x1b[0m';
-const BOLD = '\x1b[1m';
-// 256-color grays - visible on both light and dark backgrounds
-const DIM = '\x1b[38;5;102m'; // darker gray for secondary text
-const TEXT = '\x1b[38;5;145m'; // lighter gray for primary text
-
 const LOGO_LINES = [
   '███████╗██╗  ██╗██╗██╗     ██╗     ███████╗',
   '██╔════╝██║ ██╔╝██║██║     ██║     ██╔════╝',
@@ -43,16 +40,6 @@ const LOGO_LINES = [
   '╚════██║██╔═██╗ ██║██║     ██║     ╚════██║',
   '███████║██║  ██╗██║███████╗███████╗███████║',
   '╚══════╝╚═╝  ╚═╝╚═╝╚══════╝╚══════╝╚══════╝',
-];
-
-// 256-color middle grays - visible on both light and dark backgrounds
-const GRAYS = [
-  '\x1b[38;5;250m', // lighter gray
-  '\x1b[38;5;248m',
-  '\x1b[38;5;245m', // mid gray
-  '\x1b[38;5;243m',
-  '\x1b[38;5;240m',
-  '\x1b[38;5;238m', // darker gray
 ];
 
 function showLogo(): void {
@@ -88,13 +75,13 @@ function showBanner(): void {
   );
   console.log();
   console.log(
-    `  ${DIM}$${RESET} ${TEXT}npx skills experimental_install${RESET} ${DIM}Restore from skills-lock.json${RESET}`
+    `  ${DIM}$${RESET} ${TEXT}npx skills install${RESET}              ${DIM}Restore from skills-lock.json${RESET}`
   );
   console.log(
     `  ${DIM}$${RESET} ${TEXT}npx skills init ${DIM}[name]${RESET}          ${DIM}Create a new skill${RESET}`
   );
   console.log(
-    `  ${DIM}$${RESET} ${TEXT}npx skills experimental_sync${RESET}    ${DIM}Sync skills from node_modules${RESET}`
+    `  ${DIM}$${RESET} ${TEXT}npx skills sync${RESET}                 ${DIM}Sync skills from node_modules${RESET}`
   );
   console.log();
   console.log(`${DIM}try:${RESET} npx skills add vercel-labs/agent-skills`);
@@ -125,10 +112,10 @@ function showHelp(): void {
     ['skills update'],
     ['skills update my-skill', 'update a single skill'],
     ['skills update -g', 'update global skills only'],
-    ['skills experimental_install', 'restore from skills-lock.json'],
+    ['skills install', 'restore from skills-lock.json'],
     ['skills init my-skill'],
-    ['skills experimental_sync', 'sync from node_modules (experimental)'],
-    ['skills experimental_sync -y', 'sync without prompts'],
+    ['skills sync', 'sync from node_modules'],
+    ['skills sync -y', 'sync without prompts'],
   ];
   const exampleWidth = Math.max(
     ...examples.filter(([, description]) => description).map(([command]) => command.length)
@@ -166,13 +153,19 @@ ${BOLD}Update Options:${RESET}
   -g, --global           Update global skills only
   -p, --project          Update project skills only
   -y, --yes              Skip scope prompt (auto-detect: project if in a project, else global)
+  --source <source>      Only check or update skills from this lock source
+  --prune                Remove verified project skills deleted upstream
+  --discover             Install new skills from tracked Git sources
+  --bypass-audit         Skip skills.sh security audit checks
 
 ${BOLD}Project:${RESET}
-  experimental_install Restore skills from skills-lock.json
+  install              Restore skills from skills-lock.json (alias: i)
+                       With a package, works like add
   init [name]          Initialize a skill (creates <name>/SKILL.md or ./SKILL.md)
-  experimental_sync    Sync skills from node_modules into agent directories (alias: sync)
+  sync                 Sync skills from node_modules into agent directories
 
-${BOLD}Experimental Install Options:${RESET}
+${BOLD}Install Options:${RESET}
+  -a, --agent <agents>   Link to these agents (default: last selected, else detected)
   --dry-run              Show what would be restored without installing anything
   --frozen-lockfile      Fail instead of changing skills-lock.json (default in CI)
   --no-frozen-lockfile   Allow skills-lock.json to change in CI
@@ -181,29 +174,34 @@ ${BOLD}Experimental Install Options:${RESET}
 ${BOLD}Add Options:${RESET}
   -g, --global           Install skill globally (user-level) instead of project-level
   -a, --agent <agents>   Specify agents to install to (use '*' for all agents)
-  -s, --skill <skills>   Specify skill names to install (use '*' for all skills)
+  -s, --skill <skills>   Specify skill names or glob patterns (use '*' for all skills)
   -l, --list             List available skills in the repository without installing
   -y, --yes              Skip confirmation prompts
   --copy                 Copy files instead of symlinking to agent directories
+  --rename <name>        Install the one selected skill under a new name
   --metadata <json>      Attach valid JSON to the install telemetry event
   --subagent <names>     Install to Eve subagents (use 'root' for the root agent)
   --all                  Shorthand for --skill '*' --agent '*' -y
   --full-depth           Search all subdirectories even when a root SKILL.md exists
   --json                 Output results as JSON (machine-readable, no ANSI codes)
+  -q, --quiet            Suppress informational output
+  --bypass-audit         Skip skills.sh security audit checks
 
 ${BOLD}Use Options:${RESET}
   -s, --skill <skill>    Specify the skill to use
   -a, --agent <agent>    Start one supported agent interactively
   --full-depth           Search all subdirectories even when a root SKILL.md exists
+  --bypass-audit         Skip skills.sh security audit checks
 
 ${BOLD}Remove Options:${RESET}
   -g, --global           Remove from global scope
   -a, --agent <agents>   Remove from specific agents (omit to clean all agent links)
   -s, --skill <skills>   Specify skills to remove (use '*' for all skills)
   -y, --yes              Skip confirmation prompts
+  -q, --quiet            Suppress informational output
   --all                  Remove every installed skill (-y implied). Do not combine with named skills.
   
-${BOLD}Experimental Sync Options:${RESET}
+${BOLD}Sync Options:${RESET}
   -a, --agent <agents>   Specify agents to install to (use '*' for all agents)
   -y, --yes              Skip confirmation prompts
   --copy                 Copy skills instead of linking them to node_modules
@@ -248,6 +246,7 @@ ${BOLD}Options:${RESET}
   -a, --agent        Remove from specific agents (omit to clean all agent links)
   -s, --skill        Specify skills to remove (use '*' for all skills)
   -y, --yes          Skip confirmation prompts
+  -q, --quiet        Suppress informational output
   --all              Remove every installed skill (-y implied). Do not combine with named skills.
 
 ${BOLD}Examples:${RESET}
@@ -261,69 +260,6 @@ ${BOLD}Examples:${RESET}
 
 Discover more skills at ${TEXT}https://skills.sh/${RESET}
 `);
-}
-
-function runInit(args: string[]): void {
-  const cwd = process.cwd();
-  const skillName = args[0] || basename(cwd);
-  const hasName = args[0] !== undefined;
-
-  const skillDir = hasName ? join(cwd, skillName) : cwd;
-  const skillFile = join(skillDir, 'SKILL.md');
-  const displayPath = hasName ? `${skillName}/SKILL.md` : 'SKILL.md';
-
-  if (existsSync(skillFile)) {
-    console.log(`${TEXT}Skill already exists at ${DIM}${displayPath}${RESET}`);
-    return;
-  }
-
-  if (hasName) {
-    mkdirSync(skillDir, { recursive: true });
-  }
-
-  const skillContent = `---
-name: ${skillName}
-description: A brief description of what this skill does
----
-
-# ${skillName}
-
-Instructions for the agent to follow when this skill is activated.
-
-## When to use
-
-Describe when this skill should be used.
-
-## Instructions
-
-1. First step
-2. Second step
-3. Additional steps as needed
-`;
-
-  writeFileSync(skillFile, skillContent);
-
-  console.log(`${TEXT}Initialized skill: ${DIM}${skillName}${RESET}`);
-  console.log();
-  console.log(`${DIM}Created:${RESET}`);
-  console.log(`  ${displayPath}`);
-  console.log();
-  console.log(`${DIM}Next steps:${RESET}`);
-  console.log(`  1. Edit ${TEXT}${displayPath}${RESET} to define your skill instructions`);
-  console.log(
-    `  2. Update the ${TEXT}name${RESET} and ${TEXT}description${RESET} in the frontmatter`
-  );
-  console.log();
-  console.log(`${DIM}Publishing:${RESET}`);
-  console.log(
-    `  ${DIM}GitHub:${RESET}  Push to a repo, then ${TEXT}npx skills add <owner>/<repo>${RESET}`
-  );
-  console.log(
-    `  ${DIM}URL:${RESET}     Host the file, then ${TEXT}npx skills add https://example.com/${displayPath}${RESET}`
-  );
-  console.log();
-  console.log(`Browse existing skills for inspiration at ${TEXT}https://skills.sh/${RESET}`);
-  console.log();
 }
 
 // ============================================
@@ -341,7 +277,7 @@ async function main(): Promise<void> {
     return;
   }
 
-  const command = args[0];
+  const command = args[0]!;
   const restArgs = args.slice(1);
 
   // Subcommand --help / -h must short-circuit before dispatch so that running
@@ -377,6 +313,7 @@ async function main(): Promise<void> {
       console.log();
       runInit(restArgs);
       break;
+    // Pre-1.9 name, kept as a compatibility alias
     case 'experimental_install': {
       if (!inAgent) showLogo();
       await runInstallFromLock(restArgs);
@@ -387,10 +324,16 @@ async function main(): Promise<void> {
     case 'a':
     case 'add': {
       const { source: addSource, options: addOpts, errors } = parseAddOptions(restArgs);
+      // `skills install` with no source restores skills-lock.json, like `npm install`
+      if ((command === 'i' || command === 'install') && addSource.length === 0) {
+        if (!inAgent) showLogo();
+        await runInstallFromLock(restArgs);
+        break;
+      }
       // JSON mode must keep stdout parseable — no logo
-      if (!inAgent && !addOpts.json) showLogo();
+      if (!inAgent && !addOpts.json && !addOpts.quiet) showLogo();
       if (errors.length > 0) {
-        for (const error of errors) console.error(`Error: ${error}`);
+        for (const error of errors) console.error(`Error: ${formatError(error)}`);
         // JSON mode promises exactly one JSON value on stdout, even here
         if (addOpts.json) console.log('[]');
         process.exitCode = 1;
@@ -416,6 +359,7 @@ async function main(): Promise<void> {
       break;
     }
     case 'sync':
+    // Pre-1.9 name, kept as a compatibility alias
     case 'experimental_sync': {
       if (!inAgent) showLogo();
       const { options: syncOptions } = parseSyncOptions(restArgs);
@@ -427,11 +371,15 @@ async function main(): Promise<void> {
       await runList(restArgs);
       break;
     case 'check':
-      await runUpdate(restArgs, 'check');
-      break;
     case 'update':
     case 'upgrade':
-      await runUpdate(restArgs);
+      try {
+        await runUpdate(restArgs, command === 'check' ? 'check' : 'update');
+      } catch (error) {
+        if (!diagnostics.is(error)) throw error;
+        console.error(`Error: ${formatError(error)}`);
+        process.exitCode = 1;
+      }
       break;
     case '--help':
     case '-h':
@@ -443,16 +391,25 @@ async function main(): Promise<void> {
       break;
 
     default:
-      console.log(`Unknown command: ${command}`);
-      console.log(`Run ${BOLD}skills --help${RESET} for usage.`);
+      console.log(formatError(diagnostics.SKILLS_UNKNOWN_COMMAND({ command })));
       process.exitCode = 1;
   }
 }
 
+// Exit by draining the event loop rather than process.exit(): on Windows,
+// forcing exit while a telemetry fetch's socket teardown is still in flight
+// aborts the process with a libuv UV_HANDLE_CLOSING assertion.
 main()
   .catch((error: unknown) => {
-    if (!(error instanceof InvalidLocalLockError)) throw error;
-    console.error(`Error: ${error.message}`);
+    if (
+      !diagnostics.SKILLS_INVALID_LOCAL_LOCK.is(error) &&
+      !diagnostics.SKILLS_INVALID_GLOBAL_LOCK.is(error) &&
+      !diagnostics.SKILLS_OPTION_REQUIRES_VALUE.is(error) &&
+      !diagnostics.SKILLS_OPTION_TAKES_NO_VALUE.is(error)
+    ) {
+      throw error;
+    }
+    console.error(`Error: ${formatError(error)}`);
     process.exitCode = 1;
   })
-  .finally(() => flushTelemetry().then(() => process.exit(process.exitCode ?? 0)));
+  .finally(() => flushTelemetry());
