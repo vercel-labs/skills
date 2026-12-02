@@ -80,7 +80,7 @@ import { removeCommand } from '../remove.ts';
 import { sanitizeMetadata, sanitizeName } from '../../skills/sanitize.ts';
 import { track } from '../../utils/telemetry.ts';
 import { agents, getEveSubagents, isUniversalAgent } from '../../agents/definitions.ts';
-import type { AgentType, Skill } from '../../types.ts';
+import type { AgentType, ParsedSource, Skill } from '../../types.ts';
 import { BOLD, CLEAR_LINE, DIM, RESET, TEXT } from '../../ui/color.ts';
 import { pruneSkipReason, type PruneLockEntry } from './prune.ts';
 
@@ -273,6 +273,7 @@ export function parseUpdateOptions(args: string[]): UpdateCheckOptions {
     discover: { type: 'boolean' },
     source: { type: 'string', value: 'a skill source' },
   });
+  for (const option of unknown) errors.push(diagnostics.SKILLS_UNKNOWN_OPTION({ option }));
   throwFirstError(errors);
   if (values.source && values.source.length > 1) {
     throw diagnostics.SKILLS_DUPLICATE_OPTION({ option: '--source' });
@@ -283,10 +284,7 @@ export function parseUpdateOptions(args: string[]): UpdateCheckOptions {
   if (values.yes) options.yes = true;
   if (values.prune) options.prune = true;
   if (values.discover) options.discover = true;
-  if (values.source?.[0]) {
-    if (unknown[0]) throw diagnostics.SKILLS_UNKNOWN_OPTION({ option: unknown[0] });
-    options.source = values.source[0];
-  }
+  if (values.source?.[0]) options.source = values.source[0];
   if (positionals.length > 0) options.skills = positionals;
   return options;
 }
