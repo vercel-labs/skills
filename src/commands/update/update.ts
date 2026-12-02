@@ -38,7 +38,12 @@ import {
   isSubpathSafe,
   parseSkillMd,
 } from '../../skills/discovery.ts';
-import { fetchRepoTree, getSkillFolderHashFromTree, type RepoTree } from '../../sources/blob.ts';
+import {
+  fetchRepoTree,
+  findSkillMdPaths,
+  getSkillFolderHashFromTree,
+  type RepoTree,
+} from '../../sources/blob.ts';
 import { mapConcurrent } from '../../utils/concurrency.ts';
 import { parseSource } from '../../sources/parser.ts';
 import {
@@ -79,11 +84,16 @@ import {
   computeWellKnownSkillDigest,
   wellKnownEntrySourceUrl,
 } from '../../sources/wellknown.ts';
-import { diagnostics, warn } from '../../diagnostics.ts';
+import { diagnostics, warn, withWarnings } from '../../diagnostics.ts';
 import { removeCommand } from '../remove.ts';
 import { sanitizeMetadata, sanitizeName } from '../../skills/sanitize.ts';
 import { track } from '../../utils/telemetry.ts';
-import { agents, getEveSubagents, isUniversalAgent } from '../../agents/definitions.ts';
+import {
+  AGENT_PROJECT_SKILL_DIRS,
+  agents,
+  getEveSubagents,
+  isUniversalAgent,
+} from '../../agents/definitions.ts';
 import type { AgentType, ParsedSource, Skill } from '../../types.ts';
 import { BOLD, CLEAR_LINE, DIM, RESET, TEXT } from '../../ui/color.ts';
 import { pruneSkipReason, type PruneLockEntry } from './prune.ts';
@@ -462,6 +472,12 @@ function getProjectSkillsForUpdate(
   return skills;
 }
 
+function printPruneTip(): void {
+  console.log(
+    `  ${DIM}Tip: To remove verified deleted skills, run${RESET} ${TEXT}npx skills update -p --prune${RESET}`
+  );
+}
+
 export async function promptDeletions(
   source: string,
   deletedSkills: string[],
@@ -515,6 +531,7 @@ export async function promptDeletions(
 
   if (isNonInteractive) {
     console.log(`${DIM}Skipping deletion in non-interactive mode.${RESET}`);
+    if (!isGlobal && currentCheckout) printPruneTip();
     return;
   }
 
@@ -527,6 +544,8 @@ export async function promptDeletions(
       console.log(`${DIM}Removing${RESET} ${s}…`);
       await removeCommand([s], { yes: true, global: isGlobal });
     }
+  } else if (!p.isCancel(confirmed) && !isGlobal && currentCheckout) {
+    printPruneTip();
   }
 }
 
@@ -899,29 +918,21 @@ async function processDownloadUpdates(
   return { successCount, failCount, upToDateCount };
 }
 
+const MAX_NEW_SKILL_NAMES = 5;
+
 function trackedGitSourceKey(entry: LocalSkillLockEntry | SkillLockEntry): string {
   return `${entry.sourceType}\n${entry.sourceUrl || entry.source}\n${entry.ref ?? ''}`;
 }
 
-/** Install genuinely new names without replacing any existing target or lock entry. */
-async function installNewGitSkills(
-  discovered: Skill[],
-  tempDir: string,
+function trackedSourceNewSkillContext(
   entry: LocalSkillLockEntry | SkillLockEntry,
+  locks: Record<string, LocalSkillLockEntry | SkillLockEntry>,
   resolvedPaths: Iterable<string>,
   global: boolean,
-  commit: string | undefined
-): Promise<{ successCount: number; failCount: number }> {
-  let successCount = 0;
-  let failCount = 0;
-  if (!['github', 'gitlab', 'git'].includes(entry.sourceType)) return { successCount, failCount };
-  const locks: Record<string, LocalSkillLockEntry | SkillLockEntry> = global
-    ? (await readSkillLock()).skills
-    : (await readLocalLock()).skills;
-  const sourceKey = trackedGitSourceKey(entry);
-  const sourceEntries = Object.entries(locks).filter(
-    ([, value]) => trackedGitSourceKey(value) === sourceKey
-  );
+  matchSource: (other: LocalSkillLockEntry | SkillLockEntry) => boolean = (other) =>
+    trackedGitSourceKey(other) === trackedGitSourceKey(entry)
+) {
+  const sourceEntries = Object.entries(locks).filter(([, value]) => matchSource(value));
   const placements = new Set(
     sourceEntries.map(([, value]) =>
       JSON.stringify([
@@ -941,6 +952,164 @@ async function installNewGitSkills(
       skillPath ? [skillPath.replaceAll('\\', '/')] : []
     ),
   ]);
+  return { placements, lockedNames, lockedSourcePaths };
+}
+
+function printNewGitSkillsTip(source: string, newSkills: string[], isGlobal: boolean): void {
+  if (newSkills.length === 0) return;
+  const count = newSkills.length;
+  const label = count === 1 ? '1 new skill available' : `${count} new skills available`;
+  const sanitized = newSkills.map(sanitizeMetadata).filter(Boolean);
+  const namesSuffix =
+    sanitized.length === 0
+      ? ''
+      : sanitized.length <= MAX_NEW_SKILL_NAMES
+        ? ` ${sanitized.join(', ')}`
+        : ` ${sanitized.slice(0, MAX_NEW_SKILL_NAMES).join(', ')}, and ${sanitized.length - MAX_NEW_SKILL_NAMES} more`;
+  const colon = namesSuffix ? ':' : '';
+  const scopeFlag = isGlobal ? '-g' : '-p';
+  const indent = isGlobal ? '  ' : '';
+  if (!isGlobal) console.log();
+  console.log(
+    `${indent}${DIM}${label} from ${sanitizeMetadata(source)}${colon}${RESET}${namesSuffix}`
+  );
+  console.log(
+    `${indent}  ${DIM}Tip: To install new skills, run${RESET} ${TEXT}npx skills update ${scopeFlag} --discover${RESET}`
+  );
+}
+
+/** New skills in a cloned Git source that `--discover` could install. */
+async function findNewGitSkills(
+  tempDir: string,
+  entry: LocalSkillLockEntry | SkillLockEntry,
+  locks: Record<string, LocalSkillLockEntry | SkillLockEntry>,
+  resolvedPaths: Iterable<string>,
+  onDisk: ReadonlySet<string>,
+  global: boolean
+): Promise<string[]> {
+  if (!['github', 'gitlab', 'git'].includes(entry.sourceType)) return [];
+  const { placements, lockedNames, lockedSourcePaths } = trackedSourceNewSkillContext(
+    entry,
+    locks,
+    resolvedPaths,
+    global
+  );
+  if (placements.size > 1) return [];
+  const candidates =
+    (await withWarnings(undefined, () =>
+      discoverSkills(tempDir, undefined, { includeDuplicateNames: true })
+    ).catch(() => [])) ?? [];
+  if (candidates.length === 0) return [];
+
+  const counts = new Map<string, number>();
+  for (const skill of candidates) {
+    const key = sanitizeName(skill.name);
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  const onDiskNames = new Set([...onDisk].map(sanitizeName));
+  const root = realpathSync(tempDir);
+  const found: string[] = [];
+  for (const skill of candidates) {
+    const name = sanitizeName(skill.name);
+    const skillPath = join(relative(tempDir, skill.path), 'SKILL.md').split(sep).join('/');
+    if (
+      isInternalSkill(skill.metadata) ||
+      lockedNames.has(name) ||
+      lockedSourcePaths.has(skillPath) ||
+      onDiskNames.has(name) ||
+      counts.get(name) !== 1 ||
+      !isSkillWithin(root, skill.path)
+    ) {
+      continue;
+    }
+    found.push(skill.name);
+  }
+  return found;
+}
+
+/** New skills in a GitHub repo tree that `--discover` could install. */
+function findNewGitHubTreeSkills(
+  tree: RepoTree,
+  entry: SkillLockEntry,
+  locks: Record<string, SkillLockEntry>,
+  onDisk: ReadonlySet<string>
+): string[] {
+  const { placements, lockedNames, lockedSourcePaths } = trackedSourceNewSkillContext(
+    entry,
+    locks,
+    [],
+    true,
+    (other) => other.source === entry.source && other.ref === entry.ref
+  );
+  if (placements.size > 1) return [];
+  const treeSkillPaths = findSkillMdPaths(tree) ?? [];
+  if (treeSkillPaths.length === 0) return [];
+
+  const lowerLockedPaths = new Set([...lockedSourcePaths].map((path) => path.toLowerCase()));
+  const lockedFolderNames = new Set(
+    [...lockedSourcePaths].flatMap((path) => {
+      const dir = dirname(path);
+      return dir === '.' ? [] : [sanitizeName(basename(dir))];
+    })
+  );
+  const onDiskNames = new Set([...onDisk].map(sanitizeName));
+  const hasProjectLock = tree.tree.some(
+    (item) => item.type === 'blob' && item.path === 'skills-lock.json'
+  );
+  // Match discoverSkills() without --full-depth: a root SKILL.md hides nested skills.
+  const rootSkill = treeSkillPaths.find((path) => path.toLowerCase() === 'skill.md');
+  if (rootSkill) {
+    return lowerLockedPaths.has('skill.md') ? [] : [''];
+  }
+
+  const found: string[] = [];
+  const seen = new Set<string>();
+  for (const skillPath of treeSkillPaths) {
+    const normalized = skillPath.replaceAll('\\', '/');
+    if (lowerLockedPaths.has(normalized.toLowerCase())) continue;
+    if (
+      hasProjectLock &&
+      AGENT_PROJECT_SKILL_DIRS.some((dir) => normalized.startsWith(`${dir}/`))
+    ) {
+      continue;
+    }
+    const dir = dirname(normalized);
+    const folderName = dir === '.' ? '' : basename(dir);
+    const sanitized = folderName ? sanitizeName(folderName) : '';
+    if (
+      sanitized &&
+      (lockedNames.has(sanitized) || lockedFolderNames.has(sanitized) || onDiskNames.has(sanitized))
+    ) {
+      continue;
+    }
+    if (sanitized && seen.has(sanitized)) continue;
+    if (sanitized) seen.add(sanitized);
+    found.push(folderName);
+  }
+  return found;
+}
+
+/** Install genuinely new names without replacing any existing target or lock entry. */
+async function installNewGitSkills(
+  discovered: Skill[],
+  tempDir: string,
+  entry: LocalSkillLockEntry | SkillLockEntry,
+  resolvedPaths: Iterable<string>,
+  global: boolean,
+  commit: string | undefined
+): Promise<{ successCount: number; failCount: number }> {
+  let successCount = 0;
+  let failCount = 0;
+  if (!['github', 'gitlab', 'git'].includes(entry.sourceType)) return { successCount, failCount };
+  const locks: Record<string, LocalSkillLockEntry | SkillLockEntry> = global
+    ? (await readSkillLock()).skills
+    : (await readLocalLock()).skills;
+  const { placements, lockedNames, lockedSourcePaths } = trackedSourceNewSkillContext(
+    entry,
+    locks,
+    resolvedPaths,
+    global
+  );
   const counts = new Map<string, number>();
   for (const skill of discovered) {
     const key = sanitizeName(skill.name);
@@ -1292,6 +1461,10 @@ export async function updateGlobalSkills(
           updates.push({ name: skillName, entry, skillFolderHash: latestHash });
         }
       }
+      if (!options.discover) {
+        const newSkills = findNewGitHubTreeSkills(checkout.tree, firstEntry, lock.skills, onDisk);
+        printNewGitSkillsTip(source, newSkills, true);
+      }
       continue;
     }
 
@@ -1324,6 +1497,16 @@ export async function updateGlobalSkills(
         );
         successCount += added.successCount;
         failCount += added.failCount;
+      } else {
+        const newSkills = await findNewGitSkills(
+          tempDir,
+          firstEntry,
+          lock.skills,
+          resolution.resolvedPaths.values(),
+          onDisk,
+          true
+        );
+        printNewGitSkillsTip(source, newSkills, true);
       }
 
       const deletedSkillSet = new Set(resolution.deletedSkills);
@@ -1725,6 +1908,7 @@ export async function updateProjectSkills(
   const onDisk = await installedSkillNames(false);
   const placementFor = placementResolver(false);
   let upToDateCount = downloads.upToDateCount;
+  let printedSourceNotice = false;
 
   const groups = [...bySource.values()].map((skillsForSource) => ({
     skillsForSource,
@@ -1787,6 +1971,9 @@ export async function updateProjectSkills(
         tempDir
       );
       checked = true;
+      if (resolution.deletedSkills.length > 0 || resolution.ambiguousSkills.length > 0) {
+        printedSourceNotice = true;
+      }
       const deleted = new Set(resolution.deletedSkills);
       const skillAt = new Map(discovered.map((s, i) => [discoveredLocations[i]!.skillPath, s]));
       const resolved: ResolvedSkills = { skills: discovered, tempDir, blobResult: null };
@@ -1802,6 +1989,17 @@ export async function updateProjectSkills(
         );
         successCount += added.successCount;
         failCount += added.failCount;
+      } else {
+        const newSkills = await findNewGitSkills(
+          tempDir,
+          firstEntry,
+          localLock.skills,
+          resolution.resolvedPaths.values(),
+          onDisk,
+          false
+        );
+        if (newSkills.length > 0) printedSourceNotice = true;
+        printNewGitSkillsTip(source, newSkills, false);
       }
 
       const pending: Array<{
@@ -1885,6 +2083,7 @@ export async function updateProjectSkills(
   }
 
   if (upToDateCount > 0) {
+    if (printedSourceNotice) console.log();
     if (
       upToDateCount === updatable.length + downloadItems.length &&
       wkSuccessCount === 0 &&
