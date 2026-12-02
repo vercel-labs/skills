@@ -3,27 +3,22 @@ import type { Diagnostic } from 'nostics';
 import { runAdd, parseAddOptions } from './add/add.ts';
 import { diagnostics, formatError } from '../diagnostics.ts';
 import { parseCliArgs } from './args.ts';
-import { sanitizeMetadata } from '../skills/sanitize.ts';
+import {
+  fetchSearchMatches,
+  normalizeSearchOwner,
+  searchRankedSkills,
+  type SearchSkill,
+} from '../sources/search.ts';
 import { track } from '../utils/telemetry.ts';
 import { isRepoPrivate } from '../sources/parser.ts';
 import { isRunningInAgent } from '../agents/detect.ts';
 import { BOLD, CYAN, DIM, RESET, TEXT } from '../ui/color.ts';
-
-// API endpoint for skills search
-const SEARCH_API_BASE = process.env.SKILLS_API_URL || 'https://skills.sh';
 
 function formatInstalls(count: number): string {
   if (!count || count <= 0) return '';
   if (count >= 1_000_000) return `${(count / 1_000_000).toFixed(1).replace(/\.0$/, '')}M installs`;
   if (count >= 1_000) return `${(count / 1_000).toFixed(1).replace(/\.0$/, '')}K installs`;
   return `${count} install${count === 1 ? '' : 's'}`;
-}
-
-export interface SearchSkill {
-  name: string;
-  slug: string;
-  source: string;
-  installs: number;
 }
 
 export interface FindOptions {
@@ -36,8 +31,6 @@ export interface ParseFindOptionsResult {
   errors: Diagnostic[];
 }
 
-const GITHUB_OWNER_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,38})$/i;
-
 export function parseFindOptions(args: string[]): ParseFindOptionsResult {
   const { values, positionals, errors } = parseCliArgs(args, {
     owner: { type: 'string', value: 'a GitHub owner' },
@@ -46,8 +39,8 @@ export function parseFindOptions(args: string[]): ParseFindOptionsResult {
 
   const ownerValue = values.owner?.at(-1);
   if (ownerValue !== undefined) {
-    const owner = ownerValue.trim().toLowerCase();
-    if (GITHUB_OWNER_PATTERN.test(owner)) {
+    const owner = normalizeSearchOwner(ownerValue);
+    if (owner) {
       options.owner = owner;
     } else {
       errors.push(
@@ -62,87 +55,12 @@ export function parseFindOptions(args: string[]): ParseFindOptionsResult {
   return { query: positionals.join(' '), options, errors };
 }
 
-// Search via API
-export async function searchSkillsAPI(query: string, owner?: string): Promise<SearchSkill[]> {
-  try {
-    const params = new URLSearchParams({ q: query });
-    if (owner) params.set('owner', owner);
-    const url = `${SEARCH_API_BASE}/api/search?${params.toString()}`;
-    const res = await fetch(url);
-
-    if (!res.ok) return [];
-
-    const data = (await res.json()) as {
-      skills: Array<{
-        id: string;
-        name: string;
-        installs: number;
-        source: string;
-      }>;
-    };
-
-    return data.skills.map((skill) => ({
-      name: sanitizeMetadata(skill.name),
-      slug: sanitizeMetadata(skill.id),
-      source: sanitizeMetadata(skill.source || ''),
-      installs: skill.installs,
-    }));
-  } catch {
-    return [];
-  }
+export function searchSkillsAPI(query: string, owner?: string): Promise<SearchSkill[]> {
+  return fetchSearchMatches(query, owner).catch(() => []);
 }
 
-// The search API requires every query term to match, so one extra word (e.g.
-// "next bundle analyzer") can hide an otherwise relevant skill. When a
-// multi-term query returns few results, retry with each term dropped and
-// append those partial matches after the exact ones.
-const MIN_EXACT_RESULTS = 10;
-const MAX_FALLBACK_TERMS = 6;
-const MAX_MERGED_RESULTS = 25;
-
-export interface SearchResult {
-  skills: SearchSkill[];
-  /** Number of leading results that matched every query term. */
-  exactCount: number;
-}
-
-export async function searchSkills(query: string, owner?: string): Promise<SearchResult> {
-  const exact = await searchSkillsAPI(query, owner);
-  const terms = [...new Set(query.trim().split(/\s+/).filter(Boolean))];
-
-  if (exact.length >= MIN_EXACT_RESULTS || terms.length < 2 || terms.length > MAX_FALLBACK_TERMS) {
-    return { skills: exact, exactCount: exact.length };
-  }
-
-  const subqueries = terms.map((_, i) => terms.filter((_, j) => j !== i).join(' '));
-  const partialLists = await Promise.all(subqueries.map((q) => searchSkillsAPI(q, owner)));
-
-  const seen = new Set(exact.map((skill) => skill.slug));
-  const candidates = new Map<string, { skill: SearchSkill; hits: number; bestRank: number }>();
-  for (const list of partialLists) {
-    list.forEach((skill, rank) => {
-      if (seen.has(skill.slug)) return;
-      const entry = candidates.get(skill.slug);
-      if (entry) {
-        entry.hits++;
-        entry.bestRank = Math.min(entry.bestRank, rank);
-      } else {
-        candidates.set(skill.slug, { skill, hits: 1, bestRank: rank });
-      }
-    });
-  }
-
-  const partial = [...candidates.values()]
-    .sort(
-      (a, b) =>
-        b.hits - a.hits ||
-        a.bestRank - b.bestRank ||
-        (b.skill.installs || 0) - (a.skill.installs || 0)
-    )
-    .slice(0, Math.max(0, MAX_MERGED_RESULTS - exact.length))
-    .map((entry) => entry.skill);
-
-  return { skills: [...exact, ...partial], exactCount: exact.length };
+export function searchSkills(query: string, owner?: string) {
+  return searchRankedSkills(query, (term) => searchSkillsAPI(term, owner));
 }
 
 // ANSI escape codes for terminal control

@@ -110,6 +110,28 @@ export interface BaseOptions {
   config?: SkillsConfig;
 }
 
+export interface SearchOptions extends BaseOptions {
+  /** Only include repositories from this GitHub owner. */
+  owner?: string;
+  /** Maximum number of results to return. @default 10 */
+  limit?: number;
+}
+
+export interface SearchResult {
+  readonly skills: readonly SkillSearchHit[];
+}
+
+export interface SkillSearchHit {
+  readonly name: string;
+  /** `owner/repo@skill`, as `skills find` shows it. Pass it to resolveSource or installSkills. */
+  readonly source: string;
+  /** `exact` hits matched every query term and come before `partial` ones. */
+  readonly match: 'exact' | 'partial';
+  readonly installs?: number;
+  /** Skill page on skills.sh. */
+  readonly url?: string;
+}
+
 /** A supported agent. */
 export interface AgentInfo {
   /**
