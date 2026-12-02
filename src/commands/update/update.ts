@@ -474,7 +474,7 @@ function getProjectSkillsForUpdate(
 
 function printPruneTip(): void {
   console.log(
-    `${DIM}Tip: To remove verified deleted skills, run${RESET} ${TEXT}npx skills update -p --prune${RESET}`
+    `  ${DIM}Tip: To remove verified deleted skills, run${RESET} ${TEXT}npx skills update -p --prune${RESET}`
   );
 }
 
@@ -968,9 +968,13 @@ function printNewGitSkillsTip(source: string, newSkills: string[], isGlobal: boo
         : ` ${sanitized.slice(0, MAX_NEW_SKILL_NAMES).join(', ')}, and ${sanitized.length - MAX_NEW_SKILL_NAMES} more`;
   const colon = namesSuffix ? ':' : '';
   const scopeFlag = isGlobal ? '-g' : '-p';
-  console.log(`  ${DIM}${label} from ${sanitizeMetadata(source)}${colon}${RESET}${namesSuffix}`);
+  const indent = isGlobal ? '  ' : '';
+  if (!isGlobal) console.log();
   console.log(
-    `    ${DIM}Tip: To install new skills, run${RESET} ${TEXT}npx skills update ${scopeFlag} --discover${RESET}`
+    `${indent}${DIM}${label} from ${sanitizeMetadata(source)}${colon}${RESET}${namesSuffix}`
+  );
+  console.log(
+    `${indent}  ${DIM}Tip: To install new skills, run${RESET} ${TEXT}npx skills update ${scopeFlag} --discover${RESET}`
   );
 }
 
@@ -1904,6 +1908,7 @@ export async function updateProjectSkills(
   const onDisk = await installedSkillNames(false);
   const placementFor = placementResolver(false);
   let upToDateCount = downloads.upToDateCount;
+  let printedSourceNotice = false;
 
   const groups = [...bySource.values()].map((skillsForSource) => ({
     skillsForSource,
@@ -1966,6 +1971,9 @@ export async function updateProjectSkills(
         tempDir
       );
       checked = true;
+      if (resolution.deletedSkills.length > 0 || resolution.ambiguousSkills.length > 0) {
+        printedSourceNotice = true;
+      }
       const deleted = new Set(resolution.deletedSkills);
       const skillAt = new Map(discovered.map((s, i) => [discoveredLocations[i]!.skillPath, s]));
       const resolved: ResolvedSkills = { skills: discovered, tempDir, blobResult: null };
@@ -1990,6 +1998,7 @@ export async function updateProjectSkills(
           onDisk,
           false
         );
+        if (newSkills.length > 0) printedSourceNotice = true;
         printNewGitSkillsTip(source, newSkills, false);
       }
 
@@ -2074,6 +2083,7 @@ export async function updateProjectSkills(
   }
 
   if (upToDateCount > 0) {
+    if (printedSourceNotice) console.log();
     if (
       upToDateCount === updatable.length + downloadItems.length &&
       wkSuccessCount === 0 &&
