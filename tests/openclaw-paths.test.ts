@@ -1,6 +1,6 @@
 import { join } from 'path';
 import { describe, it, expect } from 'vitest';
-import { getOpenClawGlobalSkillsDir } from '../src/agents.ts';
+import { getOpenClawGlobalSkillsDir } from '../src/agents/definitions.ts';
 
 describe('openclaw global path resolution', () => {
   const home = '/tmp/home';

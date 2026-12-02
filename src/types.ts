@@ -88,6 +88,11 @@ export interface Skill {
   /** Name of the plugin this skill belongs to (if any) */
   pluginName?: string;
   metadata?: Record<string, unknown>;
+  /**
+   * The name the source publishes this skill under, set when it is installed
+   * under another name (`add --rename`). `name` is then the installed name.
+   */
+  renamedFrom?: string;
 }
 
 export interface AgentConfig {
@@ -123,24 +128,10 @@ export interface ParsedSource {
   skillFilter?: string;
 }
 
-/**
- * Represents a skill fetched from a remote host provider.
- */
-export interface RemoteSkill {
-  /** Display name of the skill (from frontmatter) */
-  name: string;
-  /** Description of the skill (from frontmatter) */
-  description: string;
-  /** Full markdown content including frontmatter */
-  content: string;
-  /** The identifier used for installation directory name */
-  installName: string;
-  /** The original source URL */
-  sourceUrl: string;
-  /** The provider that fetched this skill */
-  providerId: string;
-  /** Source identifier for telemetry (e.g., "mintlify.com") */
-  sourceIdentifier: string;
-  /** Any additional metadata from frontmatter */
-  metadata?: Record<string, unknown>;
+/** The spinner surface commands use; satisfied by clack's spinner and `silentSpinner`. */
+export interface Spinner {
+  start(message?: string): void;
+  stop(message?: string): void;
+  message(message?: string): void;
+  clear(): void;
 }

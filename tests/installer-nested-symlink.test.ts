@@ -2,8 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { lstat, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { join, relative, sep } from 'node:path';
 import { tmpdir } from 'node:os';
-import { installSkillForAgent } from '../src/installer.ts';
-import { materializeUseSkill } from '../src/use.ts';
+import { installSkillForAgent } from '../src/agents/installer.ts';
+import { materializeUseSkill } from '../src/commands/use.ts';
 
 const SECRET = 'PRIVATE-HOST-KEY-MATERIAL';
 const SKILL_NAME = 'nested-symlink-skill';

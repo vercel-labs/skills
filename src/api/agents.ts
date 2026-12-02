@@ -1,4 +1,8 @@
-import { agents as agentConfigs, detectInstalledAgents, isUniversalAgent } from '../agents.ts';
+import {
+  agents as agentConfigs,
+  detectInstalledAgents,
+  isUniversalAgent,
+} from '../agents/definitions.ts';
 import type { AgentType } from '../types.ts';
 import { isAgentAllowed, resolveConfig } from './config.ts';
 import type { AgentInfo, BaseOptions, DetectAgentsResult } from './types.ts';

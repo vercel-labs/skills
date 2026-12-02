@@ -70,11 +70,13 @@ For GitHub tree lookups, `skills` first tries the API anonymously, then an expli
 | ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `-g, --global`            | Install to user directory instead of project                                                                                                                |
 | `-a, --agent <agents...>` | <!-- agent-names:start -->Target specific agents (e.g., `claude-code`, `codex`). See [Supported Agents](agents.md#supported-agents)<!-- agent-names:end --> |
-| `-s, --skill <skills...>` | Install specific skills by name (use `'*'` for all skills)                                                                                                  |
+| `-s, --skill <skills...>` | Install skills by name or glob pattern (use `'*'` for all skills)                                                                                           |
 | `-l, --list`              | List available skills without installing                                                                                                                    |
 | `--copy`                  | Copy files instead of symlinking to agent directories                                                                                                       |
+| `--rename <name>`         | Install the one selected skill under a new name (see [Renaming a skill](#renaming-a-skill))                                                                 |
 | `-y, --yes`               | Skip all confirmation prompts                                                                                                                               |
 | `--all`                   | Install all skills to all agents without prompts                                                                                                            |
+| `-q, --quiet`             | Suppress informational output                                                                                                                               |
 
 ### Examples
 
@@ -87,6 +89,9 @@ npx skills add vercel-labs/agent-skills --skill frontend-design --skill skill-cr
 
 # Install a skill with spaces in the name (must be quoted)
 npx skills add owner/repo --skill "Convex Best Practices"
+
+# Install matching skills (quote patterns to prevent shell expansion)
+npx skills add owner/repo --skill 'core-*'
 
 # Install to specific agents
 npx skills add vercel-labs/agent-skills -a claude-code -a opencode
@@ -110,6 +115,18 @@ npx skills add https://example.com/download/my-skill
 Direct download URLs are tried after well-known discovery. They may point to a single valid `SKILL.md` file or a `.zip`, `.tar`, `.tar.gz`, or `.tgz` archive; the URL does not need to include a file extension. Downloads are limited to 10 MiB, extracted content to 25 MiB, and archives to 1000 files by default. Override with `SKILLS_DOWNLOAD_MAX_BYTES`, `SKILLS_EXTRACT_MAX_BYTES`, and `SKILLS_EXTRACT_MAX_FILES` when you trust the source.
 
 The lock file records a direct download as `sourceType: "download"` with its URL and the skill's path inside the download, so `skills update`, `skills check`, and restore can fetch it again. Notion installs are recorded the same way: a skill page by its page URL, and a pack as `notion://packs/<id>`, because the download URL from `ntn` expires. A URL with a query string or user info, such as a signed URL, is not recorded, because the lock is usually committed and those parts often hold credentials. To update such a skill, run `skills add` with a new URL.
+
+### Renaming a skill
+
+Two sources can publish skills with the same name, and installing the second one overwrites the first. Use `--rename` to install a skill under a name of your choice:
+
+```bash
+npx skills add vercel-labs/json-render --skill shadcn --rename json-render-shadcn
+```
+
+The new name is used for the skill folder, the lock file key, and the `name` field in the installed `SKILL.md`, so agents invoke the skill by the new name. The name must contain only lowercase letters, digits, `.`, `_`, and `-`. `--rename` works with one skill only: select it with `--skill` or `<source>@<skill>`.
+
+The lock entry records the original name in `skillName`. `skills update`, `skills check`, `skills install`, and `skills sync` use it to find the skill in its source, and keep the new name. `skills list` shows the original name next to the source. To go back to the original name, remove the renamed skill and add it again without `--rename`.
 
 ### Installation Scope
 
@@ -153,6 +170,11 @@ npx skills ls -g
 npx skills ls -a claude-code -a cursor
 ```
 
+Project skills are compared with `skills-lock.json`. A skill whose files no longer match
+the lock's content hash is marked `modified`. A skill with no lock entry is marked
+`untracked`. A locked skill that is not on disk is listed under `Missing`. With
+`--json`, each skill has a `status`: `tracked`, `modified`, `untracked`, or `missing`.
+
 ## `skills find`
 
 Search for skills interactively or by keyword.
@@ -176,7 +198,12 @@ Check installed skills for available updates without reinstalling them:
 npx skills check
 ```
 
-It exits with code 1 when any skill has an update, so it can gate CI.
+When a project skill from GitHub.com has changed and both commits are known, the check prints a
+link to the repository diff between the installed and upstream revisions. This applies to HTTPS sources.
+
+It also reports project skills whose installed files differ from the content hash in
+`skills-lock.json` (`has local changes`). It exits with code 1 when any skill has an
+update or local changes, so it can gate CI.
 
 ## `skills update`
 
@@ -196,6 +223,9 @@ npx skills update -p
 
 # Non-interactive (auto-detects scope: project if in a project, else global)
 npx skills update -y
+
+# Also install newly discovered skills from tracked Git sources
+npx skills update -p -y --discover
 ```
 
 | Option          | Description                                                               |
@@ -203,9 +233,27 @@ npx skills update -y
 | `-g, --global`  | Only update global skills                                                 |
 | `-p, --project` | Only update project skills                                                |
 | `-y, --yes`     | Skip scope prompt (auto-detect: project if in a project dir, else global) |
+| `--source`      | Only check or update skills from this lock source (`owner/repo` or URL)   |
+| `--prune`       | Remove verified, unchanged project skills deleted upstream                |
+| `--discover`    | Install new skills from tracked Git sources                               |
 | `[skills...]`   | Update specific skills by name instead of all                             |
 
+`--discover` uses the regular `add` search to find new skills in tracked Git sources at their
+recorded refs. It skips internal skills, ambiguous names, and existing install paths, and uses the
+same target selection as `update`.
+With positional skill names, only their tracked sources are scanned. Well-known sources keep
+showing their existing installation suggestion; direct downloads are not scanned.
+`skills check` remains read-only.
+
 A skill installed from a direct download is downloaded again and reinstalled when its content hash differs from the lock, or when its folder is missing.
+
+After updating, a skill from a public GitHub repository that the security audits on [skills.sh](https://skills.sh) flag (medium risk or higher, or Socket alerts) is listed with a link to its audit page. `DISABLE_TELEMETRY=1` turns these audit requests off.
+
+Run `npx skills update -p -y --prune` to remove verified, unchanged project skills deleted upstream.
+The option only removes project skills when the original Git commit is available and every
+installed copy matches its original files exactly. It keeps modified or unverifiable skills and
+reports why. Global skills are kept because the global lock does not provide a comparable
+installed-content hash. `skills check` remains read-only.
 
 ## `skills init`
 
@@ -240,7 +288,7 @@ npx skills remove --global web-design-guidelines
 # Remove from specific agents only
 npx skills remove --agent claude-code cursor my-skill
 
-# Remove all installed skills without confirmation
+# Remove all lock-tracked skills without confirmation
 npx skills remove --all
 
 # Remove all skills from a specific agent
@@ -260,6 +308,13 @@ npx skills rm my-skill
 | `-s, --skill`  | Specify skills to remove (use `'*'` for all)     |
 | `-y, --yes`    | Skip confirmation prompts                        |
 | `--all`        | Shorthand for `--skill '*' --agent '*' -y`       |
+| `-q, --quiet`  | Suppress informational output                    |
+
+`--all` (and `--skill '*'`) only removes skills recorded in the lock file
+(`skills-lock.json` for a project, the global lock with `-g`). Skill folders
+the lock does not track, such as skills you wrote by hand, are listed as
+skipped and never deleted. To remove one of them, name it:
+`npx skills remove my-skill`.
 
 <a id="skills-sync"></a>
 
@@ -331,19 +386,19 @@ When two skills share a name, sync applies these rules in order:
 3. Two packages at the same level shipping the same skill name install neither.
    Pick one with `--exclude <package>#<skill>`.
 
-| Option                    | Description                                                   |
-| ------------------------- | ------------------------------------------------------------- |
-| `-a, --agent <agents...>` | Select agent directories                                      |
-| `-y, --yes`               | Skip confirmation prompts                                     |
-| `--dry-run`               | Show the plan without installing or removing skills           |
-| `--copy`                  | Copy packaged skills instead of linking them                  |
-| `--no-cleanup`            | Keep skills that are no longer provided                       |
-| `--no-remote`             | Skip installing and removing remote skills                    |
-| `--include <patterns...>` | Include skills by package or `package#skill` pattern          |
-| `--exclude <patterns...>` | Exclude skills by package or `package#skill` pattern          |
-| `-r, --recursive`         | Also read dependencies of workspace packages                  |
-| `--frozen-lockfile`       | Fail instead of changing `skills-lock.json` (default in CI)   |
-| `--no-frozen-lockfile`    | Allow `skills-lock.json` to change in CI                      |
+| Option                    | Description                                                 |
+| ------------------------- | ----------------------------------------------------------- |
+| `-a, --agent <agents...>` | Select agent directories                                    |
+| `-y, --yes`               | Skip confirmation prompts                                   |
+| `--dry-run`               | Show the plan without installing or removing skills         |
+| `--copy`                  | Copy packaged skills instead of linking them                |
+| `--no-cleanup`            | Keep skills that are no longer provided                     |
+| `--no-remote`             | Skip installing and removing remote skills                  |
+| `--include <patterns...>` | Include skills by package or `package#skill` pattern        |
+| `--exclude <patterns...>` | Exclude skills by package or `package#skill` pattern        |
+| `-r, --recursive`         | Also read dependencies of workspace packages                |
+| `--frozen-lockfile`       | Fail instead of changing `skills-lock.json` (default in CI) |
+| `--no-frozen-lockfile`    | Allow `skills-lock.json` to change in CI                    |
 
 The include/exclude filters apply to both packaged and remote skills. For remote
 skills, the package pattern matches the package declaring the entry (`.` for the
@@ -355,6 +410,19 @@ lock, its content or package version differs, a locked skill is no longer provid
 by any dependency, or a remote `skills` entry resolves to different content. This is
 the default when a CI environment variable such as `CI` or `GITHUB_ACTIONS` is set;
 pass `--no-frozen-lockfile` to update the lock from CI.
+
+A remote skill is fetched at the `commit` its lock entry records, so a frozen sync
+still passes after the source repository changes. An entry with no `commit`, such as
+one from a version 1 lock, is fetched at the latest commit on its ref instead. To add
+the `commit`, run `skills update -p` once with skills 1.9.0 or later. Older versions
+update the hash but leave the `commit` out. Review the lock diff: each remote entry
+should now have a `commit`, and `computedHash` may change too if the source moved on
+since the lock was written. Then check the new lock with a frozen sync in a clean
+checkout, using a release that includes the frozen sync fix. Releases without it, such as
+1.9.0, ignore the recorded `commit` in frozen sync and fetch the latest commit on the ref,
+so the check can fail when the source moves on.
+Sync without `--frozen-lockfile` does not add the `commit` for a skill that
+is already installed, because it leaves installed remote skills as they are.
 
 <a id="skills-install"></a>
 
@@ -371,8 +439,10 @@ Before 1.9 this command was `skills experimental_install`, which remains support
 as an alias.
 
 Restore supported sources recorded in `skills-lock.json` into `.agents/skills/` and
-link them into agent directories. Skills already in `.agents/skills/` are left as they
-are and only get the agent links they are missing; pass `--force` to reinstall them.
+link them into agent directories. Skills already in `.agents/skills/` whose files match
+the lock's content hash are left as they are and only get the agent links they are
+missing. Skills whose files differ are restored from their source. Pass `--force` to
+reinstall every skill.
 Entries from npm packages are synced from the dependencies already on disk, so
 install your npm dependencies before restoring. This command does not install
 npm packages.
@@ -382,16 +452,18 @@ the agents last selected with `skills add`; otherwise to the agents detected on 
 machine. With none of these, only `.agents/skills/` is filled. Skills recorded with
 `installMode: "copy"` are copied into each agent directory instead of linked.
 
-| Option                 | Description                                                 |
-| ---------------------- | ----------------------------------------------------------- |
-| `-a, --agent <agents...>` | Link to these agents (use `'*'` for all)                 |
-| `--dry-run`            | Show what would be restored without installing anything     |
-| `--frozen-lockfile`    | Fail instead of changing `skills-lock.json` (default in CI) |
-| `--no-frozen-lockfile` | Allow `skills-lock.json` to change in CI                    |
-| `--force`              | Reinstall skills that are already in `.agents/skills/`      |
+| Option                    | Description                                                 |
+| ------------------------- | ----------------------------------------------------------- |
+| `-a, --agent <agents...>` | Link to these agents (use `'*'` for all)                    |
+| `--dry-run`               | Show what would be restored without installing anything     |
+| `--frozen-lockfile`       | Fail instead of changing `skills-lock.json` (default in CI) |
+| `--no-frozen-lockfile`    | Allow `skills-lock.json` to change in CI                    |
+| `--force`                 | Reinstall skills that are already in `.agents/skills/`      |
 
 With `--frozen-lockfile`, every restored skill must match the content hash recorded
-in `skills-lock.json`. A source whose skills differ is skipped entirely, the lock is
+in `skills-lock.json`, and so must every skill that is skipped because it is already
+installed. An entry with no hash is an error. A version 1 lock produces one when the skill was
+not installed, or when its files did not match the version 1 hash. A source whose skills differ is skipped entirely, the lock is
 left untouched, and the command exits with code 1. A missing or empty lock is also
 an error. This is the default in CI; pass `--no-frozen-lockfile` to refresh the lock
 from CI instead.

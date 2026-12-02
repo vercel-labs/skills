@@ -9,7 +9,7 @@ import {
   toggleAllItems,
   toggleSearchEntry,
   visualRowsForLine,
-} from '../src/prompts/search-multiselect.ts';
+} from '../src/ui/search-multiselect.ts';
 
 describe('searchMultiselect visual row counting', () => {
   it('counts ASCII width as one column per character', () => {
