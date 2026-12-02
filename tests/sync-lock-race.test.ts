@@ -7,7 +7,6 @@ vi.mock('../src/utils/telemetry.ts', () => ({
   track: vi.fn(),
   setVersion: vi.fn(),
   setDetectedAgent: vi.fn(),
-  fetchAuditData: vi.fn().mockResolvedValue(null),
 }));
 
 vi.mock('../src/agents/detect.ts', () => ({

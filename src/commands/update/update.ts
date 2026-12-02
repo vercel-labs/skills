@@ -2,7 +2,6 @@ import { constants, existsSync, lstatSync, readdirSync, realpathSync } from 'fs'
 import { access } from 'fs/promises';
 import { basename, join, dirname, relative, sep } from 'path';
 import * as p from '@clack/prompts';
-import type { Diagnostic } from 'nostics';
 
 import {
   readSkillLock,
@@ -58,11 +57,15 @@ import {
   recordGlobalWellKnownLock,
   recordProjectLock,
   releaseSource,
-  findFlaggedAudits,
   type InstallPlacement,
   type ResolvedSkills,
   type TargetInstallResult,
 } from '../add/pipeline.ts';
+import {
+  confirmFlaggedSkill,
+  findFlaggedAudits,
+  type FlaggedSkillAudit,
+} from '../../security/audit.ts';
 import {
   resolveSkillLocations,
   type DiscoveredSkillLocation,
@@ -80,7 +83,7 @@ import { removeCommand } from '../remove.ts';
 import { sanitizeMetadata, sanitizeName } from '../../skills/sanitize.ts';
 import { track } from '../../utils/telemetry.ts';
 import { agents, getEveSubagents, isUniversalAgent } from '../../agents/definitions.ts';
-import type { AgentType, Skill } from '../../types.ts';
+import type { AgentType, ParsedSource, Skill } from '../../types.ts';
 import { BOLD, CLEAR_LINE, DIM, RESET, TEXT } from '../../ui/color.ts';
 import { pruneSkipReason, type PruneLockEntry } from './prune.ts';
 
@@ -149,23 +152,17 @@ function reportInstall(
  */
 async function approveFlagged(
   skills: Skill[],
-  flagged: Map<Skill, Diagnostic<unknown>>,
+  flagged: Map<Skill, FlaggedSkillAudit>,
   options: UpdateCheckOptions
 ): Promise<boolean> {
+  const prompt = !options.yes && Boolean(process.stdin.isTTY);
   for (const skill of skills) {
-    const warning = flagged.get(skill);
-    if (!warning) continue;
-    warn(warning);
-    if (options.yes || !process.stdin.isTTY) continue;
-    const name = sanitizeMetadata(skill.name);
-    const install = await p.confirm({
-      message: `Install the update for ${name} anyway?`,
-      initialValue: false,
+    const allowed = await confirmFlaggedSkill(flagged.get(skill), {
+      prompt,
+      message: (name) => `Install the update for ${name} anyway?`,
+      onDecline: (name) => console.log(`  ${DIM}Skipped ${name}${RESET}`),
     });
-    if (install !== true) {
-      console.log(`  ${DIM}Skipped ${name}${RESET}`);
-      return false;
-    }
+    if (!allowed) return false;
   }
   return true;
 }
@@ -247,6 +244,8 @@ export interface UpdateCheckOptions {
   prune?: boolean;
   /** Install newly discovered skills from tracked Git sources. */
   discover?: boolean;
+  /** Skip skills.sh security audit checks. */
+  bypassAudit?: boolean;
   /** Only look at entries from this lock source. */
   source?: string;
   /** Optional skill name(s) to filter on (positional args) */
@@ -271,6 +270,7 @@ export function parseUpdateOptions(args: string[]): UpdateCheckOptions {
     yes: { type: 'boolean', short: 'y' },
     prune: { type: 'boolean' },
     discover: { type: 'boolean' },
+    'bypass-audit': { type: 'boolean' },
     source: { type: 'string', value: 'a skill source' },
   });
   throwFirstError(errors);
@@ -283,6 +283,7 @@ export function parseUpdateOptions(args: string[]): UpdateCheckOptions {
   if (values.yes) options.yes = true;
   if (values.prune) options.prune = true;
   if (values.discover) options.discover = true;
+  if (values['bypass-audit']) options.bypassAudit = true;
   if (values.source?.[0]) {
     if (unknown[0]) throw diagnostics.SKILLS_UNKNOWN_OPTION({ option: unknown[0] });
     options.source = values.source[0];
@@ -1425,9 +1426,11 @@ export async function updateGlobalSkills(
       asLocked(skill, { name, skillName: entry.skillName })
     )
   );
-  const flagged = await findFlaggedAudits(
-    toInstall.map((skills, index) => ({ parsed: fetched[index]!.parsed, skills }))
-  );
+  const flagged = options.bypassAudit
+    ? new Map<Skill, FlaggedSkillAudit>()
+    : await findFlaggedAudits(
+        toInstall.map((skills, index) => ({ parsed: fetched[index]!.parsed, skills }))
+      );
 
   for (const [index, { name, entry, skillFolderHash }] of installable.entries()) {
     const source = fetched[index]!;
@@ -1851,12 +1854,15 @@ export async function updateProjectSkills(
       }
 
       // Check every update against the security audits before installing any.
-      const flagged = await findFlaggedAudits([
-        {
-          parsed: parseSource(cloneSource),
-          skills: pending.map(({ locked }) => locked),
-        },
-      ]);
+      const flagged =
+        options.bypassAudit || pending.length === 0
+          ? new Map<Skill, FlaggedSkillAudit>()
+          : await findFlaggedAudits([
+              {
+                parsed: parseSource(cloneSource),
+                skills: pending.map(({ locked }) => locked),
+              },
+            ]);
       for (const { skill, skillPath, locked, computedHash } of pending) {
         if (!(await approveFlagged([locked], flagged, options))) continue;
         console.log(`${TEXT}Updating ${sanitizeMetadata(skill.name)}…${RESET}`);

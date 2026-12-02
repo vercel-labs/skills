@@ -156,6 +156,7 @@ ${BOLD}Update Options:${RESET}
   --source <source>      Only check or update skills from this lock source
   --prune                Remove verified project skills deleted upstream
   --discover             Install new skills from tracked Git sources
+  --bypass-audit         Skip skills.sh security audit checks
 
 ${BOLD}Project:${RESET}
   install              Restore skills from skills-lock.json (alias: i)
@@ -184,11 +185,13 @@ ${BOLD}Add Options:${RESET}
   --full-depth           Search all subdirectories even when a root SKILL.md exists
   --json                 Output results as JSON (machine-readable, no ANSI codes)
   -q, --quiet            Suppress informational output
+  --bypass-audit         Skip skills.sh security audit checks
 
 ${BOLD}Use Options:${RESET}
   -s, --skill <skill>    Specify the skill to use
   -a, --agent <agent>    Start one supported agent interactively
   --full-depth           Search all subdirectories even when a root SKILL.md exists
+  --bypass-audit         Skip skills.sh security audit checks
 
 ${BOLD}Remove Options:${RESET}
   -g, --global           Remove from global scope
