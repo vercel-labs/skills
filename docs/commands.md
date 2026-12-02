@@ -126,7 +126,7 @@ npx skills add vercel-labs/json-render --skill shadcn --rename json-render-shadc
 
 The new name is used for the skill folder, the lock file key, and the `name` field in the installed `SKILL.md`, so agents invoke the skill by the new name. The name must contain only lowercase letters, digits, `.`, `_`, and `-`. `--rename` works with one skill only: select it with `--skill` or `<source>@<skill>`.
 
-The lock entry records the original name in `skillName`. `skills update`, `skills check`, `skills experimental_install`, and `skills experimental_sync` use it to find the skill in its source, and keep the new name. `skills list` shows the original name next to the source. To go back to the original name, remove the renamed skill and add it again without `--rename`.
+The lock entry records the original name in `skillName`. `skills update`, `skills check`, `skills install`, and `skills sync` use it to find the skill in its source, and keep the new name. `skills list` shows the original name next to the source. To go back to the original name, remove the renamed skill and add it again without `--rename`.
 
 ### Installation Scope
 
@@ -316,22 +316,18 @@ the lock does not track, such as skills you wrote by hand, are listed as
 skipped and never deleted. To remove one of them, name it:
 `npx skills remove my-skill`.
 
-## Experimental commands
-
-These commands are still experimental. Their names, options, and behavior may change.
-
 <a id="skills-sync"></a>
 
-### `skills experimental_sync`
+## `skills sync`
 
-Sync skills from npm packages and `package.json` declarations. `sync` remains
-supported as a compatibility alias for users of skills@1.7.3.
+Sync skills from npm packages and `package.json` declarations. Before 1.9 this
+command was `skills experimental_sync`, which remains supported as an alias.
 
 Install a package that ships skills, then sync them into your project:
 
 ```bash
 npm install -D skills agent-browser
-npx skills experimental_sync -y
+npx skills sync -y
 ```
 
 Sync reads installed dependencies declared in your project's `package.json`, including
@@ -345,7 +341,7 @@ The `.agents/skills/` directory is the shared location. Selecting Claude Code al
 creates links under `.claude/skills/` pointing to the shared skills:
 
 ```bash
-npx skills experimental_sync -a claude-code -y
+npx skills sync -a claude-code -y
 ```
 
 Outside an agent, sync detects installed agents. When run inside a coding agent,
@@ -359,7 +355,7 @@ To run sync after dependency installation, add a `prepare` script:
 ```json
 {
   "scripts": {
-    "prepare": "skills experimental_sync -y"
+    "prepare": "skills sync -y"
   }
 }
 ```
@@ -428,14 +424,19 @@ so the check can fail when the source moves on.
 Sync without `--frozen-lockfile` does not add the `commit` for a skill that
 is already installed, because it leaves installed remote skills as they are.
 
-### Restore skills from the project lock file
+<a id="skills-install"></a>
+
+## `skills install`
+
+Restore skills from the project lock file:
 
 ```bash
-npx skills experimental_install
+npx skills install
 ```
 
-`skills install` and `skills i` without a source are aliases for this command. With
-a source, they behave like `skills add`.
+`skills i` is an alias. With a source, `skills install` behaves like `skills add`.
+Before 1.9 this command was `skills experimental_install`, which remains supported
+as an alias.
 
 Restore supported sources recorded in `skills-lock.json` into `.agents/skills/` and
 link them into agent directories. Skills already in `.agents/skills/` whose files match
