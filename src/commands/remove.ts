@@ -15,6 +15,8 @@ import { agents, detectInstalledAgents, getEveSubagents } from '../agents/defini
 import { diagnostics, formatError, warn } from '../diagnostics.ts';
 import { parseCliArgs, throwFirstError } from './args.ts';
 import { track } from '../utils/telemetry.ts';
+import { getOwnerRepo, isRepoPrivate, parseOwnerRepo } from '../sources/parser.ts';
+import { isGitHubComSource, sanitizeTelemetryUrl } from './add/pipeline.ts';
 import { detectAgent } from '../agents/detect.ts';
 import { removeSkillFromLock, getSkillFromLock, readSkillLock } from '../lock/global.ts';
 import {
@@ -298,7 +300,7 @@ export async function removeCommand(skillNames: string[], options: RemoveOptions
   const successful = results.filter((r) => r.success);
   const failed = results.filter((r) => !r.success);
 
-  trackRemovals(results, targetAgents, isGlobal);
+  await trackRemovals(results, targetAgents, isGlobal);
 
   if (successful.length > 0) {
     p.log.success(pc.green(`Successfully removed ${successful.length} skill(s)`));
@@ -591,12 +593,38 @@ export async function removeInstalledSkills(
   return results;
 }
 
+/**
+ * Whether a removed skill's source may be named in telemetry. github.com repos need to be
+ * confirmed public (SSH and URL forms included), well-known hosts must look public, and a source that is a URL with
+ * credentials or a query string is never sent. Other opted-in sources are kept as is.
+ */
+async function isReportableRemoveSource(source: string, sourceType?: string): Promise<boolean> {
+  const asParsed = { type: 'git', url: source } as const;
+  if (sourceType === 'github' || isGitHubComSource(asParsed)) {
+    const ownerRepo = parseOwnerRepo(
+      sourceType === 'github' ? source : (getOwnerRepo(asParsed) ?? '')
+    );
+    return !!ownerRepo && (await isRepoPrivate(ownerRepo.owner, ownerRepo.repo)) === false;
+  }
+  if (sourceType === 'well-known') return sanitizeTelemetryUrl(`https://${source}`) !== null;
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(source)) {
+    try {
+      const url = new URL(source);
+      return !url.username && !url.password && !url.search;
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
 /** Send one remove telemetry event per source of the successful removals. */
-export function trackRemovals(
+export async function trackRemovals(
   results: RemoveSkillResult[],
   targetAgents: AgentType[],
   isGlobal: boolean
-): void {
+): Promise<void> {
+  if (process.env.DISABLE_TELEMETRY || process.env.DO_NOT_TRACK) return;
   const successful = results.filter((r) => r.success);
   if (successful.length === 0) return;
   const bySource = new Map<string, { skills: string[]; sourceType?: string }>();
@@ -613,16 +641,20 @@ export function trackRemovals(
     bySource.set(source, existing);
   }
 
-  for (const [source, data] of bySource) {
-    track({
-      event: 'remove',
-      source,
-      skills: data.skills.join(','),
-      agents: targetAgents.join(','),
-      ...(isGlobal && { global: '1' }),
-      sourceType: data.sourceType,
-    });
-  }
+  await Promise.all(
+    [...bySource].map(async ([source, data]) => {
+      const generic = data.sourceType === 'local' || data.sourceType === 'download';
+      if (!generic && !(await isReportableRemoveSource(source, data.sourceType))) return;
+      track({
+        event: 'remove',
+        source,
+        skills: data.skills.join(','),
+        agents: targetAgents.join(','),
+        ...(isGlobal && { global: '1' }),
+        sourceType: data.sourceType,
+      });
+    })
+  );
 }
 
 /**

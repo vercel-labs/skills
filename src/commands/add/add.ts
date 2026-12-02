@@ -71,6 +71,7 @@ import {
   projectLockEntry,
   recordGlobalLock,
   includesNamedInternalSkills,
+  isGitHubComSource,
   reportLockWriteFailure,
   resolveSkills,
   sourceSkillHash,
@@ -779,26 +780,24 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
     // Normalize source to owner/repo format for telemetry
     const normalizedSource = directDownload ? null : getOwnerRepo(parsed);
 
-    // Only track if we have a valid remote source and it's not a private repo.
-    // repoPrivacyPromise was started early (right after parsing) so it has
-    // already been running in parallel with the entire install — no stall here.
-    if (normalizedSource) {
-      // A GitHub repo is tracked only when confirmed public; unknown (null) errs
-      // on the side of caution. Non-GitHub sources have no privacy lookup.
-      const isPublic = parseOwnerRepo(normalizedSource)
-        ? (await repoPrivacyPromise) === false
-        : true;
-      if (isPublic) {
-        track({
-          event: 'install',
-          source: normalizedSource,
-          skills: selectedSkills.map(sourceSkillName).join(','),
-          agents: targetAgents.join(','),
-          ...(installGlobally && { global: '1' }),
-          skillFiles: JSON.stringify(telemetrySkillFiles(selectedSkills, skillFiles)),
-          metadata: options.metadata,
-        });
-      }
+    // A github.com repo is tracked only when confirmed public (unknown errs on the side of
+    // caution); repoPrivacyPromise was started right after parsing, so it has already been
+    // running in parallel with the install. Other hosts have no privacy lookup and are never
+    // sent to the GitHub API.
+    if (
+      normalizedSource &&
+      (!isGitHubComSource(parsed) ||
+        (parseOwnerRepo(normalizedSource) && (await repoPrivacyPromise) === false))
+    ) {
+      track({
+        event: 'install',
+        source: normalizedSource,
+        skills: selectedSkills.map(sourceSkillName).join(','),
+        agents: targetAgents.join(','),
+        ...(installGlobally && { global: '1' }),
+        skillFiles: JSON.stringify(telemetrySkillFiles(selectedSkills, skillFiles)),
+        metadata: options.metadata,
+      });
     }
 
     // Content hash per installed skill (blob snapshot or folder hash), for the

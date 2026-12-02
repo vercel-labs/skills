@@ -42,6 +42,7 @@ vi.mock('../src/agents/detect.ts', () => ({
 vi.mock('../src/sources/parser.ts', async (importActual) => ({
   ...(await importActual<typeof import('../src/sources/parser.ts')>()),
   lookupGitHubRepo: vi.fn(),
+  isRepoPrivate: vi.fn(),
 }));
 
 vi.mock('../src/sources/git.ts', async (importActual) => ({
@@ -54,7 +55,7 @@ import { runAdd } from '../src/commands/add/add.ts';
 import { removeCommand } from '../src/commands/remove.ts';
 import { cloneRepo } from '../src/sources/git.ts';
 import { fetchAuditData, track } from '../src/utils/telemetry.ts';
-import { lookupGitHubRepo } from '../src/sources/parser.ts';
+import { isRepoPrivate, lookupGitHubRepo } from '../src/sources/parser.ts';
 
 describe('--rename keeps the local alias out of audit and telemetry', () => {
   let base: string;
@@ -80,6 +81,7 @@ describe('--rename keeps the local alias out of audit and telemetry', () => {
     vi.mocked(cloneRepo).mockResolvedValue(repo);
     // A public repo, so audit and telemetry are both sent.
     vi.mocked(lookupGitHubRepo).mockResolvedValue({ private: false, fullName: 'owner/repo' });
+    vi.mocked(isRepoPrivate).mockResolvedValue(false);
 
     project = join(base, 'project');
     await mkdir(project, { recursive: true });
