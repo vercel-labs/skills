@@ -1,7 +1,7 @@
 import { join } from 'path';
 import { homedir } from 'os';
 import { describe, expect, it } from 'vitest';
-import { agents, isZCodeInstalled } from '../src/agents.ts';
+import { agents, isZCodeInstalled } from '../src/agents/definitions.ts';
 
 describe('ZCode agent support', () => {
   it('uses ~/.zcode/skills for global skills', () => {

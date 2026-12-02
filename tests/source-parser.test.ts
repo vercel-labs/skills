@@ -1,5 +1,5 @@
 /**
- * Unit tests for source-parser.ts
+ * Unit tests for sources/parser.ts
  *
  * These tests verify the URL parsing logic - they don't make network requests
  * or clone repositories. They ensure that given a URL string, the parser
@@ -8,7 +8,7 @@
 
 import { describe, it, expect } from 'vitest';
 import { platform } from 'os';
-import { parseSource, getOwnerRepo } from '../src/source-parser.ts';
+import { parseSource, getOwnerRepo } from '../src/sources/parser.ts';
 
 const isWindows = platform() === 'win32';
 
@@ -143,6 +143,124 @@ describe('parseSource', () => {
       expect(result.type).toBe('gitlab');
       expect(result.url).toBe('https://gitlab.com/group/subgroup/repo.git');
     });
+
+    // #2122: the GitLab UI adds ?ref_type=heads to every tree URL.
+    it.each([
+      [
+        'https://gitlab.com/owner/repo/-/tree/develop?ref_type=heads',
+        { type: 'gitlab', url: 'https://gitlab.com/owner/repo.git', ref: 'develop' },
+      ],
+      [
+        'https://gitlab.com/owner/repo/-/tree/develop/?ref_type=heads',
+        { type: 'gitlab', url: 'https://gitlab.com/owner/repo.git', ref: 'develop' },
+      ],
+      [
+        'https://gitlab.com/owner/repo/-/tree/main/src/skills?ref_type=heads',
+        {
+          type: 'gitlab',
+          url: 'https://gitlab.com/owner/repo.git',
+          ref: 'main',
+          subpath: 'src/skills',
+        },
+      ],
+      [
+        'https://gitlab.example.com/group/subgroup/repo/-/tree/v1.2.0/path/to/skill?ref_type=tags',
+        {
+          type: 'gitlab',
+          url: 'https://gitlab.example.com/group/subgroup/repo.git',
+          ref: 'v1.2.0',
+          subpath: 'path/to/skill',
+        },
+      ],
+    ])('GitLab URL - tree URL with a query: %s', (url, expected) => {
+      expect(parseSource(url)).toEqual(expected);
+    });
+  });
+
+  // GitHub and GitLab web URLs share one parser: the query, fragment, empty
+  // segments, and a trailing slash never reach the ref or subpath.
+  describe('GitHub and GitLab web URL edge cases', () => {
+    it.each([
+      [
+        'https://github.com/owner/repo/tree/main/skills/foo?plain=1',
+        {
+          type: 'github',
+          url: 'https://github.com/owner/repo.git',
+          ref: 'main',
+          subpath: 'skills/foo',
+        },
+      ],
+      [
+        'https://github.com/owner/repo/tree/main/',
+        { type: 'github', url: 'https://github.com/owner/repo.git', ref: 'main' },
+      ],
+      [
+        'https://github.com/owner/repo.git/tree/main/skills//foo/',
+        {
+          type: 'github',
+          url: 'https://github.com/owner/repo.git',
+          ref: 'main',
+          subpath: 'skills/foo',
+        },
+      ],
+      [
+        'https://github.com/owner/repo/tree/feature%2Fx/my%20skill',
+        {
+          type: 'github',
+          url: 'https://github.com/owner/repo.git',
+          ref: 'feature/x',
+          subpath: 'my skill',
+        },
+      ],
+      [
+        'https://github.com/owner/repo/tree/main/skills#@review',
+        {
+          type: 'github',
+          url: 'https://github.com/owner/repo.git',
+          ref: 'main',
+          subpath: 'skills',
+          skillFilter: 'review',
+        },
+      ],
+      [
+        'https://gitlab.com/group/sub/repo/-/blob/main/skills/foo/SKILL.md',
+        { type: 'gitlab', url: 'https://gitlab.com/group/sub/repo.git' },
+      ],
+      [
+        'https://gitlab.com/group/repo/-/merge_requests?scope=all',
+        { type: 'gitlab', url: 'https://gitlab.com/group/repo.git' },
+      ],
+      [
+        'https://gitlab.com/group/repo/-/tree/main/my%20skill?ref_type=heads#@review',
+        {
+          type: 'gitlab',
+          url: 'https://gitlab.com/group/repo.git',
+          ref: 'main',
+          subpath: 'my skill',
+          skillFilter: 'review',
+        },
+      ],
+      [
+        'https://user:token@git.corp.com:8443/group/repo.git/-/tree/main/skills/',
+        {
+          type: 'gitlab',
+          url: 'https://user:token@git.corp.com:8443/group/repo.git',
+          ref: 'main',
+          subpath: 'skills',
+        },
+      ],
+    ])('%s', (url, expected) => {
+      expect(parseSource(url)).toEqual(expected);
+    });
+
+    it.each([
+      'https://github.com/owner/repo/tree/main/../../etc?x=1',
+      'https://github.com/owner/repo/tree/main/%2e%2e/etc',
+      'https://gitlab.com/owner/repo/-/tree/main/..%2F..%2Fetc',
+      'https://git.corp.com/owner/repo/-/tree/main/a/../../etc',
+    ])('rejects path traversal: %s', (url) => {
+      expect(() => parseSource(url)).toThrow(/Unsafe subpath/);
+    });
   });
 
   describe('Azure Repos URL tests', () => {
@@ -241,6 +359,91 @@ describe('parseSource', () => {
       const result = parseSource(url);
       expect(result.type).toBe('download');
       expect(result.url).toBe(url);
+    });
+
+    // #2079: a proxy or mirror host must never be rewritten to github.com/gitlab.com.
+    it.each([
+      [
+        'https://gh-proxy.org/github.com/giikin/skills',
+        { type: 'git', url: 'https://gh-proxy.org/github.com/giikin/skills.git' },
+      ],
+      [
+        'https://gh-proxy.org/github.com/giikin/skills.git',
+        { type: 'git', url: 'https://gh-proxy.org/github.com/giikin/skills.git' },
+      ],
+      [
+        'https://gh-proxy.org/https://github.com/giikin/skills/',
+        { type: 'git', url: 'https://gh-proxy.org/https://github.com/giikin/skills.git' },
+      ],
+      [
+        'https://gh-proxy.org/github.com/owner/repo/tree/main/skills/my-skill',
+        {
+          type: 'git',
+          url: 'https://gh-proxy.org/github.com/owner/repo.git',
+          ref: 'main',
+          subpath: 'skills/my-skill',
+        },
+      ],
+      [
+        'https://gh-proxy.org/github.com/owner/repo#v1.0.0@my-skill',
+        {
+          type: 'git',
+          url: 'https://gh-proxy.org/github.com/owner/repo.git',
+          ref: 'v1.0.0',
+          skillFilter: 'my-skill',
+        },
+      ],
+      [
+        'https://mirror.example.com:8443/gitlab.com/group/sub/repo.git',
+        { type: 'git', url: 'https://mirror.example.com:8443/gitlab.com/group/sub/repo.git' },
+      ],
+    ])('keeps the proxy host for mirrored repo URL %s', (url, expected) => {
+      expect(parseSource(url)).toEqual(expected);
+    });
+
+    it.each([
+      'https://github.com.example.com/owner/repo',
+      'https://example.com/?next=github.com/owner/repo',
+    ])('does not treat a non-GitHub host as GitHub: %s', (url) => {
+      const result = parseSource(url);
+      expect(result.type).not.toBe('github');
+      expect(result.url).toBe(url);
+    });
+
+    it('treats a proxied archive URL as a download source, not a repo', () => {
+      const url = 'https://gh-proxy.org/https://github.com/owner/repo/archive/main.zip';
+      expect(parseSource(url)).toEqual({ type: 'well-known', url });
+    });
+  });
+
+  describe('GitHub.com host matching', () => {
+    it.each([
+      ['https://GitHub.com/owner/repo', 'https://github.com/owner/repo.git'],
+      ['https://www.github.com/owner/repo', 'https://github.com/owner/repo.git'],
+      ['github.com/owner/repo', 'https://github.com/owner/repo.git'],
+      ['https://github.com/owner/repo?tab=readme-ov-file', 'https://github.com/owner/repo.git'],
+      ['https://github.com/owner/repo.git/', 'https://github.com/owner/repo.git'],
+    ])('normalizes %s', (input, url) => {
+      expect(parseSource(input)).toEqual({ type: 'github', url });
+    });
+
+    it('keeps the ref for a tree URL with a trailing slash or query', () => {
+      expect(parseSource('https://github.com/owner/repo/tree/main/')).toEqual({
+        type: 'github',
+        url: 'https://github.com/owner/repo.git',
+        ref: 'main',
+      });
+      expect(parseSource('https://github.com/owner/repo/tree/main/skills/x/?plain=1')).toEqual({
+        type: 'github',
+        url: 'https://github.com/owner/repo.git',
+        ref: 'main',
+        subpath: 'skills/x',
+      });
+    });
+
+    it('does not treat a non-GitLab host as gitlab.com', () => {
+      const url = 'https://notgitlab.com/group/repo';
+      expect(parseSource(url).type).not.toBe('gitlab');
     });
   });
 

@@ -4,7 +4,7 @@ import { join } from 'path';
 import { tmpdir } from 'os';
 import { execFileSync } from 'child_process';
 import { pathToFileURL } from 'url';
-import { runCli } from '../src/test-utils.ts';
+import { runCli } from '../src/utils/test-utils.ts';
 
 describe('check', () => {
   let root: string;
@@ -56,6 +56,30 @@ describe('check', () => {
   });
 
   it('exits 0 when every skill is up to date', () => {
+    expect(runCli(['check'], project).exitCode).toBe(0);
+  });
+
+  it('reports a skill whose installed files differ from the lock', () => {
+    const skillMd = join(project, '.claude', 'skills', 'alpha', 'SKILL.md');
+    writeFileSync(skillMd, readFileSync(skillMd, 'utf-8') + 'edited\n');
+
+    const result = runCli(['check'], project);
+
+    expect(result.stdout).toContain('alpha has local changes');
+    expect(result.stdout).not.toContain('alpha has an update');
+    expect(readFileSync(skillMd, 'utf-8')).toContain('edited');
+    expect(result.exitCode).toBe(1);
+  });
+
+  it('does not report line-ending changes', () => {
+    const skillMd = join(project, '.claude', 'skills', 'alpha', 'SKILL.md');
+    // Flip the line endings: the clone is already CRLF where git uses core.autocrlf (Windows)
+    const content = readFileSync(skillMd, 'utf-8');
+    writeFileSync(
+      skillMd,
+      content.includes('\r\n') ? content.replaceAll('\r\n', '\n') : content.replaceAll('\n', '\r\n')
+    );
+
     expect(runCli(['check'], project).exitCode).toBe(0);
   });
 });

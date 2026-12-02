@@ -1,26 +1,26 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { runInstallFromLock } from '../src/install.ts';
-import * as localLock from '../src/local-lock.ts';
-import * as add from '../src/add.ts';
+import { runInstallFromLock } from '../src/commands/install.ts';
+import * as localLock from '../src/lock/local.ts';
+import * as add from '../src/commands/add/pipeline.ts';
 
-vi.mock('../src/local-lock.ts');
-vi.mock('../src/add.ts');
-vi.mock('../src/sync.ts', () => ({
+vi.mock('../src/lock/local.ts');
+vi.mock('../src/commands/add/pipeline.ts');
+vi.mock('../src/commands/sync.ts', () => ({
   runSync: vi.fn(),
   parseSyncOptions: vi.fn().mockReturnValue({ options: {} }),
 }));
-vi.mock('../src/agents.ts', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../src/agents.ts')>()),
+vi.mock('../src/agents/definitions.ts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/agents/definitions.ts')>()),
   agents: { cursor: { displayName: 'Cursor', skillsDir: '.agents/skills' } },
   detectInstalledAgents: vi.fn().mockResolvedValue([]),
   getUniversalAgents: vi.fn().mockReturnValue(['cursor']),
   isUniversalAgent: vi.fn().mockReturnValue(true),
 }));
-vi.mock('../src/skill-lock.ts', () => ({
+vi.mock('../src/lock/global.ts', () => ({
   getLastSelectedAgents: vi.fn().mockResolvedValue(undefined),
 }));
 // The suite itself runs in CI, where --frozen-lockfile would otherwise default on
-vi.mock('../src/ci.ts', () => ({ isCI: () => false }));
+vi.mock('../src/utils/ci.ts', () => ({ isCI: () => false }));
 
 describe('runInstallFromLock', () => {
   beforeEach(() => {
@@ -33,7 +33,7 @@ describe('runInstallFromLock', () => {
 
   it('restores self-hosted GitLab project locks from sourceUrl', async () => {
     vi.mocked(localLock.readLocalLock).mockResolvedValue({
-      version: 1,
+      version: 2,
       skills: {
         'skill-a': {
           source: 'acme/skills',
@@ -57,7 +57,7 @@ describe('runInstallFromLock', () => {
 
   it('does not restore generic git shorthands as GitHub without sourceUrl', async () => {
     vi.mocked(localLock.readLocalLock).mockResolvedValue({
-      version: 1,
+      version: 2,
       skills: {
         'skill-a': {
           source: 'acme/skills',

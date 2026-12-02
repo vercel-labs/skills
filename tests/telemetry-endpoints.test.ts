@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fetchAuditData, flushTelemetry, track } from '../src/telemetry.ts';
+import { fetchAuditData, flushTelemetry, track } from '../src/utils/telemetry.ts';
 
 describe('direct telemetry endpoints', () => {
   const fetchMock = vi.fn();
@@ -36,5 +36,33 @@ describe('direct telemetry endpoints', () => {
     track({ event: 'install', source: 'mattpocock/skills', skills: 'ask-matt' });
     expect(await fetchAuditData('mattpocock/skills', ['ask-matt'])).toBeNull();
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('clears the exit timeout once telemetry settles', async () => {
+    vi.useFakeTimers();
+    try {
+      track({ event: 'install', source: 'mattpocock/skills', skills: 'ask-matt' });
+      await flushTelemetry(5000);
+      // A lingering 5s timer holds the event loop at exit (5s hang) and
+      // invites forced-exit races; settle must cancel it.
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('passes an AbortSignal to fetch and aborts in-flight requests on timeout', async () => {
+    let capturedSignal: AbortSignal | undefined;
+    fetchMock.mockImplementation((_url: string, init?: RequestInit) => {
+      capturedSignal = init?.signal as AbortSignal;
+      return new Promise(() => {}); // never resolves
+    });
+
+    track({ event: 'install', source: 'mattpocock/skills', skills: 'ask-matt' });
+    expect(capturedSignal).toBeDefined();
+    expect(capturedSignal?.aborted).toBe(false);
+
+    await flushTelemetry(10);
+    expect(capturedSignal?.aborted).toBe(true);
   });
 });

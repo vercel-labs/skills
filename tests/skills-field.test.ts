@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { parseSkillsField } from '../src/skills-field.ts';
+import { parseSkillsField } from '../src/skills/package-field.ts';
 
 describe('parseSkillsField', () => {
   it('parses npm: strings and objects', () => {

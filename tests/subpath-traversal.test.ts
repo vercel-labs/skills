@@ -8,8 +8,8 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { parseSource, sanitizeSubpath } from '../src/source-parser.ts';
-import { isSubpathSafe } from '../src/skills.ts';
+import { parseSource, sanitizeSubpath } from '../src/sources/parser.ts';
+import { isSubpathSafe } from '../src/skills/discovery.ts';
 
 describe('sanitizeSubpath', () => {
   it('allows normal subpaths', () => {

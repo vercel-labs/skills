@@ -1,15 +1,13 @@
 import { existsSync } from 'fs';
 import { posix, relative, sep } from 'path';
-import { fetchSource, releaseSource, type FetchedSource } from '../add.ts';
-import { Diagnostic } from 'nostics';
-import { diagnostics } from '../diagnostics.ts';
-import { getHeadCommit } from '../git.ts';
-import { getSkillDisplayName } from '../skills.ts';
-import { lookupGitHubRepo, parseSource, withCanonicalGitHubRepo } from '../source-parser.ts';
+import { fetchSource, releaseSource, type FetchedSource } from '../commands/add/pipeline.ts';
+import { diagnostics, withWarnings } from '../diagnostics.ts';
+import { getHeadCommit } from '../sources/git.ts';
+import { getSkillDisplayName } from '../skills/discovery.ts';
+import { lookupGitHubRepo, parseSource, withCanonicalGitHubRepo } from '../sources/parser.ts';
 import type { ParsedSource, Skill } from '../types.ts';
 import { resolveConfig, type ResolvedConfig } from './config.ts';
 import type { ResolveOptions, SkillInfo, SkillSource, SourceInfo } from './types.ts';
-import { withWarnings } from '../warnings.ts';
 
 interface SourceState {
   fetched: FetchedSource;
@@ -126,7 +124,7 @@ function withRef(parsed: ParsedSource, ref: string | undefined): ParsedSource {
  */
 function fetchError(input: string, fetched: FetchedSource): Error {
   const { cause } = fetched;
-  if (cause instanceof Diagnostic) return cause;
+  if (diagnostics.is(cause)) return cause;
   return diagnostics.SKILLS_SOURCE_FETCH_FAILED({
     source: input,
     detail: fetched.error ?? 'unknown error',

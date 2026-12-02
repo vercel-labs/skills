@@ -1,9 +1,9 @@
-import { listInstalledSkills } from '../installer.ts';
-import { readLocalLock } from '../local-lock.ts';
-import { readSkillLock } from '../skill-lock.ts';
+import { resolve } from 'path';
+import { listInstalledSkills } from '../agents/installer.ts';
+import { getLocalLockPath, readLocalLock } from '../lock/local.ts';
+import { getSkillLockPath, readSkillLock } from '../lock/global.ts';
 import { assertKnownAgents, resolveConfig } from './config.ts';
-import { diagnostics } from '../diagnostics.ts';
-import { withWarnings } from '../warnings.ts';
+import { diagnostics, withWarnings } from '../diagnostics.ts';
 import type { InstalledSkillInfo, ListOptions, ListResult, Scope } from './types.ts';
 
 /** Skills installed in the project (`cwd`), globally, or both. */
@@ -30,9 +30,9 @@ async function list(options: ListOptions): Promise<ListResult> {
   });
   options.signal?.throwIfAborted();
 
-  const sources: Record<Scope, Record<string, string>> = {
-    project: scope === 'global' ? {} : await lockSources(() => readLocalLock(cwd)),
-    global: scope === 'project' ? {} : await lockSources(readSkillLock),
+  const locked: Record<Scope, Record<string, LockedSkill>> = {
+    project: scope === 'global' ? {} : await lockedSkills(() => readLocalLock(cwd)),
+    global: scope === 'project' ? {} : await lockedSkills(readSkillLock),
   };
 
   return Object.freeze({
@@ -44,20 +44,35 @@ async function list(options: ListOptions): Promise<ListResult> {
           scope: skill.scope,
           path: skill.canonicalPath || skill.path,
           agents: Object.freeze([...skill.agents]),
-          ...(sources[skill.scope][skill.name] && { source: sources[skill.scope][skill.name] }),
+          ...lockInfo(locked[skill.scope][skill.name]),
         })
       )
     ),
+    lockFiles: Object.freeze({
+      project: resolve(getLocalLockPath(cwd)),
+      global: resolve(getSkillLockPath()),
+    }),
   });
 }
 
-/** Source per skill name from a lock file; an unreadable lock yields none. */
-async function lockSources(
-  read: () => Promise<{ skills: Record<string, { source: string }> }>
-): Promise<Record<string, string>> {
+interface LockedSkill {
+  source: string;
+  skillName?: string;
+}
+
+function lockInfo(
+  entry: LockedSkill | undefined
+): Pick<InstalledSkillInfo, 'source' | 'renamedFrom'> {
+  if (!entry) return {};
+  return { source: entry.source, ...(entry.skillName && { renamedFrom: entry.skillName }) };
+}
+
+/** Lock entry per skill name from a lock file; an unreadable lock yields none. */
+async function lockedSkills(
+  read: () => Promise<{ skills: Record<string, LockedSkill> }>
+): Promise<Record<string, LockedSkill>> {
   try {
-    const { skills } = await read();
-    return Object.fromEntries(Object.entries(skills).map(([name, entry]) => [name, entry.source]));
+    return (await read()).skills;
   } catch {
     return {};
   }

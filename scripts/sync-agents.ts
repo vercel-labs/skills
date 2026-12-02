@@ -3,7 +3,7 @@
 import { readFileSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { homedir } from 'os';
-import { agents } from '../src/agents.ts';
+import { agents } from '../src/agents/definitions.ts';
 
 const ROOT = join(import.meta.dirname, '..');
 const PACKAGE_PATH = join(ROOT, 'package.json');
