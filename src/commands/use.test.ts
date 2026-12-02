@@ -358,6 +358,26 @@ describe('use command', () => {
       expect(supportDir).toBeTruthy();
     });
 
+    it('reports a rate-limited skills.sh Pack index without downloading the page', async () => {
+      const packUrl = 'https://skills.sh/p/example-pack';
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
+        if (String(url).startsWith(`${packUrl}/.well-known/`)) {
+          return new Response(null, { status: 429 });
+        }
+        return new Response('not found', { status: 404 });
+      });
+      const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      vi.spyOn(process, 'exit').mockImplementation((() => {
+        throw new Error('process.exit called');
+      }) as never);
+
+      await expect(runUse([packUrl])).rejects.toThrow('process.exit called');
+
+      expect(process.exit).toHaveBeenCalledWith(1);
+      expect(errorSpy.mock.calls.join('\n')).toContain('HTTP 429');
+      expect(fetchSpy.mock.calls.map(([url]) => String(url))).not.toContain(packUrl);
+    });
+
     it('prints only the generated prompt for a single local skill', () => {
       writeSkill(join(testDir, 'single'), 'single-skill', 'Single skill body.');
 

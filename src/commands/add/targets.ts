@@ -186,10 +186,11 @@ export async function promptForAgents(
 }
 
 /**
- * Agents picked automatically (detected, or every agent with --yes) that have no
- * global skills directory are skipped with one notice on a global install,
- * instead of failing once per skill. Agents named with --agent keep that error,
- * and so does a selection where no agent supports global installs.
+ * Agents picked automatically (detected, the agent we run inside, or every agent
+ * with --yes) that have no global skills directory are skipped with one notice
+ * on a global install, instead of failing once per skill. Agents named with
+ * --agent keep that error, and so does a selection where no agent supports
+ * global installs.
  * `--agent '*'` selects every agent like --yes does, so it is not named.
  */
 export function skipAgentsWithoutGlobalDir(

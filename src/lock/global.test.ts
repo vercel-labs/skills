@@ -75,10 +75,95 @@ describe('global skill lock', () => {
     expect(await readSkillLock()).toEqual({ version: 3, skills: {}, dismissed: {} });
   });
 
-  it('wipes a lock from an older version', async () => {
-    await writeFile(lockPath, JSON.stringify({ version: 2, skills: { alpha: entry } }));
+  it('migrates a v2 lock and keeps its entries', async () => {
+    await writeFile(
+      lockPath,
+      JSON.stringify({
+        version: 2,
+        skills: {
+          alpha: {
+            source: 'x/alpha',
+            sourceType: 'github',
+            sourceUrl: '',
+            contentHash: 'content-sha',
+            installedAt: '',
+            updatedAt: '',
+          },
+        },
+        dismissed: { findSkillsPrompt: true },
+        lastSelectedAgents: ['cursor'],
+      })
+    );
 
-    expect((await readSkillLock()).skills).toEqual({});
+    const lock = await readSkillLock();
+
+    expect(lock.version).toBe(3);
+    expect(lock.skills.alpha).toEqual({
+      source: 'x/alpha',
+      sourceType: 'github',
+      sourceUrl: '',
+      skillFolderHash: '',
+      installedAt: '',
+      updatedAt: '',
+    });
+    expect(lock.skills.alpha).not.toHaveProperty('contentHash');
+    expect(lock.dismissed).toEqual({ findSkillsPrompt: true });
+    expect(lock.lastSelectedAgents).toEqual(['cursor']);
+  });
+
+  it('migrates a v1 lock and keeps its entries', async () => {
+    await writeFile(
+      lockPath,
+      JSON.stringify({
+        version: 1,
+        skills: {
+          alpha: {
+            source: 'x/alpha',
+            sourceType: 'github',
+            sourceUrl: '',
+            skillPath: 'skills/alpha/SKILL.md',
+            installedAt: '',
+            updatedAt: '',
+          },
+        },
+      })
+    );
+
+    const lock = await readSkillLock();
+
+    expect(lock.version).toBe(3);
+    expect(lock.skills.alpha).toEqual({
+      source: 'x/alpha',
+      sourceType: 'github',
+      sourceUrl: '',
+      skillPath: 'skills/alpha/SKILL.md',
+      skillFolderHash: '',
+      installedAt: '',
+      updatedAt: '',
+    });
+  });
+
+  it('keeps migrated entries when a new skill is added', async () => {
+    await writeFile(
+      lockPath,
+      JSON.stringify({
+        version: 2,
+        skills: {
+          alpha: {
+            source: 'x/alpha',
+            sourceType: 'github',
+            sourceUrl: '',
+            contentHash: 'content-sha',
+            installedAt: '',
+            updatedAt: '',
+          },
+        },
+      })
+    );
+
+    await addSkillToLock('gamma', entry);
+
+    expect(Object.keys((await readSkillLock()).skills)).toEqual(['alpha', 'gamma']);
   });
 
   it.each([

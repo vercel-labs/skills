@@ -75,13 +75,13 @@ function showBanner(): void {
   );
   console.log();
   console.log(
-    `  ${DIM}$${RESET} ${TEXT}npx skills experimental_install${RESET} ${DIM}Restore from skills-lock.json${RESET}`
+    `  ${DIM}$${RESET} ${TEXT}npx skills install${RESET}              ${DIM}Restore from skills-lock.json${RESET}`
   );
   console.log(
     `  ${DIM}$${RESET} ${TEXT}npx skills init ${DIM}[name]${RESET}          ${DIM}Create a new skill${RESET}`
   );
   console.log(
-    `  ${DIM}$${RESET} ${TEXT}npx skills experimental_sync${RESET}    ${DIM}Sync skills from node_modules${RESET}`
+    `  ${DIM}$${RESET} ${TEXT}npx skills sync${RESET}                 ${DIM}Sync skills from node_modules${RESET}`
   );
   console.log();
   console.log(`${DIM}try:${RESET} npx skills add vercel-labs/agent-skills`);
@@ -112,10 +112,10 @@ function showHelp(): void {
     ['skills update'],
     ['skills update my-skill', 'update a single skill'],
     ['skills update -g', 'update global skills only'],
-    ['skills experimental_install', 'restore from skills-lock.json'],
+    ['skills install', 'restore from skills-lock.json'],
     ['skills init my-skill'],
-    ['skills experimental_sync', 'sync from node_modules (experimental)'],
-    ['skills experimental_sync -y', 'sync without prompts'],
+    ['skills sync', 'sync from node_modules'],
+    ['skills sync -y', 'sync without prompts'],
   ];
   const exampleWidth = Math.max(
     ...examples.filter(([, description]) => description).map(([command]) => command.length)
@@ -153,15 +153,18 @@ ${BOLD}Update Options:${RESET}
   -g, --global           Update global skills only
   -p, --project          Update project skills only
   -y, --yes              Skip scope prompt (auto-detect: project if in a project, else global)
+  --source <source>      Only check or update skills from this lock source
   --prune                Remove verified project skills deleted upstream
   --discover             Install new skills from tracked Git sources
+  --bypass-audit         Skip skills.sh security audit checks
 
 ${BOLD}Project:${RESET}
-  experimental_install Restore skills from skills-lock.json (alias: install, i)
+  install              Restore skills from skills-lock.json (alias: i)
+                       With a package, works like add
   init [name]          Initialize a skill (creates <name>/SKILL.md or ./SKILL.md)
-  experimental_sync    Sync skills from node_modules into agent directories (alias: sync)
+  sync                 Sync skills from node_modules into agent directories
 
-${BOLD}Experimental Install Options:${RESET}
+${BOLD}Install Options:${RESET}
   -a, --agent <agents>   Link to these agents (default: last selected, else detected)
   --dry-run              Show what would be restored without installing anything
   --frozen-lockfile      Fail instead of changing skills-lock.json (default in CI)
@@ -182,11 +185,13 @@ ${BOLD}Add Options:${RESET}
   --full-depth           Search all subdirectories even when a root SKILL.md exists
   --json                 Output results as JSON (machine-readable, no ANSI codes)
   -q, --quiet            Suppress informational output
+  --bypass-audit         Skip skills.sh security audit checks
 
 ${BOLD}Use Options:${RESET}
   -s, --skill <skill>    Specify the skill to use
   -a, --agent <agent>    Start one supported agent interactively
   --full-depth           Search all subdirectories even when a root SKILL.md exists
+  --bypass-audit         Skip skills.sh security audit checks
 
 ${BOLD}Remove Options:${RESET}
   -g, --global           Remove from global scope
@@ -196,7 +201,7 @@ ${BOLD}Remove Options:${RESET}
   -q, --quiet            Suppress informational output
   --all                  Remove every installed skill (-y implied). Do not combine with named skills.
   
-${BOLD}Experimental Sync Options:${RESET}
+${BOLD}Sync Options:${RESET}
   -a, --agent <agents>   Specify agents to install to (use '*' for all agents)
   -y, --yes              Skip confirmation prompts
   --copy                 Copy skills instead of linking them to node_modules
@@ -308,6 +313,7 @@ async function main(): Promise<void> {
       console.log();
       runInit(restArgs);
       break;
+    // Pre-1.9 name, kept as a compatibility alias
     case 'experimental_install': {
       if (!inAgent) showLogo();
       await runInstallFromLock(restArgs);
@@ -353,6 +359,7 @@ async function main(): Promise<void> {
       break;
     }
     case 'sync':
+    // Pre-1.9 name, kept as a compatibility alias
     case 'experimental_sync': {
       if (!inAgent) showLogo();
       const { options: syncOptions } = parseSyncOptions(restArgs);
@@ -364,11 +371,15 @@ async function main(): Promise<void> {
       await runList(restArgs);
       break;
     case 'check':
-      await runUpdate(restArgs, 'check');
-      break;
     case 'update':
     case 'upgrade':
-      await runUpdate(restArgs);
+      try {
+        await runUpdate(restArgs, command === 'check' ? 'check' : 'update');
+      } catch (error) {
+        if (!diagnostics.is(error)) throw error;
+        console.error(`Error: ${formatError(error)}`);
+        process.exitCode = 1;
+      }
       break;
     case '--help':
     case '-h':

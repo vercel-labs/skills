@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { gunzipSync } from 'node:zlib';
 import { readZipArchive } from './archive.ts';
+import { getSkillsShPackPath } from './skills-sh.ts';
 import { diagnostics } from '../diagnostics.ts';
 import { parseFrontmatter } from '../skills/frontmatter.ts';
 import { sanitizeMetadata } from '../skills/sanitize.ts';
@@ -152,6 +153,16 @@ export type NormalizedWellKnownEntry =
       indexEntry: WellKnownSkillEntryV2;
     };
 
+function legacySkillUrls(entry: Extract<NormalizedWellKnownEntry, { version: '0.1.0' }>) {
+  const directory = `${entry.baseUrl.replace(/\/$/, '')}/${entry.wellKnownPath}/${entry.name}`;
+  return { directory, skillMd: `${directory}/SKILL.md` };
+}
+
+/** The URL an installation records for this index entry. */
+export function wellKnownEntrySourceUrl(entry: NormalizedWellKnownEntry): string {
+  return entry.version === '0.2.0' ? entry.artifactUrl : legacySkillUrls(entry).skillMd;
+}
+
 /**
  * Represents a skill with all installable files fetched from a well-known endpoint.
  */
@@ -253,6 +264,8 @@ export class WellKnownProvider implements HostProvider {
     try {
       const parsed = new URL(baseUrl);
       const basePath = parsed.pathname.replace(/\/$/, '');
+      const sourceBaseUrl = `${parsed.protocol}//${parsed.host}${basePath}`;
+      const isPackPage = basePath === getSkillsShPackPath(parsed);
       const signal = AbortSignal.timeout(DISCOVERY_TIMEOUT_MS);
 
       const urlsToTry: Array<{
@@ -263,8 +276,8 @@ export class WellKnownProvider implements HostProvider {
 
       for (const wellKnownPath of this.WELL_KNOWN_PATHS) {
         urlsToTry.push({
-          indexUrl: `${parsed.protocol}//${parsed.host}${basePath}/${wellKnownPath}/${this.INDEX_FILE}`,
-          baseUrl: `${parsed.protocol}//${parsed.host}${basePath}`,
+          indexUrl: `${sourceBaseUrl}/${wellKnownPath}/${this.INDEX_FILE}`,
+          baseUrl: sourceBaseUrl,
           wellKnownPath,
         });
 
@@ -278,6 +291,7 @@ export class WellKnownProvider implements HostProvider {
       }
 
       const candidates: ResolvedWellKnownIndex[] = [];
+      let rateLimitedIndexUrl: string | undefined;
 
       for (const { indexUrl, baseUrl: resolvedBase, wellKnownPath } of urlsToTry) {
         try {
@@ -285,7 +299,12 @@ export class WellKnownProvider implements HostProvider {
             signal,
             ...(options?.updateCheck ? { headers: { 'X-Skills-Update-Check': '1' } } : {}),
           });
-          if (!response.ok) continue;
+          if (!response.ok) {
+            if (response.status === 429 && isPackPage && resolvedBase === sourceBaseUrl) {
+              rateLimitedIndexUrl ??= indexUrl;
+            }
+            continue;
+          }
 
           const rawIndex = (await response.json()) as unknown;
           const normalized = this.normalizeIndex(rawIndex, indexUrl, wellKnownPath);
@@ -302,8 +321,15 @@ export class WellKnownProvider implements HostProvider {
         }
       }
 
+      if (
+        rateLimitedIndexUrl &&
+        !candidates.some((candidate) => candidate.resolvedBaseUrl === sourceBaseUrl)
+      ) {
+        throw diagnostics.SKILLS_WELLKNOWN_INDEX_RATE_LIMITED({ url: rateLimitedIndexUrl });
+      }
       return candidates;
-    } catch {
+    } catch (error) {
+      if (diagnostics.SKILLS_WELLKNOWN_INDEX_RATE_LIMITED.is(error)) throw error;
       return [];
     }
   }
@@ -465,12 +491,7 @@ export class WellKnownProvider implements HostProvider {
 
       return null;
     } catch (error) {
-      if (
-        diagnostics.SKILLS_WELLKNOWN_DIGEST_MISMATCH.is(error) ||
-        diagnostics.SKILLS_WELLKNOWN_FILE_FETCH_FAILED.is(error)
-      ) {
-        throw error;
-      }
+      if (diagnostics.is(error)) throw error;
       return null;
     }
   }
@@ -515,8 +536,7 @@ export class WellKnownProvider implements HostProvider {
     entry: Extract<NormalizedWellKnownEntry, { version: '0.1.0' }>
   ): Promise<DiscoveredWellKnownSkill | null> {
     try {
-      const skillBaseUrl = `${entry.baseUrl.replace(/\/$/, '')}/${entry.wellKnownPath}/${entry.name}`;
-      const skillMdUrl = `${skillBaseUrl}/SKILL.md`;
+      const { directory: skillBaseUrl, skillMd: skillMdUrl } = legacySkillUrls(entry);
       const response = await fetch(skillMdUrl, {
         signal: AbortSignal.timeout(FILE_FETCH_TIMEOUT_MS),
       });
@@ -716,12 +736,7 @@ export class WellKnownProvider implements HostProvider {
 
       return [];
     } catch (error) {
-      if (
-        diagnostics.SKILLS_WELLKNOWN_SCOPE_NOT_FOUND.is(error) ||
-        diagnostics.SKILLS_WELLKNOWN_DIGEST_MISMATCH.is(error)
-      ) {
-        throw error;
-      }
+      if (diagnostics.is(error)) throw error;
       return [];
     }
   }

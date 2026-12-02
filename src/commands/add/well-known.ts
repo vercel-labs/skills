@@ -28,7 +28,11 @@ import {
 } from '../../lock/local.ts';
 import type { Skill, AgentType, Spinner } from '../../types.ts';
 import { getSkillFolderHashFromTree, fetchRepoTree, type BlobSkill } from '../../sources/blob.ts';
-import { collectSkillsShFiles, computeSkillsShTreeHash } from '../../sources/skills-sh.ts';
+import {
+  collectSkillsShFiles,
+  computeSkillsShTreeHash,
+  getSkillsShPackPath,
+} from '../../sources/skills-sh.ts';
 import {
   fetchSources,
   getLockSource,
@@ -62,16 +66,9 @@ import {
   skipAgentsWithoutGlobalDir,
 } from './targets.ts';
 
-/**
- * Handle skills from a well-known endpoint (RFC 8615).
- * Discovers skills from /.well-known/agent-skills/index.json (preferred)
- * or /.well-known/skills/index.json (legacy fallback).
- */
 function isSkillsShPackUrl(url: string): boolean {
   try {
-    const parsed = new URL(url);
-    const hostname = parsed.hostname.replace(/^www\./, '');
-    return hostname === 'skills.sh' && /^\/p\/[^/]+/.test(parsed.pathname);
+    return getSkillsShPackPath(new URL(url)) !== undefined;
   } catch {
     return false;
   }
@@ -253,11 +250,17 @@ async function installPackPointerSkills(
   return done;
 }
 
+/**
+ * Handle skills from a well-known endpoint (RFC 8615).
+ * Discovers skills from /.well-known/agent-skills/index.json (preferred)
+ * or /.well-known/skills/index.json (legacy fallback).
+ */
 export async function handleWellKnownSkills(
   source: string,
   url: string,
   options: AddOptions,
-  spinner: Spinner
+  spinner: Spinner,
+  namedAgents: string[] | undefined
 ): Promise<AgentType[] | null> {
   spinner.start('Discovering skills from well-known endpoint...');
 
@@ -275,6 +278,11 @@ export async function handleWellKnownSkills(
     }
     if (diagnostics.SKILLS_WELLKNOWN_SCOPE_NOT_FOUND.is(error)) {
       spinner.stop(pc.red('No matching skills'));
+      p.log.error(formatError(error));
+      process.exit(1);
+    }
+    if (diagnostics.SKILLS_WELLKNOWN_INDEX_RATE_LIMITED.is(error)) {
+      spinner.stop(pc.red('Well-known index rate limited'));
       p.log.error(formatError(error));
       process.exit(1);
     }
@@ -420,7 +428,7 @@ export async function handleWellKnownSkills(
 
   targetAgents = skipAgentsWithoutGlobalDir(targetAgents, {
     global: installGlobally,
-    agent: options.agent,
+    agent: namedAgents,
   });
 
   // Surface an unusable lock before touching disk rather than after installing.
