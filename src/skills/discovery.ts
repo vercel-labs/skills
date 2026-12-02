@@ -7,7 +7,7 @@ import { sanitizeMetadata, stripTerminalEscapes } from './sanitize.ts';
 import type { Skill } from '../types.ts';
 import { getPluginSkillPaths, getPluginGroupings } from './plugin-manifest.ts';
 import { getSkillsShSearchDirs } from '../sources/skills-sh.ts';
-import { readLocalLock } from '../lock/local.ts';
+import { getLocalLockPath, readLocalLock } from '../lock/local.ts';
 import { DEFAULT_SKILL_CONTAINER_DEPTH } from '../utils/constants.ts';
 
 const SKIP_DIRS = ['node_modules', '.git', 'dist', 'build', '__pycache__'];
@@ -176,9 +176,15 @@ export function isSubpathSafe(basePath: string, subpath: string): boolean {
 
 /**
  * The source repo's own lock, used only to skip skills it merely installed.
- * It is never written here, so an unusable one just means nothing is skipped.
+ * It is never written here, so an unusable or out-of-root lockfile just means
+ * nothing is skipped.
  */
-async function sourceLockedSkillNames(basePath: string): Promise<string[]> {
+async function sourceLockedSkillNames(
+  basePath: string,
+  isWithinRealBase: (realTarget: string) => boolean
+): Promise<string[]> {
+  const realLockPath = await realpath(getLocalLockPath(basePath)).catch(() => null);
+  if (!realLockPath || !isWithinRealBase(realLockPath)) return [];
   try {
     return Object.keys((await readLocalLock(basePath)).skills);
   } catch (error) {
@@ -195,9 +201,6 @@ export async function discoverSkills(
   const skills: Skill[] = [];
   const seenNames = new Set<string>();
   const parsedSkillPaths = new Set<string>();
-  const lockedSkillNames = new Set(
-    (await sourceLockedSkillNames(basePath)).map(normalizeSkillName)
-  );
 
   // Validate subpath doesn't escape basePath (prevent path traversal)
   if (subpath && !isSubpathSafe(basePath, subpath)) {
@@ -211,6 +214,10 @@ export async function discoverSkills(
     const prefix = realBase.endsWith(sep) ? realBase : realBase + sep;
     return realTarget.startsWith(prefix);
   };
+
+  const lockedSkillNames = new Set(
+    (await sourceLockedSkillNames(basePath, isWithinRealBase)).map(normalizeSkillName)
+  );
 
   const searchPath = subpath ? join(basePath, subpath) : basePath;
 

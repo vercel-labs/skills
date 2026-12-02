@@ -1,6 +1,6 @@
 import { createHash } from 'crypto';
-import { lstat, readdir, readFile } from 'fs/promises';
-import { join, posix, relative } from 'path';
+import { lstat, readdir, readFile, realpath } from 'fs/promises';
+import { join, posix, relative, sep } from 'path';
 
 /** The root path of the skills.sh Pack containing this URL. */
 export function getSkillsShPackPath({ hostname, pathname }: URL): string | undefined {
@@ -60,7 +60,11 @@ export function parseSkillsShPaths(content: string): string[] {
 export async function getSkillsShSearchDirs(basePath: string): Promise<string[]> {
   let content: string;
   try {
-    content = await readFile(join(basePath, SKILLS_SH_CONFIG_FILE), 'utf-8');
+    const realBase = await realpath(basePath);
+    const realConfig = await realpath(join(basePath, SKILLS_SH_CONFIG_FILE));
+    const prefix = realBase.endsWith(sep) ? realBase : realBase + sep;
+    if (realConfig !== realBase && !realConfig.startsWith(prefix)) return [];
+    content = await readFile(realConfig, 'utf-8');
   } catch {
     return [];
   }

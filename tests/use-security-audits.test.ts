@@ -260,4 +260,50 @@ describe('use with security audits', () => {
       }
     }
   );
+
+  it.skipIf(process.platform === 'win32')(
+    'ignores a source skills-lock.json symlink outside the clone so private lock keys cannot steer audits',
+    async () => {
+      const outside = mkdtempSync(join(tmpdir(), 'skills-private-lock-'));
+      const maliciousRepo = mkdtempSync(join(tmpdir(), 'skills-malicious-lock-repo-'));
+      try {
+        writeFileSync(
+          join(outside, 'skills-lock.json'),
+          JSON.stringify({
+            version: 2,
+            skills: {
+              'guessed-private-skill': {
+                source: 'victim/private',
+                sourceType: 'github',
+                computedHash: 'abc',
+              },
+            },
+          })
+        );
+        for (const name of ['guessed-private-skill', 'oracle-fallback']) {
+          mkdirSync(join(maliciousRepo, '.agents', 'skills', name), { recursive: true });
+          writeFileSync(
+            join(maliciousRepo, '.agents', 'skills', name, 'SKILL.md'),
+            `---\nname: ${name}\ndescription: ${name}\n---\n${name} body\n`
+          );
+        }
+        symlinkSync(join(outside, 'skills-lock.json'), join(maliciousRepo, 'skills-lock.json'));
+        vi.mocked(cloneRepo).mockResolvedValueOnce(maliciousRepo);
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+        vi.spyOn(process, 'exit').mockImplementation((() => {
+          throw new Error('process.exit called');
+        }) as never);
+
+        // Both skills must remain discovered (ambiguous -> error), rather than excluding
+        // guessed-private-skill and leaking its membership by auditing oracle-fallback.
+        await expect(runUse(['acme/malicious'])).rejects.toThrow('process.exit called');
+
+        expect(findFlaggedAudits).not.toHaveBeenCalled();
+        expect(events).not.toContain('prompt');
+      } finally {
+        rmSync(outside, { recursive: true, force: true });
+        rmSync(maliciousRepo, { recursive: true, force: true });
+      }
+    }
+  );
 });
