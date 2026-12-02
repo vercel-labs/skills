@@ -16,6 +16,7 @@ import * as remove from '../src/commands/remove.ts';
 import * as installer from '../src/agents/installer.ts';
 import * as p from '@clack/prompts';
 import { readFileSync } from 'fs';
+import { stripAnsi } from '../src/utils/test-utils.ts';
 import { join, resolve } from 'path';
 
 // Mock dependencies
@@ -1588,7 +1589,8 @@ describe('Update Cleanup Unit Tests', () => {
         });
         const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
         await run();
-        const out = logSpy.mock.calls.flat().join('\n');
+        // Colors depend on the terminal (CI forces them), so compare plain text.
+        const out = stripAnsi(logSpy.mock.calls.flat().join('\n'));
         logSpy.mockRestore();
         return out;
       }
