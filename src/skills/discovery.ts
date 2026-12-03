@@ -436,7 +436,7 @@ export async function matchSkillExclusions<T>(
   const excluded = new Set<T>();
   for (const pattern of patterns ?? []) {
     // A comma inside one pattern is written `\,` on the command line.
-    const name = pattern.replaceAll('\\,', ',').toLowerCase();
+    const name = pattern.replaceAll('\\,', ',');
     let matches = pattern === '*' ? skills : matchSkillName(skills, name, namesOf);
     if (matches.length === 0 && isSkillGlob(name)) {
       // path.matchesGlob treats backslashes as path separators. Keep escapes
@@ -448,7 +448,7 @@ export async function matchSkillExclusions<T>(
         nonegate: true,
         nocomment: true,
       });
-      matches = skills.filter((skill) => namesOf(skill).some((n) => glob.match(n.toLowerCase())));
+      matches = skills.filter((skill) => namesOf(skill).some((n) => glob.match(n)));
     }
     for (const skill of matches) excluded.add(skill);
   }

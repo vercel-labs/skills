@@ -84,15 +84,20 @@ describe('add command', () => {
     expect(existsSync(join(testDir, '.agents/skills/root-skill'))).toBe(false);
   });
 
-  it('installs and locks only the skills left by a comma-separated exclusion', () => {
+  function createSkillFixture(names: string[]) {
     const sourceDir = join(testDir, 'source');
     const projectDir = join(testDir, 'project');
-    for (const name of ['alpha', 'skip-one', 'skip-two']) {
-      const dir = join(sourceDir, 'skills', name);
+    for (const [index, name] of names.entries()) {
+      const dir = join(sourceDir, 'skills', `candidate-${index}`);
       mkdirSync(dir, { recursive: true });
-      writeFileSync(join(dir, 'SKILL.md'), `---\nname: ${name}\ndescription: Test\n---\n`);
+      writeFileSync(join(dir, 'SKILL.md'), `---\nname: '${name}'\ndescription: Test\n---\n`);
     }
     mkdirSync(projectDir, { recursive: true });
+    return { sourceDir, projectDir };
+  }
+
+  it('installs and locks only the skills left by a comma-separated exclusion', () => {
+    const { sourceDir, projectDir } = createSkillFixture(['alpha', 'skip-one', 'skip-two']);
 
     const result = runCli(
       [
@@ -117,11 +122,7 @@ describe('add command', () => {
   });
 
   it('does not write files or a lock when all discovered skills are excluded', () => {
-    const sourceDir = join(testDir, 'source');
-    const projectDir = join(testDir, 'project');
-    mkdirSync(sourceDir, { recursive: true });
-    mkdirSync(projectDir, { recursive: true });
-    writeFileSync(join(sourceDir, 'SKILL.md'), '---\nname: alpha\ndescription: Test\n---\n');
+    const { sourceDir, projectDir } = createSkillFixture(['alpha']);
 
     const result = runCli(
       ['add', sourceDir, '--skill', '*', '--exclude', '*', '--agent', 'universal', '-y'],
@@ -135,14 +136,7 @@ describe('add command', () => {
   });
 
   it('keeps explicitly selected exclusions out of the installation and reports them in JSON', () => {
-    const sourceDir = join(testDir, 'source');
-    const projectDir = join(testDir, 'project');
-    for (const name of ['alpha', 'beta']) {
-      const dir = join(sourceDir, 'skills', name);
-      mkdirSync(dir, { recursive: true });
-      writeFileSync(join(dir, 'SKILL.md'), `---\nname: ${name}\ndescription: Test\n---\n`);
-    }
-    mkdirSync(projectDir, { recursive: true });
+    const { sourceDir, projectDir } = createSkillFixture(['alpha', 'beta']);
 
     const result = runCli(
       [
@@ -178,14 +172,7 @@ describe('add command', () => {
   it.each(['alpha', '*'])(
     'still fails JSON mode for an absent skill with --exclude %s',
     (exclude) => {
-      const sourceDir = join(testDir, 'source');
-      const projectDir = join(testDir, 'project');
-      for (const name of ['alpha', 'beta']) {
-        const dir = join(sourceDir, 'skills', name);
-        mkdirSync(dir, { recursive: true });
-        writeFileSync(join(dir, 'SKILL.md'), `---\nname: ${name}\ndescription: Test\n---\n`);
-      }
-      mkdirSync(projectDir, { recursive: true });
+      const { sourceDir, projectDir } = createSkillFixture(['alpha', 'beta']);
 
       const result = runCli(
         [
@@ -225,14 +212,7 @@ describe('add command', () => {
   );
 
   it('does not replace an excluded exact match with a slug match', () => {
-    const sourceDir = join(testDir, 'source');
-    const projectDir = join(testDir, 'project');
-    for (const [index, name] of ['foo bar', 'foo-bar'].entries()) {
-      const dir = join(sourceDir, 'skills', `candidate-${index}`);
-      mkdirSync(dir, { recursive: true });
-      writeFileSync(join(dir, 'SKILL.md'), `---\nname: ${name}\ndescription: Test\n---\n`);
-    }
-    mkdirSync(projectDir, { recursive: true });
+    const { sourceDir, projectDir } = createSkillFixture(['foo bar', 'foo-bar']);
 
     const result = runCli(
       [
@@ -258,14 +238,7 @@ describe('add command', () => {
   });
 
   it('excludes only the literal skill when an exclusion also looks like a glob', () => {
-    const sourceDir = join(testDir, 'source');
-    const projectDir = join(testDir, 'project');
-    for (const [index, name] of ['core[api]', 'corea'].entries()) {
-      const dir = join(sourceDir, 'skills', 'candidate-' + index);
-      mkdirSync(dir, { recursive: true });
-      writeFileSync(join(dir, 'SKILL.md'), "---\nname: '" + name + "'\ndescription: Test\n---\n");
-    }
-    mkdirSync(projectDir, { recursive: true });
+    const { sourceDir, projectDir } = createSkillFixture(['core[api]', 'corea']);
 
     const result = runCli(
       ['add', sourceDir, '--exclude', 'core[api]', '--agent', 'universal', '-y'],
@@ -278,14 +251,7 @@ describe('add command', () => {
   });
 
   it('applies exclusions when --all selects every skill and agent', () => {
-    const sourceDir = join(testDir, 'source');
-    const projectDir = join(testDir, 'project');
-    for (const name of ['alpha', 'beta']) {
-      const dir = join(sourceDir, 'skills', name);
-      mkdirSync(dir, { recursive: true });
-      writeFileSync(join(dir, 'SKILL.md'), `---\nname: ${name}\ndescription: Test\n---\n`);
-    }
-    mkdirSync(projectDir, { recursive: true });
+    const { sourceDir, projectDir } = createSkillFixture(['alpha', 'beta']);
 
     const result = runCli(['add', sourceDir, '--all', '--exclude', 'beta'], projectDir);
 
@@ -296,14 +262,7 @@ describe('add command', () => {
   });
 
   it('excludes names from the available skill listing', () => {
-    const sourceDir = join(testDir, 'source');
-    const projectDir = join(testDir, 'project');
-    for (const name of ['alpha', 'beta']) {
-      const dir = join(sourceDir, 'skills', name);
-      mkdirSync(dir, { recursive: true });
-      writeFileSync(join(dir, 'SKILL.md'), `---\nname: ${name}\ndescription: Test\n---\n`);
-    }
-    mkdirSync(projectDir, { recursive: true });
+    const { sourceDir, projectDir } = createSkillFixture(['alpha', 'beta']);
 
     const result = runCli(['add', sourceDir, '--list', '--exclude', 'beta'], projectDir);
 

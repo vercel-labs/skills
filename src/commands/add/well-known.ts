@@ -303,9 +303,8 @@ export async function handleWellKnownSkills(
     skill.name,
     skill.installName,
   ]);
-  const isExcluded = (skill: DiscoveredWellKnownSkill) => excluded.has(skill);
   const requested = options.skill?.includes('*') ? [] : (options.skill ?? []);
-  skills = skills.filter((skill) => !isExcluded(skill));
+  skills = skills.filter((skill) => !excluded.has(skill));
   if (skills.length === 0 && (options.list || requested.length === 0)) {
     spinner.stop('All discovered skills were excluded');
     p.outro('All discovered skills were excluded; nothing was installed.');
@@ -345,11 +344,7 @@ export async function handleWellKnownSkills(
       chosen.map((s) => ({ label: s.installName, description: s.description }))
     );
 
-  if (options.skill?.includes('*')) {
-    // --skill '*' selects all skills
-    selectedEntries = skills;
-    logWellKnown(selectedEntries);
-  } else if (requested.length > 0) {
+  if (requested.length > 0) {
     // Resolve selectors against the complete source, so an excluded exact
     // match is not replaced by a glob match.
     const matchesOf = (selector: string) => {
@@ -379,7 +374,7 @@ export async function handleWellKnownSkills(
       );
       process.exit(1);
     }
-  } else if (skills.length === 1 || options.yes) {
+  } else if (options.skill?.includes('*') || skills.length === 1 || options.yes) {
     selectedEntries = skills;
     logWellKnown(selectedEntries);
   } else {

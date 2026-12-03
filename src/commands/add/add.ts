@@ -1106,34 +1106,29 @@ const ADD_OPTIONS = {
 
 // A ']' can be the first member of a bracket expression, or part of a POSIX
 // class such as [:digit:]. Only a complete expression hides its contents.
-function characterClassEnds(value: string): Map<number, number> {
-  const ends = new Map<number, number>();
-  let start = -1;
-  let firstMember = 0;
-  for (const token of value.matchAll(/\\[\s\S]|\[:[a-z]+:\]|\[|\]/gi)) {
-    if (token[0] === '[' && start === -1) {
-      start = token.index;
-      const negated = value[start + 1] === '!' || value[start + 1] === '^';
-      firstMember = start + (negated ? 2 : 1);
-    } else if (token[0] === ']' && start !== -1 && token.index > firstMember) {
-      ends.set(start, token.index);
-      start = -1;
-    }
+function findCharacterClassEnd(value: string, start: number): number {
+  const firstMember = start + (value[start + 1] === '!' || value[start + 1] === '^' ? 2 : 1);
+  for (let i = firstMember; i < value.length; i++) {
+    if (value[i] === '\\') i++;
+    else if (value[i] === '[' && value[i + 1] === ':') {
+      const close = value.indexOf(':]', i + 2);
+      if (close !== -1 && /^[a-z]+$/i.test(value.slice(i + 2, close))) i = close + 1;
+    } else if (value[i] === ']' && i > firstMember) return i;
   }
-  return ends;
+  return -1;
 }
 
 function splitExcludePatterns(value: string): string[] {
-  const classes = characterClassEnds(value);
   const braces: number[] = [];
   const extglobs: number[] = [];
   const commas: number[] = [];
   for (let i = 0; i < value.length; i++) {
     const char = value[i]!;
-    const classEnd = classes.get(i);
-    if (classEnd !== undefined) i = classEnd;
-    else if (char === '\\') i++;
-    else if (char === ',') commas.push(i);
+    if (char === '\\') i++;
+    else if (char === '[') {
+      const end = findCharacterClassEnd(value, i);
+      if (end !== -1) i = end;
+    } else if (char === ',') commas.push(i);
     else if (char === '{') braces.push(i);
     else if ('?*+@!'.includes(char) && value[i + 1] === '(') {
       extglobs.push(i);
