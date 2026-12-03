@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'async_hooks';
 import { isAbsolute, resolve } from 'path';
 import type { ParsedSource } from '../types.ts';
 import { diagnostics } from '../diagnostics.ts';
@@ -58,15 +59,18 @@ export function parseOwnerRepo(ownerRepo: string): { owner: string; repo: string
 /** A GitHub `owner/repo`: the characters GitHub allows, never a `.` or `..` repo. */
 export const GITHUB_FULL_NAME = /^[A-Za-z0-9-]+\/(?!\.\.?$)[A-Za-z0-9._-]+$/;
 
-const REPO_INFO_CACHE_LIMIT = 128;
-const repoInfoCache = new Map<
-  string,
-  Promise<{ private: boolean; fullName: string | null } | null>
->();
+type GitHubRepoInfo = { private: boolean; fullName: string | null };
 
-/** For tests only. */
-export function resetGitHubRepoInfoCache(): void {
-  repoInfoCache.clear();
+const REPO_INFO_CACHE_LIMIT = 128;
+const repoInfoCacheStorage = new AsyncLocalStorage<Map<string, Promise<GitHubRepoInfo | null>>>();
+const inFlightRepoInfo = new Map<string, Promise<GitHubRepoInfo | null>>();
+
+/**
+ * Scope GitHub repository visibility/rename memoization to a single CLI or API
+ * operation so lookups never go stale across separate operations.
+ */
+export function withGitHubRepoInfoCache<T>(fn: () => Promise<T>): Promise<T> {
+  return repoInfoCacheStorage.run(new Map(), fn);
 }
 
 /**
@@ -79,11 +83,12 @@ export function fetchGitHubRepoInfo(owner: string, repo: string) {
   if (!GITHUB_FULL_NAME.test(slug)) return Promise.resolve(null);
 
   const key = slug.toLowerCase();
-  const cached = repoInfoCache.get(key);
+  const scopedCache = repoInfoCacheStorage.getStore();
+  const cached = scopedCache?.get(key) ?? inFlightRepoInfo.get(key);
   if (cached) return cached;
 
   let evict = false;
-  const promise = (async () => {
+  const promise = (async (): Promise<GitHubRepoInfo | null> => {
     try {
       const res = await fetch(`https://api.github.com/repos/${slug}`);
       if (!res.ok) {
@@ -105,15 +110,24 @@ export function fetchGitHubRepoInfo(owner: string, repo: string) {
     }
   })();
 
-  if (!evict) {
-    repoInfoCache.set(key, promise);
-    if (repoInfoCache.size > REPO_INFO_CACHE_LIMIT) {
-      const oldestKey = repoInfoCache.keys().next().value;
-      if (oldestKey) repoInfoCache.delete(oldestKey);
+  if (scopedCache) {
+    if (!evict) {
+      scopedCache.set(key, promise);
+      if (scopedCache.size > REPO_INFO_CACHE_LIMIT) {
+        const oldestKey = scopedCache.keys().next().value;
+        if (oldestKey) scopedCache.delete(oldestKey);
+      }
+      void promise.then(() => {
+        if (evict && scopedCache.get(key) === promise) {
+          scopedCache.delete(key);
+        }
+      });
     }
-    void promise.then(() => {
-      if (evict && repoInfoCache.get(key) === promise) {
-        repoInfoCache.delete(key);
+  } else {
+    inFlightRepoInfo.set(key, promise);
+    void promise.finally(() => {
+      if (inFlightRepoInfo.get(key) === promise) {
+        inFlightRepoInfo.delete(key);
       }
     });
   }

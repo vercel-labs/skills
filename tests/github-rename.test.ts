@@ -64,7 +64,6 @@ import {
   fetchGitHubRepoInfo,
   lookupGitHubRepo,
   parseSource,
-  resetGitHubRepoInfoCache,
   withCanonicalGitHubRepo,
 } from '../src/sources/parser.ts';
 
@@ -104,7 +103,6 @@ describe('withCanonicalGitHubRepo', () => {
 describe('fetchGitHubRepoInfo', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
-    resetGitHubRepoInfoCache();
   });
 
   it('returns the canonical name GitHub reports', async () => {

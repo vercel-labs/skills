@@ -4,7 +4,7 @@ import {
   isRepoPrivate,
   lookupGitHubRepo,
   parseSource,
-  resetGitHubRepoInfoCache,
+  withGitHubRepoInfoCache,
 } from './parser.js';
 
 describe('source-parser', () => {
@@ -245,10 +245,9 @@ describe('source-parser', () => {
   describe('GitHub repo info memoization', () => {
     afterEach(() => {
       vi.unstubAllGlobals();
-      resetGitHubRepoInfoCache();
     });
 
-    it('shares cached lookups across fetchGitHubRepoInfo, isRepoPrivate, and lookupGitHubRepo regardless of case', async () => {
+    it('deduplicates concurrent lookups across fetchGitHubRepoInfo, isRepoPrivate, and lookupGitHubRepo regardless of case', async () => {
       const fetchMock = vi
         .fn()
         .mockResolvedValue(
@@ -268,13 +267,29 @@ describe('source-parser', () => {
       expect(fetchMock).toHaveBeenCalledTimes(1);
     });
 
-    it('memoizes 404 responses for private or missing repos', async () => {
+    it('memoizes sequential lookups (including 404s) within a single operation scope', async () => {
       const fetchMock = vi.fn().mockResolvedValue(new Response('', { status: 404 }));
       vi.stubGlobal('fetch', fetchMock);
 
-      expect(await isRepoPrivate('acme', 'secret')).toBeNull();
-      expect(await fetchGitHubRepoInfo('acme', 'secret')).toBeNull();
+      await withGitHubRepoInfoCache(async () => {
+        expect(await isRepoPrivate('acme', 'secret')).toBeNull();
+        expect(await fetchGitHubRepoInfo('ACME', 'SECRET')).toBeNull();
+      });
       expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not reuse cached visibility across separate operations', async () => {
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(
+          new Response(JSON.stringify({ private: false, full_name: 'acme/repo' }))
+        )
+        .mockResolvedValueOnce(new Response('', { status: 404 }));
+      vi.stubGlobal('fetch', fetchMock);
+
+      expect(await withGitHubRepoInfoCache(() => isRepoPrivate('acme', 'repo'))).toBe(false);
+      expect(await withGitHubRepoInfoCache(() => isRepoPrivate('acme', 'repo'))).toBeNull();
+      expect(fetchMock).toHaveBeenCalledTimes(2);
     });
 
     it('evicts transient HTTP and network errors so subsequent calls can retry', async () => {
@@ -287,9 +302,11 @@ describe('source-parser', () => {
         );
       vi.stubGlobal('fetch', fetchMock);
 
-      expect(await isRepoPrivate('acme', 'public')).toBeNull();
-      expect(await isRepoPrivate('acme', 'public')).toBeNull();
-      expect(await isRepoPrivate('acme', 'public')).toBe(false);
+      await withGitHubRepoInfoCache(async () => {
+        expect(await isRepoPrivate('acme', 'public')).toBeNull();
+        expect(await isRepoPrivate('acme', 'public')).toBeNull();
+        expect(await isRepoPrivate('acme', 'public')).toBe(false);
+      });
       expect(fetchMock).toHaveBeenCalledTimes(3);
     });
   });

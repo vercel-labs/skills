@@ -21,6 +21,7 @@ import { diagnostics, type DiagnosticCode, withWarnings } from '../diagnostics.t
 import { readLocalLock } from '../lock/local.ts';
 import { filterSkills, getSkillDisplayName } from '../skills/discovery.ts';
 import { sanitizeName } from '../agents/installer.ts';
+import { withGitHubRepoInfoCache } from '../sources/parser.ts';
 import { flushTelemetry, setVersion } from '../utils/telemetry.ts';
 import type { AgentType, Skill } from '../types.ts';
 import { version } from './version.ts';
@@ -57,7 +58,9 @@ export async function installSkills(
       expected: 'used with a source string; pass it to resolveSource() instead',
     });
   }
-  return withWarnings(options.onWarning, () => install(source, options, config, requested));
+  return withWarnings(options.onWarning, () =>
+    withGitHubRepoInfoCache(() => install(source, options, config, requested))
+  );
 }
 
 async function install(
