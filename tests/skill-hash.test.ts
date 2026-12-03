@@ -2,13 +2,13 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdtemp, mkdir, rm, writeFile, symlink, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { computeSkillFolderHash, hashSkillFiles } from '../src/skill-hash.ts';
-import { copyDirectory } from '../src/installer.ts';
+import { computeSkillFolderHash, hashSkillFiles } from '../src/skills/hash.ts';
+import { copyDirectory } from '../src/agents/installer.ts';
 import {
   computeLegacySkillFolderHash,
   getLockedSkillState,
   readLocalLock,
-} from '../src/local-lock.ts';
+} from '../src/lock/local.ts';
 
 describe('hashSkillFiles', () => {
   // The vectors documented in README.md ("Lock file content hash")

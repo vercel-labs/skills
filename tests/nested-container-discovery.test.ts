@@ -14,8 +14,8 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdirSync, rmSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
-import { discoverSkills } from '../src/skills.ts';
-import { findSkillMdPaths, type RepoTree, type TreeEntry } from '../src/blob.ts';
+import { discoverSkills } from '../src/skills/discovery.ts';
+import { findSkillMdPaths, type RepoTree, type TreeEntry } from '../src/sources/blob.ts';
 
 function writeSkill(dir: string, name: string): void {
   mkdirSync(dir, { recursive: true });

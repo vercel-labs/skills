@@ -8,9 +8,9 @@ import { mkdtemp, mkdir, rm, writeFile, readFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { createTestHomeEnvironment } from '../src/test-utils.ts';
+import { createTestHomeEnvironment } from '../src/utils/test-utils.ts';
 
-type Installer = typeof import('../src/installer.ts');
+type Installer = typeof import('../src/agents/installer.ts');
 type Mode = 'copy' | 'symlink';
 
 let installer: Installer;
@@ -55,19 +55,6 @@ const installPaths: Record<
       opts
     );
   },
-  remote: (name, opts) =>
-    installer.installRemoteSkillForAgent(
-      {
-        name,
-        description: 'test',
-        content: skillMd(name),
-        installName: name,
-        sourceUrl: 'https://example.com/SKILL.md',
-        providerId: 'test',
-      },
-      'hermes-agent',
-      opts
-    ),
   'well-known': (name, opts) =>
     installer.installWellKnownSkillForAgent(
       {
@@ -104,9 +91,9 @@ describe('installer category-dir protection (#1723)', () => {
     for (const [name, value] of Object.entries(createTestHomeEnvironment(home))) {
       vi.stubEnv(name, value);
     }
-    // agents.ts reads the home directory at import time.
+    // agents/definitions.ts reads the home directory at import time.
     vi.resetModules();
-    installer = await import('../src/installer.ts');
+    installer = await import('../src/agents/installer.ts');
   });
 
   afterEach(async () => {

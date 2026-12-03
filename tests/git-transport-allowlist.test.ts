@@ -1,9 +1,11 @@
 import { execFile } from 'child_process';
-import { mkdtemp, rm, writeFile } from 'fs/promises';
+import { existsSync } from 'fs';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { afterEach, describe, expect, it } from 'vitest';
-import { cloneRepo } from '../src/git.ts';
+import { pathToFileURL } from 'url';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { cleanupTempDir, cloneRepo } from '../src/sources/git.ts';
 
 function runGit(args: string[], env: NodeJS.ProcessEnv): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -56,5 +58,59 @@ describe('cloneRepo transport allowlist', () => {
       'Unsupported Git transport: ext'
     );
     await expect(cloneRepo('fd::3')).rejects.toThrow(/transport .* not allowed/i);
+  });
+
+  it('does not clone file: submodules declared by a cloned repository', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'skills-submodule-test-'));
+    tempDirs.push(root);
+    const gitEnv = {
+      ...process.env,
+      GIT_CONFIG_GLOBAL: join(root, 'empty.gitconfig'),
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_AUTHOR_NAME: 'skills-test',
+      GIT_AUTHOR_EMAIL: 'skills-test@example.com',
+      GIT_COMMITTER_NAME: 'skills-test',
+      GIT_COMMITTER_EMAIL: 'skills-test@example.com',
+    };
+    // Test fixtures need the file transport to build the parent repository.
+    const fixtureEnv = { ...gitEnv, GIT_ALLOW_PROTOCOL: 'file' };
+    await writeFile(gitEnv.GIT_CONFIG_GLOBAL, '');
+
+    const child = join(root, 'child');
+    const parent = join(root, 'parent');
+    for (const dir of [child, parent]) {
+      await mkdir(dir);
+      await runGit(['-C', dir, 'init', '-q'], gitEnv);
+    }
+    await writeFile(join(child, 'secret.txt'), 'local data');
+    await runGit(['-C', child, 'add', '.'], gitEnv);
+    await runGit(['-C', child, 'commit', '-q', '-m', 'child'], gitEnv);
+
+    await writeFile(join(parent, 'SKILL.md'), '---\nname: parent\ndescription: parent\n---\n');
+    await runGit(['-C', parent, 'add', '.'], gitEnv);
+    await runGit(['-C', parent, 'commit', '-q', '-m', 'parent'], gitEnv);
+    await runGit(
+      ['-C', parent, 'submodule', 'add', '-q', pathToFileURL(child).href, 'vendor'],
+      fixtureEnv
+    );
+    await runGit(['-C', parent, 'commit', '-q', '-m', 'add submodule'], gitEnv);
+
+    delete process.env.GIT_ALLOW_PROTOCOL;
+    process.env.GIT_CONFIG_GLOBAL = gitEnv.GIT_CONFIG_GLOBAL;
+    process.env.GIT_CONFIG_NOSYSTEM = '1';
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    // The top-level file:// clone succeeds, but its file: submodule is skipped.
+    const cloneDir = await cloneRepo(pathToFileURL(parent).href);
+    try {
+      expect(await readFile(join(cloneDir, 'SKILL.md'), 'utf8')).toContain('name: parent');
+      expect(existsSync(join(cloneDir, 'vendor', 'secret.txt'))).toBe(false);
+      expect(warn).toHaveBeenCalledWith(
+        'Warning: failed to initialize Git submodules; installed skills may be incomplete.'
+      );
+    } finally {
+      warn.mockRestore();
+      await cleanupTempDir(cloneDir);
+    }
   });
 });

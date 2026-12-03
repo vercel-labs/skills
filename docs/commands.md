@@ -73,12 +73,14 @@ For GitHub tree lookups, `skills` first tries the API anonymously, then an expli
 | ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `-g, --global`            | Install to user directory instead of project                                                                                                                |
 | `-a, --agent <agents...>` | <!-- agent-names:start -->Target specific agents (e.g., `claude-code`, `codex`). See [Supported Agents](agents.md#supported-agents)<!-- agent-names:end --> |
-| `-s, --skill <skills...>` | Install specific skills by name (use `'*'` for all skills)                                                                                                  |
+| `-s, --skill <skills...>` | Install skills by name or glob pattern (use `'*'` for all skills)                                                                                           |
 | `-l, --list`              | List available skills without installing                                                                                                                    |
 | `--copy`                  | Copy files instead of symlinking to agent directories                                                                                                       |
 | `--rename <name>`         | Install the one selected skill under a new name (see [Renaming a skill](#renaming-a-skill))                                                                 |
 | `-y, --yes`               | Skip all confirmation prompts                                                                                                                               |
 | `--all`                   | Install all skills to all agents without prompts                                                                                                            |
+| `-q, --quiet`             | Suppress informational output                                                                                                                               |
+| `--bypass-audit`          | Skip skills.sh security audit checks                                                                                                                        |
 
 ### Examples
 
@@ -91,6 +93,9 @@ npx skills add vercel-labs/agent-skills --skill frontend-design --skill skill-cr
 
 # Install a skill with spaces in the name (must be quoted)
 npx skills add owner/repo --skill "Convex Best Practices"
+
+# Install matching skills (quote patterns to prevent shell expansion)
+npx skills add owner/repo --skill 'core-*'
 
 # Install to specific agents
 npx skills add vercel-labs/agent-skills -a claude-code -a opencode
@@ -125,7 +130,7 @@ npx skills add vercel-labs/json-render --skill shadcn --rename json-render-shadc
 
 The new name is used for the skill folder, the lock file key, and the `name` field in the installed `SKILL.md`, so agents invoke the skill by the new name. The name must contain only lowercase letters, digits, `.`, `_`, and `-`. `--rename` works with one skill only: select it with `--skill` or `<source>@<skill>`.
 
-The lock entry records the original name in `skillName`. `skills update`, `skills check`, `skills experimental_install`, and `skills experimental_sync` use it to find the skill in its source, and keep the new name. `skills list` shows the original name next to the source. To go back to the original name, remove the renamed skill and add it again without `--rename`.
+The lock entry records the original name in `skillName`. `skills update`, `skills check`, `skills install`, and `skills sync` use it to find the skill in its source, and keep the new name. `skills list` shows the original name next to the source. To go back to the original name, remove the renamed skill and add it again without `--rename`.
 
 ### Installation Scope
 
@@ -153,6 +158,8 @@ npx skills use vercel-labs/agent-skills --skill web-design-guidelines --agent cl
 ```
 
 `skills use` resolves sources the same way as `skills add`, writes the selected skill files to a temporary directory, and prints only the generated prompt to stdout unless `--agent` is provided. With `--agent`, it starts one supported agent interactively with the generated prompt.
+
+Before that, a skill from a public GitHub repository that the security audits on [skills.sh](https://skills.sh) flag is reported on stderr with finding details and direct review links, as `skills add` and `skills update` show. When `--agent` is used in an interactive terminal, `skills use` asks before starting the agent. Pass `--bypass-audit` (or set `DO_NOT_TRACK=1` / `DISABLE_TELEMETRY=1`) to skip security audit checks.
 
 ## `skills list`
 
@@ -222,6 +229,9 @@ npx skills update -p
 
 # Non-interactive (auto-detects scope: project if in a project, else global)
 npx skills update -y
+
+# Also install newly discovered skills from tracked Git sources
+npx skills update -p -y --discover
 ```
 
 | Option          | Description                                                               |
@@ -229,9 +239,28 @@ npx skills update -y
 | `-g, --global`  | Only update global skills                                                 |
 | `-p, --project` | Only update project skills                                                |
 | `-y, --yes`     | Skip scope prompt (auto-detect: project if in a project dir, else global) |
+| `--source`      | Only check or update skills from this lock source (`owner/repo` or URL)   |
+| `--prune`       | Remove verified, unchanged project skills deleted upstream                |
+| `--discover`    | Install new skills from tracked Git sources                               |
+| `--bypass-audit`| Skip skills.sh security audit checks                                      |
 | `[skills...]`   | Update specific skills by name instead of all                             |
 
+`--discover` uses the regular `add` search to find new skills in tracked Git sources at their
+recorded refs. It skips internal skills, ambiguous names, and existing install paths, and uses the
+same target selection as `update`.
+With positional skill names, only their tracked sources are scanned. Well-known sources keep
+showing their existing installation suggestion; direct downloads are not scanned.
+`skills check` remains read-only.
+
 A skill installed from a direct download is downloaded again and reinstalled when its content hash differs from the lock, or when its folder is missing.
+
+Before reinstalling, `skills update` checks each update from a public GitHub repository against the security audits on [skills.sh](https://skills.sh). When they flag it (medium risk or higher, Socket alerts, or a warn/fail status), it shows the finding details and review links and asks before installing that skill. With `-y`, or without a terminal, it installs the update and shows the warning. Pass `--bypass-audit` (or set `DO_NOT_TRACK=1` / `DISABLE_TELEMETRY=1`) to skip these audit checks.
+
+Run `npx skills update -p -y --prune` to remove verified, unchanged project skills deleted upstream.
+The option only removes project skills when the original Git commit is available and every
+installed copy matches its original files exactly. It keeps modified or unverifiable skills and
+reports why. Global skills are kept because the global lock does not provide a comparable
+installed-content hash. `skills check` remains read-only.
 
 ## `skills init`
 
@@ -286,6 +315,7 @@ npx skills rm my-skill
 | `-s, --skill`  | Specify skills to remove (use `'*'` for all)     |
 | `-y, --yes`    | Skip confirmation prompts                        |
 | `--all`        | Shorthand for `--skill '*' --agent '*' -y`       |
+| `-q, --quiet`  | Suppress informational output                    |
 
 `--all` (and `--skill '*'`) only removes skills recorded in the lock file
 (`skills-lock.json` for a project, the global lock with `-g`). Skill folders
@@ -293,22 +323,18 @@ the lock does not track, such as skills you wrote by hand, are listed as
 skipped and never deleted. To remove one of them, name it:
 `npx skills remove my-skill`.
 
-## Experimental commands
-
-These commands are still experimental. Their names, options, and behavior may change.
-
 <a id="skills-sync"></a>
 
-### `skills experimental_sync`
+## `skills sync`
 
-Sync skills from npm packages and `package.json` declarations. `sync` remains
-supported as a compatibility alias for users of skills@1.7.3.
+Sync skills from npm packages and `package.json` declarations. Before 1.9 this
+command was `skills experimental_sync`, which remains supported as an alias.
 
 Install a package that ships skills, then sync them into your project:
 
 ```bash
 npm install -D skills agent-browser
-npx skills experimental_sync -y
+npx skills sync -y
 ```
 
 Sync reads installed dependencies declared in your project's `package.json`, including
@@ -322,7 +348,7 @@ The `.agents/skills/` directory is the shared location. Selecting Claude Code al
 creates links under `.claude/skills/` pointing to the shared skills:
 
 ```bash
-npx skills experimental_sync -a claude-code -y
+npx skills sync -a claude-code -y
 ```
 
 Outside an agent, sync detects installed agents. When run inside a coding agent,
@@ -336,7 +362,7 @@ To run sync after dependency installation, add a `prepare` script:
 ```json
 {
   "scripts": {
-    "prepare": "skills experimental_sync -y"
+    "prepare": "skills sync -y"
   }
 }
 ```
@@ -405,14 +431,19 @@ so the check can fail when the source moves on.
 Sync without `--frozen-lockfile` does not add the `commit` for a skill that
 is already installed, because it leaves installed remote skills as they are.
 
-### Restore skills from the project lock file
+<a id="skills-install"></a>
+
+## `skills install`
+
+Restore skills from the project lock file:
 
 ```bash
-npx skills experimental_install
+npx skills install
 ```
 
-`skills install` and `skills i` without a source are aliases for this command. With
-a source, they behave like `skills add`.
+`skills i` is an alias. With a source, `skills install` behaves like `skills add`.
+Before 1.9 this command was `skills experimental_install`, which remains supported
+as an alias.
 
 Restore supported sources recorded in `skills-lock.json` into `.agents/skills/` and
 link them into agent directories. Skills already in `.agents/skills/` whose files match

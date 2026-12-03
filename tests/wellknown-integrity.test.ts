@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { fetchSources } from '../src/add.ts';
-import { WellKnownProvider } from '../src/providers/wellknown.ts';
-import { parseSource } from '../src/source-parser.ts';
+import { fetchSources } from '../src/commands/add/pipeline.ts';
+import { WellKnownProvider } from '../src/sources/wellknown.ts';
+import { parseSource } from '../src/sources/parser.ts';
 import { createZip } from './fixtures/zip.ts';
 
 const origin = 'https://skills.example.com';

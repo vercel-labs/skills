@@ -176,9 +176,10 @@ describe.skipIf(process.platform === 'win32')('notion', () => {
     expect(entries(sandbox.path('.claude', 'skills'))).toEqual([]);
   });
 
-  it('installs every pack non-interactively with -y', async () => {
+  it('installs every pack without progress output with --quiet -y', async () => {
     const { sandbox, env } = await notionSandbox();
-    await sandbox.skills(['add', 'notion', '-a', 'codex', '-y'], { env });
+    const result = await sandbox.skills(['add', 'notion', '-a', 'codex', '--quiet', '-y'], { env });
+    expect(result.stdout.trim()).toBe('');
     expect(entries(sandbox.path('.agents', 'skills'))).toEqual([
       'notion-alpha',
       'notion-beta',
@@ -186,9 +187,12 @@ describe.skipIf(process.platform === 'win32')('notion', () => {
     ]);
   });
 
-  it('installs a single skill from a Notion page URL', async () => {
+  it('installs a single skill from a Notion page URL with --quiet', async () => {
     const { sandbox, env, calls } = await notionSandbox();
-    await sandbox.skills(['add', PAGE_URL, '-a', 'claude-code', '-y'], { env });
+    const result = await sandbox.skills(['add', PAGE_URL, '-a', 'claude-code', '--quiet', '-y'], {
+      env,
+    });
+    expect(result.stdout.trim()).toBe('');
 
     const dir = sandbox.path('.claude', 'skills', 'release-notes');
     expect(readSkill(dir).name).toBe('release-notes');
@@ -221,7 +225,7 @@ describe.skipIf(process.platform === 'win32')('notion', () => {
     const before = calls().length;
     rmSync(sandbox.path('.agents', 'skills', 'notion-beta'), { recursive: true, force: true });
     rmSync(sandbox.path('.agents', 'skills', 'release-notes'), { recursive: true, force: true });
-    await sandbox.skills(['experimental_install'], { env });
+    await sandbox.skills(['install'], { env });
     expect(readSkill(sandbox.path('.agents', 'skills', 'notion-beta')).name).toBe('notion-beta');
     expect(readSkill(sandbox.path('.agents', 'skills', 'release-notes')).name).toBe(
       'release-notes'
@@ -233,14 +237,15 @@ describe.skipIf(process.platform === 'win32')('notion', () => {
     expect(restoreRoutes).toContain(`/v1/ai/skills/${PAGE_UUID}`);
   });
 
-  it('surfaces ntn failures without installing anything', async () => {
+  it('surfaces ntn failures on stderr with --quiet', async () => {
     const { sandbox, env } = await notionSandbox({
       '/v1/users/me': { fail: 'not logged in' },
       '/v1/ai/plugins': { fail: 'Unauthorized: run ntn login' },
     });
-    const result = await sandbox.skills(['add', 'notion', '-y'], { env, check: false });
+    const result = await sandbox.skills(['add', 'notion', '--quiet', '-y'], { env, check: false });
     expect(result.code).not.toBe(0);
-    expect(result.output).toContain('Unauthorized: run ntn login');
+    expect(result.stdout.trim()).toBe('');
+    expect(result.stderr).toContain('Unauthorized: run ntn login');
     expect(entries(sandbox.project)).toEqual([]);
   });
 
