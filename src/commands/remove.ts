@@ -303,7 +303,16 @@ export async function removeCommand(skillNames: string[], options: RemoveOptions
   await trackRemovals(results, targetAgents, isGlobal);
 
   if (successful.length > 0) {
-    p.log.success(pc.green(`Successfully removed ${successful.length} skill(s)`));
+    const kept = successful.filter((r) => r.keptByAgents && r.keptByAgents.length > 0);
+    const fullyRemoved = successful.length - kept.length;
+    if (fullyRemoved > 0) {
+      p.log.success(pc.green(`Successfully removed ${fullyRemoved} skill(s)`));
+    }
+    for (const r of kept) {
+      p.log.info(
+        `Removed ${r.skill} from ${targetAgents.map((a) => agents[a].displayName).join(', ')}; kept canonical copy (still used by ${r.keptByAgents!.join(', ')})`
+      );
+    }
   }
 
   if (failed.length > 0) {
@@ -420,6 +429,8 @@ export interface RemoveSkillResult {
   sourceType?: string;
   /** Name of the skill in its source, when it was installed with `--rename`. */
   skillName?: string;
+  /** Display names of remaining installed agents that still use the canonical copy. */
+  keptByAgents?: string[];
   error?: string;
 }
 
@@ -532,16 +543,25 @@ export async function removeInstalledSkills(
       const remainingAgents = installedAgents.filter(
         (a) => supportsScope(a) && !targetAgents.includes(a)
       );
+      const targetsCanonical = targetAgents.some(
+        (a) => getInstallPath(skillName, a, { global: isGlobal, cwd }) === canonicalPath
+      );
 
-      let isStillUsed = false;
+      const keptByAgents: string[] = [];
       for (const agentKey of remainingAgents) {
         const path = getInstallPath(skillName, agentKey, { global: isGlobal, cwd });
+        // Remaining universal agents share canonicalPath directly without a per-agent
+        // directory or symlink. Once a targeted agent covers canonicalPath, another
+        // universal agent sharing that same path must not keep it alive (#2956).
+        if (targetsCanonical && path === canonicalPath) {
+          continue;
+        }
         const exists = await lstat(path).catch(() => null);
         if (exists) {
-          isStillUsed = true;
-          break;
+          keptByAgents.push(agents[agentKey].displayName);
         }
       }
+      const isStillUsed = keptByAgents.length > 0;
 
       if (!isStillUsed) {
         await rm(canonicalPath, { recursive: true, force: true });
@@ -580,6 +600,7 @@ export async function removeInstalledSkills(
         source: effectiveSource,
         sourceType: effectiveSourceType,
         ...(sourceSkillName && { skillName: sourceSkillName }),
+        ...(isStillUsed && { keptByAgents }),
       });
     } catch (err) {
       results.push({
