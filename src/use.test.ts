@@ -1,3 +1,4 @@
+import { execFileSync } from 'child_process';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { EventEmitter } from 'events';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
@@ -440,6 +441,22 @@ describe('use command', () => {
       expect(shallow.stderr).toContain('No matching skill found');
       expect(fullDepth.exitCode).toBe(0);
       expect(fullDepth.stdout).toContain('Nested target.');
+    });
+
+    it('uses a local dotted git repository without ./ instead of fetching a remote domain', () => {
+      const repoDir = join(testDir, 'example.com');
+      writeSkill(join(repoDir, 'local-skill'), 'local-skill', 'Local dotted repo instructions.');
+      execFileSync('git', ['init', '-q'], { cwd: repoDir });
+      execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repoDir });
+      execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: repoDir });
+      execFileSync('git', ['add', '.'], { cwd: repoDir });
+      execFileSync('git', ['commit', '-q', '-m', 'Add local skill'], { cwd: repoDir });
+
+      const result = runCli(['use', 'example.com'], testDir);
+
+      expect(result.exitCode).toBe(0);
+      expect(result.stderr).toBe('');
+      expect(result.stdout).toContain('Local dotted repo instructions.');
     });
 
     it('does not register prompt as a command alias', () => {

@@ -1,3 +1,4 @@
+import { lstatSync } from 'fs';
 import { isAbsolute, resolve } from 'path';
 import type { ParsedSource } from './types.ts';
 import { diagnostics } from './diagnostics.ts';
@@ -499,9 +500,11 @@ export function parseSource(
   input: string,
   options: { githubHost?: string; cwd?: string } = {}
 ): ParsedSource {
+  const cwd = options.cwd ?? process.cwd();
+
   // Local path: absolute, relative, or current directory
   if (isLocalPath(input)) {
-    const resolvedPath = resolve(options.cwd ?? process.cwd(), input);
+    const resolvedPath = resolve(cwd, input);
     // Return local type even if path doesn't exist - we'll handle validation in main flow
     return {
       type: 'local',
@@ -737,7 +740,11 @@ export function parseSource(
   // (no slash) nor a clonable git target (`git clone openagreements.org` fails),
   // so route it to the well-known provider over HTTPS. Without this, bare domains
   // fall through to the git fallback below and fail with a confusing clone error.
-  if (isBareDomain(input)) {
+  //
+  // Skip bare-domain routing when a matching local path (or `<input>.git` bare
+  // repo) exists in cwd so an existing local Git source is never silently
+  // substituted with a remote HTTPS host.
+  if (isBareDomain(input) && !hasExistingLocalTarget(input, cwd)) {
     return {
       type: 'well-known',
       url: `https://${input}`,
@@ -752,6 +759,23 @@ export function parseSource(
   };
 }
 
+function localPathExists(path: string): boolean {
+  try {
+    lstatSync(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Check if `input` matches an existing local entry in `cwd` (either directly or
+ * via Git's implicit `<name>.git` bare-repository resolution).
+ */
+function hasExistingLocalTarget(input: string, cwd: string): boolean {
+  return localPathExists(resolve(cwd, input)) || localPathExists(resolve(cwd, `${input}.git`));
+}
+
 /**
  * Check if a string is a bare domain: a scheme-less, slash-less dotted hostname
  * with an optional port, e.g. "openagreements.org" or "skills.example.com:8443".
@@ -760,7 +784,7 @@ export function parseSource(
  * scheme-less git targets keep flowing to the git fallback.
  */
 function isBareDomain(input: string): boolean {
-  if (input.endsWith('.git')) {
+  if (input.toLowerCase().endsWith('.git')) {
     return false;
   }
 
