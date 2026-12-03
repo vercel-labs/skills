@@ -560,6 +560,23 @@ export const agents: Record<AgentType, AgentConfig> = {
       return existsSync(join(home, '.mux'));
     },
   },
+  openagentd: {
+    name: 'openagentd',
+    displayName: 'OpenAgentd',
+    // OpenAgentd reads `.agents/skills/` in the project and `~/.agents/skills/`
+    // globally (also `$XDG_CONFIG_HOME/agents/skills`).
+    // See https://github.com/lthoangg/OpenAgentd
+    skillsDir: '.agents/skills',
+    globalSkillsDir: join(home, '.agents/skills'),
+    detectInstalled: async () => {
+      const configDir = process.env.OPENAGENTD_CONFIG_DIR?.trim();
+      return (
+        (!!configDir && existsSync(configDir)) ||
+        existsSync(join(home, '.config/openagentd')) ||
+        existsSync(join(home, '.local/share/openagentd'))
+      );
+    },
+  },
   opencode: {
     name: 'opencode',
     displayName: 'OpenCode',
