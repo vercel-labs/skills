@@ -336,28 +336,7 @@ function nonInteractiveSshEnv(): NodeJS.ProcessEnv {
   return { GIT_SSH_COMMAND: process.env.GIT_SSH_COMMAND ?? 'ssh -o BatchMode=yes' };
 }
 
-const SSH_FALLBACK_CONFIG = 'skills.sshFallback';
-
-async function markSshFallback(repoDir: string): Promise<void> {
-  try {
-    const git = createGitClient();
-    await git.cwd(repoDir);
-    await git.addConfig(SSH_FALLBACK_CONFIG, 'true');
-  } catch {
-    return;
-  }
-}
-
-async function usedSshFallback(repoDir: string): Promise<boolean> {
-  try {
-    const git = createGitClient();
-    await git.cwd(repoDir);
-    const config = await git.getConfig(SSH_FALLBACK_CONFIG, 'local');
-    return config.value === 'true';
-  } catch {
-    return false;
-  }
-}
+const sshFallbackDirs = new Set<string>();
 
 export async function cloneRepo(url: string, ref?: string): Promise<string> {
   if (/^ext::/i.test(url)) {
@@ -432,7 +411,7 @@ export async function cloneRepo(url: string, ref?: string): Promise<string> {
             throw sshError;
           }
         }
-        await markSshFallback(tempDir);
+        sshFallbackDirs.add(normalize(resolve(tempDir)));
         return tempDir;
       } catch {
         // Fall through to the targeted auth error below.
@@ -480,7 +459,9 @@ export async function fetchSubmodules(
     batches.push([]);
   }
   try {
-    const sshEnv = (await usedSshFallback(repoDir)) ? nonInteractiveSshEnv() : undefined;
+    const sshEnv = sshFallbackDirs.has(normalize(resolve(repoDir)))
+      ? nonInteractiveSshEnv()
+      : undefined;
     // An untrusted repository's .gitmodules must not clone local repositories,
     // so `file` is allowed only when the caller explicitly opted in with
     // `protocol.file.allow=always`. Other transports (ext, fd) stay blocked.
@@ -504,26 +485,23 @@ export async function fetchSubmodules(
   }
 }
 
-export interface CloneLinks {
-  submodules: string[];
-  symlinks: string[];
-}
-
-export async function listCloneLinks(repoDir: string): Promise<CloneLinks | null> {
+export async function listCloneLinks(
+  repoDir: string
+): Promise<{ submodules: string[]; symlinks: string[] } | null> {
   try {
     const git = createGitClient();
     await git.cwd(repoDir);
     const tree = await git.raw(['ls-tree', '-r', '-z', '--full-tree', 'HEAD']);
-    const links: CloneLinks = { submodules: [], symlinks: [] };
+    const submodules: string[] = [];
+    const symlinks: string[] = [];
     for (const entry of tree.split('\0')) {
-      const path = entry.slice(entry.indexOf('\t') + 1);
       if (entry.startsWith('160000 ')) {
-        links.submodules.push(path);
+        submodules.push(entry.slice(entry.indexOf('\t') + 1));
       } else if (entry.startsWith('120000 ')) {
-        links.symlinks.push(path);
+        symlinks.push(entry.slice(entry.indexOf('\t') + 1));
       }
     }
-    return links;
+    return { submodules, symlinks };
   } catch {
     return null;
   }
@@ -537,13 +515,14 @@ export async function listMappedSubmodulePaths(repoDir: string): Promise<string[
       'config',
       '--file',
       '.gitmodules',
+      '--null',
       '--get-regexp',
       '^submodule\\..*\\.path$',
     ]);
     return config
-      .split('\n')
-      .filter((line) => line.includes(' '))
-      .map((line) => line.slice(line.indexOf(' ') + 1));
+      .split('\0')
+      .filter((entry) => entry.includes('\n'))
+      .map((entry) => entry.slice(entry.indexOf('\n') + 1));
   } catch {
     return [];
   }
@@ -624,5 +603,6 @@ export async function cleanupTempDir(dir: string): Promise<void> {
     throw diagnostics.SKILLS_CLEANUP_OUTSIDE_TEMP_DIR();
   }
 
+  sshFallbackDirs.delete(normalizedDir);
   await rm(dir, { recursive: true, force: true });
 }

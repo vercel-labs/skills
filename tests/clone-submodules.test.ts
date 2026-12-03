@@ -16,7 +16,7 @@ import { runCli } from '../src/utils/test-utils.ts';
 
 describe('submodules of a cloned source', () => {
   let root: string;
-  let repo: string;
+  let repo: string | undefined;
   let project: string;
   let env: Record<string, string>;
   let trace: string;
@@ -45,31 +45,35 @@ describe('submodules of a cloned source', () => {
     `---\nname: ${name}\ndescription: ${description}\n---\n`;
   const addFrom = (source: string, ...args: string[]) =>
     runCli(['add', pathToFileURL(source).href, '-a', 'universal', '-y', ...args], project, env);
-  const add = (...args: string[]) => addFrom(repo, ...args);
+  const addSubmodule = (dir: string, submodule: string, path: string) =>
+    git(dir, 'submodule', 'add', '-q', pathToFileURL(submodule).href, path);
+  const getBaseRepo = (): string => {
+    if (!repo) {
+      const lib = makeRepo('lib', { 'helper.sh': 'echo helper\n' });
+      const team = makeRepo('team', { 'SKILL.md': skillMd('team-skill') });
+      const big = makeRepo('big', { 'README.md': 'no skills here\n' });
+      const hidden = makeRepo('hidden', { 'SKILL.md': skillMd('hidden-skill') });
+
+      repo = makeRepo('repo', { 'skills/alpha/SKILL.md': skillMd('alpha') });
+      addSubmodule(repo, lib, 'skills/alpha/lib');
+      addSubmodule(repo, team, 'skills/team');
+      addSubmodule(repo, big, 'vendor/big');
+      addSubmodule(repo, hidden, 'extra/hidden');
+      git(repo, 'commit', '-q', '-m', 'submodules');
+    }
+    return repo;
+  };
+  const add = (...args: string[]) => addFrom(getBaseRepo(), ...args);
   const installed = (...path: string[]) => join(project, '.agents', 'skills', ...path);
   const fetched = (path: string) =>
     existsSync(trace) && readFileSync(trace, 'utf-8').includes(`--path ${path} `);
-  const addSubmodule = (dir: string, submodule: string, path: string) =>
-    git(dir, 'submodule', 'add', '-q', pathToFileURL(submodule).href, path);
   const unixOnly = it.skipIf(process.platform === 'win32');
 
   beforeEach(() => {
     root = mkdtempSync(join(tmpdir(), 'skills-submodules-'));
+    repo = undefined;
     project = join(root, 'project');
     mkdirSync(project, { recursive: true });
-
-    const lib = makeRepo('lib', { 'helper.sh': 'echo helper\n' });
-    const team = makeRepo('team', { 'SKILL.md': skillMd('team-skill') });
-    const big = makeRepo('big', { 'README.md': 'no skills here\n' });
-    const hidden = makeRepo('hidden', { 'SKILL.md': skillMd('hidden-skill') });
-
-    repo = makeRepo('repo', { 'skills/alpha/SKILL.md': skillMd('alpha') });
-    addSubmodule(repo, lib, 'skills/alpha/lib');
-    addSubmodule(repo, team, 'skills/team');
-    addSubmodule(repo, big, 'vendor/big');
-    addSubmodule(repo, hidden, 'extra/hidden');
-    git(repo, 'commit', '-q', '-m', 'submodules');
-
     trace = join(root, 'git-trace.log');
     env = {
       GIT_CONFIG_COUNT: '1',
@@ -91,9 +95,7 @@ describe('submodules of a cloned source', () => {
     expect(fetched('skills/team')).toBe(true);
     expect(fetched('vendor/big')).toBe(false);
     expect(fetched('extra/hidden')).toBe(false);
-    expect(
-      readFileSync(join(project, '.agents', 'skills', 'alpha', 'lib', 'helper.sh'), 'utf-8')
-    ).toBe('echo helper\n');
+    expect(readFileSync(installed('alpha', 'lib', 'helper.sh'), 'utf-8')).toBe('echo helper\n');
   });
 
   it('finds a named skill that is itself a searched submodule', () => {
@@ -103,7 +105,7 @@ describe('submodules of a cloned source', () => {
     expect(fetched('skills/team')).toBe(true);
     expect(fetched('vendor/big')).toBe(false);
     expect(fetched('extra/hidden')).toBe(false);
-    expect(existsSync(join(project, '.agents', 'skills', 'team-skill', 'SKILL.md'))).toBe(true);
+    expect(existsSync(installed('team-skill', 'SKILL.md'))).toBe(true);
   });
 
   it('fetches the searched submodules when no skill is named', () => {
@@ -122,7 +124,7 @@ describe('submodules of a cloned source', () => {
     expect(result.exitCode).toBe(0);
     expect(fetched('skills/team')).toBe(true);
     expect(fetched('vendor/big')).toBe(false);
-    expect(existsSync(join(project, '.agents', 'skills', 'team-skill', 'SKILL.md'))).toBe(true);
+    expect(existsSync(installed('team-skill', 'SKILL.md'))).toBe(true);
   });
 
   it('fetches searched submodules only as deep as discovery walks', () => {
@@ -192,9 +194,10 @@ describe('submodules of a cloned source', () => {
   });
 
   it('keeps the submodule files of a skill on update', () => {
+    const baseRepo = getBaseRepo();
     expect(add('--skill', 'alpha').exitCode).toBe(0);
-    writeFileSync(join(repo, 'skills', 'alpha', 'SKILL.md'), skillMd('alpha', 'alpha v2'));
-    git(repo, 'commit', '-q', '-am', 'v2');
+    writeFileSync(join(baseRepo, 'skills', 'alpha', 'SKILL.md'), skillMd('alpha', 'alpha v2'));
+    git(baseRepo, 'commit', '-q', '-am', 'v2');
 
     const result = runCli(['update', '-y'], project, env);
 

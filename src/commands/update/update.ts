@@ -1762,6 +1762,7 @@ export async function pinProjectSkillCommits(names: string[], cwd: string): Prom
     const tempDir = url ? await cloneRepo(url, first.ref).catch(() => null) : null;
     if (!tempDir) return [];
     try {
+      await fetchSubmodules(tempDir);
       const commit = await getHeadCommit(tempDir);
       if (!commit) return [];
       const pins: Array<{ name: string; entry: LocalSkillLockEntry; commit: string }> = [];

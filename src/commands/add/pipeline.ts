@@ -21,6 +21,7 @@ import {
   filterSkillsForAdd,
   getSkillSearchDirs,
   isSkillGlob,
+  isSubpathSafe,
   type DiscoverSkillsOptions,
   type SkillSearchDir,
 } from '../../skills/discovery.ts';
@@ -331,6 +332,9 @@ export async function resolveSkills(
     return found;
   };
   const discoverClone = async (repoDir: string): Promise<Skill[]> => {
+    if (parsed.subpath && !isSubpathSafe(repoDir, parsed.subpath)) {
+      return discover(repoDir);
+    }
     const links = await listCloneLinks(repoDir);
     if (links === null) {
       await fetchSubmodules(repoDir);
@@ -361,23 +365,27 @@ export async function resolveSkills(
       spinner.message('Discovering skills…');
       return !fetchFailed;
     };
-    const mapped = new Set(await listMappedSubmodulePaths(repoDir));
-    if (!options.fullDepth && submodules.every((path) => mapped.has(path))) {
-      const searchPath = parsed.subpath ? join(repoDir, parsed.subpath) : repoDir;
-      const fetchedSearched = await fetch(
-        await searchedSubmodules(repoDir, searchPath, submodules)
-      );
-      if (fetchedSearched && !(await hasBrokenLink(repoDir, symlinks))) {
-        const warnings: Diagnostic<unknown>[] = [];
-        const searched = await withWarnings(
-          (warning) => warnings.push(warning),
-          () => discoverAt(repoDir, { skipFullSearch: true })
+    if (!options.fullDepth) {
+      const mapped = new Set(await listMappedSubmodulePaths(repoDir));
+      if (submodules.every((path) => mapped.has(path))) {
+        const searchPath = parsed.subpath ? join(repoDir, parsed.subpath) : repoDir;
+        const fetchedSearched = await fetch(
+          await searchedSubmodules(repoDir, searchPath, submodules)
         );
-        if (searched.length > 0 && !missingRequestedSkill(searched)) {
-          for (const warning of warnings) {
-            warn(warning);
-          }
-          if (await fetch(await submodulesInSkills(repoDir, submodules, searched))) {
+        if (fetchedSearched && !(await hasBrokenLink(repoDir, symlinks))) {
+          const warnings: Diagnostic<unknown>[] = [];
+          const searched = await withWarnings(
+            (warning) => warnings.push(warning),
+            () => discoverAt(repoDir, { skipFullSearch: true })
+          );
+          if (
+            searched.length > 0 &&
+            !missingRequestedSkill(searched) &&
+            (await fetch(await submodulesInSkills(repoDir, submodules, searched)))
+          ) {
+            for (const warning of warnings) {
+              warn(warning);
+            }
             return searched;
           }
         }
@@ -1217,12 +1225,9 @@ function isInside(path: string, dir: string): boolean {
 
 async function hasBrokenLink(repoDir: string, symlinks: string[]): Promise<boolean> {
   for (const path of symlinks) {
-    if (
-      !(await stat(join(repoDir, path)).then(
-        () => true,
-        () => false
-      ))
-    ) {
+    try {
+      await stat(join(repoDir, path));
+    } catch {
       return true;
     }
   }
