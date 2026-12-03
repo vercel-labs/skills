@@ -711,8 +711,8 @@ description: Summary box path regression test
 
     expect(result.exitCode).toBe(0);
     const summary = result.stdout.slice(0, result.stdout.indexOf('Installation complete'));
-    expect(summary).toContain('skills/summary-path-skill');
-    expect(summary).not.toContain('.agents/skills/summary-path-skill');
+    expect(summary).toContain(join('skills', 'summary-path-skill'));
+    expect(summary).not.toContain(join('.agents', 'skills', 'summary-path-skill'));
     expect(existsSync(join(projectDir, 'skills', 'summary-path-skill', 'SKILL.md'))).toBe(true);
     expect(existsSync(join(projectDir, '.agents', 'skills', 'summary-path-skill'))).toBe(false);
   });
