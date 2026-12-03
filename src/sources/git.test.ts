@@ -80,6 +80,11 @@ describe('git clone fallbacks', () => {
   beforeEach(() => {
     simpleGitMock.mockReset();
     execFileMock.mockReset();
+    // The `unsafe` flags follow the environment. A developer's own Git variables
+    // must not change them here.
+    for (const key of Object.keys(process.env)) {
+      if (/^GIT_/i.test(key)) vi.stubEnv(key, undefined);
+    }
   });
 
   afterEach(() => {

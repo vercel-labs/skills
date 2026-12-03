@@ -1,4 +1,5 @@
 import { simpleGit } from 'simple-git';
+import { parseEnv } from '@simple-git/argv-parser';
 import { join, normalize, resolve, sep } from 'path';
 import { mkdtemp, mkdir, rm } from 'fs/promises';
 import { tmpdir } from 'os';
@@ -237,8 +238,10 @@ function createGitClient(extraEnv?: NodeJS.ProcessEnv) {
     //   UrlRewrite, ProtocolOverride: only so caller-controlled GIT_CONFIG_*
     //   values such as `url.<base>.insteadOf` and `protocol.file.allow` keep
     //   working. Clone URLs and refs can never set them.
-    // Pack, Exec, TemplateDir, HooksPath, Submodule, Alias and the other
-    // argv-only flags stay disabled.
+    // Pack, Exec, TemplateDir, HooksPath, Submodule, Alias and the other flags
+    // stay disabled unless the environment itself sets such a value. Apps that
+    // ship their own git, such as GitHub Desktop, export GIT_EXEC_PATH and
+    // GIT_TEMPLATE_DIR to every child process. See #2933.
     // Calling `.env()` below replaces simple-git's normally inherited process
     // environment. Preserve that existing Git behavior for credentials,
     // configuration, SSH, proxies, editors, pagers, and related tooling. These
@@ -263,6 +266,7 @@ function createGitClient(extraEnv?: NodeJS.ProcessEnv) {
       allowUnsafeSshCommand: true,
       allowUnsafeProtocolOverride: true,
       allowUnsafeUrlRewrite: true,
+      ...Object.fromEntries(parseEnv(env).vulnerabilities.map(({ category }) => [category, true])),
     },
   });
 
