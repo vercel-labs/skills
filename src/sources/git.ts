@@ -6,7 +6,7 @@ import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { diagnostics } from '../diagnostics.ts';
 import { isGitHubHost } from './github-host.ts';
-import { markClone } from './clone-marker.ts';
+import { markClone, unmarkClone } from './clone-marker.ts';
 
 const DEFAULT_CLONE_TIMEOUT_MS = 300_000; // 5 minutes
 const NETWORK_GIT_PROTOCOLS = 'https:http:ssh:git';
@@ -541,5 +541,6 @@ export async function cleanupTempDir(dir: string): Promise<void> {
     throw diagnostics.SKILLS_CLEANUP_OUTSIDE_TEMP_DIR();
   }
 
+  await unmarkClone(dir);
   await rm(dir, { recursive: true, force: true });
 }

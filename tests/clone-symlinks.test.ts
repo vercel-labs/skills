@@ -16,7 +16,7 @@ import { pathToFileURL } from 'url';
 import { runCli } from '../src/utils/test-utils.ts';
 import { cleanupTempDir, cloneRepo } from '../src/sources/git.ts';
 import { computeSkillFolderHash, isAllowedLinkTarget } from '../src/skills/hash.ts';
-import { findCloneRoot, markClone } from '../src/sources/clone-marker.ts';
+import { findCloneRoot, markClone, unmarkClone } from '../src/sources/clone-marker.ts';
 import { copyDirectory } from '../src/agents/installer.ts';
 
 const unixOnly = it.skipIf(process.platform === 'win32');
@@ -131,6 +131,23 @@ describe('symlinks in a cloned repository', () => {
     expect(existsSync(installed('linked', 'package.json'))).toBe(false);
   });
 
+  unixOnly(
+    'keeps the skill folder as the limit for a local path with a forged .git/skills-clone file',
+    async () => {
+      writeFileSync(join(repo, '.git', 'skills-clone'), '');
+
+      const result = add(repo, 'linked');
+
+      expect(result.exitCode, result.stderr).toBe(0);
+      expect(existsSync(installed('linked', 'SKILL.md'))).toBe(true);
+      expect(existsSync(installed('linked', 'docs'))).toBe(false);
+      expect(existsSync(installed('linked', 'package.json'))).toBe(false);
+      expect(await computeSkillFolderHash(join(repo, 'skills', 'linked'))).toBe(
+        await computeSkillFolderHash(installed('linked'))
+      );
+    }
+  );
+
   unixOnly('hashes a cloned skill like the copy the installer writes', async () => {
     const clone = await cloneRepo(repoUrl);
     try {
@@ -158,7 +175,8 @@ describe('findCloneRoot', () => {
     mkdirSync(join(root, '.git'));
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    await unmarkClone(root);
     rmSync(root, { recursive: true, force: true });
   });
 
@@ -167,6 +185,14 @@ describe('findCloneRoot', () => {
     mkdirSync(join(root, 'skills', 'a'), { recursive: true });
 
     expect(await findCloneRoot(join(root, 'skills', 'a'))).toBe(realpathSync(root));
+  });
+
+  it('returns null after unmarking a clone root', async () => {
+    await markClone(root);
+    mkdirSync(join(root, 'skills', 'a'), { recursive: true });
+    await unmarkClone(root);
+
+    expect(await findCloneRoot(join(root, 'skills', 'a'))).toBeNull();
   });
 
   it('returns null for a repository without the marker', async () => {
@@ -191,10 +217,18 @@ describe('findCloneRoot', () => {
     expect(await findCloneRoot(join(root, 'vendor', 'lib'))).toBe(realpathSync(root));
   });
 
-  it('does not accept a folder as the marker', async () => {
-    mkdirSync(join(root, '.git', 'skills-clone'));
+  it('ignores a forged .git/skills-clone file on disk', async () => {
+    const otherClone = mkdtempSync(join(tmpdir(), 'skills-clone-other-'));
+    try {
+      await markClone(otherClone);
+      writeFileSync(join(root, '.git', 'skills-clone'), '');
+      mkdirSync(join(root, 'skills'));
 
-    expect(await findCloneRoot(root)).toBeNull();
+      expect(await findCloneRoot(join(root, 'skills'))).toBeNull();
+    } finally {
+      await unmarkClone(otherClone);
+      rmSync(otherClone, { recursive: true, force: true });
+    }
   });
 });
 
