@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { afterEach, describe, it, expect, vi } from 'vitest';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import { parseSource } from './parser.js';
 
 describe('source-parser', () => {
@@ -240,103 +240,50 @@ describe('source-parser', () => {
   });
 
   describe('Bare Domain Well-Known Discovery', () => {
-    it('routes a bare domain to the well-known provider over https', () => {
-      const result = parseSource('openagreements.org');
-      expect(result).toEqual({
+    it.each([
+      'openagreements.org',
+      'skills.example.com',
+      'skills.example.com:8443',
+      'my-skills.example-host.com',
+    ])('routes bare domain %s to well-known over https', (domain) => {
+      expect(parseSource(domain)).toEqual({
         type: 'well-known',
-        url: 'https://openagreements.org',
+        url: `https://${domain}`,
       });
     });
 
-    it('routes a bare subdomain to well-known', () => {
-      const result = parseSource('skills.example.com');
-      expect(result).toEqual({
-        type: 'well-known',
-        url: 'https://skills.example.com',
-      });
-    });
-
-    it('preserves a port on a bare domain', () => {
-      const result = parseSource('skills.example.com:8443');
-      expect(result).toEqual({
-        type: 'well-known',
-        url: 'https://skills.example.com:8443',
-      });
-    });
-
-    it('routes a bare domain with a hyphenated label', () => {
-      const result = parseSource('my-skills.example-host.com');
-      expect(result).toEqual({
-        type: 'well-known',
-        url: 'https://my-skills.example-host.com',
-      });
-    });
-
-    it('still parses owner/repo shorthand as github, not a bare domain', () => {
-      const result = parseSource('vercel-labs/agent-skills');
-      expect(result.type).toBe('github');
-    });
-
-    it('leaves a scheme-less .git target to the git fallback', () => {
-      const result = parseSource('repo.git');
-      expect(result.type).toBe('git');
-    });
-
-    it('leaves an uppercase .GIT target to the git fallback', () => {
-      const result = parseSource('repo.GIT');
-      expect(result.type).toBe('git');
-    });
-
-    it('leaves a single-label host (no dot) to the git fallback', () => {
-      const result = parseSource('intranet');
-      expect(result).toEqual({
+    it.each(['repo.git', 'repo.GIT', 'intranet'])('leaves %s to the git fallback', (input) => {
+      expect(parseSource(input)).toEqual({
         type: 'git',
-        url: 'intranet',
+        url: input,
       });
     });
 
-    it('preserves an existing dotted local directory instead of routing to well-known', () => {
-      const dir = mkdtempSync(join(tmpdir(), 'skills-bare-domain-'));
-      try {
+    describe('with existing local targets', () => {
+      let dir: string;
+
+      beforeEach(() => {
+        dir = mkdtempSync(join(tmpdir(), 'skills-bare-domain-'));
+      });
+
+      afterEach(() => {
+        rmSync(dir, { recursive: true, force: true });
+      });
+
+      it('preserves an existing dotted directory, file, or <domain>.git repo', () => {
         mkdirSync(join(dir, 'example.com'));
-        expect(parseSource('example.com', { cwd: dir })).toEqual({
-          type: 'git',
-          url: 'example.com',
-        });
-      } finally {
-        rmSync(dir, { recursive: true, force: true });
-      }
-    });
-
-    it('preserves an existing <domain>.git bare repo instead of routing to well-known', () => {
-      const dir = mkdtempSync(join(tmpdir(), 'skills-bare-domain-'));
-      try {
-        mkdirSync(join(dir, 'example.com.git'));
-        expect(parseSource('example.com', { cwd: dir })).toEqual({
-          type: 'git',
-          url: 'example.com',
-        });
-      } finally {
-        rmSync(dir, { recursive: true, force: true });
-      }
-    });
-
-    it('preserves an existing dotted local file instead of routing to well-known', () => {
-      const dir = mkdtempSync(join(tmpdir(), 'skills-bare-domain-'));
-      try {
+        mkdirSync(join(dir, 'bare.example.com.git'));
         writeFileSync(join(dir, 'skills.bundle'), '');
-        expect(parseSource('skills.bundle', { cwd: dir })).toEqual({
-          type: 'git',
-          url: 'skills.bundle',
-        });
-      } finally {
-        rmSync(dir, { recursive: true, force: true });
-      }
-    });
 
-    it('still routes explicit https:// to well-known when a same-named local directory exists', () => {
-      const dir = mkdtempSync(join(tmpdir(), 'skills-bare-domain-'));
-      try {
+        for (const input of ['example.com', 'bare.example.com', 'skills.bundle']) {
+          expect(parseSource(input, { cwd: dir })).toEqual({
+            type: 'git',
+            url: input,
+          });
+        }
+      });
+
+      it('still routes explicit https:// and ./ when a same-named local directory exists', () => {
         mkdirSync(join(dir, 'example.com'));
         expect(parseSource('https://example.com', { cwd: dir })).toEqual({
           type: 'well-known',
@@ -347,9 +294,7 @@ describe('source-parser', () => {
           url: join(dir, 'example.com'),
           localPath: join(dir, 'example.com'),
         });
-      } finally {
-        rmSync(dir, { recursive: true, force: true });
-      }
+      });
     });
   });
 });

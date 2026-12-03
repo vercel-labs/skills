@@ -568,11 +568,9 @@ export function parseSource(
   input: string,
   options: { githubHost?: string; cwd?: string } = {}
 ): ParsedSource {
-  const cwd = options.cwd ?? process.cwd();
-
   // Local path: absolute, relative, or current directory
   if (isLocalPath(input)) {
-    const resolvedPath = resolve(cwd, input);
+    const resolvedPath = resolve(options.cwd ?? process.cwd(), input);
     // Return local type even if path doesn't exist - we'll handle validation in main flow
     return {
       type: 'local',
@@ -737,16 +735,9 @@ export function parseSource(
     };
   }
 
-  // Bare domain (e.g. "openagreements.org" or "skills.example.com:8443"): a
-  // scheme-less, slash-less dotted hostname is neither an owner/repo shorthand
-  // (no slash) nor a clonable git target (`git clone openagreements.org` fails),
-  // so route it to the well-known provider over HTTPS. Without this, bare domains
-  // fall through to the git fallback below and fail with a confusing clone error.
-  //
-  // Skip bare-domain routing when a matching local path (or `<input>.git` bare
-  // repo) exists in cwd so an existing local Git source is never silently
-  // substituted with a remote HTTPS host.
-  if (isBareDomain(input) && !hasExistingLocalTarget(input, cwd)) {
+  // Bare domain (e.g. "openagreements.org", "skills.example.com:8443"): route to
+  // well-known over HTTPS unless a matching local entry or "<input>.git" exists in cwd.
+  if (isBareDomain(input) && !hasExistingLocalTarget(input, options.cwd)) {
     return {
       type: 'well-known',
       url: `https://${input}`,
@@ -761,40 +752,21 @@ export function parseSource(
   };
 }
 
-function localPathExists(path: string): boolean {
-  try {
-    lstatSync(path);
-    return true;
-  } catch {
-    return false;
-  }
+function hasExistingLocalTarget(input: string, cwd = process.cwd()): boolean {
+  return [input, `${input}.git`].some((name) => {
+    try {
+      lstatSync(resolve(cwd, name));
+      return true;
+    } catch {
+      return false;
+    }
+  });
 }
 
-/**
- * Check if `input` matches an existing local entry in `cwd` (either directly or
- * via Git's implicit `<name>.git` bare-repository resolution).
- */
-function hasExistingLocalTarget(input: string, cwd: string): boolean {
-  return localPathExists(resolve(cwd, input)) || localPathExists(resolve(cwd, `${input}.git`));
-}
-
-/**
- * Check if a string is a bare domain: a scheme-less, slash-less dotted hostname
- * with an optional port, e.g. "openagreements.org" or "skills.example.com:8443".
- * Such inputs are routed to the well-known provider over HTTPS rather than the
- * git fallback, where they would fail to clone. A ".git" suffix is excluded so
- * scheme-less git targets keep flowing to the git fallback.
- */
 function isBareDomain(input: string): boolean {
-  if (input.toLowerCase().endsWith('.git')) {
-    return false;
-  }
-
-  // Each label starts and ends with an alphanumeric, may contain interior
-  // hyphens; at least one dot is required (so single-label hosts like "intranet"
-  // are left to the git fallback); an optional ":port" may follow.
-  return /^[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?)+(?::\d+)?$/.test(
-    input
+  return (
+    !/\.git$/i.test(input) &&
+    /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+(?::\d+)?$/i.test(input)
   );
 }
 
