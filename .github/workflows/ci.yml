@@ -11,6 +11,9 @@ on:
 
 jobs:
   checks:
+    permissions:
+      contents: read
+      id-token: write
     strategy:
       fail-fast: false
       matrix:
@@ -42,7 +45,12 @@ jobs:
         run: pnpm format:check
 
       - name: Tests
-        run: pnpm test
+        uses: vercel-labs/cnc/.github/actions/storm@main
+        with:
+          run: pnpm test
+          vercel-token: ${{ secrets.VERCEL_TOKEN }}
+          vercel-scope: vercel-internal-playground
+          vercel-project: ns-storm
 
   typecheck:
     runs-on: ubuntu-latest
