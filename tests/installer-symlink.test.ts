@@ -15,9 +15,10 @@ import {
   readdir,
   realpath,
 } from 'node:fs/promises';
-import { isAbsolute, join, relative } from 'node:path';
+import { isAbsolute, join, relative, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { installSkillForAgent, installBlobSkillForAgent } from '../src/agents/installer.ts';
+import { installToTargets } from '../src/commands/add/pipeline.ts';
 
 async function makeSkillSource(root: string, name: string): Promise<string> {
   const dir = join(root, 'source-skill');
@@ -442,6 +443,66 @@ describe('installer symlink regression', () => {
       const stats = await lstat(installedPath);
       expect(stats.isDirectory()).toBe(true);
       expect(stats.isSymbolicLink()).toBe(false);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('reuses the canonical copy across multiple agents in a batch', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'add-skill-reuse-'));
+    const skillName = 'batch-skill';
+    const skillDir = await makeSkillSource(root, skillName);
+    const projectDir = join(root, 'project');
+    await mkdir(join(projectDir, '.claude'), { recursive: true });
+
+    try {
+      const canonicalDir = join(projectDir, '.agents', 'skills', skillName);
+      const canonicalDirs = new Set<string>();
+
+      const first = await installSkillForAgent(
+        { name: skillName, description: 'test', path: skillDir },
+        'codex',
+        { cwd: projectDir, mode: 'symlink', global: false, reuseCanonicalDirs: canonicalDirs }
+      );
+      expect(first.success).toBe(true);
+      expect(first.canonicalPath).toBe(canonicalDir);
+      canonicalDirs.add(resolve(first.canonicalPath!));
+
+      // A marker file left in the canonical copy stays intact when later agents reuse it
+      const marker = join(canonicalDir, '.batch-marker');
+      await writeFile(marker, 'kept', 'utf-8');
+
+      const second = await installSkillForAgent(
+        { name: skillName, description: 'test', path: skillDir },
+        'cursor',
+        { cwd: projectDir, mode: 'symlink', global: false, reuseCanonicalDirs: canonicalDirs }
+      );
+      expect(second.success).toBe(true);
+
+      const third = await installSkillForAgent(
+        { name: skillName, description: 'test', path: skillDir },
+        'claude-code',
+        { cwd: projectDir, mode: 'symlink', global: false, reuseCanonicalDirs: canonicalDirs }
+      );
+      expect(third.success).toBe(true);
+      expect(await readFile(marker, 'utf-8')).toBe('kept');
+      expect((await lstat(join(projectDir, '.claude/skills', skillName))).isSymbolicLink()).toBe(
+        true
+      );
+
+      // installToTargets wires reuseCanonicalDirs automatically across all targets
+      const batchResults = await installToTargets(
+        { skills: [], tempDir: null, blobResult: null },
+        [{ name: skillName, description: 'test', path: skillDir }],
+        {
+          global: false,
+          cwd: projectDir,
+          mode: 'symlink',
+          targets: [{ agent: 'codex' }, { agent: 'cursor' }, { agent: 'claude-code' }],
+        }
+      );
+      expect(batchResults.every((r) => r.success)).toBe(true);
+      expect(await readFile(join(canonicalDir, 'SKILL.md'), 'utf-8')).toContain(skillName);
     } finally {
       await rm(root, { recursive: true, force: true });
     }

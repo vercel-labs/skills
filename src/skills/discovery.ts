@@ -193,6 +193,31 @@ async function sourceLockedSkillNames(
   }
 }
 
+function isWithinDir(realBase: string | null, realTarget: string): boolean {
+  if (realBase === null) return false;
+  if (realTarget === realBase) return true;
+  const prefix = realBase.endsWith(sep) ? realBase : realBase + sep;
+  return realTarget.startsWith(prefix);
+}
+
+function isSourceInstalledProjectSkill(
+  skill: Skill,
+  basePath: string,
+  lockedSkillNames: ReadonlySet<string>
+): boolean {
+  if (lockedSkillNames.size === 0) return false;
+
+  const relativeDir = normalizeRelativePath(relative(basePath, skill.path));
+  const isAgentSkillPath = AGENT_PROJECT_SKILL_DIRS.some(
+    (dir) => relativeDir === dir || relativeDir.startsWith(`${dir}/`)
+  );
+  if (!isAgentSkillPath) return false;
+
+  const skillName = normalizeSkillName(skill.name);
+  const directoryName = normalizeSkillName(basename(skill.path));
+  return lockedSkillNames.has(skillName) || lockedSkillNames.has(directoryName);
+}
+
 export async function discoverSkills(
   basePath: string,
   subpath?: string,
@@ -208,12 +233,7 @@ export async function discoverSkills(
   }
 
   const realBase = await realpath(basePath).catch(() => null);
-  const isWithinRealBase = (realTarget: string): boolean => {
-    if (realBase === null) return false;
-    if (realTarget === realBase) return true;
-    const prefix = realBase.endsWith(sep) ? realBase : realBase + sep;
-    return realTarget.startsWith(prefix);
-  };
+  const isWithinRealBase = (realTarget: string): boolean => isWithinDir(realBase, realTarget);
 
   const lockedSkillNames = new Set(
     (await sourceLockedSkillNames(basePath, isWithinRealBase)).map(normalizeSkillName)
@@ -225,28 +245,10 @@ export async function discoverSkills(
   // We search for plugin definitions from the base search path
   const pluginGroupings = await getPluginGroupings(searchPath);
 
-  // Helper to assign plugin name if available
-  const enhanceSkill = (skill: Skill) => {
-    const resolvedPath = resolve(skill.path);
-    if (pluginGroupings.has(resolvedPath)) {
-      skill.pluginName = pluginGroupings.get(resolvedPath);
-    }
-    return skill;
-  };
+  const enhanceSkill = (skill: Skill) => assignPluginName(skill, pluginGroupings);
 
-  const isInstalledProjectSkill = (skill: Skill): boolean => {
-    if (lockedSkillNames.size === 0) return false;
-
-    const relativeDir = normalizeRelativePath(relative(basePath, skill.path));
-    const isAgentSkillPath = AGENT_PROJECT_SKILL_DIRS.some(
-      (dir) => relativeDir === dir || relativeDir.startsWith(`${dir}/`)
-    );
-    if (!isAgentSkillPath) return false;
-
-    const skillName = normalizeSkillName(skill.name);
-    const directoryName = normalizeSkillName(basename(skill.path));
-    return lockedSkillNames.has(skillName) || lockedSkillNames.has(directoryName);
-  };
+  const isInstalledProjectSkill = (skill: Skill): boolean =>
+    isSourceInstalledProjectSkill(skill, basePath, lockedSkillNames);
 
   // Resolve each candidate SKILL.md to its real path before reading it:
   // 1. Rejects symlinks pointing outside the source root (including root SKILL.md),
@@ -374,6 +376,72 @@ export async function discoverSkills(
   }
 
   return skills;
+}
+
+/** Attach the owning plugin's name when `skill.path` is listed in a plugin manifest. */
+function assignPluginName(skill: Skill, pluginGroupings: Map<string, string>): Skill {
+  const pluginName = pluginGroupings.get(resolve(skill.path));
+  if (pluginName !== undefined) skill.pluginName = pluginName;
+  return skill;
+}
+
+/**
+ * Parse only the SKILL.md files at `skillPaths` (relative to `basePath`).
+ * Unlike a full walk this never touches, or warns about, skills the caller did
+ * not ask for. Paths that escape `basePath` (lexically or via symlinks) or no
+ * longer exist are reported so the caller can fall back to a walk for skills
+ * that moved.
+ */
+export async function discoverSkillsAtPaths(
+  basePath: string,
+  skillPaths: string[],
+  options?: { includeInternal?: boolean }
+): Promise<{ skills: Skill[]; missingPaths: string[] }> {
+  const realBase = await realpath(basePath).catch(() => null);
+  const isWithinRealBase = (realTarget: string): boolean => isWithinDir(realBase, realTarget);
+  const lockedSkillNames = new Set(
+    (await sourceLockedSkillNames(basePath, isWithinRealBase)).map(normalizeSkillName)
+  );
+  const pluginGroupings = await getPluginGroupings(basePath);
+  const skills: Skill[] = [];
+  const missingPaths: string[] = [];
+  const seenPaths = new Set<string>();
+
+  for (const skillPath of skillPaths) {
+    const normalized = normalizeRelativePath(skillPath);
+    if (seenPaths.has(normalized)) continue;
+    seenPaths.add(normalized);
+
+    if (!realBase || !isSubpathSafe(basePath, skillPath)) {
+      missingPaths.push(skillPath);
+      continue;
+    }
+    const skillMdPath = resolve(basePath, skillPath);
+    const skillDir = dirname(skillMdPath);
+    const [realDir, realSkillMd, fileStat] = await Promise.all([
+      realpath(skillDir).catch(() => null),
+      realpath(skillMdPath).catch(() => null),
+      stat(skillMdPath).catch(() => null),
+    ]);
+    if (
+      !realDir ||
+      !realSkillMd ||
+      !fileStat?.isFile() ||
+      !isWithinRealBase(realDir) ||
+      !isWithinRealBase(realSkillMd)
+    ) {
+      missingPaths.push(skillPath);
+      continue;
+    }
+    const skill = await parseSkillMd(skillMdPath, options);
+    if (!skill || isSourceInstalledProjectSkill(skill, basePath, lockedSkillNames)) {
+      missingPaths.push(skillPath);
+      continue;
+    }
+    skills.push(assignPluginName(skill, pluginGroupings));
+  }
+
+  return { skills, missingPaths };
 }
 
 export function getSkillDisplayName(skill: Skill): string {

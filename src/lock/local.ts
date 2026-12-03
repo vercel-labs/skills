@@ -7,7 +7,7 @@ import { diagnostics } from '../diagnostics.ts';
 import { computeSkillFolderHash } from '../skills/hash.ts';
 import { sanitizeName } from '../skills/sanitize.ts';
 import { AGENTS_DIR, SKILLS_SUBDIR } from '../utils/constants.ts';
-import { readLockFile, withFileLock, writeLockFile } from './file.ts';
+import { readLockFile, stringifyLock, withFileLock, writeLockFile } from './file.ts';
 
 export { computeSkillFolderHash };
 
@@ -244,6 +244,12 @@ function withLocalLock<T>(lockPath: string, fn: () => Promise<T>): Promise<T> {
   return withFileLock(lockPath, diagnostics.SKILLS_LOCAL_LOCK_BUSY, fn);
 }
 
+function normalizeLockEntry(entry: LocalSkillLockEntry, lockDir: string): LocalSkillLockEntry {
+  return entry.sourceType === 'local'
+    ? { ...entry, source: getPortableLocalSource(entry.source, lockDir) }
+    : entry;
+}
+
 async function writeLocalLockUnlocked(
   lock: LocalSkillLockFile,
   lockDir: string,
@@ -252,9 +258,7 @@ async function writeLocalLockUnlocked(
   const skills = Object.fromEntries(
     Object.entries(lock.skills).map(([key, entry]): [string, LocalSkillLockEntry] => [
       key,
-      entry.sourceType === 'local'
-        ? { ...entry, source: getPortableLocalSource(entry.source, lockDir) }
-        : entry,
+      normalizeLockEntry(entry, lockDir),
     ])
   );
   await writeLockFile(lockPath, { version: lock.version, skills });
@@ -293,12 +297,35 @@ export async function addSkillToLocalLock(
   entry: LocalSkillLockEntry,
   cwd?: string
 ): Promise<void> {
+  await addSkillsToLocalLock(Object.fromEntries([[skillName, entry]]), cwd);
+}
+
+/**
+ * Add or update several skill entries with one lock acquisition and write.
+ * Entries that already match the lock are skipped; returns whether the file was written.
+ */
+export async function addSkillsToLocalLock(
+  entries: Record<string, LocalSkillLockEntry>,
+  cwd?: string
+): Promise<boolean> {
+  const incoming = Object.entries(entries);
+  if (incoming.length === 0) return false;
   const lockDir = cwd || process.cwd();
   const lockPath = getLocalLockPath(lockDir);
-  await withLocalLock(lockPath, async () => {
+  return withLocalLock(lockPath, async () => {
     const lock = await readLocalLock(lockDir);
-    lock.skills = { ...lock.skills, [skillName]: entry };
+    const changed = incoming.filter(([skillName, entry]) => {
+      if (!Object.hasOwn(lock.skills, skillName)) return true;
+      return (
+        stringifyLock(normalizeLockEntry(lock.skills[skillName]!, lockDir)) !==
+        stringifyLock(normalizeLockEntry(entry, lockDir))
+      );
+    });
+    if (changed.length === 0) return false;
+
+    lock.skills = { ...lock.skills, ...Object.fromEntries(changed) };
     await writeLocalLockUnlocked(lock, lockDir, lockPath);
+    return true;
   });
 }
 

@@ -443,7 +443,11 @@ Before 1.9 this command was `skills experimental_install`, which remains support
 as an alias.
 
 Restore supported sources recorded in `skills-lock.json` into `.agents/skills/` and
-link them into agent directories. Skills already in `.agents/skills/` whose files match
+link them into agent directories. Each repository is fetched once per locked ref or
+commit, and its locked skills are read directly by their recorded `skillPath` (falling
+back to a full walk when a skill moved inside its repository, updating `skillPath` in
+the lock). A skill that disappeared upstream is reported without stopping the rest, and
+the command exits with code 1. Skills already in `.agents/skills/` whose files match
 the lock's content hash are left as they are and only get the agent links they are
 missing. Skills whose files differ are restored from their source. Pass `--force` to
 reinstall every skill.

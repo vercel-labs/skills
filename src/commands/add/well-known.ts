@@ -1,3 +1,4 @@
+import { resolve } from 'path';
 import { p, logInfo, confirmationNote } from '../../ui/prompts.ts';
 import { pc } from '../../ui/color.ts';
 import { formatList, shortenPath } from '../../ui/format.ts';
@@ -536,16 +537,21 @@ export async function handleWellKnownSkills(
   }[] = [];
 
   for (const skill of selectedSkills) {
+    const canonicalDirs = new Set<string>();
     for (const agent of targetAgents) {
       if (categoryConflicts.get(skill.installName)?.has(agent)) continue;
       const result = await installWellKnownSkillForAgent(skill, agent, {
         global: installGlobally,
         mode: installMode,
+        reuseCanonicalDirs: canonicalDirs,
       });
       if (renamedFrom !== undefined && result.success) {
         for (const path of new Set([result.canonicalPath, result.path])) {
           if (path) await setInstalledSkillName(path, skill.installName);
         }
+      }
+      if (result.success && result.canonicalPath) {
+        canonicalDirs.add(resolve(result.canonicalPath));
       }
       results.push({
         skill: skill.installName,

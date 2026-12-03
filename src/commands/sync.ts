@@ -949,6 +949,7 @@ export async function runSync(args: string[], options: SyncOptions = {}): Promis
   }
 
   for (const skill of toInstall) {
+    const canonicalDirs = new Set<string>();
     for (const agent of targetAgents) {
       // Eve rewrites SKILL.md frontmatter on install, which a link cannot do
       const agentMode = agent === 'eve' ? 'copy' : mode;
@@ -959,7 +960,11 @@ export async function runSync(args: string[], options: SyncOptions = {}): Promis
         // A copy has no shared .agents/skills copy to fall back on, so sync
         // keeps creating the agent's directory for it.
         createMissingAgentRoot: agentMode === 'copy',
+        reuseCanonicalDirs: canonicalDirs,
       });
+      if (result.success && result.canonicalPath && !(result.skipped && !result.skipReason)) {
+        canonicalDirs.add(resolve(result.canonicalPath));
+      }
       results.push({
         skill: skill.name,
         packageName: skill.packageName,

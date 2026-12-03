@@ -50,6 +50,8 @@ interface InstallOptions {
   eveSubagent?: string;
   /** Create a missing agent-specific project root because the user selected this agent. */
   createMissingAgentRoot?: boolean;
+  /** Resolved canonical directories already written in this batch; reused instead of recopied. */
+  reuseCanonicalDirs?: ReadonlySet<string>;
 }
 
 interface InstallResult {
@@ -420,27 +422,31 @@ async function installForAgent(
       return { success: true, path: agentDir, mode: 'copy' };
     }
 
-    // Reuse an existing canonical copy when only adding another agent's link.
-    const sourceIsCanonical = !!source.path && resolve(source.path) === resolve(canonicalDir);
+    // Reuse an existing canonical copy when only adding another agent's link
+    // or when another agent in this batch already wrote it.
+    const resolvedCanonicalDir = resolve(canonicalDir);
+    const sourceIsCanonical = !!source.path && resolve(source.path) === resolvedCanonicalDir;
     if (source.path && !sourceIsCanonical && pathsOverlap(source.path, canonicalDir)) {
       return { ...canonical, skipped: true };
     }
+    const skipCanonicalWrite =
+      sourceIsCanonical || !!options.reuseCanonicalDirs?.has(resolvedCanonicalDir);
 
-    // Universal agents read the canonical global dir, so they need no agent-specific
-    // symlink (e.g. ~/.copilot/skills), which would only duplicate the skill.
-    const readsCanonical = isGlobal && readsCanonicalGlobally(agentType);
+    // Universal agents (and Eve in symlink mode) resolve directly to the canonical
+    // directory, so there is no separate agent directory to symlink or check.
+    const sameAsCanonical = resolve(agentDir) === resolvedCanonicalDir;
     // Check every target before writing, so a refusal leaves nothing behind (#1723).
-    if (!sourceIsCanonical) await assertNotCategoryDir(canonicalDir);
-    if (!readsCanonical && !skipsAgentDir()) await assertNotCategoryDir(agentDir);
+    if (!skipCanonicalWrite) await assertNotCategoryDir(canonicalDir);
+    if (!sameAsCanonical && !skipsAgentDir()) await assertNotCategoryDir(agentDir);
 
-    if (!sourceIsCanonical) {
+    if (!skipCanonicalWrite) {
       // Link mode: the canonical dir itself points at the source, nothing is copied.
       const linked =
         installMode === 'link' && !!source.path && (await createSymlink(source.path, canonicalDir));
       if (!linked) await source.writeTo(canonicalDir);
     }
 
-    if (readsCanonical) return canonical;
+    if (sameAsCanonical) return canonical;
     if (skipsAgentDir()) return { ...canonical, ...skipped };
 
     if (await createSymlink(canonicalDir, agentDir)) return { ...canonical, path: agentDir };
@@ -797,7 +803,7 @@ function installFilesForAgent(
 export function installWellKnownSkillForAgent(
   skill: WellKnownSkill,
   agentType: AgentType,
-  options: { global?: boolean; cwd?: string; mode?: InstallMode; eveSubagent?: string } = {}
+  options: InstallOptions = {}
 ): Promise<InstallResult> {
   return installFilesForAgent(
     skill.installName,
