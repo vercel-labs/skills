@@ -1132,7 +1132,7 @@ export async function sourceSkillHash(skill: Skill, skillFileName?: string): Pro
       : await collectSkillFolderFiles(skill.path);
   return hashSkillFiles(
     files.map((file) =>
-      file.path.toLowerCase() === 'skill.md'
+      file.path === 'SKILL.md'
         ? { ...file, content: setFrontmatterName(file.content.toString(), skill.name) }
         : file
     )
