@@ -5,11 +5,11 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
-  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from 'fs';
+import { realpath } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join, resolve } from 'path';
 import { pathToFileURL } from 'url';
@@ -184,7 +184,7 @@ describe('findCloneRoot', () => {
     await markClone(root);
     mkdirSync(join(root, 'skills', 'a'), { recursive: true });
 
-    expect(await findCloneRoot(join(root, 'skills', 'a'))).toBe(realpathSync(root));
+    expect(await findCloneRoot(join(root, 'skills', 'a'))).toBe(await realpath(root));
   });
 
   it('returns null after unmarking a clone root', async () => {
@@ -214,7 +214,7 @@ describe('findCloneRoot', () => {
     mkdirSync(join(root, 'vendor', 'lib'), { recursive: true });
     writeFileSync(join(root, 'vendor', 'lib', '.git'), 'gitdir: ../../.git/modules/lib\n');
 
-    expect(await findCloneRoot(join(root, 'vendor', 'lib'))).toBe(realpathSync(root));
+    expect(await findCloneRoot(join(root, 'vendor', 'lib'))).toBe(await realpath(root));
   });
 
   it('ignores a forged .git/skills-clone file on disk', async () => {
