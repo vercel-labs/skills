@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
-import { findHiddenContent } from './hidden-content.ts';
+import { findHiddenContent, MAX_HIDDEN_CONTENT_FINDINGS } from './hidden-content.ts';
 import { runCli } from '../utils/test-utils.ts';
 
 const md = (content: string) => findHiddenContent([{ path: 'SKILL.md', content }]);
@@ -134,6 +134,64 @@ describe('findHiddenContent', () => {
       'SKILL.md:2',
       'b.md:1',
     ]);
+  });
+
+  it('bounds results and avoids quadratic stalls on comment-heavy Markdown files', () => {
+    const lines = 20_000;
+    const content = '<!-- x -->\n'.repeat(lines);
+    const start = performance.now();
+    const found = findHiddenContent([{ path: 'support.md', content }]);
+    const elapsedMs = performance.now() - start;
+
+    expect(found).toHaveLength(MAX_HIDDEN_CONTENT_FINDINGS);
+    expect(found[0]).toEqual({ path: 'support.md', line: 1, kind: 'html-comment', text: 'x' });
+    expect(found.at(-1)).toEqual({
+      path: 'support.md',
+      line: MAX_HIDDEN_CONTENT_FINDINGS,
+      kind: 'html-comment',
+      text: 'x',
+    });
+    expect(elapsedMs).toBeLessThan(1000);
+  });
+
+  it('computes accurate line numbers across large files via binary search', () => {
+    const content = `${'plain line\n'.repeat(5_000)}<!-- mid -->\n${'\n'.repeat(5_000)}\u202Eend`;
+    expect(md(content)).toEqual([
+      { path: 'SKILL.md', line: 5_001, kind: 'html-comment', text: 'mid' },
+      { path: 'SKILL.md', line: 10_002, kind: 'bidi-controls', text: 'U+202E' },
+    ]);
+  });
+
+  it('prioritizes SKILL.md when many files exceed the findings cap', () => {
+    const noisy = '<!-- noise -->\n'.repeat(MAX_HIDDEN_CONTENT_FINDINGS + 50);
+    const found = findHiddenContent([
+      { path: 'A.md', content: noisy },
+      { path: 'SKILL.md', content: '<!-- important -->' },
+    ]);
+
+    expect(found).toHaveLength(MAX_HIDDEN_CONTENT_FINDINGS);
+    expect(found.some((item) => item.path === 'SKILL.md' && item.text === 'important')).toBe(true);
+  });
+
+  it('handles adversarial code fences, long UTF-16 lines, and huge tag runs without stalling or overflowing', () => {
+    const start = performance.now();
+    const unclosedBackticks = Array.from({ length: 300 }, (_, i) => `${'`'.repeat(300 - i)}a`).join(
+      ' '
+    );
+    const found = findHiddenContent([
+      { path: 'ticks.md', content: '`'.repeat(10_000) },
+      { path: 'tildes.md', content: '~'.repeat(10_000) },
+      { path: 'spans.md', content: unclosedBackticks },
+      { path: 'utf16.md', content: `😀${'a'.repeat(50_000)}` },
+      { path: 'tags.md', content: String.fromCodePoint(0xe0061).repeat(150_000) },
+    ]);
+    const elapsedMs = performance.now() - start;
+
+    expect(found).toHaveLength(1);
+    expect(found[0]!.path).toBe('tags.md');
+    expect(found[0]!.kind).toBe('unicode-tags');
+    expect(found[0]!.text.endsWith('…')).toBe(true);
+    expect(elapsedMs).toBeLessThan(1000);
   });
 });
 

@@ -54,12 +54,22 @@ const HIDDEN_CONTENT_LABELS: Record<string, string> = {
 
 type HiddenContentFound = Array<{ path: string; line: number; kind: string; text: string }>;
 
+const truncateCodePoints = (text: string, max: number): string => {
+  let count = 0;
+  let cut = 0;
+  for (const ch of text) {
+    if (count === max) return `${text.slice(0, cut)}…`;
+    if (count < max - 1) cut += ch.length;
+    count++;
+  }
+  return text;
+};
+
 const hiddenContentLines = (found: HiddenContentFound) =>
   found
     .slice(0, 8)
     .map(({ path, line, kind, text }) => {
-      const chars = [...sanitizeMetadata(text)];
-      const shown = chars.length > 100 ? `${chars.slice(0, 99).join('')}…` : chars.join('');
+      const shown = truncateCodePoints(sanitizeMetadata(text), 100);
       // These two list code points; the other kinds show the hidden text itself.
       const codePoints = kind === 'bidi-controls' || kind === 'invisible-characters';
       const value = codePoints ? shown : `"${shown}"`;
