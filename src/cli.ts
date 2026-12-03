@@ -186,6 +186,7 @@ ${BOLD}Add Options:${RESET}
   --json                 Output results as JSON (machine-readable, no ANSI codes)
   -q, --quiet            Suppress informational output
   --bypass-audit         Skip skills.sh security audit checks
+  --gitignore            Add project-scoped installed skill paths to .gitignore
 
 ${BOLD}Use Options:${RESET}
   -s, --skill <skill>    Specify the skill to use
@@ -210,6 +211,8 @@ ${BOLD}Sync Options:${RESET}
   --no-remote            Skip git sources listed in package.json skills fields
   --frozen-lockfile      Fail instead of changing skills-lock.json (default in CI)
   --no-frozen-lockfile   Allow skills-lock.json to change in CI
+  --gitignore [mode]     Manage .gitignore for synced skills: auto, always, never (default: auto)
+  --no-gitignore         Do not modify .gitignore
   -r, --recursive        Also sync the dependencies of each workspace package
   --include <patterns>   Only sync matching packages (<pkg>) or skills (<pkg>#<skill>)
   --exclude <patterns>   Skip matching packages (<pkg>) or skills (<pkg>#<skill>)
@@ -405,7 +408,8 @@ main()
       !diagnostics.SKILLS_INVALID_LOCAL_LOCK.is(error) &&
       !diagnostics.SKILLS_INVALID_GLOBAL_LOCK.is(error) &&
       !diagnostics.SKILLS_OPTION_REQUIRES_VALUE.is(error) &&
-      !diagnostics.SKILLS_OPTION_TAKES_NO_VALUE.is(error)
+      !diagnostics.SKILLS_OPTION_TAKES_NO_VALUE.is(error) &&
+      !diagnostics.SKILLS_INVALID_OPTION_VALUE.is(error)
     ) {
       throw error;
     }

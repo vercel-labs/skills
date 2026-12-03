@@ -7,6 +7,7 @@ import { diagnostics, formatError } from '../../diagnostics.ts';
 import { getSkillDisplayName, isSkillGlob, matchSkillGlob } from '../../skills/discovery.ts';
 import {
   getCanonicalPath,
+  getInstallPath,
   installWellKnownSkillForAgent,
   setInstalledSkillName,
   type InstallMode,
@@ -49,6 +50,7 @@ import {
 } from './pipeline.ts';
 import type { AddOptions } from './add.ts';
 import {
+  applyAddGitignore,
   buildAgentSummaryLines,
   reportInstallResults,
   printDone,
@@ -511,6 +513,13 @@ export async function handleWellKnownSkills(
       mode: installMode,
       metadata: options.metadata,
     });
+    if (options.gitignore && !installGlobally && fromSource.size > 0) {
+      const pointerPaths = [...fromSource].flatMap((skill) => [
+        getCanonicalPath(skill.installName, { cwd }),
+        ...targetAgents.map((agent) => getInstallPath(skill.installName, agent, { cwd })),
+      ]);
+      await applyAddGitignore(cwd, pointerPaths);
+    }
     selectedSkills = selectedSkills.filter((skill) => !fromSource.has(skill));
     if (selectedSkills.length === 0) {
       await printDone(updateNotice);
@@ -623,6 +632,14 @@ export async function handleWellKnownSkills(
         }
       }
     }
+  }
+
+  // Update .gitignore for project-scoped installs when --gitignore is passed
+  if (options.gitignore && successful.length > 0 && !installGlobally) {
+    const writtenPaths = successful
+      .flatMap((r) => [r.canonicalPath, r.path])
+      .filter((p): p is string => Boolean(p));
+    await applyAddGitignore(cwd, writtenPaths);
   }
 
   reportInstallResults(results, targetAgents, installGlobally, cwd);
