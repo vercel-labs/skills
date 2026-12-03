@@ -1,3 +1,4 @@
+import { lstat } from 'fs/promises';
 import { p, isQuiet, logInfo, diagnosticDetail } from '../../ui/prompts.ts';
 import { pc } from '../../ui/color.ts';
 import { basename } from 'path';
@@ -6,6 +7,7 @@ import { stripTerminalEscapes } from '../../skills/sanitize.ts';
 import { diagnostics, warn } from '../../diagnostics.ts';
 import { getSkillDisplayName } from '../../skills/discovery.ts';
 import {
+  getCanonicalPath,
   getInstallPath,
   findCategoryDirSkills,
   getSkillInstallUnit,
@@ -107,6 +109,15 @@ async function findCategoryConflict(
   return skills.length > 0 ? { path, skills } : undefined;
 }
 
+async function pathExists(path: string): Promise<boolean> {
+  try {
+    await lstat(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * What installing each skill to each target would run into. Both maps are keyed
  * by skill name, then target key: whether a skill is already installed there
@@ -115,7 +126,8 @@ async function findCategoryConflict(
 export async function checkInstallPlan(
   skills: Array<Skill | string>,
   targets: InstallTarget[],
-  global: boolean
+  global: boolean,
+  mode: InstallMode = 'symlink'
 ): Promise<{
   overwriteStatus: Map<string, Map<string, boolean>>;
   categoryConflicts: Map<string, Map<string, CategoryConflict>>;
@@ -126,13 +138,27 @@ export async function checkInstallPlan(
       return targets.map(async (target) => {
         const installName =
           typeof skill === 'string' ? skill : getSkillInstallUnit(skill, target.agent).name;
+        const agentInstalled = await isSkillInstalled(installName, target.agent, {
+          global,
+          eveSubagent: target.subagent,
+        });
+        let canonicalInstalled = false;
+        if (!agentInstalled && mode !== 'copy') {
+          try {
+            const canonical = getCanonicalPath(installName, {
+              global,
+              agent: target.agent,
+              eveSubagent: target.subagent,
+            });
+            canonicalInstalled = await pathExists(canonical);
+          } catch {
+            canonicalInstalled = false;
+          }
+        }
         return {
           skillName,
           key: targetKey(target),
-          installed: await isSkillInstalled(installName, target.agent, {
-            global,
-            eveSubagent: target.subagent,
-          }),
+          installed: agentInstalled || canonicalInstalled,
           conflict: await findCategoryConflict(installName, target, global),
         };
       });
@@ -343,6 +369,7 @@ export function pushByPlugin<T extends { pluginName?: string }>(
 interface ReportedResult {
   skill: string;
   agent: string;
+  agentType?: AgentType;
   success: boolean;
   path: string;
   canonicalPath?: string;
@@ -382,10 +409,30 @@ export function reportInstallResults(
           // Copy mode: show skill name and list all agent paths
           resultLines.push(...buildCopyResultLines(first.skill, skillResults, cwd));
         } else {
-          // Symlink mode: show canonical path and universal/symlinked agents
-          const label = first.canonicalPath ? shortenPath(first.canonicalPath, cwd) : first.skill;
-          resultLines.push(`${pc.green('✓')} ${label}`);
-          resultLines.push(...buildResultLines(skillResults, targetAgents, global));
+          // Symlink mode: group by canonical path when targets install different
+          // units (e.g. a skills-dir plugin for Claude Code vs nested skill).
+          const byCanonical = new Map<string, ReportedResult[]>();
+          for (const r of skillResults) {
+            const key = r.canonicalPath ?? '';
+            const group = byCanonical.get(key) ?? [];
+            group.push(r);
+            byCanonical.set(key, group);
+          }
+          for (const [canonical, group] of byCanonical) {
+            const label = canonical ? shortenPath(canonical, cwd) : first.skill;
+            const groupAgents =
+              byCanonical.size > 1
+                ? group.map((r) => r.agentType).filter((a): a is AgentType => a !== undefined)
+                : targetAgents;
+            resultLines.push(`${pc.green('✓')} ${label}`);
+            resultLines.push(
+              ...buildResultLines(
+                group,
+                groupAgents.length > 0 ? groupAgents : targetAgents,
+                global
+              )
+            );
+          }
         }
       }
     });

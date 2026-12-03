@@ -38,6 +38,7 @@ import {
   isSubpathSafe,
   parseSkillMd,
 } from '../../skills/discovery.ts';
+import { findSkillsDirPlugin } from '../../skills/plugin-manifest.ts';
 import { fetchRepoTree, getSkillFolderHashFromTree, type RepoTree } from '../../sources/blob.ts';
 import { mapConcurrent } from '../../utils/concurrency.ts';
 import { parseSource } from '../../sources/parser.ts';
@@ -49,6 +50,7 @@ import {
 } from '../add/targets.ts';
 import {
   downloadSkillPath,
+  lockedPluginFields,
   renameSkill,
   sourceSkillHash,
   fetchSource,
@@ -59,6 +61,7 @@ import {
   recordProjectLock,
   releaseSource,
   type InstallPlacement,
+  type PluginLockFields,
   type ResolvedSkills,
   type TargetInstallResult,
 } from '../add/pipeline.ts';
@@ -72,7 +75,14 @@ import {
   type DiscoveredSkillLocation,
   type SkillLocationResolution,
 } from './relocation.ts';
-import { getCanonicalPath, getInstallPath, listInstalledSkills } from '../../agents/installer.ts';
+import {
+  getCanonicalPath,
+  getInstallPath,
+  getSkillInstallUnit,
+  isSkillInstalled,
+  listInstalledSkills,
+} from '../../agents/installer.ts';
+import { shortenPath } from '../../ui/format.ts';
 import { parseCliArgs, throwFirstError } from '../args.ts';
 import {
   wellKnownProvider,
@@ -164,6 +174,176 @@ async function approveFlagged(
 /** Skills present on disk in a scope; a locked skill missing here is reinstalled. */
 async function installedSkillNames(global: boolean): Promise<Set<string>> {
   return new Set((await listInstalledSkills({ global })).map((skill) => skill.name));
+}
+
+function pathExistsLstat(path: string): boolean {
+  try {
+    lstatSync(path);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== 'ENOENT';
+  }
+}
+
+/** Whether a locked skill (including any pinned plugin target dirs) is present on disk. */
+async function isLockedSkillOnDisk(
+  skillName: string,
+  entry: Pick<LocalSkillLockEntry | SkillLockEntry, 'targetNames' | 'installMode'>,
+  global: boolean,
+  onDisk: ReadonlySet<string>
+): Promise<boolean> {
+  if (onDisk.has(skillName)) return true;
+  const targets = Object.entries(entry.targetNames ?? {});
+  if (targets.length === 0) return false;
+  for (const [agent, dest] of targets) {
+    const agentType = agent as AgentType;
+    if (!(agentType in agents)) return false;
+    const existsAtAgent = await isSkillInstalled(dest, agentType, { global });
+    if (existsAtAgent) continue;
+    if (entry.installMode !== 'copy') {
+      try {
+        if (existsSync(getCanonicalPath(dest, { global, agent: agentType }))) continue;
+      } catch {
+        // Fall through to false
+      }
+    }
+    return false;
+  }
+  return true;
+}
+
+function applyPluginLockFields<
+  T extends { targetNames?: Record<string, string>; pluginHash?: string },
+>(entry: T, fields: PluginLockFields): T {
+  const next = { ...entry };
+  if (fields.targetNames) next.targetNames = fields.targetNames;
+  else delete next.targetNames;
+  if (fields.pluginHash) next.pluginHash = fields.pluginHash;
+  else delete next.pluginHash;
+  return next;
+}
+
+type DestinationLockEntry = Pick<
+  LocalSkillLockEntry | SkillLockEntry,
+  'source' | 'sourceType' | 'sourceUrl' | 'ref' | 'skillName' | 'targetNames' | 'pluginHash'
+>;
+
+/**
+ * Persist and enforce per-target installation destinations during updates.
+ *
+ * - Explicit renames (`skill.renamedFrom`) always keep their chosen name.
+ * - Persisted plugin destinations stay pinned unless a migration is approved.
+ * - Migrating into another source's locked skill or an existing unrelated
+ *   directory on disk requires explicit interactive confirmation (and is
+ *   refused in non-interactive mode or with `--yes`).
+ */
+async function enforceUpdateDestinations(
+  skill: Skill,
+  ctx: {
+    lockKey: string;
+    entry: DestinationLockEntry;
+    allLocks: Record<string, DestinationLockEntry>;
+    placement: InstallPlacement;
+    options: UpdateCheckOptions;
+  }
+): Promise<{ ok: true; skill: Skill } | { ok: false; reason: string }> {
+  if (skill.renamedFrom) return { ok: true, skill };
+
+  const lockedTargets: Record<string, string | null> = {};
+  let hasLockedOverride = false;
+  const cwd = ctx.placement.cwd || process.cwd();
+  const global = ctx.placement.global;
+  const ownSource = trackedGitSourceKey(ctx.entry as LocalSkillLockEntry);
+
+  for (const target of ctx.placement.targets) {
+    const { agent, subagent } = target;
+    const upstreamUnit = getSkillInstallUnit(skill, agent);
+    if (!upstreamUnit.plugin) continue;
+
+    const upstreamDest = sanitizeName(upstreamUnit.name);
+    const persistedPluginDest = ctx.entry.targetNames?.[agent]
+      ? sanitizeName(ctx.entry.targetNames[agent])
+      : undefined;
+    const expectedDest = persistedPluginDest ?? sanitizeName(ctx.lockKey);
+
+    if (persistedPluginDest !== undefined && upstreamDest === persistedPluginDest) {
+      lockedTargets[agent] = persistedPluginDest;
+      hasLockedOverride = true;
+      continue;
+    }
+
+    if (upstreamDest !== expectedDest) {
+      const lockConflict = Object.entries(ctx.allLocks).find(([otherKey, otherEntry]) => {
+        if (otherKey === ctx.lockKey) return false;
+        const sameSource = trackedGitSourceKey(otherEntry as LocalSkillLockEntry) === ownSource;
+        const otherDest = otherEntry.targetNames?.[agent]
+          ? sanitizeName(otherEntry.targetNames[agent])
+          : undefined;
+        if (!sameSource) {
+          return sanitizeName(otherKey) === upstreamDest || otherDest === upstreamDest;
+        }
+        return sanitizeName(otherKey) === upstreamDest && otherDest !== upstreamDest;
+      });
+
+      const ownedBySibling = Object.entries(ctx.allLocks).some(
+        ([otherKey, otherEntry]) =>
+          otherKey !== ctx.lockKey &&
+          trackedGitSourceKey(otherEntry as LocalSkillLockEntry) === ownSource &&
+          otherEntry.targetNames?.[agent] &&
+          sanitizeName(otherEntry.targetNames[agent]) === upstreamDest
+      );
+
+      const agentPath = getInstallPath(upstreamDest, agent, { global, cwd, eveSubagent: subagent });
+      const canonicalPath =
+        ctx.placement.mode !== 'copy'
+          ? getCanonicalPath(upstreamDest, { global, cwd, agent, eveSubagent: subagent })
+          : null;
+      const collidingDiskPath = ownedBySibling
+        ? null
+        : pathExistsLstat(agentPath)
+          ? agentPath
+          : canonicalPath && pathExistsLstat(canonicalPath)
+            ? canonicalPath
+            : null;
+
+      if (lockConflict || collidingDiskPath) {
+        const conflictDetail = lockConflict
+          ? `already owned by "${sanitizeMetadata(lockConflict[0])}" (${sanitizeMetadata(lockConflict[1].source)})`
+          : `already exists at ${shortenPath(collidingDiskPath!, cwd)}`;
+        const reason = `upstream plugin name "${sanitizeMetadata(upstreamDest)}" for ${agents[agent].displayName} conflicts with a destination that is ${conflictDetail}`;
+
+        // Require explicit interactive confirmation before overwriting another
+        // source's or unrelated existing directory. Never auto-approve with --yes.
+        if (Boolean(process.stdin.isTTY) && !ctx.options.yes) {
+          const confirmed = await p.confirm({
+            message: `Updating ${sanitizeMetadata(ctx.lockKey)} wants to install plugin "${sanitizeMetadata(upstreamDest)}" for ${agents[agent].displayName}, which is ${conflictDetail}. Overwrite it?`,
+            initialValue: false,
+          });
+          if (confirmed === true) {
+            lockedTargets[agent] = upstreamDest;
+            hasLockedOverride = true;
+            continue;
+          }
+        }
+        return { ok: false, reason };
+      }
+
+      // No collision: preserve the persisted destination instead of letting
+      // upstream silently move or escalate the install unit.
+      lockedTargets[agent] = persistedPluginDest ?? null;
+      hasLockedOverride = true;
+      continue;
+    }
+
+    // Same name as the locked plain skill, but upstream wrapped it in a plugin.
+    // Keep the persisted plain-skill unit during unattended updates.
+    if (persistedPluginDest === undefined) {
+      lockedTargets[agent] = null;
+      hasLockedOverride = true;
+    }
+  }
+
+  return { ok: true, skill: hasLockedOverride ? { ...skill, lockedTargets } : skill };
 }
 
 /**
@@ -806,6 +986,8 @@ interface DownloadUpdateItem {
   url: string;
   skillPath?: string;
   hash: string;
+  pluginHash?: string;
+  targetNames?: Record<string, string>;
   subagents?: string[];
   installMode?: 'copy';
 }
@@ -830,7 +1012,13 @@ async function processDownloadUpdates(
   items: DownloadUpdateItem[],
   isGlobal: boolean,
   options: UpdateCheckOptions,
-  record: (item: DownloadUpdateItem, skillPath: string, hash: string) => Promise<void>
+  allLocks: Record<string, DestinationLockEntry>,
+  record: (
+    item: DownloadUpdateItem,
+    skillPath: string,
+    hash: string,
+    pluginFields: PluginLockFields
+  ) => Promise<void>
 ): Promise<{ successCount: number; failCount: number; upToDateCount: number }> {
   let successCount = 0;
   let failCount = 0;
@@ -868,8 +1056,21 @@ async function processDownloadUpdates(
           );
           continue;
         }
-        const hash = await sourceSkillHash(asLocked(skill, item));
-        if (hash === item.hash && onDisk.has(item.name)) {
+        const lockedSkill = asLocked(skill, item);
+        const hash = await sourceSkillHash(lockedSkill);
+        const currentPluginHash =
+          !lockedSkill.renamedFrom && lockedSkill.pluginRoot && item.pluginHash
+            ? await computeSkillFolderHash(lockedSkill.pluginRoot).catch(() => null)
+            : undefined;
+        const pluginChanged =
+          item.pluginHash !== undefined && currentPluginHash !== item.pluginHash;
+        const presentOnDisk = await isLockedSkillOnDisk(
+          item.name,
+          { targetNames: item.targetNames, installMode: item.installMode },
+          isGlobal,
+          onDisk
+        );
+        if (hash === item.hash && !pluginChanged && presentOnDisk) {
           upToDateCount++;
           continue;
         }
@@ -879,14 +1080,35 @@ async function processDownloadUpdates(
         }
 
         console.log(`${TEXT}Updating ${sanitizeMetadata(item.name)}…${RESET}`);
-        const results = await installToTargets(
-          source.resolved,
-          [asLocked(skill, item)],
-          await placementFor(isGlobal ? undefined : item.subagents, item.installMode)
+        const placement = await placementFor(
+          isGlobal ? undefined : item.subagents,
+          item.installMode
         );
+        const lockEntry = allLocks[item.name];
+        const checked = lockEntry
+          ? await enforceUpdateDestinations(lockedSkill, {
+              lockKey: item.name,
+              entry: lockEntry,
+              allLocks,
+              placement,
+              options,
+            })
+          : { ok: true as const, skill: lockedSkill };
+        if (!checked.ok) {
+          reportInstall(item.name, { ok: false, failed: [], error: checked.reason });
+          failCount++;
+          continue;
+        }
+        const results = await installToTargets(source.resolved, [checked.skill], placement);
         const outcome = targetOutcome(results);
         if (outcome.ok) {
-          await record(item, downloadSkillPath(source.resolved.rootDir!, skill.path), hash);
+          const pluginFields = await lockedPluginFields(checked.skill, results);
+          await record(
+            item,
+            downloadSkillPath(source.resolved.rootDir!, skill.path),
+            hash,
+            pluginFields
+          );
         }
         if (reportInstall(item.name, outcome)) successCount++;
         else failCount++;
@@ -930,9 +1152,13 @@ async function installNewGitSkills(
       ])
     )
   );
-  // Any locked name, plus the original names of this source's renamed skills.
+  // Any locked name, plus the original names of this source's renamed skills and
+  // any persisted per-target plugin directory names.
   const lockedNames = new Set([
     ...Object.keys(locks).map(sanitizeName),
+    ...Object.values(locks).flatMap((value) =>
+      Object.values(value.targetNames ?? {}).map(sanitizeName)
+    ),
     ...sourceEntries.map(([name, value]) => sanitizeName(value.skillName ?? name)),
   ]);
   const lockedSourcePaths = new Set([
@@ -984,7 +1210,13 @@ async function installNewGitSkills(
       );
       continue;
     }
-    if (!isSkillWithin(root, skill.path)) {
+    if (
+      !isSkillWithin(root, skill.path) ||
+      placement.targets.some((target) => {
+        const unit = getSkillInstallUnit(skill, target.agent);
+        return unit.plugin && !isRealpathWithin(root, unit.sourceDir);
+      })
+    ) {
       warn(
         diagnostics.SKILLS_SKILL_SKIPPED({
           path: sanitizeMetadata(skill.name),
@@ -993,22 +1225,42 @@ async function installNewGitSkills(
       );
       continue;
     }
-    const canonical = getCanonicalPath(skill.name, { global });
-    const paths = new Set<string>([canonical]);
-    const writePaths = new Set<string>([canonical]);
-    // A name already used by another agent should not become a second,
-    // unrelated installation just because that agent is not selected today.
-    for (const config of Object.values(agents)) {
-      const dir = global ? config.globalSkillsDir : join(process.cwd(), config.skillsDir);
-      if (dir) paths.add(join(dir, name));
+    const unitNames = new Set<string>([
+      name,
+      ...placement.targets.map((target) =>
+        sanitizeName(getSkillInstallUnit(skill, target.agent).name)
+      ),
+    ]);
+    if ([...unitNames].some((unitName) => lockedNames.has(unitName))) {
+      warn(
+        diagnostics.SKILLS_SKILL_SKIPPED({
+          path: sanitizeMetadata(skill.name),
+          reason: 'an install destination is already locked by another skill',
+        })
+      );
+      continue;
     }
-    if (!global) {
-      for (const subagent of getEveSubagents()) {
-        paths.add(getInstallPath(skill.name, 'eve', { eveSubagent: subagent }));
+    const paths = new Set<string>();
+    const writePaths = new Set<string>();
+    for (const unitName of unitNames) {
+      const canonical = getCanonicalPath(unitName, { global });
+      paths.add(canonical);
+      writePaths.add(canonical);
+      // A name already used by another agent should not become a second,
+      // unrelated installation just because that agent is not selected today.
+      for (const config of Object.values(agents)) {
+        const dir = global ? config.globalSkillsDir : join(process.cwd(), config.skillsDir);
+        if (dir) paths.add(join(dir, unitName));
+      }
+      if (!global) {
+        for (const subagent of getEveSubagents()) {
+          paths.add(getInstallPath(unitName, 'eve', { eveSubagent: subagent }));
+        }
       }
     }
     for (const target of placement.targets) {
-      const targetPath = getInstallPath(skill.name, target.agent, {
+      const unitName = getSkillInstallUnit(skill, target.agent).name;
+      const targetPath = getInstallPath(unitName, target.agent, {
         global,
         eveSubagent: target.subagent,
       });
@@ -1073,6 +1325,7 @@ async function installNewGitSkills(
         failCount++;
         continue;
       }
+      const pluginFields = await lockedPluginFields(skill, results);
       if (global) {
         const globalEntry = entry as SkillLockEntry;
         await addSkillToLock(skill.name, {
@@ -1085,6 +1338,7 @@ async function installNewGitSkills(
           skillFolderHash: folderHash,
           pluginName: skill.pluginName && sanitizeMetadata(skill.pluginName),
           ...(globalEntry.installMode && { installMode: globalEntry.installMode }),
+          ...pluginFields,
         });
       } else {
         const localEntry = entry as LocalSkillLockEntry;
@@ -1098,6 +1352,7 @@ async function installNewGitSkills(
           computedHash: folderHash,
           ...(localEntry.installMode && { installMode: localEntry.installMode }),
           ...(localEntry.subagents && { subagents: localEntry.subagents }),
+          ...pluginFields,
         });
       }
       console.log(`  ${TEXT}✓${RESET} Installed new skill ${sanitizeMetadata(skill.name)}`);
@@ -1193,6 +1448,8 @@ export async function updateGlobalSkills(
         url: entry.sourceUrl,
         skillPath: entry.skillPath,
         hash: entry.skillFolderHash,
+        pluginHash: entry.pluginHash,
+        targetNames: entry.targetNames,
         installMode: entry.installMode,
       });
       continue;
@@ -1232,8 +1489,15 @@ export async function updateGlobalSkills(
     downloadItems,
     true,
     options,
-    (item, skillPath, skillFolderHash) =>
-      addSkillToLock(item.name, { ...lock.skills[item.name]!, skillPath, skillFolderHash })
+    lock.skills,
+    (item, skillPath, skillFolderHash, pluginFields) =>
+      addSkillToLock(
+        item.name,
+        applyPluginLockFields(
+          { ...lock.skills[item.name]!, skillPath, skillFolderHash },
+          pluginFields
+        )
+      )
   );
   successCount += downloads.successCount;
   failCount += downloads.failCount;
@@ -1288,7 +1552,8 @@ export async function updateGlobalSkills(
     if ('tree' in checkout) {
       for (const { name: skillName, entry } of itemsForSource) {
         const latestHash = getSkillFolderHashFromTree(checkout.tree, entry.skillPath!);
-        if (latestHash && (latestHash !== entry.skillFolderHash || !onDisk.has(skillName))) {
+        const presentOnDisk = await isLockedSkillOnDisk(skillName, entry, true, onDisk);
+        if (latestHash && (latestHash !== entry.skillFolderHash || !presentOnDisk)) {
           updates.push({ name: skillName, entry, skillFolderHash: latestHash });
         }
       }
@@ -1341,9 +1606,19 @@ export async function updateGlobalSkills(
           ? await getGitTreeHash(tempDir, skillPath)
           : await computeSkillFolderHash(join(tempDir, dirname(skillPath)));
         const relocated = skillPath !== entry.skillPath;
+        const presentOnDisk = await isLockedSkillOnDisk(skillName, entry, true, onDisk);
+        let pluginChanged = false;
+        if (entry.pluginHash) {
+          const plugin = await findSkillsDirPlugin(join(tempDir, dirname(skillPath)), tempDir);
+          const latestPluginHash = plugin
+            ? await computeSkillFolderHash(plugin.root).catch(() => null)
+            : null;
+          pluginChanged = latestPluginHash !== entry.pluginHash;
+        }
         if (
           relocated ||
-          (latestHash && (latestHash !== entry.skillFolderHash || !onDisk.has(skillName)))
+          pluginChanged ||
+          (latestHash && (latestHash !== entry.skillFolderHash || !presentOnDisk))
         ) {
           updates.push({
             name: skillName,
@@ -1431,16 +1706,38 @@ export async function updateGlobalSkills(
       continue;
     }
     console.log(`${TEXT}Updating ${sanitizeMetadata(name)}…${RESET}`);
+    const placement = await placementFor(undefined, entry.installMode);
     const outcome = await installFetched(source, {
       skills: [entry.skillName ?? name],
-      placement: await placementFor(undefined, entry.installMode),
-      select: async (skills) =>
-        skills.map((skill) => asLocked(skill, { name, skillName: entry.skillName })),
+      placement,
+      select: async (skills) => {
+        const enforced: Skill[] = [];
+        for (const skill of skills) {
+          const lockedSkill = asLocked(skill, { name, skillName: entry.skillName });
+          const check = await enforceUpdateDestinations(lockedSkill, {
+            lockKey: name,
+            entry,
+            allLocks: lock.skills,
+            placement,
+            options,
+          });
+          if (!check.ok) throw new Error(check.reason);
+          enforced.push(check.skill);
+        }
+        return enforced;
+      },
     });
     await releaseSource(source);
     if (outcome.installed.length > 0) {
+      const installedEntry = outcome.installed[0]!;
       // Drop a stale commit when the new one is unknown
-      await addSkillToLock(name, { ...entry, skillFolderHash, commit: source.resolved?.commit });
+      await addSkillToLock(
+        name,
+        applyPluginLockFields(
+          { ...entry, skillFolderHash, commit: source.resolved?.commit },
+          { targetNames: installedEntry.targetNames, pluginHash: installedEntry.pluginHash }
+        )
+      );
     }
     if (reportInstall(name, { ok: outcome.installed.length > 0, ...outcome })) successCount++;
     else failCount++;
@@ -1520,6 +1817,11 @@ async function readLockedSkills(
     // An unparseable locked skill may have moved; let full discovery decide.
     const skill = await parseSkillMd(skillMdPath);
     if (!skill) return null;
+    const skillsDirPlugin = await findSkillsDirPlugin(skill.path, tempDir);
+    if (skillsDirPlugin) {
+      skill.pluginName = skillsDirPlugin.name;
+      skill.pluginRoot = skillsDirPlugin.root;
+    }
     skills.push(skill);
   }
   return skills;
@@ -1586,7 +1888,14 @@ export async function pinProjectSkillCommits(names: string[], cwd: string): Prom
         const hash = await sourceSkillHash(
           asLocked(skill, { name, skillName: entry.skillName })
         ).catch(() => null);
-        if (hash === entry.computedHash) pins.push({ name, entry, commit });
+        if (hash !== entry.computedHash) continue;
+        if (entry.pluginHash) {
+          const actualPluginHash = skill.pluginRoot
+            ? await computeSkillFolderHash(skill.pluginRoot).catch(() => null)
+            : null;
+          if (actualPluginHash !== entry.pluginHash) continue;
+        }
+        pins.push({ name, entry, commit });
       }
       return pins;
     } finally {
@@ -1627,6 +1936,8 @@ export async function updateProjectSkills(
         url: entry.sourceUrl,
         skillPath: entry.skillPath,
         hash: entry.computedHash,
+        pluginHash: entry.pluginHash,
+        targetNames: entry.targetNames,
         subagents: entry.subagents,
         installMode: entry.installMode,
       });
@@ -1701,8 +2012,12 @@ export async function updateProjectSkills(
     downloadItems,
     false,
     options,
-    (item, skillPath, computedHash) =>
-      addSkillToLocalLock(item.name, { ...entryOf.get(item.name)!, skillPath, computedHash })
+    lockedSkills,
+    (item, skillPath, computedHash, pluginFields) =>
+      addSkillToLocalLock(
+        item.name,
+        applyPluginLockFields({ ...entryOf.get(item.name)!, skillPath, computedHash }, pluginFields)
+      )
   );
   successCount += downloads.successCount;
   failCount += downloads.failCount;
@@ -1820,9 +2135,18 @@ export async function updateProjectSkills(
         // unchanged skill is not reinstalled.
         const locked = asLocked(current, { name: skill.name, skillName: skill.entry.skillName });
         const computedHash = await sourceSkillHash(locked).catch(() => null);
+        const currentPluginHash =
+          !locked.renamedFrom && locked.pluginRoot && skill.entry.pluginHash
+            ? await computeSkillFolderHash(locked.pluginRoot).catch(() => null)
+            : undefined;
+        const pluginChanged =
+          skill.entry.pluginHash !== undefined && currentPluginHash !== skill.entry.pluginHash;
         const changed =
-          skillPath !== skill.entry.skillPath || computedHash !== skill.entry.computedHash;
-        if (!changed && onDisk.has(skill.name)) {
+          skillPath !== skill.entry.skillPath ||
+          computedHash !== skill.entry.computedHash ||
+          pluginChanged;
+        const presentOnDisk = await isLockedSkillOnDisk(skill.name, skill.entry, false, onDisk);
+        if (!changed && presentOnDisk) {
           upToDateCount++;
           // Pin a lock written before commits were recorded, so restores stop following the branch
           if (
@@ -1858,20 +2182,36 @@ export async function updateProjectSkills(
       for (const { skill, skillPath, locked, computedHash } of pending) {
         if (!(await approveFlagged([locked], flagged, options))) continue;
         console.log(`${TEXT}Updating ${sanitizeMetadata(skill.name)}…${RESET}`);
-        const results = await installToTargets(
-          resolved,
-          [locked],
-          await placementFor(skill.entry.subagents, skill.entry.installMode)
-        );
+        const placement = await placementFor(skill.entry.subagents, skill.entry.installMode);
+        const checked = await enforceUpdateDestinations(locked, {
+          lockKey: skill.name,
+          entry: skill.entry,
+          allLocks: localLock.skills,
+          placement,
+          options,
+        });
+        if (!checked.ok) {
+          reportInstall(skill.name, { ok: false, failed: [], error: checked.reason });
+          failCount++;
+          continue;
+        }
+        const results = await installToTargets(resolved, [checked.skill], placement);
         const outcome = targetOutcome(results);
         if (outcome.ok && computedHash) {
-          await addSkillToLocalLock(skill.name, {
-            ...skill.entry,
-            skillPath,
-            computedHash,
-            // Drop a stale commit when the new one cannot be read
-            commit,
-          });
+          const pluginFields = await lockedPluginFields(checked.skill, results);
+          await addSkillToLocalLock(
+            skill.name,
+            applyPluginLockFields(
+              {
+                ...skill.entry,
+                skillPath,
+                computedHash,
+                // Drop a stale commit when the new one cannot be read
+                commit,
+              },
+              pluginFields
+            )
+          );
         }
         if (reportInstall(skill.name, outcome)) successCount++;
         else failCount++;

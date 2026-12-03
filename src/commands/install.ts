@@ -1,7 +1,13 @@
-import { existsSync } from 'fs';
+import { existsSync, lstatSync } from 'fs';
 import * as p from '@clack/prompts';
 import { pc } from '../ui/color.ts';
-import { getLockedSkillState, readLocalLock } from '../lock/local.ts';
+import {
+  computeSkillFolderHash,
+  getLockedSkillState,
+  readLocalLock,
+  type LocalSkillLockEntry,
+  type LocalSkillLockFile,
+} from '../lock/local.ts';
 import { fetchSources, installFromSource, renameSkill } from './add/pipeline.ts';
 import { runSync, parseSyncOptions } from './sync.ts';
 import {
@@ -15,7 +21,14 @@ import { buildLocalUpdateSource } from './update/source.ts';
 import { pinProjectSkillCommits } from './update/update.ts';
 import { parseSource } from '../sources/parser.ts';
 import { isCI } from '../utils/ci.ts';
-import { getCanonicalPath, getInstallPath, installSkillForAgent } from '../agents/installer.ts';
+import {
+  getCanonicalPath,
+  getInstallPath,
+  getSkillInstallUnit,
+  installSkillForAgent,
+  isSkillsDirPluginAgent,
+  sanitizeName,
+} from '../agents/installer.ts';
 import { getLastSelectedAgents } from '../lock/global.ts';
 import type { AgentType, Skill } from '../types.ts';
 
@@ -121,7 +134,7 @@ export async function runInstallFromLock(args: string[]): Promise<void> {
     }
 
     if (!force) {
-      const state = await getLockedSkillState(skillName, entry, cwd);
+      const state = await getLockedInstallState(skillName, entry, targetAgents, cwd);
       if (state === 'tracked') {
         alreadyInstalled.push(skillName);
         continue;
@@ -217,6 +230,8 @@ export async function runInstallFromLock(args: string[]): Promise<void> {
     { source, lockedRef, copy, skills: sourceNames, lockKeys: skills, installNames },
   ] of requests.entries()) {
     const fetchedSource = fetched[index]!;
+    const hasRenames = skills.some((name) => lock.skills[name]?.skillName);
+    const needsDestinationCheck = !frozen && targetAgents.some(isSkillsDirPluginAgent);
     // Fetched at the locked commit; the lock keeps tracking the branch or tag it came from.
     const result = await installFromSource(
       lockedRef
@@ -224,14 +239,24 @@ export async function runInstallFromLock(args: string[]): Promise<void> {
         : fetchedSource,
       {
         skills: sourceNames,
-        // Install each found skill under every name the lock has it as
-        ...(skills.some((name) => lock.skills[name]?.skillName) && {
-          select: async (found: Skill[]) =>
-            found.flatMap((skill) =>
-              (installNames.get(skill.name.toLowerCase()) ?? [skill.name]).map((name) =>
-                name.toLowerCase() === skill.name.toLowerCase() ? skill : renameSkill(skill, name)
-              )
-            ),
+        // Install each found skill under every name the lock has it as, enforcing
+        // persisted plugin destinations during non-frozen restores.
+        ...((hasRenames || needsDestinationCheck) && {
+          select: async (found: Skill[]) => {
+            const mapped = hasRenames
+              ? found.flatMap((skill) =>
+                  (installNames.get(skill.name.toLowerCase()) ?? [skill.name]).map((name) =>
+                    name.toLowerCase() === skill.name.toLowerCase()
+                      ? skill
+                      : renameSkill(skill, name)
+                  )
+                )
+              : found;
+            if (!needsDestinationCheck) return mapped;
+            return mapped.map((skill) =>
+              enforceRestoreDestinations(skill, lock, targetAgents, copy ? 'copy' : 'symlink', cwd)
+            );
+          },
         }),
         agents: targetAgents,
         ...(copy && { installMode: 'copy' as const }),
@@ -306,6 +331,134 @@ export async function runInstallFromLock(args: string[]): Promise<void> {
   }
 }
 
+function pathExistsLstat(path: string): boolean {
+  try {
+    lstatSync(path);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== 'ENOENT';
+  }
+}
+
+function lockSourceKey(
+  entry: Pick<LocalSkillLockEntry, 'sourceType' | 'sourceUrl' | 'source' | 'ref'>
+): string {
+  return `${entry.sourceType}\n${entry.sourceUrl || entry.source}\n${entry.ref ?? ''}`;
+}
+
+/**
+ * Enforce persisted per-target destinations during non-frozen restore so an
+ * upstream `plugin.json.name` change cannot overwrite another source's skill.
+ */
+function enforceRestoreDestinations(
+  skill: Skill,
+  lock: LocalSkillLockFile,
+  targetAgents: readonly AgentType[],
+  mode: 'copy' | 'symlink',
+  cwd: string
+): Skill {
+  if (skill.renamedFrom) return skill;
+  const entry = lock.skills[skill.name];
+  if (!entry) return skill;
+
+  const lockedTargets: Record<string, string | null> = {};
+  let hasOverride = false;
+  for (const agent of targetAgents) {
+    const unit = getSkillInstallUnit(skill, agent);
+    if (!unit.plugin) continue;
+
+    const upstreamDest = sanitizeName(unit.name);
+    const persisted = entry.targetNames?.[agent]
+      ? sanitizeName(entry.targetNames[agent])
+      : undefined;
+    if (persisted) {
+      if (upstreamDest !== persisted) {
+        // Keep the persisted destination instead of following an upstream plugin rename.
+        lockedTargets[agent] = persisted;
+        hasOverride = true;
+      }
+      continue;
+    }
+
+    // No plugin destination was previously pinned for this agent: refuse if the
+    // upstream plugin name collides with another source or an existing directory.
+    const ownSource = lockSourceKey(entry);
+    const lockConflict = Object.entries(lock.skills).find(([otherKey, otherEntry]) => {
+      if (otherKey === skill.name) return false;
+      const sameSource = lockSourceKey(otherEntry) === ownSource;
+      const otherDest = otherEntry.targetNames?.[agent]
+        ? sanitizeName(otherEntry.targetNames[agent])
+        : undefined;
+      if (!sameSource) {
+        return sanitizeName(otherKey) === upstreamDest || otherDest === upstreamDest;
+      }
+      return sanitizeName(otherKey) === upstreamDest && otherDest !== upstreamDest;
+    });
+    if (lockConflict) {
+      throw new Error(
+        `Cannot restore ${skill.name}: upstream plugin destination "${upstreamDest}" for ${agent} conflicts with locked skill "${lockConflict[0]}" (${lockConflict[1].source})`
+      );
+    }
+
+    const ownedBySibling = Object.entries(lock.skills).some(
+      ([otherKey, otherEntry]) =>
+        otherKey !== skill.name &&
+        lockSourceKey(otherEntry) === ownSource &&
+        otherEntry.targetNames?.[agent] &&
+        sanitizeName(otherEntry.targetNames[agent]) === upstreamDest
+    );
+    const agentPath = getInstallPath(upstreamDest, agent, { cwd });
+    const canonicalPath = mode !== 'copy' ? getCanonicalPath(upstreamDest, { cwd, agent }) : null;
+    if (
+      !ownedBySibling &&
+      upstreamDest !== sanitizeName(skill.name) &&
+      (pathExistsLstat(agentPath) || (canonicalPath !== null && pathExistsLstat(canonicalPath)))
+    ) {
+      throw new Error(
+        `Cannot restore ${skill.name}: upstream plugin destination "${upstreamDest}" for ${agent} already exists on disk`
+      );
+    }
+  }
+
+  return hasOverride ? { ...skill, lockedTargets } : skill;
+}
+
+/**
+ * Check whether every required install unit for `skillName` is present and
+ * matches its locked hash (including `pluginHash` for pinned plugin targets).
+ */
+async function getLockedInstallState(
+  skillName: string,
+  entry: LocalSkillLockEntry,
+  targetAgents: readonly AgentType[],
+  cwd: string
+): Promise<'tracked' | 'missing' | 'modified'> {
+  let hasMissing = false;
+  let checkedNonPlugin = false;
+  for (const agent of targetAgents) {
+    const targetName = entry.targetNames?.[agent];
+    if (targetName) {
+      const dir =
+        entry.installMode === 'copy'
+          ? getInstallPath(targetName, agent, { cwd })
+          : getCanonicalPath(targetName, { cwd, agent });
+      if (!existsSync(dir)) {
+        hasMissing = true;
+        continue;
+      }
+      if (!entry.pluginHash) return 'modified';
+      const hash = await computeSkillFolderHash(dir).catch(() => null);
+      if (hash !== entry.pluginHash) return 'modified';
+    } else if (!checkedNonPlugin) {
+      checkedNonPlugin = true;
+      const state = await getLockedSkillState(skillName, entry, cwd);
+      if (state === 'modified') return 'modified';
+      if (state !== 'tracked') hasMissing = true;
+    }
+  }
+  return hasMissing ? 'missing' : 'tracked';
+}
+
 /**
  * Give already installed skills the agent links they lack: a symlink to the
  * canonical copy, or a copy when the entry was installed with `--copy`. Agent
@@ -318,11 +471,17 @@ async function linkInstalledSkills(
   cwd: string
 ): Promise<void> {
   for (const name of skillNames) {
-    const path = getCanonicalPath(name, { cwd });
-    const mode = lock.skills[name]?.installMode === 'copy' ? 'copy' : 'symlink';
+    const entry = lock.skills[name];
+    const mode = entry?.installMode === 'copy' ? 'copy' : 'symlink';
     for (const agent of targetAgents) {
-      if (existsSync(getInstallPath(name, agent, { cwd }))) continue;
-      const result = await installSkillForAgent({ name, description: '', path }, agent, {
+      const targetName = entry?.targetNames?.[agent] ?? name;
+      const isPlugin = Boolean(entry?.targetNames?.[agent]);
+      const path = getCanonicalPath(targetName, { cwd });
+      if (existsSync(getInstallPath(targetName, agent, { cwd }))) continue;
+      const skill: Skill = isPlugin
+        ? { name, description: '', path, pluginName: targetName, pluginRoot: path }
+        : { name, description: '', path };
+      const result = await installSkillForAgent(skill, agent, {
         cwd,
         mode,
         createMissingAgentRoot: true,

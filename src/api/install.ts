@@ -20,7 +20,7 @@ import type { Diagnostic } from 'nostics';
 import { diagnostics, type DiagnosticCode, withWarnings } from '../diagnostics.ts';
 import { readLocalLock } from '../lock/local.ts';
 import { filterSkills, getSkillDisplayName } from '../skills/discovery.ts';
-import { sanitizeName } from '../agents/installer.ts';
+import { getSkillInstallUnit, sanitizeName } from '../agents/installer.ts';
 import { flushTelemetry, setVersion } from '../utils/telemetry.ts';
 import type { AgentType, Skill } from '../types.ts';
 import { version } from './version.ts';
@@ -76,8 +76,8 @@ async function install(
     const selected = selectSkills(fetched, requested);
     const skills = applyRenames(selected, options.rename);
     if (config.duplicates === 'error') rejectDuplicates(handle, selected);
-    if (config.symlinks === 'reject') await rejectSymlinks(fetched, skills);
     const { targets, failures } = await resolveTargets(options.agents, config, skills);
+    if (config.symlinks === 'reject') await rejectSymlinks(fetched, skills, targets);
     options.signal?.throwIfAborted();
 
     const explicit = new Set<AgentType>(
@@ -108,7 +108,7 @@ async function install(
 
     const installed = await collectInstalled(skills, results);
     if (config.lockfile && installed.length > 0) {
-      await recordLock(fetched, installed, config, config.mode === 'copy');
+      await recordLock(fetched, installed, results, config, config.mode === 'copy');
     }
     if (config.telemetry && installed.length > 0) {
       setVersion(version);
@@ -334,6 +334,7 @@ function buildResult(
 async function recordLock(
   fetched: FetchedSource,
   installed: InstalledSkill[],
+  results: readonly TargetInstallResult[],
   config: ResolvedConfig,
   explicitCopy: boolean
 ): Promise<void> {
@@ -352,6 +353,7 @@ async function recordLock(
         installed.map(({ skill }) => skill),
         {
           ...lockedInstallMode,
+          results,
           onWriteFailure: (_skill, error) => {
             throw error;
           },
@@ -379,10 +381,17 @@ function rejectDuplicates(handle: SkillSource, skills: Skill[]): void {
 }
 
 /** With `symlinks: 'reject'`, refuse selected skills that contain a symlink. */
-async function rejectSymlinks(fetched: FetchedSource, skills: Skill[]): Promise<void> {
+async function rejectSymlinks(
+  fetched: FetchedSource,
+  skills: Skill[],
+  targets: readonly AgentType[]
+): Promise<void> {
   const found: string[] = [];
   for (const skill of skills) {
-    for (const link of await findSymlinks(fetched, skill)) {
+    const pluginUnit = targets
+      .map((agent) => getSkillInstallUnit(skill, agent))
+      .find((unit) => unit.plugin);
+    for (const link of await findSymlinks(fetched, skill, pluginUnit?.sourceDir)) {
       found.push(`${getSkillDisplayName(skill)}: ${link}`);
     }
   }
@@ -391,9 +400,13 @@ async function rejectSymlinks(fetched: FetchedSource, skills: Skill[]): Promise<
   }
 }
 
-/** Symlinks inside a skill folder, relative to it (`.` when the folder itself is one). */
-async function findSymlinks(fetched: FetchedSource, skill: Skill): Promise<string[]> {
-  if ('repoPath' in skill && typeof skill.repoPath === 'string') {
+/** Symlinks inside a skill (or skills-dir plugin) folder, relative to it (`.` when the folder itself is one). */
+async function findSymlinks(
+  fetched: FetchedSource,
+  skill: Skill,
+  overrideDir?: string
+): Promise<string[]> {
+  if (!overrideDir && 'repoPath' in skill && typeof skill.repoPath === 'string') {
     // Fast-path GitHub skills have no checkout; the tree records symlinks as mode 120000.
     const dir = posix.dirname(skill.repoPath);
     const prefix = dir === '.' ? '' : `${dir}/`;
@@ -401,10 +414,11 @@ async function findSymlinks(fetched: FetchedSource, skill: Skill): Promise<strin
       .filter((entry) => entry.mode === '120000' && entry.path.startsWith(prefix))
       .map((entry) => entry.path.slice(prefix.length));
   }
-  if (!skill.path) return []; // Well-known skills are fetched as plain files.
+  const rootDir = overrideDir ?? skill.path;
+  if (!rootDir) return []; // Well-known skills are fetched as plain files.
 
   const links: string[] = [];
-  if ((await lstat(skill.path)).isSymbolicLink()) return ['.'];
+  if ((await lstat(rootDir)).isSymbolicLink()) return ['.'];
   const walk = async (dir: string, rel: string): Promise<void> => {
     for (const entry of await readdir(dir, { withFileTypes: true })) {
       const entryRel = rel ? `${rel}/${entry.name}` : entry.name;
@@ -415,6 +429,6 @@ async function findSymlinks(fetched: FetchedSource, skill: Skill): Promise<strin
       }
     }
   };
-  await walk(skill.path, '');
+  await walk(rootDir, '');
   return links;
 }

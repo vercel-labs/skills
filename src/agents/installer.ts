@@ -83,6 +83,10 @@ export function pathsOverlap(pathA: string, pathB: string): boolean {
 /** Agents that load a folder containing `.claude-plugin/plugin.json` as a skills-dir plugin. */
 const SKILLS_DIR_PLUGIN_AGENTS: ReadonlySet<AgentType> = new Set<AgentType>(['claude-code']);
 
+export function isSkillsDirPluginAgent(agentType: AgentType): boolean {
+  return SKILLS_DIR_PLUGIN_AGENTS.has(agentType);
+}
+
 export interface SkillInstallUnit {
   /** Directory to copy or link. */
   sourceDir: string;
@@ -100,12 +104,24 @@ export interface SkillInstallUnit {
  * agents keep installing the skill folder itself.
  */
 export function getSkillInstallUnit(skill: Skill, agentType: AgentType): SkillInstallUnit {
-  const pluginName = skill.pluginName?.trim();
+  const skillName = skill.name || basename(skill.path);
+  // Explicit `--rename` installs the selected skill folder under the chosen name
+  // instead of letting a plugin manifest override the destination.
+  if (skill.renamedFrom) {
+    return { sourceDir: skill.path, name: skillName, plugin: false };
+  }
+
+  const locked = skill.lockedTargets?.[agentType];
+  if (locked === null) {
+    return { sourceDir: skill.path, name: skillName, plugin: false };
+  }
+
+  const pluginName = locked?.trim() || skill.pluginName?.trim();
   if (skill.pluginRoot && pluginName && SKILLS_DIR_PLUGIN_AGENTS.has(agentType)) {
     return { sourceDir: skill.pluginRoot, name: pluginName, plugin: true };
   }
 
-  return { sourceDir: skill.path, name: skill.name || basename(skill.path), plugin: false };
+  return { sourceDir: skill.path, name: skillName, plugin: false };
 }
 
 export function shouldSkipProjectAgentDir(

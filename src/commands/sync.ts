@@ -44,8 +44,10 @@ import { getLastSelectedAgents, saveSelectedAgents } from '../lock/global.ts';
 import { parseSkillsField, type RemoteSkillsRequest } from '../skills/package-field.ts';
 import {
   fetchSources,
+  frozenPluginLockEntry,
   getProjectLockSource,
   installFromSource,
+  lockedPluginFields,
   renameSkill,
 } from './add/pipeline.ts';
 
@@ -863,10 +865,14 @@ export async function runSync(args: string[], options: SyncOptions = {}): Promis
   if (frozen) {
     const changes: string[] = [];
     for (const skill of toInstall) {
-      const reason = lockChangeReason(localLock, skill.name, {
-        computedHash: await computeSkillFolderHash(skill.path),
-        version: skill.packageVersion,
-      });
+      const pluginCheck = await frozenPluginLockEntry(skill, targetAgents, localLock);
+      const reason =
+        pluginCheck.error ??
+        lockChangeReason(localLock, skill.name, {
+          computedHash: await computeSkillFolderHash(skill.path),
+          version: skill.packageVersion,
+          ...pluginCheck.fields,
+        });
       if (reason) changes.push(reason);
     }
     if (failOnLockChanges(changes)) return;
@@ -923,6 +929,9 @@ export async function runSync(args: string[], options: SyncOptions = {}): Promis
     skill: string;
     packageName: string;
     agent: string;
+    agentType: AgentType;
+    mode: InstallMode;
+    skipped?: boolean;
     success: boolean;
     path: string;
     canonicalPath?: string;
@@ -940,6 +949,9 @@ export async function runSync(args: string[], options: SyncOptions = {}): Promis
         skill: skill.name,
         packageName: source,
         agent: agents[agent].displayName,
+        agentType: agent,
+        mode: result.mode,
+        skipped: result.skipped,
         success: result.success,
         path: result.path,
         canonicalPath: result.canonicalPath,
@@ -964,6 +976,9 @@ export async function runSync(args: string[], options: SyncOptions = {}): Promis
         skill: skill.name,
         packageName: skill.packageName,
         agent: agents[agent].displayName,
+        agentType: agent,
+        mode: result.mode,
+        skipped: result.skipped,
         success: result.success,
         path: result.path,
         canonicalPath: result.canonicalPath,
@@ -987,6 +1002,10 @@ export async function runSync(args: string[], options: SyncOptions = {}): Promis
           (r) => r.skill === skill.name && r.agent === agents.eve.displayName
         );
         const eveHash = eveCopy && (await computeSkillFolderHash(eveCopy.path));
+        const pluginFields = await lockedPluginFields(
+          skill,
+          successful.filter((r) => r.skill === skill.name)
+        );
         await addSkillToLocalLock(
           skill.name,
           {
@@ -997,6 +1016,7 @@ export async function runSync(args: string[], options: SyncOptions = {}): Promis
             ...(skill.via && { via: skill.via }),
             computedHash,
             ...(eveHash && eveHash !== computedHash && { eveHash }),
+            ...pluginFields,
           },
           cwd
         );

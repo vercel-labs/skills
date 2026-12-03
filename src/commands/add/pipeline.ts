@@ -774,10 +774,77 @@ export async function fetchSources(requests: SourceRequest[]): Promise<FetchedSo
   return fetched;
 }
 
+/** Per-target plugin destinations and plugin payload hash recorded in lock files. */
+export interface PluginLockFields {
+  targetNames?: Record<string, string>;
+  pluginHash?: string;
+}
+
+/**
+ * Per-target install destinations and plugin payload hash to persist in a lock
+ * entry when at least one succeeded target installed a skills-dir plugin unit.
+ */
+export async function lockedPluginFields(
+  skill: Skill,
+  results: readonly Pick<TargetInstallResult, 'agentType' | 'success' | 'skipped' | 'mode'>[]
+): Promise<PluginLockFields> {
+  const targetNames: Record<string, string> = {};
+  let pluginRoot: string | undefined;
+  for (const r of results) {
+    if (!r.success) continue;
+    // Copy mode skipped for missing project dir wrote nothing; symlink mode still wrote canonicalDir.
+    if (r.skipped && r.mode === 'copy') continue;
+    const unit = getSkillInstallUnit(skill, r.agentType);
+    if (!unit.plugin) continue;
+    targetNames[r.agentType] = sanitizeName(unit.name);
+    pluginRoot ??= unit.sourceDir;
+  }
+  if (!pluginRoot) return {};
+  return {
+    targetNames,
+    pluginHash: await computeSkillFolderHash(pluginRoot),
+  };
+}
+
+/**
+ * Compute the plugin lock fields needed to verify `skill` under `--frozen-lockfile`
+ * for `targetAgents`, or return an error when a pinned plugin target disappeared.
+ */
+export async function frozenPluginLockEntry(
+  skill: Skill,
+  targetAgents: readonly AgentType[],
+  frozenLock: LocalSkillLockFile
+): Promise<{ fields: PluginLockFields; error?: string }> {
+  const locked = frozenLock.skills[skill.name];
+  const targetNames: Record<string, string> = {};
+  let pluginRoot: string | undefined;
+  for (const agent of targetAgents) {
+    const unit = getSkillInstallUnit(skill, agent);
+    if (unit.plugin) {
+      targetNames[agent] = sanitizeName(unit.name);
+      pluginRoot ??= unit.sourceDir;
+    } else if (locked?.targetNames?.[agent]) {
+      return {
+        fields: {},
+        error: `${skill.name} no longer installs as a skills-dir plugin for ${agent} as pinned in skills-lock.json`,
+      };
+    }
+  }
+  if (!pluginRoot) return { fields: {} };
+  return {
+    fields: {
+      targetNames,
+      pluginHash: await computeSkillFolderHash(pluginRoot),
+    },
+  };
+}
+
 /** A skill at least one target accepted, hashed as the lock files record it. */
 export interface InstalledSkill {
   skill: Skill;
   hash: string;
+  targetNames?: Record<string, string>;
+  pluginHash?: string;
 }
 
 export interface FetchedInstallOutcome {
@@ -794,8 +861,17 @@ export async function collectInstalled(
 ): Promise<InstalledSkill[]> {
   const installed: InstalledSkill[] = [];
   for (const skill of skills) {
-    const target = results.find((r) => r.success && r.skill === getSkillDisplayName(skill));
-    if (target) installed.push({ skill, hash: await installedSkillHash(skill, target) });
+    const displayName = getSkillDisplayName(skill);
+    const skillResults = results.filter((r) => r.success && r.skill === displayName);
+    const target = skillResults[0];
+    if (target) {
+      const pluginFields = await lockedPluginFields(skill, skillResults);
+      installed.push({
+        skill,
+        hash: await installedSkillHash(skill, target),
+        ...pluginFields,
+      });
+    }
   }
   return installed;
 }
@@ -884,7 +960,13 @@ export async function installFromSource(
       for (const skill of selected) {
         if (isWellKnownSourceSkill(skill)) continue;
         const hash = await sourceSkillHash(skill);
-        const reason = lockChangeReason(frozenLock, skill.name, { computedHash: hash });
+        const pluginCheck = await frozenPluginLockEntry(skill, options.agents, frozenLock);
+        const reason =
+          pluginCheck.error ??
+          lockChangeReason(frozenLock, skill.name, {
+            computedHash: hash,
+            ...pluginCheck.fields,
+          });
         if (reason) changes.push(reason);
       }
       if (changes.length > 0) throw new Error(frozenLockfileError(changes));
@@ -899,7 +981,12 @@ export async function installFromSource(
   try {
     if (frozenLock) {
       const changes = outcome.installed.flatMap(
-        ({ skill, hash }) => lockChangeReason(frozenLock, skill.name, { computedHash: hash }) ?? []
+        ({ skill, hash, pluginHash, targetNames }) =>
+          lockChangeReason(frozenLock, skill.name, {
+            computedHash: hash,
+            ...(pluginHash && { pluginHash }),
+            ...(targetNames && { targetNames }),
+          }) ?? []
       );
       if (changes.length > 0) result.error = frozenLockfileError(changes);
     } else {
@@ -933,7 +1020,7 @@ export async function recordProjectLock(
   const skills = installed.map(({ skill }) => skill);
   const repoPaths = getSkillRepoPaths(resolved, skills);
   const downloaded = resolved.downloads && downloadLockFields(resolved.downloads, skills);
-  for (const { skill, hash } of installed) {
+  for (const { skill, hash, targetNames, pluginHash } of installed) {
     let entry: LocalSkillLockEntry;
     if (downloaded) {
       const fields = downloaded.get(skill);
@@ -951,6 +1038,8 @@ export async function recordProjectLock(
         ...lockedSourceName(skill),
         ...(via && { via }),
         ...(installMode && { installMode }),
+        ...(targetNames && { targetNames }),
+        ...(pluginHash && { pluginHash }),
       },
       cwd
     );
@@ -981,11 +1070,20 @@ export async function recordGlobalLock(
   skills: Skill[],
   options: {
     installMode?: 'copy';
+    results?: readonly TargetInstallResult[];
     onWriteFailure: (skillName: string, error: unknown) => void;
   }
 ): Promise<void> {
   if (!resolved || skills.length === 0) return;
   const installMode = options.installMode && { installMode: options.installMode };
+  const pluginFieldsFor = async (skill: Skill): Promise<PluginLockFields> => {
+    if (!options.results) return {};
+    const displayName = getSkillDisplayName(skill);
+    return lockedPluginFields(
+      skill,
+      options.results.filter((r) => r.skill === displayName)
+    );
+  };
   if (resolved.downloads) {
     // Downloads have no upstream tree, so the folder hash is the version.
     const downloaded = downloadLockFields(resolved.downloads, skills);
@@ -999,6 +1097,7 @@ export async function recordGlobalLock(
           skillFolderHash: await sourceSkillHash(skill),
           pluginName: skill.pluginName,
           ...installMode,
+          ...(await pluginFieldsFor(skill)),
         });
       } catch (error) {
         options.onWriteFailure(skill.name, error);
@@ -1053,6 +1152,7 @@ export async function recordGlobalLock(
         skillFolderHash,
         pluginName: skill.pluginName,
         ...installMode,
+        ...(await pluginFieldsFor(skill)),
       });
     } catch (error) {
       options.onWriteFailure(skill.name, error);

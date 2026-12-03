@@ -31,6 +31,7 @@ import {
 import {
   isSkillInstalled,
   getCanonicalPath,
+  getInstallPath,
   getSkillInstallUnit,
   type InstallMode,
 } from '../../agents/installer.ts';
@@ -81,6 +82,7 @@ import {
   downloadLockFields,
   getSkillRepoPaths,
   installToTargets,
+  lockedPluginFields,
   lockedSourceName,
   projectLockEntry,
   recordGlobalLock,
@@ -676,40 +678,63 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
     const { overwriteStatus, categoryConflicts } = await checkInstallPlan(
       selectedSkills,
       installTargets,
-      installGlobally
+      installGlobally,
+      installMode
     );
 
     // Helper to print summary lines for a list of skills
     const printSkillSummary = (skills: Skill[]) => {
       for (const skill of skills) {
-        if (summaryLines.length > 0) summaryLines.push('');
-
-        const singleTarget = installTargets.length === 1 ? installTargets[0]! : undefined;
-        const canonicalPath = singleTarget
-          ? getCanonicalPath(getSkillInstallUnit(skill, singleTarget.agent).name, {
-              global: installGlobally,
-              agent: singleTarget.agent,
-              eveSubagent: singleTarget.subagent,
-            })
-          : getCanonicalPath(skill.name, { global: installGlobally });
-        const shortCanonical = shortenPath(canonicalPath, cwd);
-        summaryLines.push(`${pc.cyan(shortCanonical)}`);
         const skillConflicts = categoryConflicts.get(skill.name);
-        const plannedTargets = installTargets.filter((t) => !skillConflicts?.has(targetKey(t)));
-        summaryLines.push(...buildTargetSummaryLines(plannedTargets, installMode, installGlobally));
-
         const skillOverwrites = overwriteStatus.get(skill.name);
-        const overwriteAgents = plannedTargets
-          .filter((t) => skillOverwrites?.get(targetKey(t)))
-          .map(targetDisplayName);
 
-        if (overwriteAgents.length > 0) {
-          summaryLines.push(`  ${pc.yellow('overwrites:')} ${formatList(overwriteAgents)}`);
-        }
+        // Group targets by effective install unit so plugin destinations show
+        // their real path and overwrite status even in multi-target installs.
+        const byUnitName = new Map<string, typeof installTargets>();
         for (const target of installTargets) {
-          const conflict = skillConflicts?.get(targetKey(target));
-          if (!conflict) continue;
-          summaryLines.push(categoryConflictLine(targetDisplayName(target), conflict));
+          const unitName = getSkillInstallUnit(skill, target.agent).name;
+          const group = byUnitName.get(unitName) ?? [];
+          group.push(target);
+          byUnitName.set(unitName, group);
+        }
+
+        for (const [unitName, unitTargets] of byUnitName) {
+          if (summaryLines.length > 0) summaryLines.push('');
+
+          const singleTarget = unitTargets.length === 1 ? unitTargets[0]! : undefined;
+          const destPath =
+            installMode === 'copy' && singleTarget
+              ? getInstallPath(unitName, singleTarget.agent, {
+                  global: installGlobally,
+                  eveSubagent: singleTarget.subagent,
+                })
+              : getCanonicalPath(unitName, {
+                  global: installGlobally,
+                  ...(singleTarget && {
+                    agent: singleTarget.agent,
+                    eveSubagent: singleTarget.subagent,
+                  }),
+                });
+          const shortDest = shortenPath(destPath, cwd);
+          summaryLines.push(`${pc.cyan(shortDest)}`);
+
+          const plannedTargets = unitTargets.filter((t) => !skillConflicts?.has(targetKey(t)));
+          summaryLines.push(
+            ...buildTargetSummaryLines(plannedTargets, installMode, installGlobally)
+          );
+
+          const overwriteAgents = plannedTargets
+            .filter((t) => skillOverwrites?.get(targetKey(t)))
+            .map(targetDisplayName);
+
+          if (overwriteAgents.length > 0) {
+            summaryLines.push(`  ${pc.yellow('overwrites:')} ${formatList(overwriteAgents)}`);
+          }
+          for (const target of unitTargets) {
+            const conflict = skillConflicts?.get(targetKey(target));
+            if (!conflict) continue;
+            summaryLines.push(categoryConflictLine(targetDisplayName(target), conflict));
+          }
         }
       }
     };
@@ -827,6 +852,7 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
         selectedSkills.filter((skill) => successfulSkillNames.has(getSkillDisplayName(skill))),
         {
           ...lockedInstallMode,
+          results,
           onWriteFailure: (skillName, error) =>
             reportLockWriteFailure(skillName, getSkillLockPath(), error),
         }
@@ -869,6 +895,10 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
                 resolved.commit
               );
             }
+            const pluginFields = await lockedPluginFields(
+              skill,
+              results.filter((r) => r.skill === skillDisplayName)
+            );
             await addSkillToLocalLock(
               skill.name,
               {
@@ -876,6 +906,7 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
                 ...lockedSourceName(skill),
                 ...(recordSubagents && { subagents: eveSubagents }),
                 ...lockedInstallMode,
+                ...pluginFields,
               },
               cwd
             );
