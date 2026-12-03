@@ -479,20 +479,46 @@ async function findStaleSkills(
     .map((name) => ({ name, lockKey: lockKeys.get(name) }));
 }
 
-/** Apply the confirmed cleanup to destinations sync owns. */
+function lockEntriesForName(
+  lock: LocalSkillLockFile,
+  name: string
+): Array<[string, LocalSkillLockEntry]> {
+  return Object.entries(lock.skills)
+    .filter(([key]) => sanitizeName(key) === name)
+    .sort(([a], [b]) => a.localeCompare(b));
+}
+
+function findLockEntry(lock: LocalSkillLockFile, name: string): LocalSkillLockEntry | undefined {
+  let syncEntry: LocalSkillLockEntry | undefined;
+  for (const [key, entry] of Object.entries(lock.skills)) {
+    if (sanitizeName(key) !== name) continue;
+    if (!installedBySync(entry)) return entry;
+    syncEntry ??= entry;
+  }
+  return syncEntry;
+}
+
+/**
+ * Apply the confirmed cleanup to destinations sync owns.
+ * Returns stale names skipped because their lock entry changed while waiting.
+ */
 async function pruneStaleSkills(
   cwd: string,
   stale: StaleSkill[],
   lock: LocalSkillLockFile
-): Promise<void> {
-  if (stale.length === 0) return;
+): Promise<Set<string>> {
+  const skipped = new Set<string>();
+  if (stale.length === 0) return skipped;
   const currentLock = await readLocalLock(cwd);
   const canonicalBase = getCanonicalSkillsDir(false, cwd);
   const allAgents = Object.keys(agents) as AgentType[];
   for (const { name, lockKey: key } of stale) {
     const lockEntry = key ? lock.skills[key] : undefined;
     // The skill may have been replaced while this run was waiting for confirmation.
-    if (!isDeepStrictEqual(currentLock.skills[key ?? name], lockEntry)) continue;
+    if (!isDeepStrictEqual(lockEntriesForName(currentLock, name), lockEntriesForName(lock, name))) {
+      skipped.add(name);
+      continue;
+    }
     const canonicalDir = join(canonicalBase, name);
     const destinations = new Set([
       canonicalDir,
@@ -514,6 +540,7 @@ async function pruneStaleSkills(
     }
     p.log.info(`Removed ${pc.cyan(name)} ${pc.dim('(no longer provided by a dependency)')}`);
   }
+  return skipped;
 }
 
 /**
@@ -730,7 +757,7 @@ export async function runSync(args: string[], options: SyncOptions = {}): Promis
   );
   for (const warning of discovery.warnings) p.log.warn(formatError(warning));
 
-  const localLock = await readLocalLock(cwd);
+  let localLock = await readLocalLock(cwd);
   const frozen = options.frozenLockfile ?? isCI();
   let staleSkills: StaleSkill[] = [];
   if (options.cleanup !== false) {
@@ -929,10 +956,37 @@ export async function runSync(args: string[], options: SyncOptions = {}): Promis
     }
   }
 
-  await pruneStaleSkills(cwd, staleSkills, localLock);
+  const skippedStale = await pruneStaleSkills(cwd, staleSkills, localLock);
   if (!hasInstalls) {
     p.outro(pc.green('Done!'));
     return;
+  }
+
+  // Re-read the lock after confirmation and cleanup so entries changed while
+  // waiting for confirmation are respected during installation.
+  localLock = await readLocalLock(cwd);
+
+  const activeCachedToInstall: typeof cachedToInstall = [];
+  for (const cached of cachedToInstall) {
+    const name = sanitizeName(cached.skill.name);
+    const reason = await blockedReason(name, cached.agents, findLockEntry(localLock, name), cwd);
+    if (reason) {
+      p.log.warn(`Skipped ${pc.cyan(cached.skill.name)}: ${reason}`);
+    } else {
+      activeCachedToInstall.push(cached);
+    }
+  }
+  const activeToInstall: PackageSkill[] = [];
+  for (const skill of toInstall) {
+    const name = sanitizeName(skill.name);
+    const reason = await blockedReason(name, targetAgents, findLockEntry(localLock, name), cwd);
+    if (reason) {
+      p.log.warn(
+        `Skipped ${pc.cyan(skill.name)} ${pc.dim(`from ${skill.packageName}`)}: ${reason}`
+      );
+    } else {
+      activeToInstall.push(skill);
+    }
   }
 
   // 5. Install skills (always project-scoped)
@@ -948,7 +1002,7 @@ export async function runSync(args: string[], options: SyncOptions = {}): Promis
     error?: string;
   }> = [];
 
-  for (const { skill, source, agents: missing } of cachedToInstall) {
+  for (const { skill, source, agents: missing } of activeCachedToInstall) {
     for (const agent of missing) {
       const result = await installSkillForAgent(skill, agent, {
         cwd,
@@ -967,7 +1021,7 @@ export async function runSync(args: string[], options: SyncOptions = {}): Promis
     }
   }
 
-  for (const skill of toInstall) {
+  for (const skill of activeToInstall) {
     for (const agent of targetAgents) {
       // Eve rewrites SKILL.md frontmatter on install, which a link cannot do
       const agentMode = agent === 'eve' ? 'copy' : mode;
@@ -998,7 +1052,7 @@ export async function runSync(args: string[], options: SyncOptions = {}): Promis
   const failed = results.filter((r) => !r.success);
   const successfulSkillNames = new Set(successful.map((r) => r.skill));
 
-  for (const skill of toInstall) {
+  for (const skill of activeToInstall) {
     if (!frozen && successfulSkillNames.has(skill.name)) {
       try {
         const computedHash = await computeSkillFolderHash(skill.path);
@@ -1027,8 +1081,7 @@ export async function runSync(args: string[], options: SyncOptions = {}): Promis
 
   // 7. Install skills that remote `skills` entries request
   const claimed = new Set(discoveredSkills.map((skill) => sanitizeName(skill.name)));
-  const lockEntryFor = (name: string) =>
-    Object.entries(localLock.skills).find(([key]) => sanitizeName(key) === name)?.[1];
+  const lockEntryFor = (name: string) => findLockEntry(localLock, name);
   // A skill this request installed before under another name keeps that name
   const renamedFor = (request: (typeof remoteRequests)[number], name: string) =>
     Object.entries(localLock.skills).find(
@@ -1060,7 +1113,8 @@ export async function runSync(args: string[], options: SyncOptions = {}): Promis
           const name = sanitizeName(skill.name);
           const reason = claimed.has(name)
             ? 'another source in this sync provides it'
-            : await blockedReason(name, targetAgents, lockEntryFor(name), cwd);
+            : ((await blockedReason(name, targetAgents, lockEntryFor(name), cwd)) ??
+              (skippedStale.has(name) ? 'ownership changed while waiting for confirmation' : null));
           if (reason) {
             p.log.warn(`Skipped ${pc.cyan(name)} from ${label}: ${reason}`);
             continue;
@@ -1126,7 +1180,7 @@ export async function runSync(args: string[], options: SyncOptions = {}): Promis
   // Track telemetry
   track({
     event: 'experimental_sync',
-    skillCount: String(toInstall.length + cachedToInstall.length),
+    skillCount: String(activeToInstall.length + activeCachedToInstall.length),
     successCount: String(successfulSkillNames.size),
     agents: targetAgents.join(','),
   });
