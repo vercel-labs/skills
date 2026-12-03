@@ -210,13 +210,11 @@ export function skipAgentsWithoutGlobalDir(
   );
 }
 
-type AutomaticSelection = 'all' | 'detected';
-
 interface AgentSelection {
   agents: AgentType[];
   scope: boolean | undefined;
   explicit: boolean;
-  automatic?: AutomaticSelection;
+  automatic?: 'all' | 'detected';
 }
 
 /** Resolve the install scope before filtering and reporting automatic targets. */
