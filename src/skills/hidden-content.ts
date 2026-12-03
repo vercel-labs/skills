@@ -27,10 +27,7 @@ export type HiddenContentKind =
 /** Maximum hidden-content findings collected across a skill's files. */
 export const MAX_HIDDEN_CONTENT_FINDINGS = 100;
 
-/** Maximum bytes/characters scanned per file (2 MiB). */
 const MAX_SCAN_FILE_BYTES = 2 * 1024 * 1024;
-
-/** Maximum bytes/characters scanned across all files of a skill (10 MiB). */
 const MAX_SCAN_TOTAL_BYTES = 10 * 1024 * 1024;
 
 /** Maximum UTF-16 code units kept per finding's decoded text. */
@@ -107,7 +104,7 @@ export function findHiddenContent(files: HashedFile[]): HiddenContent[] {
         path,
         line: lineNumberAt(newlineOffsets, index),
         kind,
-        text: capText(hidden, MAX_HIDDEN_TEXT_LENGTH).replace(UNDRAWN, (c) => `<${codePoint(c)}>`),
+        text: capText(hidden).replace(UNDRAWN, (c) => `<${codePoint(c)}>`),
         index,
       });
     };
@@ -118,7 +115,6 @@ export function findHiddenContent(files: HashedFile[]): HiddenContent[] {
       let htmlMatches = 0;
       for (const match of prose.matchAll(HTML_COMMENT)) {
         const [start, end] = match.indices![1]!;
-        if (start === end) continue;
         const comment = text.slice(start, end).trim();
         if (comment) {
           add('html-comment', match.index, comment);
@@ -138,19 +134,14 @@ export function findHiddenContent(files: HashedFile[]): HiddenContent[] {
       const run = match[2]!;
       if (match[1] && FLAG_TAGS.test(run)) continue;
       let ascii = '';
-      let truncated = false;
       for (const c of run) {
         const code = c.codePointAt(0)! - 0xe0000;
         if (code >= 0x20 && code < 0x7f) {
-          if (ascii.length >= MAX_HIDDEN_TEXT_LENGTH) {
-            truncated = true;
-            break;
-          }
           ascii += String.fromCharCode(code);
+          if (ascii.length > MAX_HIDDEN_TEXT_LENGTH) break;
         }
       }
-      const decoded = ascii ? (truncated ? `${ascii}…` : ascii) : codePoints(run);
-      add('unicode-tags', match.index + match[1]!.length, decoded);
+      add('unicode-tags', match.index + match[1]!.length, ascii || codePoints(run));
       if (++tagMatches >= remaining) break;
     }
 
@@ -159,44 +150,31 @@ export function findHiddenContent(files: HashedFile[]): HiddenContent[] {
       const run = match[0];
       if (!SUPPLEMENTAL_SELECTOR.test(run)) continue;
       const bytes: number[] = [];
-      let truncated = false;
-      const maxBytes = MAX_HIDDEN_TEXT_LENGTH * 4;
       for (const c of run) {
-        if (bytes.length >= maxBytes) {
-          truncated = true;
-          break;
-        }
+        if (bytes.length >= MAX_HIDDEN_TEXT_LENGTH * 4) break;
         const code = c.codePointAt(0)!;
         bytes.push(code <= 0xfe0f ? code - 0xfe00 : code - 0xe0100 + 16);
       }
-      const decoded = Buffer.from(bytes).toString('utf8');
-      const value = truncated && decoded.length <= MAX_HIDDEN_TEXT_LENGTH ? `${decoded}…` : decoded;
-      add('variation-selectors', match.index, value);
+      add('variation-selectors', match.index, Buffer.from(bytes).toString('utf8'));
       if (++selectorMatches >= remaining) break;
     }
 
-    // Scan bidi controls directly in O(n) and group matches per line.
-    const bidi = new RegExp(BIDI.source, 'g');
     let bidiMatches = 0;
-    let bidiMatch: RegExpExecArray | null;
-    while ((bidiMatch = bidi.exec(text)) !== null) {
-      const start = bidiMatch.index;
-      const nl = text.indexOf('\n', start);
-      const lineEnd = nl === -1 ? text.length : nl;
-      let controls = bidiMatch[0];
-      let eof = false;
-      let next: RegExpExecArray | null;
-      while ((next = bidi.exec(text)) !== null) {
-        if (next.index >= lineEnd) {
-          bidi.lastIndex = next.index;
-          break;
-        }
-        controls += next[0];
+    let bidiLine: { start: number; end: number; controls: string } | null = null;
+    for (const match of text.matchAll(BIDI)) {
+      if (bidiLine && match.index < bidiLine.end) {
+        bidiLine.controls += match[0];
+        continue;
       }
-      if (next === null) eof = true;
-      add('bidi-controls', start, codePoints(controls));
-      if (++bidiMatches >= remaining || eof || nl === -1) break;
+      if (bidiLine) {
+        add('bidi-controls', bidiLine.start, codePoints(bidiLine.controls));
+        bidiLine = null;
+        if (++bidiMatches >= remaining) break;
+      }
+      const nl = text.indexOf('\n', match.index);
+      bidiLine = { start: match.index, end: nl === -1 ? text.length : nl, controls: match[0] };
     }
+    if (bidiLine) add('bidi-controls', bidiLine.start, codePoints(bidiLine.controls));
 
     let invisibleMatches = 0;
     for (const match of text.matchAll(INVISIBLE)) {
@@ -237,10 +215,11 @@ function lineNumberAt(newlineOffsets: number[], index: number): number {
   return low + 1;
 }
 
-function capText(text: string, maxUnits: number): string {
-  if (text.length <= maxUnits) return text;
-  const code = text.charCodeAt(maxUnits - 1);
-  const end = code >= 0xd800 && code <= 0xdbff ? maxUnits - 1 : maxUnits;
+function capText(text: string): string {
+  if (text.length <= MAX_HIDDEN_TEXT_LENGTH) return text;
+  const code = text.charCodeAt(MAX_HIDDEN_TEXT_LENGTH - 1);
+  const end =
+    code >= 0xd800 && code <= 0xdbff ? MAX_HIDDEN_TEXT_LENGTH - 1 : MAX_HIDDEN_TEXT_LENGTH;
   return `${text.slice(0, end)}…`;
 }
 
@@ -251,81 +230,64 @@ function capText(text: string, maxUnits: number): string {
 function blankMarkdownCode(text: string): string {
   if (!text.includes('`') && !text.includes('~')) return text;
 
-  const out: string[] = [];
-  let fenceChar: '`' | '~' | null = null;
+  const lines = text.split('\n');
+  let fenceChar: string | null = null;
   let fenceLen = 0;
-  let lineStart = 0;
 
-  while (lineStart <= text.length) {
-    const nl = text.indexOf('\n', lineStart);
-    const lineEnd = nl === -1 ? text.length : nl;
-    const line = text.slice(lineStart, lineEnd);
-
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    const fence = parseFence(line);
     if (fenceChar !== null) {
-      out.push(' '.repeat(line.length));
-      const fence = parseFence(line);
+      lines[i] = ' '.repeat(line.length);
       if (fence && fence.char === fenceChar && fence.len >= fenceLen && fence.isClosing) {
         fenceChar = null;
-        fenceLen = 0;
       }
+    } else if (fence && !(fence.char === '`' && fence.hasBacktickInInfo) && i < lines.length - 1) {
+      fenceChar = fence.char;
+      fenceLen = fence.len;
+      lines[i] = ' '.repeat(line.length);
     } else {
-      const fence = parseFence(line);
-      if (fence && !(fence.char === '`' && fence.hasBacktickInInfo) && nl !== -1) {
-        fenceChar = fence.char;
-        fenceLen = fence.len;
-        out.push(' '.repeat(line.length));
-      } else {
-        out.push(blankInlineCode(line));
-      }
+      lines[i] = blankInlineCode(line);
     }
-
-    if (nl === -1) break;
-    lineStart = nl + 1;
   }
 
-  return out.join('\n');
+  return lines.join('\n');
 }
 
-function parseFence(
-  line: string
-): { char: '`' | '~'; len: number; hasBacktickInInfo: boolean; isClosing: boolean } | null {
+function parseFence(line: string) {
   let i = 0;
-  while (i < 3 && i < line.length && line[i] === ' ') i++;
-  const ch = line[i];
-  if (ch !== '`' && ch !== '~') return null;
+  while (i < 3 && line[i] === ' ') i++;
+  const char = line[i];
+  if (char !== '`' && char !== '~') return null;
   const start = i;
-  while (i < line.length && line[i] === ch) i++;
+  while (line[i] === char) i++;
   const len = i - start;
   if (len < 3) return null;
-  let isClosing = true;
-  let hasBacktickInInfo = false;
-  for (; i < line.length; i++) {
-    const c = line[i]!;
-    if (c === '`') hasBacktickInInfo = true;
-    if (c !== ' ' && c !== '\t' && c !== '\r') isClosing = false;
-  }
-  return { char: ch, len, hasBacktickInInfo, isClosing };
+  const rest = line.slice(i);
+  return {
+    char,
+    len,
+    hasBacktickInInfo: rest.includes('`'),
+    isClosing: /^[ \t\r]*$/.test(rest),
+  };
 }
 
 function blankInlineCode(line: string): string {
-  if (!line.includes('`')) return line;
+  const first = line.indexOf('`');
+  if (first === -1) return line;
 
   const runs: Array<{ start: number; len: number }> = [];
   const byLen = new Map<number, number[]>();
-  for (let i = 0; i < line.length;) {
-    if (line[i] !== '`') {
-      i++;
-      continue;
-    }
+  for (let i = first; i !== -1; i = line.indexOf('`', i)) {
     const start = i;
-    while (i < line.length && line[i] === '`') i++;
+    while (line[i] === '`') i++;
     const len = i - start;
-    const runIndex = runs.length;
-    runs.push({ start, len });
     const list = byLen.get(len);
-    if (list) list.push(runIndex);
-    else byLen.set(len, [runIndex]);
+    if (list) list.push(runs.length);
+    else byLen.set(len, [runs.length]);
+    runs.push({ start, len });
   }
+  if (runs.length < 2) return line;
 
   const cursor = new Map<number, number>();
   let out = '';
@@ -340,16 +302,14 @@ function blankInlineCode(line: string): string {
       const closeIndex = indices[c]!;
       const close = runs[closeIndex]!;
       const end = close.start + close.len;
-      out += line.slice(pos, open.start);
-      out += ' '.repeat(end - open.start);
+      out += line.slice(pos, open.start) + ' '.repeat(end - open.start);
       pos = end;
       i = closeIndex + 1;
     } else {
       i++;
     }
   }
-  if (pos === 0) return line;
-  return out + line.slice(pos);
+  return pos === 0 ? line : out + line.slice(pos);
 }
 
 function codePoint(char: string): string {

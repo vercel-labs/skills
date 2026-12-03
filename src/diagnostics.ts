@@ -52,8 +52,6 @@ const HIDDEN_CONTENT_LABELS: Record<string, string> = {
   'invisible-characters': 'invisible characters',
 } satisfies Record<HiddenContentKind, string>;
 
-type HiddenContentFound = Array<{ path: string; line: number; kind: string; text: string }>;
-
 const truncateCodePoints = (text: string, max: number): string => {
   let count = 0;
   let cut = 0;
@@ -65,7 +63,9 @@ const truncateCodePoints = (text: string, max: number): string => {
   return text;
 };
 
-const hiddenContentLines = (found: HiddenContentFound) =>
+const hiddenContentLines = (
+  found: Array<{ path: string; line: number; kind: string; text: string }>
+) =>
   found
     .slice(0, 8)
     .map(({ path, line, kind, text }) => {
