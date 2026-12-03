@@ -91,6 +91,7 @@ import {
 } from './pipeline.ts';
 import { handleWellKnownSkills } from './well-known.ts';
 import {
+  applyAddGitignore,
   reportInstallResults,
   groupByPlugin,
   pushByPlugin,
@@ -127,6 +128,8 @@ export interface AddOptions {
   quiet?: boolean;
   /** Skip skills.sh security audit checks. */
   bypassAudit?: boolean;
+  /** Add project-scoped installed skill paths to `.gitignore`. */
+  gitignore?: boolean;
 }
 
 /** One entry per skill in `add --json` output. */
@@ -881,6 +884,16 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
       }
     }
 
+    // Update .gitignore for project-scoped installs when --gitignore is passed
+    if (options.gitignore && successful.length > 0 && !installGlobally) {
+      const writtenPaths = successful
+        .flatMap((r) =>
+          r.skipped ? (r.canonicalPath ? [r.canonicalPath] : []) : [r.canonicalPath, r.path]
+        )
+        .filter((p): p is string => Boolean(p));
+      await applyAddGitignore(cwd, writtenPaths);
+    }
+
     // JSON output: one entry per skill, collapsing per-skill×agent results.
     // A skill is failed if any target failed, otherwise installed.
     if (jsonMode) {
@@ -1054,6 +1067,7 @@ const ADD_OPTIONS = {
   subagent: { type: 'list', value: 'a subagent name' },
   rename: { type: 'string', value: 'a skill name' },
   'bypass-audit': { type: 'boolean' },
+  gitignore: { type: 'boolean' },
 } as const;
 
 // Parse command line options from args array. Unknown options are ignored:
@@ -1077,6 +1091,7 @@ export function parseAddOptions(args: string[]): {
     copy: values.copy,
     subagent: values.subagent,
     bypassAudit: values['bypass-audit'],
+    gitignore: values.gitignore,
   };
 
   const rename = values.rename?.at(-1);

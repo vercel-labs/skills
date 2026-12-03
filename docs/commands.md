@@ -78,6 +78,7 @@ For GitHub tree lookups, `skills` first tries the API anonymously, then an expli
 | `--all`                   | Install all skills to all agents without prompts                                                                                                            |
 | `-q, --quiet`             | Suppress informational output                                                                                                                               |
 | `--bypass-audit`          | Skip skills.sh security audit checks                                                                                                                        |
+| `--gitignore`             | Add project-scoped installed skill paths to `.gitignore` (skips target folders already ignored)                                                             |
 
 ### Examples
 

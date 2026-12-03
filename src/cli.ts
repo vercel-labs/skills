@@ -186,6 +186,7 @@ ${BOLD}Add Options:${RESET}
   --json                 Output results as JSON (machine-readable, no ANSI codes)
   -q, --quiet            Suppress informational output
   --bypass-audit         Skip skills.sh security audit checks
+  --gitignore            Add project-scoped installed skill paths to .gitignore
 
 ${BOLD}Use Options:${RESET}
   -s, --skill <skill>    Specify the skill to use

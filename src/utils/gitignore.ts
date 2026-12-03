@@ -1,6 +1,6 @@
 import { existsSync } from 'fs';
-import { readFile, writeFile } from 'fs/promises';
-import { dirname, join, posix, relative, resolve, sep } from 'path';
+import { lstat, readFile, writeFile } from 'fs/promises';
+import { dirname, isAbsolute, join, posix, relative, resolve, sep } from 'path';
 
 export const GITIGNORE_START_MARKER = '# skills:start';
 export const GITIGNORE_END_MARKER = '# skills:end';
@@ -500,6 +500,129 @@ export function parseManagedEntryPath(entry: string): string {
 }
 
 /**
+ * Whether any directory between `cwd` and `dirname(dest)` is itself a symlink
+ * (e.g. `.claude/skills -> ../.agents/skills`). Git tracks the directory symlink
+ * itself rather than paths beneath it, so entries beneath it do not belong in `.gitignore`.
+ */
+export async function hasSymlinkParentDir(dest: string, cwd: string): Promise<boolean> {
+  const relParent = relative(cwd, dirname(dest));
+  if (!relParent || relParent === '.' || relParent.startsWith('..') || isAbsolute(relParent)) {
+    return false;
+  }
+  let current = resolve(cwd);
+  for (const segment of relParent.split(sep)) {
+    current = join(current, segment);
+    const stats = await lstat(current).catch(() => null);
+    if (stats?.isSymbolicLink()) return true;
+  }
+  return false;
+}
+
+/**
+ * Inspect absolute paths written inside `cwd` and return normalized POSIX entries
+ * for paths that actually exist on disk and do not sit beneath a symlinked parent.
+ */
+export async function collectInstalledPathsForGitignore(
+  cwd: string,
+  paths: readonly string[]
+): Promise<SyncedSkillPath[]> {
+  const byRel = new Map<string, boolean>();
+  for (const dest of new Set(paths)) {
+    const rel = relative(cwd, dest);
+    if (!rel || rel === '.' || rel.startsWith('..') || isAbsolute(rel)) continue;
+    const stats = await lstat(dest).catch(() => null);
+    if (!stats) continue;
+    if (await hasSymlinkParentDir(dest, cwd)) continue;
+    const relPath = toPosixPath(rel);
+    const isDir = stats.isDirectory();
+    const existing = byRel.get(relPath);
+    byRel.set(relPath, existing === undefined ? isDir : existing && isDir);
+  }
+  return [...byRel.entries()].map(([relPath, isDir]) => ({ relPath, isDir }));
+}
+
+/**
+ * Add installed skill paths (e.g. from `skills add --gitignore`) into the
+ * `# skills:start` / `# skills:end` managed section of `cwd/.gitignore`,
+ * preserving existing managed entries and skipping any path whose target folder
+ * is already ignored by user `.gitignore` rules.
+ */
+export async function addPathsToGitignore(options: {
+  cwd: string;
+  paths: readonly SyncedSkillPath[];
+}): Promise<UpdateSyncGitignoreResult> {
+  const { cwd, paths } = options;
+  if (paths.length === 0) {
+    return { status: 'unchanged', added: [], removed: [] };
+  }
+
+  const gitignorePath = join(cwd, '.gitignore');
+  const gitRoot = findGitRoot(cwd);
+
+  let existingContent: string | null = null;
+  try {
+    existingContent = await readFile(gitignorePath, 'utf-8');
+  } catch (error) {
+    if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) {
+      throw error;
+    }
+  }
+
+  let previousEntries: string[] = [];
+  if (existingContent !== null) {
+    const { lines } = splitLines(existingContent);
+    const block = findManagedBlock(lines);
+    if (block === 'malformed') {
+      return { status: 'malformed', added: [], removed: [] };
+    }
+    if (block) {
+      previousEntries = block.entries;
+    }
+  }
+
+  const candidates = new Map<string, boolean>();
+  for (const { relPath, isDir } of paths) {
+    const normalized = parseManagedEntryPath(relPath);
+    if (!normalized) continue;
+    const existing = candidates.get(normalized);
+    candidates.set(normalized, existing === undefined ? isDir : existing && isDir);
+  }
+
+  for (const entry of previousEntries) {
+    const normalized = parseManagedEntryPath(entry);
+    if (!normalized || candidates.has(normalized)) continue;
+    const stats = await lstat(resolve(cwd, normalized)).catch(() => null);
+    candidates.set(normalized, stats?.isDirectory() ?? false);
+  }
+
+  const checker = new UserGitignoreChecker(cwd, gitRoot, existingContent);
+  const desiredEntries: string[] = [];
+  for (const [relPath, isDir] of candidates) {
+    if (await checker.isCoveredByUserRules(relPath, isDir)) continue;
+    desiredEntries.push(formatGitignoreEntry(relPath));
+  }
+  desiredEntries.sort(compareCodepoint);
+
+  const nextContent = updateManagedBlock(existingContent, desiredEntries);
+  if (nextContent === null || nextContent === existingContent) {
+    return { status: 'unchanged', added: [], removed: [] };
+  }
+
+  const prevSet = new Set(previousEntries);
+  const nextSet = new Set(desiredEntries);
+  const added = desiredEntries.filter((e) => !prevSet.has(e));
+  const removed = previousEntries.filter((e) => !nextSet.has(e));
+
+  await writeFile(gitignorePath, nextContent, 'utf-8');
+
+  return {
+    status: existingContent === null ? 'created' : 'updated',
+    added,
+    removed,
+  };
+}
+
+/**
  * Reconcile `cwd/.gitignore` with the current set of synced skill paths.
  */
 export async function updateSyncGitignore(options: {
@@ -511,10 +634,27 @@ export async function updateSyncGitignore(options: {
   syncedPaths: readonly SyncedSkillPath[];
   /** Active sanitized skill names owned by sync (used to preserve teammate agent entries). */
   activeSkillNames: ReadonlySet<string>;
+  /**
+   * Skill names installed outside sync (e.g. `skills add --gitignore`) whose
+   * existing entries in the managed block should be preserved.
+   */
+  preservedSkillNames?: ReadonlySet<string>;
+  /** Sanitized skill names being pruned in this run (used so `--dry-run` previews their removal). */
+  prunedSkillNames?: ReadonlySet<string>;
   /** Known project-relative skills directories (e.g. `.agents/skills`, `.claude/skills`). */
   knownSkillsDirs: ReadonlySet<string>;
 }): Promise<UpdateSyncGitignoreResult> {
-  const { cwd, mode, frozen, dryRun, syncedPaths, activeSkillNames, knownSkillsDirs } = options;
+  const {
+    cwd,
+    mode,
+    frozen,
+    dryRun,
+    syncedPaths,
+    activeSkillNames,
+    preservedSkillNames,
+    prunedSkillNames,
+    knownSkillsDirs,
+  } = options;
 
   if (mode === 'never') {
     return { status: 'skipped', added: [], removed: [] };
@@ -562,15 +702,30 @@ export async function updateSyncGitignore(options: {
     candidates.set(normalized, existing === undefined ? isDir : existing && isDir);
   }
 
-  // Keep existing managed entries for active synced skills from other agents
-  // (e.g. teammates using a different agent) so sync does not ping-pong `.gitignore`.
+  // Keep existing managed entries for:
+  // 1. active synced skills from other agents (e.g. teammates using a different agent)
+  // 2. skills installed outside sync (e.g. `skills add --gitignore`) that are still
+  //    locked or present on disk
   for (const entry of previousEntries) {
     const normalized = parseManagedEntryPath(entry);
     if (!normalized || candidates.has(normalized)) continue;
     const parentDir = posix.dirname(normalized);
     const skillName = posix.basename(normalized);
-    if (knownSkillsDirs.has(parentDir) && activeSkillNames.has(skillName)) {
-      candidates.set(normalized, false);
+    const isKnownSkillDir = knownSkillsDirs.has(parentDir);
+    if (
+      (isKnownSkillDir && activeSkillNames.has(skillName)) ||
+      preservedSkillNames?.has(skillName)
+    ) {
+      const stats = await lstat(resolve(cwd, normalized)).catch(() => null);
+      candidates.set(normalized, stats?.isDirectory() ?? false);
+      continue;
+    }
+    // Preserve unlocked non-sync installs (e.g. signed-URL downloads or Eve subagent
+    // paths added with `skills add --gitignore`) as long as they still exist on disk
+    // and are not being pruned in this run.
+    const stats = await lstat(resolve(cwd, normalized)).catch(() => null);
+    if (stats && !activeSkillNames.has(skillName) && !prunedSkillNames?.has(skillName)) {
+      candidates.set(normalized, stats.isDirectory());
     }
   }
 

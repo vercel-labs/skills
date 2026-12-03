@@ -52,6 +52,7 @@ import {
 import {
   GITIGNORE_END_MARKER,
   GITIGNORE_START_MARKER,
+  hasSymlinkParentDir,
   updateSyncGitignore,
   type GitignoreMode,
   type SyncedSkillPath,
@@ -676,23 +677,6 @@ function isRemoteInstalled(
     : request.skills.every((name) => installed.includes(sanitizeName(name)));
 }
 
-/**
- * Whether any directory between `cwd` and `dirname(dest)` is itself a symlink
- * (e.g. `.claude/skills -> ../.agents/skills`). Git tracks the directory symlink
- * itself rather than paths beneath it, so entries beneath it do not belong in `.gitignore`.
- */
-async function hasSymlinkParentDir(dest: string, cwd: string): Promise<boolean> {
-  const relParent = relative(cwd, dirname(dest));
-  if (!relParent || relParent === '.' || relParent.startsWith('..')) return false;
-  let current = resolve(cwd);
-  for (const segment of relParent.split(sep)) {
-    current = join(current, segment);
-    const stats = await lstat(current).catch(() => null);
-    if (stats?.isSymbolicLink()) return true;
-  }
-  return false;
-}
-
 function getKnownSkillsDirs(cwd: string): Set<string> {
   return new Set<string>([
     relative(cwd, getCanonicalSkillsDir(false, cwd)).split(sep).join('/'),
@@ -772,12 +756,15 @@ async function reconcileSyncGitignore(params: {
     const currentLock = await readLocalLock(cwd).catch(() => fallbackLock);
     const lockBySanitizedName = new Map<string, LocalSkillLockEntry>();
     const activeSkillNames = new Set<string>();
+    const preservedSkillNames = new Set<string>();
 
     for (const [key, entry] of Object.entries(currentLock.skills)) {
       const sanitized = sanitizeName(key);
       lockBySanitizedName.set(sanitized, entry);
       if (installedBySync(entry)) {
         activeSkillNames.add(sanitized);
+      } else {
+        preservedSkillNames.add(sanitized);
       }
     }
 
@@ -792,9 +779,10 @@ async function reconcileSyncGitignore(params: {
       activeSkillNames.add(sanitizeName(name));
     }
 
+    const prunedSkillNames = new Set(prunedSkills.map((name) => sanitizeName(name)));
     if (dryRun) {
-      for (const name of prunedSkills) {
-        activeSkillNames.delete(sanitizeName(name));
+      for (const name of prunedSkillNames) {
+        activeSkillNames.delete(name);
       }
     }
 
@@ -833,6 +821,8 @@ async function reconcileSyncGitignore(params: {
       dryRun,
       syncedPaths: [...syncedPathsByRel.entries()].map(([relPath, isDir]) => ({ relPath, isDir })),
       activeSkillNames,
+      preservedSkillNames,
+      prunedSkillNames,
       knownSkillsDirs: getKnownSkillsDirs(cwd),
     });
 

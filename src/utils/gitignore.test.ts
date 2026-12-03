@@ -7,6 +7,7 @@ import {
   GITIGNORE_END_MARKER,
   GITIGNORE_START_MARKER,
   UserGitignoreChecker,
+  addPathsToGitignore,
   findGitRoot,
   findManagedBlock,
   stripManagedBlock,
@@ -347,6 +348,103 @@ describe('gitignore utilities', () => {
           GITIGNORE_END_MARKER,
           '',
         ].join('\n')
+      );
+    });
+
+    it('preserves entries added outside sync (e.g. skills add --gitignore)', async () => {
+      writeFileSync(
+        join(testDir, '.gitignore'),
+        [
+          'node_modules',
+          '',
+          GITIGNORE_START_MARKER,
+          '/.agents/skills/added-skill',
+          '/.claude/skills/added-skill',
+          '/.agents/skills/pruned-skill',
+          GITIGNORE_END_MARKER,
+          '',
+        ].join('\n')
+      );
+
+      const res = await updateSyncGitignore({
+        cwd: testDir,
+        mode: 'auto',
+        frozen: false,
+        dryRun: false,
+        syncedPaths: [{ relPath: '.agents/skills/synced-skill', isDir: false }],
+        activeSkillNames: new Set(['synced-skill']),
+        preservedSkillNames: new Set(['added-skill']),
+        prunedSkillNames: new Set(['pruned-skill']),
+        knownSkillsDirs,
+      });
+
+      expect(res).toEqual({
+        status: 'updated',
+        added: ['/.agents/skills/synced-skill'],
+        removed: ['/.agents/skills/pruned-skill'],
+      });
+      expect(readFileSync(join(testDir, '.gitignore'), 'utf-8')).toBe(
+        [
+          'node_modules',
+          '',
+          GITIGNORE_START_MARKER,
+          '/.agents/skills/added-skill',
+          '/.agents/skills/synced-skill',
+          '/.claude/skills/added-skill',
+          GITIGNORE_END_MARKER,
+          '',
+        ].join('\n')
+      );
+    });
+  });
+
+  describe('addPathsToGitignore', () => {
+    it('creates, merges, and skips paths whose target folder is already ignored', async () => {
+      const first = await addPathsToGitignore({
+        cwd: testDir,
+        paths: [
+          { relPath: '.agents/skills/alpha', isDir: true },
+          { relPath: '.claude/skills/alpha', isDir: false },
+        ],
+      });
+      expect(first).toEqual({
+        status: 'created',
+        added: ['/.agents/skills/alpha', '/.claude/skills/alpha'],
+        removed: [],
+      });
+
+      const second = await addPathsToGitignore({
+        cwd: testDir,
+        paths: [{ relPath: '.agents/skills/beta', isDir: true }],
+      });
+      expect(second).toEqual({
+        status: 'updated',
+        added: ['/.agents/skills/beta'],
+        removed: [],
+      });
+      expect(readFileSync(join(testDir, '.gitignore'), 'utf-8')).toBe(
+        [
+          GITIGNORE_START_MARKER,
+          '/.agents/skills/alpha',
+          '/.agents/skills/beta',
+          '/.claude/skills/alpha',
+          GITIGNORE_END_MARKER,
+          '',
+        ].join('\n')
+      );
+
+      // Adding a skill under a folder already ignored by user rules is a no-op.
+      writeFileSync(join(testDir, '.gitignore'), '.agents/skills/\n.claude/\n');
+      const covered = await addPathsToGitignore({
+        cwd: testDir,
+        paths: [
+          { relPath: '.agents/skills/gamma', isDir: true },
+          { relPath: '.claude/skills/gamma', isDir: false },
+        ],
+      });
+      expect(covered).toEqual({ status: 'unchanged', added: [], removed: [] });
+      expect(readFileSync(join(testDir, '.gitignore'), 'utf-8')).toBe(
+        '.agents/skills/\n.claude/\n'
       );
     });
   });
