@@ -2,7 +2,6 @@ import { lstat, realpath } from 'fs/promises';
 import { dirname, join, resolve } from 'path';
 
 const cloneRoots = new Set<string>();
-const cloneRootByPath = new Map<string, string>();
 
 /**
  * Record a directory created by `cloneRepo()` as a trusted clone root for the
@@ -10,25 +9,12 @@ const cloneRootByPath = new Map<string, string>();
  * forge clone provenance by shipping a marker file.
  */
 export async function markClone(dir: string): Promise<void> {
-  const resolved = resolve(dir);
   const real = await realpath(dir).catch(() => null);
-  if (!real) return;
-  cloneRoots.add(real);
-  cloneRootByPath.set(resolved, real);
+  if (real) cloneRoots.add(real);
 }
 
-/** Remove a directory from the trusted clone root registry on cleanup. */
 export async function unmarkClone(dir: string): Promise<void> {
-  const resolved = resolve(dir);
-  const mapped = cloneRootByPath.get(resolved);
-  if (mapped) {
-    cloneRoots.delete(mapped);
-    cloneRootByPath.delete(resolved);
-  }
-  const real = await realpath(dir).catch(() => null);
-  if (real) {
-    cloneRoots.delete(real);
-  }
+  cloneRoots.delete(await realpath(dir).catch(() => resolve(dir)));
 }
 
 export async function findCloneRoot(path: string): Promise<string | null> {
