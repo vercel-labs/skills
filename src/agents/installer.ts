@@ -80,6 +80,34 @@ export function pathsOverlap(pathA: string, pathB: string): boolean {
   return isPathSafe(pathA, pathB) || isPathSafe(pathB, pathA);
 }
 
+/** Agents that load a folder containing `.claude-plugin/plugin.json` as a skills-dir plugin. */
+const SKILLS_DIR_PLUGIN_AGENTS: ReadonlySet<AgentType> = new Set<AgentType>(['claude-code']);
+
+export interface SkillInstallUnit {
+  /** Directory to copy or link. */
+  sourceDir: string;
+  /** Directory name to install under. */
+  name: string;
+  /** True when the whole skills-dir plugin is the unit, not one skill folder. */
+  plugin: boolean;
+}
+
+/**
+ * The unit to install for `skill` on `agentType`.
+ *
+ * A skill inside a skills-dir plugin installs the whole plugin folder under the
+ * plugin name, so `.claude-plugin/`, `hooks/` and sibling skills survive. Other
+ * agents keep installing the skill folder itself.
+ */
+export function getSkillInstallUnit(skill: Skill, agentType: AgentType): SkillInstallUnit {
+  const pluginName = skill.pluginName?.trim();
+  if (skill.pluginRoot && pluginName && SKILLS_DIR_PLUGIN_AGENTS.has(agentType)) {
+    return { sourceDir: skill.pluginRoot, name: pluginName, plugin: true };
+  }
+
+  return { sourceDir: skill.path, name: skill.name || basename(skill.path), plugin: false };
+}
+
 export function shouldSkipProjectAgentDir(
   agentType: AgentType,
   isGlobal: boolean,
@@ -419,7 +447,6 @@ async function installForAgent(
       await source.writeTo(agentDir);
       return { success: true, path: agentDir, mode: 'copy' };
     }
-
     // Reuse an existing canonical copy when only adding another agent's link.
     const sourceIsCanonical = !!source.path && resolve(source.path) === resolve(canonicalDir);
     if (source.path && !sourceIsCanonical && pathsOverlap(source.path, canonicalDir)) {
@@ -458,11 +485,12 @@ export function installSkillForAgent(
   agentType: AgentType,
   options: InstallOptions = {}
 ): Promise<InstallResult> {
+  const unit = getSkillInstallUnit(skill, agentType);
   return installForAgent(
-    skill.name || basename(skill.path),
+    unit.name,
     {
-      path: skill.path,
-      writeTo: (dir) => replaceWithSkillCopy(skill.path, dir, agentType),
+      path: unit.sourceDir,
+      writeTo: (dir) => replaceWithSkillCopy(unit.sourceDir, dir, agentType, !unit.plugin),
       skipMissingAgentRoot: true,
     },
     agentType,
@@ -574,13 +602,17 @@ async function assertSkillMdCopyable(skillDir: string): Promise<void> {
   }
 }
 
-/** Replace `dest` with a copy of the skill at `src`, leaving `dest` alone when the copy would have no SKILL.md. */
+/**
+ * Replace `dest` with a copy of the skill at `src`, leaving `dest` alone when
+ * the copy would have no SKILL.md. Skills-dir plugins have no root SKILL.md.
+ */
 async function replaceWithSkillCopy(
   src: string,
   dest: string,
-  agentType?: AgentType
+  agentType?: AgentType,
+  requireSkillMd = true
 ): Promise<void> {
-  await assertSkillMdCopyable(src);
+  if (requireSkillMd) await assertSkillMdCopyable(src);
   await cleanAndCreateDirectory(dest);
   await copyDirectory(src, dest, agentType);
 }

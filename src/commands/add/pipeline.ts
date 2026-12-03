@@ -17,6 +17,7 @@ import {
   installSkillForAgent,
   installBlobSkillForAgent,
   installWellKnownSkillForAgent,
+  getSkillInstallUnit,
   sanitizeName,
   setInstalledSkillName,
   shouldSkipProjectAgentDir,
@@ -524,6 +525,9 @@ export async function installToTargets(
   placement: InstallPlacement
 ): Promise<TargetInstallResult[]> {
   const results: TargetInstallResult[] = [];
+  // A skills-dir plugin is one unit: install it once per target even when
+  // several of its skills are selected.
+  const installedPluginUnits = new Map<string, TargetInstallResult>();
   const createsRoot = (agent: AgentType) => placement.createMissingAgentRoot?.(agent) ?? false;
   const cwd = placement.cwd || process.cwd();
   for (const skill of skills) {
@@ -538,6 +542,18 @@ export async function installToTargets(
       );
     for (const target of targets) {
       const { agent, subagent } = target;
+      const unit = getSkillInstallUnit(skill, agent);
+      const unitKey = unit.plugin ? `${agent}:${subagent ?? ''}:${unit.sourceDir}` : null;
+      const installedUnit = unitKey ? installedPluginUnits.get(unitKey) : undefined;
+      if (installedUnit) {
+        results.push({
+          ...installedUnit,
+          skill: getSkillDisplayName(skill),
+          pluginName: skill.pluginName,
+        });
+        continue;
+      }
+
       const installOptions = {
         global: placement.global,
         cwd: placement.cwd,
@@ -575,13 +591,15 @@ export async function installToTargets(
           if (path) await setInstalledSkillName(path, skill.name);
         }
       }
-      results.push({
+      const targetResult: TargetInstallResult = {
         skill: getSkillDisplayName(skill),
         agent: targetDisplayName(target),
         agentType: agent,
         pluginName: skill.pluginName,
         ...result,
-      });
+      };
+      results.push(targetResult);
+      if (unitKey) installedPluginUnits.set(unitKey, targetResult);
     }
   }
   return results;

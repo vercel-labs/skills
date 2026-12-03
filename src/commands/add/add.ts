@@ -28,7 +28,12 @@ import {
   filterSkillsForAdd,
   shouldInstallInternalSkills,
 } from '../../skills/discovery.ts';
-import { isSkillInstalled, getCanonicalPath, type InstallMode } from '../../agents/installer.ts';
+import {
+  isSkillInstalled,
+  getCanonicalPath,
+  getSkillInstallUnit,
+  type InstallMode,
+} from '../../agents/installer.ts';
 import { agents, getEveSubagents } from '../../agents/definitions.ts';
 import { track } from '../../utils/telemetry.ts';
 import {
@@ -669,7 +674,7 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
 
     // Check which skills would be overwritten or blocked by a category directory
     const { overwriteStatus, categoryConflicts } = await checkInstallPlan(
-      selectedSkills.map((skill) => skill.name),
+      selectedSkills,
       installTargets,
       installGlobally
     );
@@ -679,14 +684,14 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
       for (const skill of skills) {
         if (summaryLines.length > 0) summaryLines.push('');
 
-        const canonicalPath =
-          installTargets.length === 1
-            ? getCanonicalPath(skill.name, {
-                global: installGlobally,
-                agent: installTargets[0]!.agent,
-                eveSubagent: installTargets[0]!.subagent,
-              })
-            : getCanonicalPath(skill.name, { global: installGlobally });
+        const singleTarget = installTargets.length === 1 ? installTargets[0]! : undefined;
+        const canonicalPath = singleTarget
+          ? getCanonicalPath(getSkillInstallUnit(skill, singleTarget.agent).name, {
+              global: installGlobally,
+              agent: singleTarget.agent,
+              eveSubagent: singleTarget.subagent,
+            })
+          : getCanonicalPath(skill.name, { global: installGlobally });
         const shortCanonical = shortenPath(canonicalPath, cwd);
         summaryLines.push(`${pc.cyan(shortCanonical)}`);
         const skillConflicts = categoryConflicts.get(skill.name);

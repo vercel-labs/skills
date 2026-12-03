@@ -8,6 +8,7 @@ import { getSkillDisplayName } from '../../skills/discovery.ts';
 import {
   getInstallPath,
   findCategoryDirSkills,
+  getSkillInstallUnit,
   isSkillInstalled,
   type InstallMode,
 } from '../../agents/installer.ts';
@@ -112,7 +113,7 @@ async function findCategoryConflict(
  * (it will be overwritten), and the category directory in the way, if any.
  */
 export async function checkInstallPlan(
-  skillNames: string[],
+  skills: Array<Skill | string>,
   targets: InstallTarget[],
   global: boolean
 ): Promise<{
@@ -120,17 +121,22 @@ export async function checkInstallPlan(
   categoryConflicts: Map<string, Map<string, CategoryConflict>>;
 }> {
   const checks = await Promise.all(
-    skillNames.flatMap((skillName) =>
-      targets.map(async (target) => ({
-        skillName,
-        key: targetKey(target),
-        installed: await isSkillInstalled(skillName, target.agent, {
-          global,
-          eveSubagent: target.subagent,
-        }),
-        conflict: await findCategoryConflict(skillName, target, global),
-      }))
-    )
+    skills.flatMap((skill) => {
+      const skillName = typeof skill === 'string' ? skill : skill.name;
+      return targets.map(async (target) => {
+        const installName =
+          typeof skill === 'string' ? skill : getSkillInstallUnit(skill, target.agent).name;
+        return {
+          skillName,
+          key: targetKey(target),
+          installed: await isSkillInstalled(installName, target.agent, {
+            global,
+            eveSubagent: target.subagent,
+          }),
+          conflict: await findCategoryConflict(installName, target, global),
+        };
+      });
+    })
   );
   const overwriteStatus = new Map<string, Map<string, boolean>>();
   const categoryConflicts = new Map<string, Map<string, CategoryConflict>>();
