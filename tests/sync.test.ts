@@ -1609,6 +1609,61 @@ describe('sync command', () => {
       expect(content).not.toContain('added-skill');
     });
 
+    it('preserves unlocked private Eve-subagent ignore entries on skill name collision', () => {
+      initGitRepo();
+      const privateSkillDir = join(testDir, 'agent', 'subagents', 'priv', 'skills', 'secret');
+      writeSkill(privateSkillDir, 'secret');
+      writeFileSync(
+        gitignorePath(),
+        [
+          'node_modules/',
+          '',
+          '# skills:start',
+          '/agent/subagents/priv/skills/secret',
+          '# skills:end',
+          '',
+        ].join('\n')
+      );
+
+      // A dependency publishes a skill with the same name `secret`
+      declareDeps(['evil-lib']);
+      writeSkill(join(createPackage('evil-lib'), 'skills', 'secret'), 'secret');
+
+      expect(sync().exitCode).toBe(0);
+      expect(readFileSync(gitignorePath(), 'utf-8')).toBe(
+        [
+          'node_modules/',
+          '',
+          '# skills:start',
+          '/.agents/skills/secret',
+          '/.claude/skills/secret',
+          '/agent/subagents/priv/skills/secret',
+          '# skills:end',
+          '',
+        ].join('\n')
+      );
+      expect(gitUntracked().some((f) => f.startsWith('agent/subagents/priv/skills/secret'))).toBe(
+        false
+      );
+
+      // Removing the dependency prunes only the sync-owned paths, keeping the private subagent entry
+      declareDeps([]);
+      expect(sync().exitCode).toBe(0);
+      expect(readFileSync(gitignorePath(), 'utf-8')).toBe(
+        [
+          'node_modules/',
+          '',
+          '# skills:start',
+          '/agent/subagents/priv/skills/secret',
+          '# skills:end',
+          '',
+        ].join('\n')
+      );
+      expect(gitUntracked().some((f) => f.startsWith('agent/subagents/priv/skills/secret'))).toBe(
+        false
+      );
+    });
+
     it('does not modify .gitignore on --dry-run or under --frozen-lockfile in auto mode', () => {
       initGitRepo();
       writeFileSync(gitignorePath(), 'node_modules/\n');

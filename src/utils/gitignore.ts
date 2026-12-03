@@ -639,8 +639,8 @@ export async function updateSyncGitignore(options: {
    * existing entries in the managed block should be preserved.
    */
   preservedSkillNames?: ReadonlySet<string>;
-  /** Sanitized skill names being pruned in this run (used so `--dry-run` previews their removal). */
-  prunedSkillNames?: ReadonlySet<string>;
+  /** Exact relative POSIX paths proven sync-owned and scheduled for pruning (for `--dry-run`). */
+  prunedPaths?: ReadonlySet<string>;
   /** Known project-relative skills directories (e.g. `.agents/skills`, `.claude/skills`). */
   knownSkillsDirs: ReadonlySet<string>;
 }): Promise<UpdateSyncGitignoreResult> {
@@ -652,7 +652,7 @@ export async function updateSyncGitignore(options: {
     syncedPaths,
     activeSkillNames,
     preservedSkillNames,
-    prunedSkillNames,
+    prunedPaths,
     knownSkillsDirs,
   } = options;
 
@@ -702,30 +702,39 @@ export async function updateSyncGitignore(options: {
     candidates.set(normalized, existing === undefined ? isDir : existing && isDir);
   }
 
-  // Keep existing managed entries for:
-  // 1. active synced skills from other agents (e.g. teammates using a different agent)
-  // 2. skills installed outside sync (e.g. `skills add --gitignore`) that are still
-  //    locked or present on disk
+  // Keep existing managed entries unless that exact path is a sync-managed path
+  // that was proven sync-owned and pruned (or is a missing path in a known skills
+  // directory that no longer belongs to any active or preserved skill).
   for (const entry of previousEntries) {
     const normalized = parseManagedEntryPath(entry);
     if (!normalized || candidates.has(normalized)) continue;
     const parentDir = posix.dirname(normalized);
     const skillName = posix.basename(normalized);
     const isKnownSkillDir = knownSkillsDirs.has(parentDir);
-    if (
-      (isKnownSkillDir && activeSkillNames.has(skillName)) ||
-      preservedSkillNames?.has(skillName)
-    ) {
+
+    // Sync never installs outside known skills directories (e.g. Eve subagents),
+    // so never drop those entries even if a dependency ships a colliding name.
+    if (!isKnownSkillDir) {
       const stats = await lstat(resolve(cwd, normalized)).catch(() => null);
       candidates.set(normalized, stats?.isDirectory() ?? false);
       continue;
     }
-    // Preserve unlocked non-sync installs (e.g. signed-URL downloads or Eve subagent
-    // paths added with `skills add --gitignore`) as long as they still exist on disk
-    // and are not being pruned in this run.
+
     const stats = await lstat(resolve(cwd, normalized)).catch(() => null);
-    if (stats && !activeSkillNames.has(skillName) && !prunedSkillNames?.has(skillName)) {
-      candidates.set(normalized, stats.isDirectory());
+    if (stats) {
+      // Files still exist at this path on disk. In a real run, any sync-owned
+      // pruned path has already been deleted; in a dry run, drop only exact
+      // paths proven sync-owned and scheduled for pruning.
+      if (!(dryRun && prunedPaths?.has(normalized))) {
+        candidates.set(normalized, stats.isDirectory());
+      }
+      continue;
+    }
+
+    // Path does not exist on disk: keep teammate agent entries for skills that
+    // are still active or preserved (e.g. `skills add --gitignore`).
+    if (activeSkillNames.has(skillName) || preservedSkillNames?.has(skillName)) {
+      candidates.set(normalized, false);
     }
   }
 

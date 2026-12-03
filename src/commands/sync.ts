@@ -465,7 +465,7 @@ async function pruneStaleSkills(
   keepRemote: (entry: LocalSkillLockEntry, name: string) => boolean,
   lock: LocalSkillLockFile,
   dryRun: boolean
-): Promise<string[]> {
+): Promise<{ stale: string[]; prunedPaths: string[] }> {
   const canonicalBase = getCanonicalSkillsDir(false, cwd);
   const lockKeys = new Map<string, string>();
   const explicit = new Set<string>();
@@ -483,9 +483,10 @@ async function pruneStaleSkills(
     if (await linksIntoNodeModules(join(canonicalBase, name))) candidates.add(name);
   }
   const stale = [...candidates].filter((name) => !keep.has(name) && !explicit.has(name)).sort();
-  if (dryRun || stale.length === 0) return stale;
+  if (stale.length === 0) return { stale, prunedPaths: [] };
 
   const allAgents = Object.keys(agents) as AgentType[];
+  const prunedPaths: string[] = [];
   for (const name of stale) {
     const canonicalDir = join(canonicalBase, name);
     const key = lockKeys.get(name);
@@ -495,21 +496,27 @@ async function pruneStaleSkills(
       ...allAgents.map((agent) => getInstallPath(name, agent, { cwd })),
     ]);
     for (const dest of destinations) {
+      if (!(await lstat(dest).catch(() => null))) continue;
       if (await foreignDestination(dest, canonicalDir, lockEntry, cwd)) continue;
       if (dest !== canonicalDir && (await isUnmanagedRepoDir(dest, cwd, lockEntry))) {
-        warn(diagnostics.SKILLS_REMOVE_UNMANAGED_DIR_KEPT({ path: shortenPath(dest, cwd) }));
+        if (!dryRun) {
+          warn(diagnostics.SKILLS_REMOVE_UNMANAGED_DIR_KEPT({ path: shortenPath(dest, cwd) }));
+        }
         continue;
       }
-      await rm(dest, { recursive: true, force: true });
+      prunedPaths.push(relative(cwd, dest).split(sep).join('/'));
+      if (!dryRun) {
+        await rm(dest, { recursive: true, force: true });
+      }
     }
-    if (key) {
+    if (!dryRun && key) {
       delete lock.skills[key];
       // Remove under the file lock: `lock` was read before sync started, so
       // writing it back would drop entries other processes added since.
       await removeSkillFromLocalLock(key, cwd);
     }
   }
-  return stale;
+  return { stale, prunedPaths };
 }
 
 /**
@@ -737,6 +744,7 @@ async function reconcileSyncGitignore(params: {
   fallbackLock: LocalSkillLockFile;
   extraActiveSkills?: readonly string[];
   prunedSkills?: readonly string[];
+  prunedPaths?: readonly string[];
   plannedPaths?: readonly SyncedSkillPath[];
 }): Promise<void> {
   const {
@@ -747,6 +755,7 @@ async function reconcileSyncGitignore(params: {
     fallbackLock,
     extraActiveSkills = [],
     prunedSkills = [],
+    prunedPaths = [],
     plannedPaths = [],
   } = params;
 
@@ -822,7 +831,7 @@ async function reconcileSyncGitignore(params: {
       syncedPaths: [...syncedPathsByRel.entries()].map(([relPath, isDir]) => ({ relPath, isDir })),
       activeSkillNames,
       preservedSkillNames,
-      prunedSkillNames,
+      prunedPaths: new Set(prunedPaths),
       knownSkillsDirs: getKnownSkillsDirs(cwd),
     });
 
@@ -907,6 +916,7 @@ export async function runSync(args: string[], options: SyncOptions = {}): Promis
   const frozen = options.frozenLockfile ?? isCI();
   const gitignoreMode: GitignoreMode = options.gitignore ?? 'auto';
   let prunedSkills: string[] = [];
+  let prunedPaths: string[] = [];
   if (options.cleanup !== false) {
     const keep = new Set(discoveredSkills.map((skill) => sanitizeName(skill.name)));
     // --no-remote leaves remote skills alone, both installing and removing
@@ -915,19 +925,24 @@ export async function runSync(args: string[], options: SyncOptions = {}): Promis
       remote.some(
         (r) => requestsLockedSkill(r, name, entry) && remoteAllowsSkill(r, name, options)
       );
-    const stale = await pruneStaleSkills(
+    const pruned = await pruneStaleSkills(
       cwd,
       keep,
       keepRemote,
       localLock,
       frozen || (options.dryRun ?? false)
     );
-    prunedSkills = stale;
+    prunedSkills = pruned.stale;
+    prunedPaths = pruned.prunedPaths;
     if (frozen) {
-      if (failOnLockChanges(stale.map((name) => `${name} is no longer provided by a dependency`)))
+      if (
+        failOnLockChanges(
+          pruned.stale.map((name) => `${name} is no longer provided by a dependency`)
+        )
+      )
         return;
     } else {
-      for (const name of stale) {
+      for (const name of pruned.stale) {
         p.log.info(
           `${options.dryRun ? 'Would remove' : 'Removed'} ${pc.cyan(name)} ${pc.dim('(no longer provided by a dependency)')}`
         );
@@ -969,6 +984,7 @@ export async function runSync(args: string[], options: SyncOptions = {}): Promis
       dryRun: options.dryRun ?? false,
       fallbackLock: localLock,
       prunedSkills,
+      prunedPaths,
     });
     p.outro(pc.dim('Nothing to sync.'));
     return;
@@ -1078,6 +1094,7 @@ export async function runSync(args: string[], options: SyncOptions = {}): Promis
       dryRun: options.dryRun ?? false,
       fallbackLock: localLock,
       prunedSkills,
+      prunedPaths,
     });
     console.log();
     p.outro(pc.yellow('Nothing to sync.'));
@@ -1125,6 +1142,7 @@ export async function runSync(args: string[], options: SyncOptions = {}): Promis
       fallbackLock: localLock,
       extraActiveSkills: planned.skillNames,
       prunedSkills,
+      prunedPaths,
       plannedPaths: planned.paths,
     });
     p.outro(pc.dim('Dry run — nothing changed.'));
@@ -1301,6 +1319,7 @@ export async function runSync(args: string[], options: SyncOptions = {}): Promis
     fallbackLock: localLock,
     extraActiveSkills: [...successfulSkillNames, ...remoteInstalledNames],
     prunedSkills,
+    prunedPaths,
   });
 
   // 9. Display results

@@ -374,7 +374,7 @@ describe('gitignore utilities', () => {
         syncedPaths: [{ relPath: '.agents/skills/synced-skill', isDir: false }],
         activeSkillNames: new Set(['synced-skill']),
         preservedSkillNames: new Set(['added-skill']),
-        prunedSkillNames: new Set(['pruned-skill']),
+        prunedPaths: new Set(['.agents/skills/pruned-skill']),
         knownSkillsDirs,
       });
 
@@ -395,6 +395,72 @@ describe('gitignore utilities', () => {
           '',
         ].join('\n')
       );
+    });
+
+    it('preserves unlocked non-sync paths (e.g. Eve subagents) even when a synced skill has the same name', async () => {
+      const subagentSkillDir = join(testDir, 'agent', 'subagents', 'priv', 'skills', 'secret');
+      mkdirSync(subagentSkillDir, { recursive: true });
+      writeFileSync(join(subagentSkillDir, 'SKILL.md'), 'private');
+
+      // Also a non-sync real directory inside a known skills dir that sync did not remove
+      const foreignDir = join(testDir, '.windsurf', 'skills', 'secret');
+      mkdirSync(foreignDir, { recursive: true });
+      writeFileSync(join(foreignDir, 'SKILL.md'), 'private');
+
+      writeFileSync(
+        join(testDir, '.gitignore'),
+        [
+          'node_modules',
+          '',
+          GITIGNORE_START_MARKER,
+          '/.windsurf/skills/secret',
+          '/agent/subagents/priv/skills/secret',
+          GITIGNORE_END_MARKER,
+          '',
+        ].join('\n')
+      );
+
+      // Dependency ships a colliding skill named `secret`
+      const activeRun = await updateSyncGitignore({
+        cwd: testDir,
+        mode: 'auto',
+        frozen: false,
+        dryRun: false,
+        syncedPaths: [{ relPath: '.agents/skills/secret', isDir: false }],
+        activeSkillNames: new Set(['secret']),
+        knownSkillsDirs,
+      });
+
+      expect(activeRun.removed).toEqual([]);
+      expect(readFileSync(join(testDir, '.gitignore'), 'utf-8')).toBe(
+        [
+          'node_modules',
+          '',
+          GITIGNORE_START_MARKER,
+          '/.agents/skills/secret',
+          '/.windsurf/skills/secret',
+          '/agent/subagents/priv/skills/secret',
+          GITIGNORE_END_MARKER,
+          '',
+        ].join('\n')
+      );
+
+      // Even when the colliding synced path is pruned in --dry-run, only the exact
+      // sync-owned pruned path is scheduled for removal — never the private subagent
+      // or foreign directory.
+      mkdirSync(join(testDir, '.agents', 'skills', 'secret'), { recursive: true });
+      const dryRun = await updateSyncGitignore({
+        cwd: testDir,
+        mode: 'auto',
+        frozen: false,
+        dryRun: true,
+        syncedPaths: [],
+        activeSkillNames: new Set(),
+        prunedPaths: new Set(['.agents/skills/secret']),
+        knownSkillsDirs,
+      });
+
+      expect(dryRun.removed).toEqual(['/.agents/skills/secret']);
     });
   });
 
