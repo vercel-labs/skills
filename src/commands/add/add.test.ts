@@ -745,6 +745,64 @@ Instructions here.
     expect(existsSync(join(projectDir, 'agent', 'skills', 'eve-skill'))).toBe(false);
   });
 
+  describe('global agent selection', () => {
+    let source: string;
+    let project: string;
+    let agentHome: string;
+
+    beforeEach(() => {
+      source = join(testDir, 'source');
+      project = join(testDir, 'project');
+      agentHome = join(testDir, 'home');
+      mkdirSync(source);
+      mkdirSync(project);
+      mkdirSync(agentHome);
+      writeFileSync(join(source, 'SKILL.md'), '---\nname: scope-skill\ndescription: Scope\n---\n');
+    });
+
+    it('lets global --all override a named project-only agent', () => {
+      const result = runCli(['add', source, '-g', '--agent', 'promptscript', '--all'], project, {
+        HOME: agentHome,
+      });
+      const output = result.stdout + result.stderr;
+      const supported = Object.values(agents).filter(
+        (agent) => agent.globalSkillsDir !== undefined
+      ).length;
+
+      expect(result.exitCode).toBe(0);
+      expect(output).toContain(`Installing to all ${supported} agents`);
+      expect(output.match(/Skipping [^\n]*: no global skills directory/g)).toHaveLength(1);
+      expect(output).not.toContain('does not support global skill installation');
+      expect(existsSync(join(agentHome, '.agents', 'skills', 'scope-skill', 'SKILL.md'))).toBe(
+        true
+      );
+    });
+
+    it.each([
+      { label: 'detected agents', args: [] },
+      { label: '--all', args: ['--all'] },
+    ])('keeps an explicitly flagged Eve subagent with $label', ({ args }) => {
+      mkdirSync(join(agentHome, '.codex'));
+      const result = runCli(
+        ['add', source, '-g', '-y', '--subagent', 'root', '--json', ...args],
+        project,
+        { HOME: agentHome }
+      );
+
+      expect(result.exitCode).toBe(1);
+      expect(JSON.parse(result.stdout)).toEqual([
+        {
+          name: 'scope-skill',
+          status: 'failed',
+          error: 'Eve does not support global skill installation',
+        },
+      ]);
+      expect(existsSync(join(agentHome, '.agents', 'skills', 'scope-skill', 'SKILL.md'))).toBe(
+        true
+      );
+    });
+  });
+
   it('should filter skills by name with --skill flag', () => {
     // Create multiple test skills
     const skill1Dir = join(testDir, 'skills', 'skill-one');

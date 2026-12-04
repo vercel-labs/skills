@@ -31,7 +31,7 @@ import { diagnostics, warn } from '../diagnostics.ts';
 import { parseFrontmatter, setFrontmatterName } from '../skills/frontmatter.ts';
 import { stringify } from 'yaml';
 import { parseSkillMd } from '../skills/discovery.ts';
-import { isExcluded, isExcludedPath } from '../skills/hash.ts';
+import { isAllowedLinkTarget, isExcluded, isExcludedPath, linkRoot } from '../skills/hash.ts';
 import { sanitizeMetadata, sanitizeName } from '../skills/sanitize.ts';
 
 export { sanitizeName };
@@ -517,18 +517,10 @@ function stripIgnoredEveFrontmatter(raw: string): string {
 }
 
 /**
- * Whether `target` (an absolute, symlink-resolved path) is the skill root itself
- * or lives inside it. Both arguments must already be realpath-resolved so the
- * prefix comparison is not defeated by `..` segments or intermediate symlinks.
- */
-function isWithinRoot(root: string, target: string): boolean {
-  return target === root || target.startsWith(root + sep);
-}
-
-/**
- * What copyDirectory does with the symlink at `linkPath` under the skill root
- * `root` (a realpath): copy its target, or skip a dangling link (`broken`) or
- * one whose target leaves the root (`outside`).
+ * What copyDirectory does with the symlink at `linkPath` under `root` (a
+ * realpath from linkRoot()): copy its target, or skip a dangling link
+ * (`broken`) or one whose target leaves the root or enters a `.git` folder
+ * (`outside`).
  */
 async function symlinkVerdict(
   root: string,
@@ -540,7 +532,7 @@ async function symlinkVerdict(
   } catch {
     return 'broken';
   }
-  return isWithinRoot(root, realTarget) ? 'copy' : 'outside';
+  return isAllowedLinkTarget(root, realTarget) ? 'copy' : 'outside';
 }
 
 const SKIPPED_SYMLINK = {
@@ -550,9 +542,9 @@ const SKIPPED_SYMLINK = {
 
 /**
  * Refuse a skill whose copy would hold no SKILL.md. Discovery reads SKILL.md
- * through symlinks, but copyDirectory skips a link that leaves the skill
- * directory, so a skill folder made of such links would otherwise install as
- * an empty folder and be recorded as a success.
+ * through symlinks, but copyDirectory skips a link that leaves linkRoot(), so
+ * a skill folder made of such links would otherwise install as an empty
+ * folder and be recorded as a success.
  */
 async function assertSkillMdCopyable(skillDir: string): Promise<void> {
   const skillMd = join(skillDir, 'SKILL.md');
@@ -560,7 +552,7 @@ async function assertSkillMdCopyable(skillDir: string): Promise<void> {
   const entry = await lstat(skillMd).catch(() => null);
   if (!entry) throw notCopyable('SKILL.md is missing');
   if (!entry.isSymbolicLink()) return;
-  switch (await symlinkVerdict(await realpath(skillDir), skillMd)) {
+  switch (await symlinkVerdict(await linkRoot(skillDir), skillMd)) {
     case 'broken':
       throw notCopyable('SKILL.md is a broken symlink');
     case 'outside':
@@ -588,22 +580,24 @@ async function replaceWithSkillCopy(
  * A symlink can point anywhere, so a malicious skill could use one to copy
  * arbitrary host files (e.g. `../../../.env`, `/etc/passwd`, `~/.ssh`) into the
  * install tree, where a later deploy/push/publish would expose them. Every
- * entry is therefore checked individually: links whose real target escapes the
- * skill root are skipped, and directory links are walked here (never handed to
- * a recursive dereferencing `cp`) so links nested inside them get the same
- * check. Directories already on the current path are skipped to break cycles.
+ * entry is therefore checked individually: links whose real target escapes
+ * linkRoot() (the skill root, or the whole clone for a skill in a clone made by
+ * cloneRepo) or enters a `.git` folder are skipped, and directory links are
+ * walked here (never handed to a recursive dereferencing `cp`) so links nested
+ * inside them get the same check. Directories already on the current path are
+ * skipped to break cycles.
  * The archive/tar installer already rejects symlinks outright.
  */
 export async function copyDirectory(
   src: string,
   dest: string,
   agentType?: AgentType,
-  // Threaded through recursion: realpath of the skill root, and realpaths of
+  // Threaded through recursion: realpath of linkRoot(), and realpaths of
   // the directories on the current branch (for cycle detection).
   ctx?: { root: string; ancestors: ReadonlySet<string> }
 ): Promise<void> {
   const realSrc = await realpath(src);
-  const root = ctx?.root ?? realSrc;
+  const root = ctx?.root ?? (await linkRoot(src));
   if (ctx?.ancestors.has(realSrc)) {
     warn(diagnostics.SKILLS_SYMLINK_CYCLE({ path: src }));
     return;
