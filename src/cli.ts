@@ -16,6 +16,7 @@ import { flushTelemetry } from './utils/telemetry.ts';
 import { isRunningInAgent } from './agents/detect.ts';
 import { runUpdate } from './commands/update/update.ts';
 import { runUse, parseUseOptions } from './commands/use.ts';
+import { withGitHubRepoInfoCache } from './sources/parser.ts';
 import { BOLD, DIM, GRAYS, RESET, TEXT } from './ui/color.ts';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -399,7 +400,7 @@ async function main(): Promise<void> {
 // Exit by draining the event loop rather than process.exit(): on Windows,
 // forcing exit while a telemetry fetch's socket teardown is still in flight
 // aborts the process with a libuv UV_HANDLE_CLOSING assertion.
-main()
+withGitHubRepoInfoCache(() => main())
   .catch((error: unknown) => {
     if (
       !diagnostics.SKILLS_INVALID_LOCAL_LOCK.is(error) &&

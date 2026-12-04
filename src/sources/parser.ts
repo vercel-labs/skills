@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'async_hooks';
 import { isAbsolute, resolve } from 'path';
 import type { ParsedSource } from '../types.ts';
 import { diagnostics } from '../diagnostics.ts';
@@ -58,30 +59,80 @@ export function parseOwnerRepo(ownerRepo: string): { owner: string; repo: string
 /** A GitHub `owner/repo`: the characters GitHub allows, never a `.` or `..` repo. */
 export const GITHUB_FULL_NAME = /^[A-Za-z0-9-]+\/(?!\.\.?$)[A-Za-z0-9._-]+$/;
 
+type GitHubRepoInfo = { private: boolean; fullName: string | null };
+
+const REPO_INFO_CACHE_LIMIT = 128;
+const repoInfoCacheStorage = new AsyncLocalStorage<Map<string, Promise<GitHubRepoInfo | null>>>();
+const inFlightRepoInfo = new Map<string, Promise<GitHubRepoInfo | null>>();
+
+/**
+ * Scope GitHub repository visibility/rename memoization to a single CLI or API
+ * operation so lookups never go stale across separate operations.
+ */
+export function withGitHubRepoInfoCache<T>(fn: () => Promise<T>): Promise<T> {
+  return repoInfoCacheStorage.run(new Map(), fn);
+}
+
 /**
  * Look up a GitHub.com repository. `fullName` is its canonical `owner/repo`:
  * GitHub follows renames and transfers. Returns null when the repo does not
  * exist, is not visible anonymously, or the API is unreachable.
  */
-export async function fetchGitHubRepoInfo(owner: string, repo: string) {
-  if (!GITHUB_FULL_NAME.test(`${owner}/${repo}`)) return null;
-  try {
-    const res = await fetch(`https://api.github.com/repos/${owner}/${repo}`);
-    if (!res.ok) {
+export function fetchGitHubRepoInfo(owner: string, repo: string) {
+  const slug = `${owner}/${repo}`;
+  if (!GITHUB_FULL_NAME.test(slug)) return Promise.resolve(null);
+
+  const key = slug.toLowerCase();
+  const scopedCache = repoInfoCacheStorage.getStore();
+  const cached = scopedCache?.get(key) ?? inFlightRepoInfo.get(key);
+  if (cached) return cached;
+
+  let evict = false;
+  const promise = (async (): Promise<GitHubRepoInfo | null> => {
+    try {
+      const res = await fetch(`https://api.github.com/repos/${slug}`);
+      if (!res.ok) {
+        evict = res.status !== 404;
+        return null;
+      }
+
+      const data = (await res.json()) as { private?: boolean; full_name?: unknown };
+      return {
+        private: data.private === true,
+        fullName:
+          typeof data.full_name === 'string' && GITHUB_FULL_NAME.test(data.full_name)
+            ? data.full_name
+            : null,
+      };
+    } catch {
+      evict = true;
       return null;
     }
+  })();
 
-    const data = (await res.json()) as { private?: boolean; full_name?: unknown };
-    return {
-      private: data.private === true,
-      fullName:
-        typeof data.full_name === 'string' && GITHUB_FULL_NAME.test(data.full_name)
-          ? data.full_name
-          : null,
-    };
-  } catch {
-    return null;
+  if (scopedCache) {
+    if (!evict) {
+      scopedCache.set(key, promise);
+      if (scopedCache.size > REPO_INFO_CACHE_LIMIT) {
+        const oldestKey = scopedCache.keys().next().value;
+        if (oldestKey) scopedCache.delete(oldestKey);
+      }
+      void promise.then(() => {
+        if (evict && scopedCache.get(key) === promise) {
+          scopedCache.delete(key);
+        }
+      });
+    }
+  } else {
+    inFlightRepoInfo.set(key, promise);
+    void promise.finally(() => {
+      if (inFlightRepoInfo.get(key) === promise) {
+        inFlightRepoInfo.delete(key);
+      }
+    });
   }
+
+  return promise;
 }
 
 /**

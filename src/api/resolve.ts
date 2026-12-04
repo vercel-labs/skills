@@ -4,7 +4,12 @@ import { fetchSource, releaseSource, type FetchedSource } from '../commands/add/
 import { diagnostics, withWarnings } from '../diagnostics.ts';
 import { getHeadCommit } from '../sources/git.ts';
 import { getSkillDisplayName } from '../skills/discovery.ts';
-import { lookupGitHubRepo, parseSource, withCanonicalGitHubRepo } from '../sources/parser.ts';
+import {
+  lookupGitHubRepo,
+  parseSource,
+  withCanonicalGitHubRepo,
+  withGitHubRepoInfoCache,
+} from '../sources/parser.ts';
 import type { ParsedSource, Skill } from '../types.ts';
 import { resolveConfig, type ResolvedConfig } from './config.ts';
 import type { ResolveOptions, SkillInfo, SkillSource, SourceInfo } from './types.ts';
@@ -50,7 +55,9 @@ export async function resolveSource(
   options: ResolveOptions = {}
 ): Promise<SkillSource> {
   const config = resolveConfig(options);
-  return withWarnings(options.onWarning, () => openSource(source, config, [], options));
+  return withWarnings(options.onWarning, () =>
+    withGitHubRepoInfoCache(() => openSource(source, config, [], options))
+  );
 }
 
 /** Fetch `input` and wrap it in a SkillSource; `requested` names guide discovery. */

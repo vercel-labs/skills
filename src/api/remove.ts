@@ -11,6 +11,7 @@ import {
 } from '../commands/remove.ts';
 import { readSkillLock } from '../lock/global.ts';
 import { flushTelemetry, setVersion } from '../utils/telemetry.ts';
+import { withGitHubRepoInfoCache } from '../sources/parser.ts';
 import type { AgentType } from '../types.ts';
 import { version } from './version.ts';
 import { assertKnownAgents, isAgentAllowed, resolveConfig } from './config.ts';
@@ -27,7 +28,9 @@ export function removeSkills(
   names: readonly string[],
   options: RemoveOptions = {}
 ): Promise<RemoveResult> {
-  return withWarnings(options.onWarning, () => remove(names, options));
+  return withWarnings(options.onWarning, () =>
+    withGitHubRepoInfoCache(() => remove(names, options))
+  );
 }
 
 async function remove(names: readonly string[], options: RemoveOptions): Promise<RemoveResult> {
