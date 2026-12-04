@@ -92,9 +92,6 @@ Both `--skill` and `--exclude` use Node's glob syntax. To match a comma inside a
 glob alternative, use a quoted extglob such as `'draft-@(one,two|three)'`, which
 matches `draft-one,two` and `draft-three`.
 
-Some Node versions reject a literal hyphen in a glob with a POSIX character class.
-Use `'part[--][[:digit:],]'` to match names such as `part-1` or `part-,` on those versions.
-
 ### Examples
 
 ```bash
@@ -122,8 +119,8 @@ npx skills add vercel-labs/agent-skills --all
 # Install all skills to specific agents
 npx skills add vercel-labs/agent-skills --skill '*' -a claude-code
 
-# Skip skills during this installation (quote glob patterns)
-npx skills add owner/repo --skill '*' --exclude 'internal-*' -a claude-code
+# Install all skills except those whose names start with legacy-
+npx skills add owner/repo --skill '*' --exclude 'legacy-*'
 
 # Install specific skills to all agents
 npx skills add vercel-labs/agent-skills --agent '*' --skill frontend-design

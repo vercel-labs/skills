@@ -228,7 +228,6 @@ describe('add --rename', { timeout: 30000 }, () => {
   const excluded = { name: 'beta', status: 'skipped', reason: 'Excluded by --exclude' };
   it.each([
     { selectors: ['alpha', 'gamma', 'missing'], skipped: [missing] },
-    { selectors: ['alpha', 'beta', 'gamma', '--exclude', 'beta'], skipped: [excluded] },
     {
       selectors: ['alpha', 'beta', 'gamma', 'missing', '--exclude', 'beta'],
       skipped: [excluded, missing],
