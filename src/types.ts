@@ -44,6 +44,7 @@ export type AgentType =
   | 'kode'
   | 'lingma'
   | 'loaf'
+  | 'loomfox'
   | 'mcpjam'
   | 'minimax-code'
   | 'mistral-vibe'
