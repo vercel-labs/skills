@@ -86,13 +86,17 @@ async function cloneAtSha(
   url: string,
   sha: string,
   tempDir: string,
+  emptyHooksDir: string,
   extraEnv?: NodeJS.ProcessEnv
 ): Promise<void> {
   assertSafeGitArg(url, 'URL', url);
   if (!isCommitSha(sha)) {
     throw diagnostics.SKILLS_GIT_CLONE_FAILED({ url, detail: 'Refusing unsafe git ref' });
   }
-  const git = createGitClient({ ...extraEnv, GIT_ALLOW_PROTOCOL: TOP_LEVEL_GIT_PROTOCOLS });
+  const git = createGitClient(emptyHooksDir, {
+    ...extraEnv,
+    GIT_ALLOW_PROTOCOL: TOP_LEVEL_GIT_PROTOCOLS,
+  });
   await git.cwd(tempDir);
   await git.init();
   // `--` keeps the URL from being read as an option; `addRemote` cannot add it.
@@ -179,7 +183,7 @@ function isAuthFailure(message: string): boolean {
   );
 }
 
-function createGitClient(extraEnv?: NodeJS.ProcessEnv) {
+function createGitClient(emptyHooksDir: string, extraEnv?: NodeJS.ProcessEnv) {
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     GIT_TERMINAL_PROMPT: '0',
@@ -219,12 +223,18 @@ function createGitClient(extraEnv?: NodeJS.ProcessEnv) {
     // prefixes every command with the instance config.
     //
     // Reported downstream: vercel-labs/skills#2613.
+    //
+    // Point core.hooksPath at a trusted empty absolute directory so hooks never
+    // run during clone, checkout, or submodule updates—even if the caller's
+    // config or GIT_CONFIG_* sets a relative hooksPath (e.g. `.githooks`) that
+    // an untrusted repository could populate with an executable `post-checkout`.
     config: [
       'filter.lfs.required=false',
       'filter.lfs.smudge=',
       'filter.lfs.clean=',
       'filter.lfs.process=',
       'core.longpaths=true',
+      `core.hooksPath=${emptyHooksDir}`,
     ],
     // simple-git rejects Git options and environment variables that can run
     // commands. Only the flags below are enabled, and each is needed for a
@@ -232,15 +242,17 @@ function createGitClient(extraEnv?: NodeJS.ProcessEnv) {
     // environment; the clone URL and ref can never reach them (they are
     // validated and follow a `--` separator).
     //   Filter: the hard-coded `filter.lfs.*` overrides above.
+    //   HooksPath: the hard-coded `core.hooksPath` override above, which points
+    //   at a trusted empty directory and overrides any caller-configured value.
     //   SshCommand: the hard-coded GIT_SSH_COMMAND SSH fallback.
     //   AskPass, Editor, Pager, GitProxy, CredentialHelper, ConfigEnvCount,
     //   ConfigPaths: inherited environment (credentials, proxies, ...).
     //   UrlRewrite, ProtocolOverride: only so caller-controlled GIT_CONFIG_*
     //   values such as `url.<base>.insteadOf` and `protocol.file.allow` keep
     //   working. Clone URLs and refs can never set them.
-    // Pack, Exec, TemplateDir, HooksPath, Submodule, Alias and the other flags
-    // stay disabled unless the environment itself sets such a value. Apps that
-    // ship their own git, such as GitHub Desktop, export GIT_EXEC_PATH and
+    // Pack, Exec, TemplateDir, Submodule, Alias and the other flags stay
+    // disabled unless the environment itself sets such a value. Apps that ship
+    // their own git, such as GitHub Desktop, export GIT_EXEC_PATH and
     // GIT_TEMPLATE_DIR to every child process. See #2933.
     // Calling `.env()` below replaces simple-git's normally inherited process
     // environment. Preserve that existing Git behavior for credentials,
@@ -262,6 +274,7 @@ function createGitClient(extraEnv?: NodeJS.ProcessEnv) {
       allowUnsafeEditor: true,
       allowUnsafeFilter: true,
       allowUnsafeGitProxy: true,
+      allowUnsafeHooksPath: true,
       allowUnsafePager: true,
       allowUnsafeSshCommand: true,
       allowUnsafeProtocolOverride: true,
@@ -300,13 +313,17 @@ function hasExplicitFileProtocolOptIn(env: NodeJS.ProcessEnv): boolean {
   return /(?:^|')protocol\.file\.allow=always(?:'|$)/i.test(env.GIT_CONFIG_PARAMETERS ?? '');
 }
 
-async function initializeSubmodules(repoDir: string, extraEnv?: NodeJS.ProcessEnv): Promise<void> {
+async function initializeSubmodules(
+  repoDir: string,
+  emptyHooksDir: string,
+  extraEnv?: NodeJS.ProcessEnv
+): Promise<void> {
   try {
     // An untrusted repository's .gitmodules must not clone local repositories,
     // so `file` is allowed only when the caller explicitly opted in with
     // `protocol.file.allow=always`. Other transports (ext, fd) stay blocked.
     const allowFile = hasExplicitFileProtocolOptIn({ ...process.env, ...extraEnv });
-    const git = createGitClient({
+    const git = createGitClient(emptyHooksDir, {
       ...extraEnv,
       GIT_ALLOW_PROTOCOL: allowFile ? TOP_LEVEL_GIT_PROTOCOLS : NETWORK_GIT_PROTOCOLS,
     });
@@ -319,7 +336,12 @@ async function initializeSubmodules(repoDir: string, extraEnv?: NodeJS.ProcessEn
   }
 }
 
-async function tryGhClone(repo: GitHubRepoInfo, tempDir: string, ref?: string): Promise<boolean> {
+async function tryGhClone(
+  repo: GitHubRepoInfo,
+  tempDir: string,
+  emptyHooksDir: string,
+  ref?: string
+): Promise<boolean> {
   let cloneTarget = repo.slug;
   const host = repo.sshUrl.match(/^git@([^:]+):/)?.[1] || 'github.com';
 
@@ -337,12 +359,16 @@ async function tryGhClone(repo: GitHubRepoInfo, tempDir: string, ref?: string): 
   }
 
   const gitFlags = ref ? ['--depth=1', '--branch', ref] : ['--depth=1'];
+  const hooksParam = `'core.hooksPath=${emptyHooksDir.replace(/'/g, "'\\''")}'`;
   await execFileAsync('gh', ['repo', 'clone', cloneTarget, tempDir, '--', ...gitFlags], {
     timeout: CLONE_TIMEOUT_MS,
     env: {
       ...process.env,
       GIT_TERMINAL_PROMPT: '0',
       GIT_ALLOW_PROTOCOL: NETWORK_GIT_PROTOCOLS,
+      GIT_CONFIG_PARAMETERS: process.env.GIT_CONFIG_PARAMETERS
+        ? `${process.env.GIT_CONFIG_PARAMETERS} ${hooksParam}`
+        : hooksParam,
     },
   });
   return true;
@@ -370,6 +396,7 @@ async function cloneIntoTempDir(url: string, ref?: string): Promise<string> {
   assertSafeGitArg(url, 'URL', url);
   if (ref !== undefined) assertSafeGitArg(ref, 'ref', url);
 
+  const emptyHooksDir = resolve(await mkdtemp(join(tmpdir(), 'skills-hooks-')));
   const tempDir = await mkdtemp(join(tmpdir(), 'skills-'));
   // The trailing `--` ends options so the URL is never parsed as one.
   const cloneOptions = ref ? ['--depth', '1', '--branch', ref, '--'] : ['--depth', '1', '--'];
@@ -377,12 +404,12 @@ async function cloneIntoTempDir(url: string, ref?: string): Promise<string> {
   const repo = parseGitHubRepoUrl(url);
 
   try {
-    await createGitClient({ GIT_ALLOW_PROTOCOL: TOP_LEVEL_GIT_PROTOCOLS }).clone(
+    await createGitClient(emptyHooksDir, { GIT_ALLOW_PROTOCOL: TOP_LEVEL_GIT_PROTOCOLS }).clone(
       url,
       tempDir,
       cloneOptions
     );
-    await initializeSubmodules(tempDir);
+    await initializeSubmodules(tempDir, emptyHooksDir);
     return tempDir;
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : String(error);
@@ -394,8 +421,8 @@ async function cloneIntoTempDir(url: string, ref?: string): Promise<string> {
     if (refCanBeSha && isMissingRefError(errorMessage)) {
       try {
         await resetTempDir(tempDir);
-        await cloneAtSha(url, ref!, tempDir);
-        await initializeSubmodules(tempDir);
+        await cloneAtSha(url, ref!, tempDir, emptyHooksDir);
+        await initializeSubmodules(tempDir, emptyHooksDir);
         return tempDir;
       } catch {
         // Fall through to the standard error handling below.
@@ -416,8 +443,8 @@ async function cloneIntoTempDir(url: string, ref?: string): Promise<string> {
     if (isAuthError && repo && isGitHubHttpsCloneUrl(url)) {
       try {
         await resetTempDir(tempDir);
-        if (await tryGhClone(repo, tempDir, ref)) {
-          await initializeSubmodules(tempDir);
+        if (await tryGhClone(repo, tempDir, emptyHooksDir, ref)) {
+          await initializeSubmodules(tempDir, emptyHooksDir);
           return tempDir;
         }
       } catch {
@@ -430,14 +457,14 @@ async function cloneIntoTempDir(url: string, ref?: string): Promise<string> {
           GIT_SSH_COMMAND: process.env.GIT_SSH_COMMAND ?? 'ssh -o BatchMode=yes',
         };
         try {
-          await createGitClient(sshEnv).clone(repo.sshUrl, tempDir, cloneOptions);
-          await initializeSubmodules(tempDir, sshEnv);
+          await createGitClient(emptyHooksDir, sshEnv).clone(repo.sshUrl, tempDir, cloneOptions);
+          await initializeSubmodules(tempDir, emptyHooksDir, sshEnv);
         } catch (sshError) {
           const sshMessage = sshError instanceof Error ? sshError.message : String(sshError);
           if (refCanBeSha && isMissingRefError(sshMessage)) {
             await resetTempDir(tempDir);
-            await cloneAtSha(repo.sshUrl, ref!, tempDir, sshEnv);
-            await initializeSubmodules(tempDir, sshEnv);
+            await cloneAtSha(repo.sshUrl, ref!, tempDir, emptyHooksDir, sshEnv);
+            await initializeSubmodules(tempDir, emptyHooksDir, sshEnv);
           } else {
             throw sshError;
           }
@@ -455,6 +482,8 @@ async function cloneIntoTempDir(url: string, ref?: string): Promise<string> {
     }
 
     throw diagnostics.SKILLS_GIT_CLONE_FAILED({ url, detail: errorMessage, cause: error });
+  } finally {
+    await rm(emptyHooksDir, { recursive: true, force: true }).catch(() => {});
   }
 }
 
