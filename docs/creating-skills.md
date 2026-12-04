@@ -105,6 +105,7 @@ discover `SKILL.md` files outside these container directories (e.g. under
 - `.reasonix/skills/`
 - `.rovodev/skills/`
 - `.roo/skills/`
+- `.san/skills/`
 - `.tabnine/agent/skills/`
 - `.terramind/skills/`
 - `.tinycloud/skills/`
