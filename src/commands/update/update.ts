@@ -51,6 +51,7 @@ import {
   defaultInstallMode,
   nonInteractiveTargetAgents,
   skipAgentsWithoutGlobalDir,
+  type InstallTarget,
 } from '../add/targets.ts';
 import {
   downloadSkillPath,
@@ -103,32 +104,108 @@ function printFetching(sourceCount: number): void {
   console.log(`${DIM}Fetching ${sourceCount} source${sourceCount === 1 ? '' : 's'}…${RESET}`);
 }
 
+function isExistingCopy(path: string): boolean {
+  try {
+    return !lstatSync(path).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+function hasEveSkill(name: string, subagent?: string): boolean {
+  const path = getInstallPath(name, 'eve', { global: false, eveSubagent: subagent });
+  return isExistingCopy(path) || isExistingCopy(`${path}.md`);
+}
+
 /**
- * Where a reinstalled skill goes: what `add -y` would pick, with Eve fanned
- * out over the subagents recorded at install time (`''` is the root agent)
- * and the install mode the user chose. A global update does not prioritize Eve
- * and skips agents without a global directory when another target can take it.
+ * Agent folders that hold a real copy of `name` (deduplicated by real path),
+ * including Eve's root or recorded subagent folders in project scope.
+ */
+function existingCopies(name: string, global: boolean, subagents?: string[]): InstallTarget[] {
+  const seen = new Set<string>();
+  const targets: InstallTarget[] = [];
+  for (const agent of Object.keys(agents) as AgentType[]) {
+    if (agent === 'eve') continue;
+    if (global && agents[agent].globalSkillsDir === undefined) continue;
+    const path = getInstallPath(name, agent, { global });
+    if (!isExistingCopy(path)) continue;
+    const real = realpathSync(path);
+    if (seen.has(real)) continue;
+    seen.add(real);
+    targets.push({ agent });
+  }
+  if (!global) {
+    if (subagents?.length) {
+      const eveTargets = buildInstallTargets(
+        ['eve'],
+        subagents.map((s) => (s === '' ? undefined : s))
+      );
+      if (targets.length > 0 || eveTargets.some((t) => hasEveSkill(name, t.subagent))) {
+        targets.push(...eveTargets);
+      }
+    } else if (hasEveSkill(name)) {
+      targets.push({ agent: 'eve' });
+    }
+  }
+  return targets;
+}
+
+/**
+ * Where an updated skill goes, keyed by its installed name (the lock key). An
+ * installed skill is refreshed where it already is: the canonical folder, which
+ * its agent links already point at (plus any independent Eve copy), or the
+ * agent folders that hold a copy. Only a skill missing from disk is placed like
+ * `add -y`. Eve fans out over the subagents recorded at install time (`''` is
+ * the root agent).
  */
 function placementResolver(
   global: boolean
-): (subagents?: string[], installMode?: 'copy') => Promise<InstallPlacement> {
+): (
+  name: string | undefined,
+  subagents?: string[],
+  installMode?: 'copy'
+) => Promise<InstallPlacement> {
   let agentsPromise: Promise<AgentType[]> | undefined;
-  return async (subagents, installMode) => {
+  return async (name, subagents, installMode) => {
+    const hasSubagents = !global && !!subagents?.length;
+    const toTargets = (agentTypes: AgentType[]) =>
+      buildInstallTargets(
+        agentTypes,
+        hasSubagents ? subagents.map((s) => (s === '' ? undefined : s)) : [undefined]
+      );
+    const createMissingAgentRoot = (agent: AgentType) => hasSubagents && agent === 'eve';
+
+    if (name !== undefined) {
+      if (installMode === 'copy') {
+        const targets = existingCopies(name, global, subagents);
+        if (targets.length > 0) {
+          return { global, targets, mode: 'copy', createMissingAgentRoot };
+        }
+      } else if (existsSync(getCanonicalPath(name, { global }))) {
+        const includeEve = hasSubagents || (!global && hasEveSkill(name));
+        const targets = toTargets(includeEve ? ['universal', 'eve'] : ['universal']);
+        return { global, targets, mode: 'symlink', createMissingAgentRoot };
+      } else {
+        // Default-copy installs (e.g. `add -a claude-code -y` or Eve-only)
+        // omit `installMode` and have no canonical `.agents/skills/<name>` dir.
+        const targets = existingCopies(name, global, subagents);
+        if (targets.length > 0) {
+          return { global, targets, mode: 'copy', createMissingAgentRoot };
+        }
+      }
+    }
+
     agentsPromise ??= nonInteractiveTargetAgents(undefined, { preferEve: !global }).then(
       (detected) => skipAgentsWithoutGlobalDir(detected, { global })
     );
     let targetAgents = await agentsPromise;
-    const hasSubagents = !global && !!subagents?.length;
     if (hasSubagents && !targetAgents.includes('eve')) targetAgents = [...targetAgents, 'eve'];
-    const targets = buildInstallTargets(
-      targetAgents,
-      hasSubagents ? subagents.map((s) => (s === '' ? undefined : s)) : [undefined]
-    );
+    const targets = toTargets(targetAgents);
     return {
       global,
       targets,
       mode: installMode ?? defaultInstallMode(targets, global),
-      createMissingAgentRoot: (agent) => hasSubagents && agent === 'eve',
+      createMissingAgentRoot,
     };
   };
 }
@@ -593,6 +670,7 @@ export interface WellKnownUpdateItem {
   skillName?: string;
   digest: string;
   subagents?: string[];
+  installMode?: 'copy';
 }
 
 /** The name a lock item's skill has in its source. */
@@ -806,11 +884,18 @@ export async function processWellKnownUpdates(
       const item: WellKnownUpdateItem = itemByName.get(name) ?? { name, digest: '' };
       const outcome = await installFetched(source, {
         skills: [sourceNameOf(item)],
-        placement: await placementFor(isGlobal ? undefined : item.subagents),
+        placement: await placementFor(
+          item.name,
+          isGlobal ? undefined : item.subagents,
+          item.installMode
+        ),
         select: async (skills) => skills.map((skill) => asLocked(skill, item)),
       });
-      if (isGlobal) await recordGlobalWellKnownLock(baseUrl, outcome.installed);
-      else await recordProjectLock(source, outcome.installed);
+      if (isGlobal) await recordGlobalWellKnownLock(baseUrl, outcome.installed, item.installMode);
+      else
+        await recordProjectLock(source, outcome.installed, undefined, {
+          installMode: item.installMode,
+        });
       if (reportInstall(name, { ok: outcome.installed.length > 0, ...outcome })) successCount++;
       else failCount++;
     }
@@ -906,7 +991,7 @@ async function processDownloadUpdates(
         const results = await installToTargets(
           source.resolved,
           [asLocked(skill, item)],
-          await placementFor(isGlobal ? undefined : item.subagents, item.installMode)
+          await placementFor(item.name, isGlobal ? undefined : item.subagents, item.installMode)
         );
         const outcome = targetOutcome(results);
         if (outcome.ok) {
@@ -1118,6 +1203,7 @@ async function installNewGitSkills(
   const project = realpathSync(process.cwd());
   const resolved: ResolvedSkills = { skills: candidates, tempDir, blobResult: null };
   const placement = await placementResolver(global)(
+    undefined,
     global ? undefined : 'subagents' in entry ? entry.subagents : undefined,
     entry.installMode
   );
@@ -1346,7 +1432,12 @@ export async function updateGlobalSkills(
 
     if (entry.sourceType === 'well-known' && entry.sourceBaseUrl && entry.wellKnownDigest) {
       const group = wellKnownGroups.get(entry.sourceBaseUrl) || [];
-      group.push({ name: skillName, skillName: entry.skillName, digest: entry.wellKnownDigest });
+      group.push({
+        name: skillName,
+        skillName: entry.skillName,
+        digest: entry.wellKnownDigest,
+        installMode: entry.installMode,
+      });
       wellKnownGroups.set(entry.sourceBaseUrl, group);
       continue;
     }
@@ -1612,7 +1703,7 @@ export async function updateGlobalSkills(
     console.log(`${TEXT}Updating ${sanitizeMetadata(name)}…${RESET}`);
     const outcome = await installFetched(source, {
       skills: [entry.skillName ?? name],
-      placement: await placementFor(undefined, entry.installMode),
+      placement: await placementFor(name, undefined, entry.installMode),
       select: async (skills) =>
         skills.map((skill) => asLocked(skill, { name, skillName: entry.skillName })),
     });
@@ -1816,6 +1907,7 @@ export async function updateProjectSkills(
         skillName: entry.skillName,
         digest: entry.wellKnownDigest,
         subagents: entry.subagents,
+        installMode: entry.installMode,
       });
       wellKnownGroups.set(entry.sourceUrl, group);
     } else {
@@ -2055,7 +2147,7 @@ export async function updateProjectSkills(
         const results = await installToTargets(
           resolved,
           [locked],
-          await placementFor(skill.entry.subagents, skill.entry.installMode)
+          await placementFor(skill.name, skill.entry.subagents, skill.entry.installMode)
         );
         const outcome = targetOutcome(results);
         if (outcome.ok && computedHash) {
