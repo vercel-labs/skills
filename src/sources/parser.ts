@@ -742,6 +742,25 @@ export function parseSource(
   };
 }
 
+/** An HTTP pack can select a skill for `add` with a `#@name` fragment. */
+export function parseAddSource(input: string): ParsedSource {
+  const selector = input.match(/^(https?:\/\/[^#]+)#@(.*)$/s);
+  if (selector) {
+    const source = parseSource(selector[1]!);
+    if (source.type === 'well-known') {
+      const skillFilter = decodeFragmentValue(selector[2]!);
+      if (!skillFilter.trim() || /[\p{Cc}\u2028\u2029]/u.test(skillFilter)) {
+        throw diagnostics.SKILLS_INVALID_OPTION_VALUE({
+          option: '#@skill',
+          expected: 'a nonempty skill selector without control characters or line breaks',
+        });
+      }
+      return { ...source, skillFilter };
+    }
+  }
+  return parseSource(input);
+}
+
 /**
  * Check if a URL could be a well-known skills endpoint.
  * Must be HTTP(S) and not a known git host (GitHub, GitLab).
