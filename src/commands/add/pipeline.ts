@@ -502,6 +502,7 @@ export type TargetInstallResult = Awaited<ReturnType<typeof installSkillForAgent
   /** Display name of the target, e.g. "Eve (research)". */
   agent: string;
   agentType: AgentType;
+  subagent?: string;
   pluginName?: string;
 };
 
@@ -579,6 +580,7 @@ export async function installToTargets(
         skill: getSkillDisplayName(skill),
         agent: targetDisplayName(target),
         agentType: agent,
+        ...(subagent !== undefined && { subagent }),
         pluginName: skill.pluginName,
         ...result,
       });
@@ -756,10 +758,30 @@ export async function fetchSources(requests: SourceRequest[]): Promise<FetchedSo
   return fetched;
 }
 
+/**
+ * Eve subagent placement to record in skills-lock.json (`''` = root agent).
+ * Derived from successful targets so failed subagents are not recorded, and
+ * omitted for non-Eve or plain root-only installs.
+ */
+export function lockedEveSubagents(
+  results: TargetInstallResult[],
+  skillName: string
+): { subagents?: string[] } {
+  const subagents = [
+    ...new Set(
+      results
+        .filter((r) => r.success && r.skill === skillName && r.agentType === 'eve')
+        .map((r) => r.subagent ?? '')
+    ),
+  ];
+  return subagents.length > 1 || subagents.some((s) => s !== '') ? { subagents } : {};
+}
+
 /** A skill at least one target accepted, hashed as the lock files record it. */
 export interface InstalledSkill {
   skill: Skill;
   hash: string;
+  subagents?: string[];
 }
 
 export interface FetchedInstallOutcome {
@@ -780,7 +802,13 @@ export async function collectInstalled(
     const target =
       results.find((r) => r.success && r.skill === name && (!r.skipped || r.canonicalPath)) ??
       results.find((r) => r.success && r.skill === name);
-    if (target) installed.push({ skill, hash: await installedSkillHash(skill, target) });
+    if (target) {
+      installed.push({
+        skill,
+        hash: await installedSkillHash(skill, target),
+        ...lockedEveSubagents(results, name),
+      });
+    }
   }
   return installed;
 }
@@ -918,7 +946,7 @@ export async function recordProjectLock(
   const skills = installed.map(({ skill }) => skill);
   const repoPaths = getSkillRepoPaths(resolved, skills);
   const downloaded = resolved.downloads && downloadLockFields(resolved.downloads, skills);
-  for (const { skill, hash } of installed) {
+  for (const { skill, hash, subagents } of installed) {
     let entry: LocalSkillLockEntry;
     if (downloaded) {
       const fields = downloaded.get(skill);
@@ -935,6 +963,7 @@ export async function recordProjectLock(
         ...entry,
         ...lockedSourceName(skill),
         ...(via && { via }),
+        ...(subagents && { subagents }),
         ...(installMode && { installMode }),
       },
       cwd

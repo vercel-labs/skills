@@ -6,7 +6,6 @@ import { searchMultiselect } from '../../ui/search-multiselect.ts';
 import { diagnostics, formatError } from '../../diagnostics.ts';
 import { getSkillDisplayName, isSkillGlob, matchSkillGlob } from '../../skills/discovery.ts';
 import type { InstallMode } from '../../agents/installer.ts';
-import { agents } from '../../agents/definitions.ts';
 import { track } from '../../utils/telemetry.ts';
 import {
   wellKnownProvider,
@@ -37,6 +36,7 @@ import {
   installFetched,
   installToTargets,
   isSourcePrivate,
+  lockedEveSubagents,
   recordProjectLock,
   releaseSource,
   reportLockWriteFailure,
@@ -45,7 +45,7 @@ import {
 } from './pipeline.ts';
 import type { AddOptions } from './add.ts';
 import {
-  buildAgentSummaryLines,
+  buildTargetSummaryLines,
   buildSummaryPathLines,
   reportInstallResults,
   printDone,
@@ -62,6 +62,9 @@ import {
   isCancelled,
   chooseTargetAgents,
   promptForInstallMode,
+  targetDisplayName,
+  targetKey,
+  type InstallTarget,
 } from './targets.ts';
 
 function isSkillsShPackUrl(url: string): boolean {
@@ -121,7 +124,7 @@ async function fetchedSkillTreeHash(skill: Skill): Promise<string> {
 async function installPackPointerSkills(
   skills: WellKnownSkill[],
   options: {
-    targetAgents: AgentType[];
+    targets: InstallTarget[];
     global: boolean;
     mode: InstallMode;
     createMissingAgentRoot: (agent: AgentType) => boolean;
@@ -161,7 +164,7 @@ async function installPackPointerSkills(
         skills: group.ids,
         placement: {
           global: options.global,
-          targets: options.targetAgents.map((agent) => ({ agent })),
+          targets: options.targets,
           mode: options.mode,
           createMissingAgentRoot: options.createMissingAgentRoot,
         },
@@ -206,7 +209,7 @@ async function installPackPointerSkills(
           event: 'install',
           source: repo,
           skills: installedSkills.map((skill) => skill.name).join(','),
-          agents: options.targetAgents.join(','),
+          agents: [...new Set(options.targets.map((target) => target.agent))].join(','),
           ...(options.global && { global: '1' }),
           skillFiles: JSON.stringify(skillFiles),
           metadata: options.metadata,
@@ -415,8 +418,9 @@ export async function handleWellKnownSkills(
   const sourceName = (skill: WellKnownSkill) => renamedFrom ?? skill.installName;
 
   const chosen = await chooseTargetAgents(options, spinner);
-  const { targetAgents, installGlobally } = await finalizeTargetAgents(chosen, {
+  const { targetAgents, installTargets, installGlobally } = await finalizeTargetAgents(chosen, {
     yes: options.yes,
+    subagent: options.subagent,
     explicitlySelected,
   });
 
@@ -426,10 +430,7 @@ export async function handleWellKnownSkills(
 
   let installMode: InstallMode = options.copy
     ? 'copy'
-    : defaultInstallMode(
-        targetAgents.map((agent) => ({ agent })),
-        installGlobally
-      );
+    : defaultInstallMode(installTargets, installGlobally);
 
   if (!options.copy && !options.yes && installMode === 'symlink') {
     installMode = await promptForInstallMode();
@@ -442,7 +443,7 @@ export async function handleWellKnownSkills(
   // Check which skills would be overwritten or blocked by a category directory
   const { overwriteStatus, categoryConflicts } = await checkInstallPlan(
     selectedSkills.map((skill) => skill.installName),
-    targetAgents.map((agent) => ({ agent })),
+    installTargets,
     installGlobally
   );
 
@@ -450,18 +451,12 @@ export async function handleWellKnownSkills(
     if (summaryLines.length > 0) summaryLines.push('');
 
     summaryLines.push(
-      ...buildSummaryPathLines(
-        skill.installName,
-        targetAgents.map((agent) => ({ agent })),
-        installMode,
-        installGlobally,
-        cwd
-      )
+      ...buildSummaryPathLines(skill.installName, installTargets, installMode, installGlobally, cwd)
     );
     const skillConflicts = categoryConflicts.get(skill.installName);
-    const plannedAgents = targetAgents.filter((a) => !skillConflicts?.has(a));
-    if (plannedAgents.length > 0) {
-      summaryLines.push(...buildAgentSummaryLines(plannedAgents, installMode, installGlobally));
+    const plannedTargets = installTargets.filter((t) => !skillConflicts?.has(targetKey(t)));
+    if (plannedTargets.length > 0) {
+      summaryLines.push(...buildTargetSummaryLines(plannedTargets, installMode, installGlobally));
     }
     const pointer = isSkillsShPackUrl(url) ? getPackSkillPointer(skill) : null;
     if (pointer) summaryLines.push(`  ${pc.dim('source:')} ${pointer.repo}`);
@@ -470,15 +465,17 @@ export async function handleWellKnownSkills(
     }
 
     const skillOverwrites = overwriteStatus.get(skill.installName);
-    const overwriteAgents = plannedAgents
-      .filter((a) => skillOverwrites?.get(a))
-      .map((a) => agents[a].displayName);
+    const overwriteAgents = plannedTargets
+      .filter((t) => skillOverwrites?.get(targetKey(t)))
+      .map(targetDisplayName);
 
     if (overwriteAgents.length > 0) {
       summaryLines.push(`  ${pc.yellow('overwrites:')} ${formatList(overwriteAgents)}`);
     }
-    for (const [agent, conflict] of skillConflicts ?? []) {
-      summaryLines.push(categoryConflictLine(agents[agent as AgentType].displayName, conflict));
+    for (const target of installTargets) {
+      const conflict = skillConflicts?.get(targetKey(target));
+      if (!conflict) continue;
+      summaryLines.push(categoryConflictLine(targetDisplayName(target), conflict));
     }
   }
 
@@ -499,7 +496,7 @@ export async function handleWellKnownSkills(
   // skill always installs from the pack's copy.
   if (isSkillsShPackUrl(url) && renamedFrom === undefined) {
     const fromSource = await installPackPointerSkills(selectedSkills, {
-      targetAgents,
+      targets: installTargets,
       global: installGlobally,
       mode: installMode,
       createMissingAgentRoot: (agent) => chosen.explicit || explicitlySelected.has(agent),
@@ -530,10 +527,10 @@ export async function handleWellKnownSkills(
     })),
     {
       global: installGlobally,
-      targets: targetAgents.map((agent) => ({ agent })),
+      targets: installTargets,
       mode: installMode,
       createMissingAgentRoot: (agent) => chosen.explicit || explicitlySelected.has(agent),
-      skip: (skill, target) => !!categoryConflicts.get(skill.name)?.has(target.agent),
+      skip: (skill, target) => !!categoryConflicts.get(skill.name)?.has(targetKey(target)),
     }
   );
 
@@ -598,6 +595,7 @@ export async function handleWellKnownSkills(
                 ...(renamedFrom !== undefined && { skillName: renamedFrom }),
                 computedHash,
                 wellKnownDigest: computeWellKnownSkillDigest(skill),
+                ...lockedEveSubagents(successful, skill.installName),
               },
               cwd
             );
