@@ -562,6 +562,16 @@ export async function handleWellKnownSkills(
     });
   }
 
+  const lockedInstallMode =
+    installMode === 'copy' &&
+    (options.copy ||
+      defaultInstallMode(
+        targetAgents.map((agent) => ({ agent })),
+        installGlobally
+      ) === 'symlink')
+      ? { installMode: 'copy' as const }
+      : {};
+
   // Add to skill lock file for update tracking (only for global installs)
   if (successful.length > 0 && installGlobally) {
     for (const skill of selectedSkills) {
@@ -570,6 +580,7 @@ export async function handleWellKnownSkills(
           await addSkillToLock(skill.installName, {
             ...globalWellKnownLockEntry(url, skill),
             ...(renamedFrom !== undefined && { skillName: renamedFrom }),
+            ...lockedInstallMode,
           });
         } catch (error) {
           reportLockWriteFailure(skill.installName, getSkillLockPath(), error);
@@ -596,6 +607,7 @@ export async function handleWellKnownSkills(
                 sourceUrl: url,
                 sourceType: 'well-known',
                 ...(renamedFrom !== undefined && { skillName: renamedFrom }),
+                ...lockedInstallMode,
                 computedHash,
                 wellKnownDigest: computeWellKnownSkillDigest(skill),
               },
