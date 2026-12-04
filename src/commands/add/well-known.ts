@@ -46,7 +46,9 @@ import {
   reportLockWriteFailure,
   sanitizeTelemetryUrl,
   wellKnownTelemetrySkillFiles,
+  wellKnownFiles,
 } from './pipeline.ts';
+import { warnHiddenContent } from '../../skills/hidden-content.ts';
 import type { AddOptions } from './add.ts';
 import {
   buildAgentSummaryLines,
@@ -491,6 +493,9 @@ export async function handleWellKnownSkills(
 
   logInfo();
   confirmationNote(summaryLines.join('\n'), 'Installation Summary', !options.yes);
+  for (const skill of selectedSkills) {
+    warnHiddenContent(skill.installName, wellKnownFiles(skill.files));
+  }
 
   if (!options.yes) {
     const confirmed = await p.confirm({ message: 'Proceed with installation?' });

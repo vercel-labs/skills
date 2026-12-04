@@ -74,6 +74,7 @@ import {
   applyRename,
   cleanup,
   downloadLockFields,
+  checkHiddenContent,
   getSkillRepoPaths,
   installToTargets,
   lockedSourceName,
@@ -737,6 +738,7 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
     } catch {
       // Silently skip — security info is advisory only
     }
+    await checkHiddenContent(selectedSkills);
 
     if (!options.yes) {
       const confirmed = await p.confirm({
