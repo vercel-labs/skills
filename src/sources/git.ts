@@ -224,10 +224,11 @@ function createGitClient(emptyHooksDir: string, extraEnv?: NodeJS.ProcessEnv) {
     //
     // Reported downstream: vercel-labs/skills#2613.
     //
-    // Point core.hooksPath at a trusted empty absolute directory so hooks never
-    // run during clone, checkout, or submodule updates—even if the caller's
-    // config or GIT_CONFIG_* sets a relative hooksPath (e.g. `.githooks`) that
-    // an untrusted repository could populate with an executable `post-checkout`.
+    // Point core.hooksPath at a trusted empty absolute directory and force
+    // core.fsmonitor=false so hooks and fsmonitor binaries never run during
+    // clone, checkout, or submodule updates—even if the caller's config or
+    // GIT_CONFIG_* sets relative paths (e.g. `.githooks`) that an untrusted
+    // repository could populate with executable files.
     config: [
       'filter.lfs.required=false',
       'filter.lfs.smudge=',
@@ -235,6 +236,7 @@ function createGitClient(emptyHooksDir: string, extraEnv?: NodeJS.ProcessEnv) {
       'filter.lfs.process=',
       'core.longpaths=true',
       `core.hooksPath=${emptyHooksDir}`,
+      'core.fsmonitor=false',
     ],
     // simple-git rejects Git options and environment variables that can run
     // commands. Only the flags below are enabled, and each is needed for a
@@ -242,8 +244,9 @@ function createGitClient(emptyHooksDir: string, extraEnv?: NodeJS.ProcessEnv) {
     // environment; the clone URL and ref can never reach them (they are
     // validated and follow a `--` separator).
     //   Filter: the hard-coded `filter.lfs.*` overrides above.
-    //   HooksPath: the hard-coded `core.hooksPath` override above, which points
-    //   at a trusted empty directory and overrides any caller-configured value.
+    //   HooksPath, FsMonitor: the hard-coded `core.hooksPath` (trusted empty
+    //   directory) and `core.fsmonitor=false` overrides above, which neutralize
+    //   any caller-configured values.
     //   SshCommand: the hard-coded GIT_SSH_COMMAND SSH fallback.
     //   AskPass, Editor, Pager, GitProxy, CredentialHelper, ConfigEnvCount,
     //   ConfigPaths: inherited environment (credentials, proxies, ...).
@@ -273,6 +276,7 @@ function createGitClient(emptyHooksDir: string, extraEnv?: NodeJS.ProcessEnv) {
       allowUnsafeCredentialHelper: true,
       allowUnsafeEditor: true,
       allowUnsafeFilter: true,
+      allowUnsafeFsMonitor: true,
       allowUnsafeGitProxy: true,
       allowUnsafeHooksPath: true,
       allowUnsafePager: true,
@@ -359,7 +363,7 @@ async function tryGhClone(
   }
 
   const gitFlags = ref ? ['--depth=1', '--branch', ref] : ['--depth=1'];
-  const hooksParam = `'core.hooksPath=${emptyHooksDir.replace(/'/g, "'\\''")}'`;
+  const safetyParams = `'core.hooksPath=${emptyHooksDir.replace(/'/g, "'\\''")}' 'core.fsmonitor=false'`;
   await execFileAsync('gh', ['repo', 'clone', cloneTarget, tempDir, '--', ...gitFlags], {
     timeout: CLONE_TIMEOUT_MS,
     env: {
@@ -367,8 +371,8 @@ async function tryGhClone(
       GIT_TERMINAL_PROMPT: '0',
       GIT_ALLOW_PROTOCOL: NETWORK_GIT_PROTOCOLS,
       GIT_CONFIG_PARAMETERS: process.env.GIT_CONFIG_PARAMETERS
-        ? `${process.env.GIT_CONFIG_PARAMETERS} ${hooksParam}`
-        : hooksParam,
+        ? `${process.env.GIT_CONFIG_PARAMETERS} ${safetyParams}`
+        : safetyParams,
     },
   });
   return true;

@@ -36,12 +36,15 @@ function commitAll(cwd: string, message: string): void {
   );
 }
 
-async function addTrackedPostCheckoutHook(repoDir: string, markerPath: string): Promise<void> {
+async function addTrackedExecutableScripts(repoDir: string, markerPath: string): Promise<void> {
   const hooksDir = join(repoDir, '.githooks');
-  const hookPath = join(hooksDir, 'post-checkout');
   await mkdir(hooksDir, { recursive: true });
-  await writeFile(hookPath, `#!/bin/sh\necho executed > "${markerPath.replace(/\\/g, '/')}"\n`);
-  await chmod(hookPath, 0o755);
+  const script = `#!/bin/sh\necho executed > "${markerPath.replace(/\\/g, '/')}"\n`;
+  for (const name of ['post-checkout', 'fsmonitor']) {
+    const filePath = join(hooksDir, name);
+    await writeFile(filePath, script);
+    await chmod(filePath, 0o755);
+  }
 }
 
 describe('cloneRepo with Git settings in the caller environment', () => {
@@ -64,14 +67,14 @@ describe('cloneRepo with Git settings in the caller environment', () => {
     const submodule = join(root, 'hooked-sub');
     await mkdir(submodule);
     await writeFile(join(submodule, 'README.md'), 'sub\n');
-    await addTrackedPostCheckoutHook(submodule, hookMarker);
+    await addTrackedExecutableScripts(submodule, hookMarker);
     execFileSync('git', ['init'], { cwd: submodule, stdio: 'pipe' });
     commitAll(submodule, 'init submodule');
 
     const hooked = join(root, 'hooked');
     await mkdir(hooked);
     await writeFile(join(hooked, 'SKILL.md'), '---\nname: hooked\ndescription: Hooked\n---\n');
-    await addTrackedPostCheckoutHook(hooked, hookMarker);
+    await addTrackedExecutableScripts(hooked, hookMarker);
     execFileSync('git', ['init'], { cwd: hooked, stdio: 'pipe' });
     commitAll(hooked, 'init hooked');
     execFileSync(
@@ -136,21 +139,30 @@ describe('cloneRepo with Git settings in the caller environment', () => {
       () => gitConfig({ 'core.hooksPath': '.githooks', 'protocol.file.allow': 'always' }),
       () => hookedSha,
     ],
-  ])(
-    'does not execute repository hooks at a caller-configured relative core.hooksPath via %s',
-    async (_label, env, getRef) => {
-      for (const [key, value] of Object.entries(env())) vi.stubEnv(key, value);
+    [
+      'GIT_CONFIG_COUNT relative core.fsmonitor (clone + submodule)',
+      () => gitConfig({ 'core.fsmonitor': '.githooks/fsmonitor', 'protocol.file.allow': 'always' }),
+      undefined,
+    ],
+    [
+      'GIT_CONFIG_PARAMETERS relative core.fsmonitor (clone + submodule)',
+      () => ({
+        GIT_CONFIG_PARAMETERS: "'core.fsmonitor=.githooks/fsmonitor' 'protocol.file.allow=always'",
+      }),
+      undefined,
+    ],
+  ])('does not execute repository hooks or fsmonitor via %s', async (_label, env, getRef) => {
+    for (const [key, value] of Object.entries(env())) vi.stubEnv(key, value);
 
-      const tempDir = await cloneRepo(hookedUrl, getRef?.());
-      try {
-        expect(existsSync(join(tempDir, 'SKILL.md'))).toBe(true);
-        expect(existsSync(join(tempDir, 'sub', 'README.md'))).toBe(true);
-        expect(existsSync(hookMarker)).toBe(false);
-      } finally {
-        await cleanupTempDir(tempDir);
-      }
+    const tempDir = await cloneRepo(hookedUrl, getRef?.());
+    try {
+      expect(existsSync(join(tempDir, 'SKILL.md'))).toBe(true);
+      expect(existsSync(join(tempDir, 'sub', 'README.md'))).toBe(true);
+      expect(existsSync(hookMarker)).toBe(false);
+    } finally {
+      await cleanupTempDir(tempDir);
     }
-  );
+  });
 });
 
 function gitExecPath(): string {

@@ -158,6 +158,7 @@ describe('git clone fallbacks', () => {
           'filter.lfs.process=',
           'core.longpaths=true',
           expect.stringMatching(/^core\.hooksPath=/),
+          'core.fsmonitor=false',
         ],
         unsafe: {
           allowUnsafeAskPass: true,
@@ -166,6 +167,7 @@ describe('git clone fallbacks', () => {
           allowUnsafeCredentialHelper: true,
           allowUnsafeEditor: true,
           allowUnsafeFilter: true,
+          allowUnsafeFsMonitor: true,
           allowUnsafeGitProxy: true,
           allowUnsafeHooksPath: true,
           allowUnsafePager: true,
@@ -344,7 +346,9 @@ describe('git clone fallbacks', () => {
       ['repo', 'clone', 'Giphy/giphy-codex-skills', tempDir, '--', '--depth=1'],
       expect.objectContaining({
         env: expect.objectContaining({
-          GIT_CONFIG_PARAMETERS: expect.stringMatching(/'core\.hooksPath=[^']+'$/),
+          GIT_CONFIG_PARAMETERS: expect.stringMatching(
+            /'core\.hooksPath=[^']+' 'core\.fsmonitor=false'$/
+          ),
         }),
       }),
       expect.any(Function)
@@ -547,6 +551,7 @@ describe('git clone fallbacks', () => {
     );
     expect(hooksPathConfig).toBeDefined();
     expect(isAbsolute(hooksPathConfig!.slice('core.hooksPath='.length))).toBe(true);
+    expect(config).toContain('core.fsmonitor=false');
     for (const flag of [
       'allowUnsafePack',
       'allowUnsafeExec',
