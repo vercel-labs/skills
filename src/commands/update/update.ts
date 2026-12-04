@@ -198,10 +198,15 @@ async function discoverCloneSkills(
   return { skills: contained, locations: cloneSkillLocations(tempDir, contained) };
 }
 
+/** Repo-relative `SKILL.md` path, with forward slashes, as the lock records it. */
+function repoSkillMdPath(root: string, skillDir: string): string {
+  return join(relative(root, skillDir), 'SKILL.md').split(sep).join('/');
+}
+
 function cloneSkillLocations(tempDir: string, skills: Skill[]): DiscoveredSkillLocation[] {
   return skills.map((skill) => ({
     name: skill.name,
-    skillPath: join(relative(tempDir, skill.path), 'SKILL.md').split(sep).join('/'),
+    skillPath: repoSkillMdPath(tempDir, skill.path),
   }));
 }
 
@@ -957,21 +962,18 @@ function trackedSourceNewSkillContext(
 
 function printNewGitSkillsTip(source: string, newSkills: string[], isGlobal: boolean): void {
   if (newSkills.length === 0) return;
-  const count = newSkills.length;
-  const label = count === 1 ? '1 new skill available' : `${count} new skills available`;
-  const sanitized = newSkills.map(sanitizeMetadata).filter(Boolean);
-  const namesSuffix =
-    sanitized.length === 0
-      ? ''
-      : sanitized.length <= MAX_NEW_SKILL_NAMES
-        ? ` ${sanitized.join(', ')}`
-        : ` ${sanitized.slice(0, MAX_NEW_SKILL_NAMES).join(', ')}, and ${sanitized.length - MAX_NEW_SKILL_NAMES} more`;
-  const colon = namesSuffix ? ':' : '';
+  const names = newSkills.map(sanitizeMetadata).filter(Boolean);
+  const shown = names.slice(0, MAX_NEW_SKILL_NAMES);
+  const extra = names.length - shown.length;
+  const listed =
+    shown.length === 0 ? '' : ` ${shown.join(', ')}${extra > 0 ? `, and ${extra} more` : ''}`;
   const scopeFlag = isGlobal ? '-g' : '-p';
   const indent = isGlobal ? '  ' : '';
+  const label =
+    newSkills.length === 1 ? '1 new skill available' : `${newSkills.length} new skills available`;
   if (!isGlobal) console.log();
   console.log(
-    `${indent}${DIM}${label} from ${sanitizeMetadata(source)}${colon}${RESET}${namesSuffix}`
+    `${indent}${DIM}${label} from ${sanitizeMetadata(source)}${listed ? ':' : ''}${RESET}${listed}`
   );
   console.log(
     `${indent}  ${DIM}Tip: To install new skills, run${RESET} ${TEXT}npx skills update ${scopeFlag} --discover${RESET}`
@@ -995,10 +997,10 @@ async function findNewGitSkills(
     global
   );
   if (placements.size > 1) return [];
-  const candidates =
-    (await withWarnings(undefined, () =>
-      discoverSkills(tempDir, undefined, { includeDuplicateNames: true })
-    ).catch(() => [])) ?? [];
+  // A tip scan must not fail the update or warn about unrelated files.
+  const candidates = await withWarnings(undefined, () =>
+    discoverSkills(tempDir, undefined, { includeDuplicateNames: true })
+  ).catch(() => []);
   if (candidates.length === 0) return [];
 
   const counts = new Map<string, number>();
@@ -1011,7 +1013,7 @@ async function findNewGitSkills(
   const found: string[] = [];
   for (const skill of candidates) {
     const name = sanitizeName(skill.name);
-    const skillPath = join(relative(tempDir, skill.path), 'SKILL.md').split(sep).join('/');
+    const skillPath = repoSkillMdPath(tempDir, skill.path);
     if (
       isInternalSkill(skill.metadata) ||
       lockedNames.has(name) ||
@@ -1042,49 +1044,43 @@ function findNewGitHubTreeSkills(
     (other) => other.source === entry.source && other.ref === entry.ref
   );
   if (placements.size > 1) return [];
-  const treeSkillPaths = findSkillMdPaths(tree) ?? [];
-  if (treeSkillPaths.length === 0) return [];
+  const skillPaths = findSkillMdPaths(tree);
+  if (skillPaths.length === 0) return [];
 
-  const lowerLockedPaths = new Set([...lockedSourcePaths].map((path) => path.toLowerCase()));
-  const lockedFolderNames = new Set(
-    [...lockedSourcePaths].flatMap((path) => {
+  const lockedPaths = new Set([...lockedSourcePaths].map((path) => path.toLowerCase()));
+  // Match discoverSkills() without --full-depth: a root SKILL.md hides nested skills.
+  // The tree has no frontmatter, so the tip can only count that unnamed skill.
+  if (skillPaths.some((path) => path.toLowerCase() === 'skill.md')) {
+    return lockedPaths.has('skill.md') ? [] : [''];
+  }
+
+  // Folder names stand in for frontmatter names, which this path does not fetch.
+  const known = new Set<string>([
+    ...lockedNames,
+    ...[...onDisk].map(sanitizeName),
+    ...[...lockedSourcePaths].flatMap((path) => {
       const dir = dirname(path);
       return dir === '.' ? [] : [sanitizeName(basename(dir))];
-    })
-  );
-  const onDiskNames = new Set([...onDisk].map(sanitizeName));
+    }),
+  ]);
   const hasProjectLock = tree.tree.some(
     (item) => item.type === 'blob' && item.path === 'skills-lock.json'
   );
-  // Match discoverSkills() without --full-depth: a root SKILL.md hides nested skills.
-  const rootSkill = treeSkillPaths.find((path) => path.toLowerCase() === 'skill.md');
-  if (rootSkill) {
-    return lowerLockedPaths.has('skill.md') ? [] : [''];
-  }
-
   const found: string[] = [];
-  const seen = new Set<string>();
-  for (const skillPath of treeSkillPaths) {
+  for (const skillPath of skillPaths) {
     const normalized = skillPath.replaceAll('\\', '/');
-    if (lowerLockedPaths.has(normalized.toLowerCase())) continue;
+    if (lockedPaths.has(normalized.toLowerCase())) continue;
     if (
       hasProjectLock &&
       AGENT_PROJECT_SKILL_DIRS.some((dir) => normalized.startsWith(`${dir}/`))
     ) {
       continue;
     }
-    const dir = dirname(normalized);
-    const folderName = dir === '.' ? '' : basename(dir);
-    const sanitized = folderName ? sanitizeName(folderName) : '';
-    if (
-      sanitized &&
-      (lockedNames.has(sanitized) || lockedFolderNames.has(sanitized) || onDiskNames.has(sanitized))
-    ) {
-      continue;
-    }
-    if (sanitized && seen.has(sanitized)) continue;
-    if (sanitized) seen.add(sanitized);
-    found.push(folderName);
+    const name = basename(dirname(normalized));
+    const key = sanitizeName(name);
+    if (known.has(key)) continue;
+    known.add(key);
+    found.push(name);
   }
   return found;
 }
@@ -1128,7 +1124,7 @@ async function installNewGitSkills(
 
   for (const skill of candidates) {
     const name = sanitizeName(skill.name);
-    const skillPath = join(relative(tempDir, skill.path), 'SKILL.md').split(sep).join('/');
+    const skillPath = repoSkillMdPath(tempDir, skill.path);
     if (
       isInternalSkill(skill.metadata) ||
       lockedNames.has(name) ||
