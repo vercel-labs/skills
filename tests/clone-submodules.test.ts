@@ -65,6 +65,8 @@ describe('submodules of a cloned source', () => {
   };
   const add = (...args: string[]) => addFrom(getBaseRepo(), ...args);
   const installed = (...path: string[]) => join(project, '.agents', 'skills', ...path);
+  const readInstalled = (...path: string[]) =>
+    readFileSync(installed(...path), 'utf-8').replace(/\r\n/g, '\n');
   const fetched = (path: string) =>
     existsSync(trace) && readFileSync(trace, 'utf-8').includes(`--path ${path} `);
   const unixOnly = it.skipIf(process.platform === 'win32');
@@ -95,7 +97,7 @@ describe('submodules of a cloned source', () => {
     expect(fetched('skills/team')).toBe(true);
     expect(fetched('vendor/big')).toBe(false);
     expect(fetched('extra/hidden')).toBe(false);
-    expect(readFileSync(installed('alpha', 'lib', 'helper.sh'), 'utf-8')).toBe('echo helper\n');
+    expect(readInstalled('alpha', 'lib', 'helper.sh')).toBe('echo helper\n');
   });
 
   it('finds a named skill that is itself a searched submodule', () => {
@@ -147,7 +149,7 @@ describe('submodules of a cloned source', () => {
 
     expect(result.exitCode).toBe(0);
     expect(fetched('vendor/big')).toBe(true);
-    expect(readFileSync(installed('alpha', 'lib', 'helper.sh'), 'utf-8')).toBe('echo helper\n');
+    expect(readInstalled('alpha', 'lib', 'helper.sh')).toBe('echo helper\n');
   });
 
   unixOnly('fetches the submodules inside a skill reached through a symlinked folder', () => {
@@ -162,7 +164,7 @@ describe('submodules of a cloned source', () => {
     const result = addFrom(linked, '--skill', 'beta');
 
     expect(result.exitCode).toBe(0);
-    expect(readFileSync(installed('beta', 'lib', 'helper.sh'), 'utf-8')).toBe('echo linked\n');
+    expect(readInstalled('beta', 'lib', 'helper.sh')).toBe('echo linked\n');
   });
 
   it('prefers a named skill in a searched submodule over a deeper copy', () => {
@@ -188,9 +190,7 @@ describe('submodules of a cloned source', () => {
     const result = addFrom(rootSkill, '--skill', 'root-skill');
 
     expect(result.exitCode).toBe(0);
-    expect(
-      readFileSync(installed('root-skill', 'vendor', 'deep', 'lib', 'helper.sh'), 'utf-8')
-    ).toBe('echo root\n');
+    expect(readInstalled('root-skill', 'vendor', 'deep', 'lib', 'helper.sh')).toBe('echo root\n');
   });
 
   it('keeps the submodule files of a skill on update', () => {
@@ -203,7 +203,7 @@ describe('submodules of a cloned source', () => {
 
     expect(result.exitCode).toBe(0);
     expect(readFileSync(installed('alpha', 'SKILL.md'), 'utf-8')).toContain('alpha v2');
-    expect(readFileSync(installed('alpha', 'lib', 'helper.sh'), 'utf-8')).toBe('echo helper\n');
+    expect(readInstalled('alpha', 'lib', 'helper.sh')).toBe('echo helper\n');
   });
 
   it('fetches every submodule when a named skill is outside the searched ones', () => {
