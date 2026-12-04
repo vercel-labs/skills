@@ -774,7 +774,10 @@ function hasExistingLocalTarget(input: string, cwd = process.cwd()): boolean {
 function isBareDomain(input: string): boolean {
   return (
     !/\.git$/i.test(input) &&
-    /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+(?::\d+)?$/i.test(input)
+    /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.(?:[a-z]{2,}|xn--[a-z0-9-]{2,})(?::\d+)?$/i.test(
+      input
+    ) &&
+    isWellKnownUrl(`https://${input}`)
   );
 }
 

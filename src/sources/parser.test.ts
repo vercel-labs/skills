@@ -252,7 +252,17 @@ describe('source-parser', () => {
       });
     });
 
-    it.each(['repo.git', 'repo.GIT', 'intranet'])('leaves %s to the git fallback', (input) => {
+    it.each([
+      'repo.git',
+      'repo.GIT',
+      'intranet',
+      'github.com',
+      'gitlab.com',
+      'raw.githubusercontent.com',
+      'example.com:99999',
+      '127.0.0.1',
+      '1.2.3',
+    ])('leaves %s to the git fallback', (input) => {
       expect(parseSource(input)).toEqual({
         type: 'git',
         url: input,
