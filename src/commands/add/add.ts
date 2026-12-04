@@ -21,6 +21,7 @@ import {
   withCanonicalGitHubRepo,
 } from '../../sources/parser.ts';
 import { searchMultiselect } from '../../ui/search-multiselect.ts';
+import { rejectUnsupportedDependencies } from '../../skills/dependencies.ts';
 import type { Diagnostic } from 'nostics';
 import { diagnostics, formatError, gitCloneDiagnostics } from '../../diagnostics.ts';
 import {
@@ -77,6 +78,7 @@ import {
   installToTargets,
   lockedSourceName,
   projectLockEntry,
+  resolveSelectedDependencies,
   recordGlobalLock,
   includesNamedInternalSkills,
   isGitHubComSource,
@@ -409,7 +411,8 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
     );
     // Notion is staged as a local dir; lock each skill to the page or pack it came from.
     if (notionDownloads) resolved.downloads = notionDownloads;
-    const { skills, blobResult } = resolved;
+    const { skills } = resolved;
+    let { blobResult } = resolved;
     // a Notion source already owns tempDir; a local resolve has none of its own
     tempDir = resolved.tempDir ?? tempDir;
 
@@ -548,6 +551,14 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
       }
 
       selectedSkills = selected as Skill[];
+    }
+
+    try {
+      if (directDownload) rejectUnsupportedDependencies(selectedSkills, 'independent downloads');
+      selectedSkills = await resolveSelectedDependencies(parsed, resolved, selectedSkills, spinner);
+    } finally {
+      tempDir = resolved.tempDir ?? tempDir;
+      blobResult = resolved.blobResult;
     }
 
     // Kick off the security audit only after GitHub has positively confirmed
