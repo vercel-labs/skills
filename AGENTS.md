@@ -235,6 +235,13 @@ pnpm format:check
 
 CI will fail if code is not properly formatted.
 
+## Commits and Pull Requests
+
+- **Verified GPG signatures required**: This repository requires verified GPG-signed commits for all commits and pull requests. Unsigned PRs cannot be merged.
+- **Verify signing before sending a PR**: Help users verify that GPG signing is configured and their commits are signed before opening a PR (for example, checking `git config --get commit.gpgsign`, `git config --get user.signingkey`, and `git log --show-signature`). If GPG signing is not set up or commits are unsigned, warn the user to set up verified GPG signing before sending a PR.
+- **Atomic commits**: Use atomic commits where each commit represents a single, self-contained logical change.
+- **Minimal, atomic PRs**: Keep each PR focused on atomic features or fixes with the minimal changes possible, avoiding unrelated changes.
+
 ## Publishing
 
 ```bash
