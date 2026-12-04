@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { rmSync } from 'fs';
+import { isAbsolute } from 'path';
 
 const simpleGitMock = vi.hoisted(() => vi.fn());
 const execFileMock = vi.hoisted(() => vi.fn());
@@ -80,6 +81,11 @@ describe('git clone fallbacks', () => {
   beforeEach(() => {
     simpleGitMock.mockReset();
     execFileMock.mockReset();
+    // The `unsafe` flags follow the environment. A developer's own Git variables
+    // must not change them here.
+    for (const key of Object.keys(process.env)) {
+      if (/^GIT_/i.test(key)) vi.stubEnv(key, undefined);
+    }
   });
 
   afterEach(() => {
@@ -151,6 +157,8 @@ describe('git clone fallbacks', () => {
           'filter.lfs.clean=',
           'filter.lfs.process=',
           'core.longpaths=true',
+          expect.stringMatching(/^core\.hooksPath=/),
+          'core.fsmonitor=false',
         ],
         unsafe: {
           allowUnsafeAskPass: true,
@@ -159,7 +167,9 @@ describe('git clone fallbacks', () => {
           allowUnsafeCredentialHelper: true,
           allowUnsafeEditor: true,
           allowUnsafeFilter: true,
+          allowUnsafeFsMonitor: true,
           allowUnsafeGitProxy: true,
+          allowUnsafeHooksPath: true,
           allowUnsafePager: true,
           allowUnsafeProtocolOverride: true,
           allowUnsafeSshCommand: true,
@@ -334,7 +344,13 @@ describe('git clone fallbacks', () => {
       2,
       'gh',
       ['repo', 'clone', 'Giphy/giphy-codex-skills', tempDir, '--', '--depth=1'],
-      expect.any(Object),
+      expect.objectContaining({
+        env: expect.objectContaining({
+          GIT_CONFIG_PARAMETERS: expect.stringMatching(
+            /'core\.hooksPath=[^']+' 'core\.fsmonitor=false'$/
+          ),
+        }),
+      }),
       expect.any(Function)
     );
   });
@@ -529,12 +545,17 @@ describe('git clone fallbacks', () => {
     const tempDir = await cloneRepo('https://gitlab.com/acme/skills.git');
     createdDirs.push(tempDir);
 
-    const unsafe = simpleGitMock.mock.calls[0]![0].unsafe;
+    const { config, unsafe } = simpleGitMock.mock.calls[0]![0];
+    const hooksPathConfig = (config as string[]).find((entry) =>
+      entry.startsWith('core.hooksPath=')
+    );
+    expect(hooksPathConfig).toBeDefined();
+    expect(isAbsolute(hooksPathConfig!.slice('core.hooksPath='.length))).toBe(true);
+    expect(config).toContain('core.fsmonitor=false');
     for (const flag of [
       'allowUnsafePack',
       'allowUnsafeExec',
       'allowUnsafeTemplateDir',
-      'allowUnsafeHooksPath',
       'allowUnsafeSubmodule',
       'allowUnsafeAlias',
     ]) {
