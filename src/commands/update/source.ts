@@ -137,10 +137,8 @@ export function buildGitHubCompareUrl(
   ) {
     return;
   }
-  const prefix = 'https://github.com/';
-  if (!cloneSource.startsWith(prefix)) return;
-  const repo = cloneSource.slice(prefix.length).replace(/\.git$/, '');
-  if (GITHUB_FULL_NAME.test(repo)) return `${prefix}${repo}/compare/${installed}..${upstream}`;
+  const repo = normalizeGitHubSource(cloneSource, false);
+  if (repo) return `https://github.com/${repo}/compare/${installed}..${upstream}`;
 }
 
 function isBareShorthand(source: string): boolean {
