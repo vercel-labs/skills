@@ -515,6 +515,15 @@ export const agents: Record<AgentType, AgentConfig> = {
       return existsSync(join(home, '.loaf'));
     },
   },
+  loomfox: {
+    name: 'loomfox',
+    displayName: 'Loomfox',
+    skillsDir: '.loomfox/skills',
+    globalSkillsDir: join(home, '.loomfox/skills'),
+    detectInstalled: async () => {
+      return existsSync(join(home, '.loomfox'));
+    },
+  },
   mcpjam: {
     name: 'mcpjam',
     displayName: 'MCPJam',
