@@ -1087,6 +1087,49 @@ describe('remove -a with a subset of agents', { timeout: 30000 }, () => {
     const updatedLock = JSON.parse(readFileSync(lockPath, 'utf-8'));
     expect(updatedLock.skills[skillName]).toBeDefined();
   });
+
+  it('sanitizes terminal escapes from lock keys in the kept-canonical-copy log line', () => {
+    const poisonedKey = '\x1b]52;c;cHdu\x07evil-skill';
+    const sanitizedDir = '52-c-chdu-evil-skill';
+    const projectDir = join(fakeHome, 'project');
+    mkdirSync(join(fakeHome, '.codeium', 'windsurf'), { recursive: true });
+    mkdirSync(join(projectDir, '.claude', 'skills'), { recursive: true });
+    mkdirSync(join(projectDir, '.windsurf', 'skills'), { recursive: true });
+
+    const canonical = join(projectDir, '.agents', 'skills', sanitizedDir);
+    mkdirSync(canonical, { recursive: true });
+    writeFileSync(
+      join(canonical, 'SKILL.md'),
+      `---\nname: ${sanitizedDir}\ndescription: shared skill\n---\n`
+    );
+    symlinkSync(canonical, join(projectDir, '.claude', 'skills', sanitizedDir), 'junction');
+    symlinkSync(canonical, join(projectDir, '.windsurf', 'skills', sanitizedDir), 'junction');
+    writeFileSync(
+      join(projectDir, 'skills-lock.json'),
+      JSON.stringify({
+        version: 2,
+        skills: {
+          [poisonedKey]: {
+            source: 'owner/repo',
+            sourceType: 'github',
+            computedHash: 'abc123',
+          },
+        },
+      })
+    );
+
+    const result = runCli(
+      ['remove', '--all', '-a', 'claude-code', '-a', 'codex', '-y'],
+      projectDir,
+      {
+        HOME: fakeHome,
+      }
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).not.toContain('\x1b]52;');
+    expect(result.stdout).toContain('kept canonical copy (still used by Windsurf)');
+  });
 });
 
 describe(

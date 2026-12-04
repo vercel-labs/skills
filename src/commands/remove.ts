@@ -26,6 +26,7 @@ import {
   type LocalSkillLockEntry,
 } from '../lock/local.ts';
 import { hasSkillMd } from '../skills/discovery.ts';
+import { sanitizeMetadata } from '../skills/sanitize.ts';
 import type { AgentType } from '../types.ts';
 import {
   getInstallPath,
@@ -310,7 +311,7 @@ export async function removeCommand(skillNames: string[], options: RemoveOptions
     }
     for (const r of kept) {
       p.log.info(
-        `Removed ${r.skill} from ${targetAgents.map((a) => agents[a].displayName).join(', ')}; kept canonical copy (still used by ${r.keptByAgents!.join(', ')})`
+        `Removed ${sanitizeMetadata(r.skill)} from ${targetAgents.map((a) => agents[a].displayName).join(', ')}; kept canonical copy (still used by ${r.keptByAgents!.join(', ')})`
       );
     }
   }
