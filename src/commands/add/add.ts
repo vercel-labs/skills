@@ -14,7 +14,7 @@ import { pc } from '../../ui/color.ts';
 import { formatList, kebabToTitle } from '../../ui/format.ts';
 import { existsSync } from 'fs';
 import {
-  parseSource,
+  parseAddSource,
   getOwnerRepo,
   parseOwnerRepo,
   lookupGitHubRepo,
@@ -336,7 +336,7 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
     const spinner = jsonMode ? silentSpinner : p.spinner();
 
     spinner.start('Parsing source…');
-    let parsed = parseSource(effectiveSource);
+    let parsed = parseAddSource(effectiveSource);
     let directDownload = parsed.type === 'download' || notionSourceLabel !== null;
     spinner.stop(
       notionSourceLabel !== null
@@ -351,6 +351,14 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
     const repoPrivacyPromise: Promise<boolean | null> = repoInfoPromise.then((info) =>
       info ? info.private : null
     );
+
+    // Merge the source's selector with --skill before either install path selects skills.
+    if (parsed.skillFilter) {
+      options.skill = options.skill || [];
+      if (!options.skill.includes(parsed.skillFilter)) {
+        options.skill.push(parsed.skillFilter);
+      }
+    }
 
     // Handle arbitrary URLs by trying well-known discovery first, then
     // falling back to a direct SKILL.md/archive download.
@@ -372,15 +380,6 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
         return;
       }
       directDownload = true;
-    }
-
-    // If skillFilter is present from @skill syntax (e.g., owner/repo@skill-name),
-    // merge it into options.skill
-    if (parsed.skillFilter) {
-      options.skill = options.skill || [];
-      if (!options.skill.includes(parsed.skillFilter)) {
-        options.skill.push(parsed.skillFilter);
-      }
     }
 
     // A name opts into internal discovery; glob selectors are bulk requests.
