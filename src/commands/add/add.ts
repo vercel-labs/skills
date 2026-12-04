@@ -11,7 +11,7 @@ import {
   agentDetectedNote,
 } from '../../ui/prompts.ts';
 import { pc } from '../../ui/color.ts';
-import { formatList, kebabToTitle, shortenPath } from '../../ui/format.ts';
+import { formatList, kebabToTitle } from '../../ui/format.ts';
 import { existsSync } from 'fs';
 import {
   parseAddSource,
@@ -29,7 +29,7 @@ import {
   matchSkillExclusions,
   shouldInstallInternalSkills,
 } from '../../skills/discovery.ts';
-import { isSkillInstalled, getCanonicalPath, type InstallMode } from '../../agents/installer.ts';
+import { isSkillInstalled, type InstallMode } from '../../agents/installer.ts';
 import { agents, getEveSubagents } from '../../agents/definitions.ts';
 import { track } from '../../utils/telemetry.ts';
 import {
@@ -63,11 +63,10 @@ import {
   defaultInstallMode,
   ensureUniversalAgents,
   exitInstallationCancelled,
+  finalizeTargetAgents,
   isCancelled,
-  promptForInstallScope,
   chooseTargetAgents,
   promptForInstallMode,
-  skipAgentsWithoutGlobalDir,
   targetDisplayName,
   targetKey,
 } from './targets.ts';
@@ -96,6 +95,7 @@ import {
   groupByPlugin,
   pushByPlugin,
   printDone,
+  buildSummaryPathLines,
   buildTargetSummaryLines,
   categoryConflictLine,
   checkInstallPlan,
@@ -264,8 +264,12 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
 
   // Capture command-line intent before agent-context detection populates
   // options.agent with automatic defaults.
+  // A global --all overrides named agents. Project installs still use the
+  // original names to decide which missing agent directories to create.
   const explicitlySelectedAgents = new Set<AgentType>(
-    options.agent?.includes('*') ? [] : ((options.agent as AgentType[] | undefined) ?? [])
+    (options.global && options.all) || options.agent?.includes('*')
+      ? []
+      : ((options.agent as AgentType[] | undefined) ?? [])
   );
 
   // --all implies --skill '*' and --agent '*' and -y
@@ -274,9 +278,6 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
     options.agent = ['*'];
     options.yes = true;
   }
-
-  // The agents named on the command line; the agent-context defaults below are not named.
-  const namedAgents = options.agent;
 
   // Auto-enable non-interactive mode when running inside an AI agent
   const agentResult = await detectAgent();
@@ -400,7 +401,7 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
         parsed.url,
         options,
         spinner,
-        namedAgents
+        explicitlySelectedAgents
       );
       if (installedTo) {
         await promptForFindSkills(options, installedTo);
@@ -624,22 +625,22 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
         promptMessage: formatEveInstallPromptMessage(selectedSkills),
       },
     });
-    let targetAgents = chosen.agents;
-    let scope = chosen.scope;
-    if (chosen.explicit) for (const agent of targetAgents) explicitlySelectedAgents.add(agent);
-
-    // An explicit --subagent flag implies the user wants to target Eve.
-    if (options.subagent && options.subagent.length > 0) {
+    if (options.subagent?.length) {
       explicitlySelectedAgents.add('eve');
-      if (!targetAgents.includes('eve')) targetAgents = [...targetAgents, 'eve'];
+      if (!chosen.agents.includes('eve')) chosen.agents = [...chosen.agents, 'eve'];
     }
+    const { targetAgents, installGlobally } = await finalizeTargetAgents(chosen, {
+      yes: options.yes,
+      explicitlySelected: explicitlySelectedAgents,
+      onCancel: () => cleanup(tempDir),
+    });
 
     // Eve supports subagents, each with their own skills directory at
     // agent/subagents/<name>/skills in addition to the root agent/skills.
     // When Eve is a target, choose which of those to install into.
     let eveSubagentTargets: Array<string | undefined> = [undefined];
     if (targetAgents.includes('eve')) {
-      const availableSubagents = getEveSubagents(process.cwd());
+      const availableSubagents = installGlobally ? [] : getEveSubagents(process.cwd());
 
       if (options.subagent && options.subagent.length > 0) {
         // Non-interactive: 'root' or '.' selects the root agent.
@@ -672,18 +673,6 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
       }
     }
 
-    // Check if any selected agents support global installation
-    const supportsGlobal = targetAgents.some((a) => agents[a].globalSkillsDir !== undefined);
-
-    if (scope === undefined && !options.yes && supportsGlobal) {
-      scope = await promptForInstallScope(() => cleanup(tempDir));
-    }
-    const installGlobally = scope ?? false;
-
-    targetAgents = skipAgentsWithoutGlobalDir(targetAgents, {
-      global: installGlobally,
-      agent: namedAgents,
-    });
     const installTargets = buildInstallTargets(targetAgents, eveSubagentTargets);
 
     // Surface an unusable lock before touching disk rather than after installing.
@@ -724,16 +713,9 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
       for (const skill of skills) {
         if (summaryLines.length > 0) summaryLines.push('');
 
-        const canonicalPath =
-          installTargets.length === 1
-            ? getCanonicalPath(skill.name, {
-                global: installGlobally,
-                agent: installTargets[0]!.agent,
-                eveSubagent: installTargets[0]!.subagent,
-              })
-            : getCanonicalPath(skill.name, { global: installGlobally });
-        const shortCanonical = shortenPath(canonicalPath, cwd);
-        summaryLines.push(`${pc.cyan(shortCanonical)}`);
+        summaryLines.push(
+          ...buildSummaryPathLines(skill.name, installTargets, installMode, installGlobally, cwd)
+        );
         const skillConflicts = categoryConflicts.get(skill.name);
         const plannedTargets = installTargets.filter((t) => !skillConflicts?.has(targetKey(t)));
         summaryLines.push(...buildTargetSummaryLines(plannedTargets, installMode, installGlobally));
@@ -802,7 +784,7 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
       global: installGlobally,
       targets: installTargets,
       mode: installMode,
-      createMissingAgentRoot: (agent) => explicitlySelectedAgents.has(agent),
+      createMissingAgentRoot: (agent) => chosen.explicit || explicitlySelectedAgents.has(agent),
       skip: (skill, target) => !!categoryConflicts.get(skill.name)?.has(targetKey(target)),
     });
 

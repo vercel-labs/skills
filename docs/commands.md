@@ -40,6 +40,9 @@ npx skills add https://dev.azure.com/org/project/_git/repo?path=/skills/web-desi
 # Any git URL
 npx skills add git@github.com:vercel-labs/agent-skills.git
 
+# A website that publishes /.well-known/agent-skills/index.json (https:// is optional)
+npx skills add example.com
+
 # Local path
 npx skills add ./my-local-skills
 ```

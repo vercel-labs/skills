@@ -235,6 +235,15 @@ pnpm format:check
 
 CI will fail if code is not properly formatted.
 
+## Commits and Pull Requests
+
+- **Verified GPG signatures required**: This repository requires verified GPG-signed commits for all commits and pull requests. Unsigned PRs cannot be merged.
+- **Verify signing before sending a PR**: Help users verify that GPG signing is configured and their commits are signed before opening a PR (for example, checking `git config --get commit.gpgsign`, `git config --get user.signingkey`, and `git log --show-signature`). If GPG signing is not set up or commits are unsigned, warn the user to set up verified GPG signing before sending a PR.
+- **Conventional Commits**: Use [Conventional Commits](https://www.conventionalcommits.org/) for commit messages and PR titles (for example, `feat(scope): ...`, `fix(scope): ...`, `refactor(scope): ...`, `docs: ...`, `test: ...`, `chore: ...`).
+- **Atomic commits**: Use atomic commits where each commit represents a single, self-contained logical change.
+- **Minimal, atomic PRs**: Keep each PR focused on atomic features or fixes with the minimal changes possible, avoiding unrelated changes.
+- **Verify and self-review before sending a PR**: Run the relevant checks (build, type-check, formatting, and tests) and self-review the diff before opening a PR.
+
 ## Publishing
 
 ```bash
@@ -246,6 +255,10 @@ npm publish
 ```
 
 ## Adding a New Agent
+
+Before adding a new agent, consider recommending that the upstream agent support the universal `.agents/skills` directory (`~/.agents/skills` globally), which works naturally with the `skills` CLI without requiring a dedicated agent entry.
+
+If a dedicated agent entry is still needed:
 
 1. Add the agent definition to `src/agents/definitions.ts`
 2. Run `pnpm run -C scripts validate-agents.ts` to validate
