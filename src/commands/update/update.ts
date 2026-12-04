@@ -30,7 +30,13 @@ import {
   shouldUseFullDepthForUpdate,
   lockedSubpathForUpdate,
 } from './source.ts';
-import { cloneRepo, cleanupTempDir, getGitTreeHash, getHeadCommit } from '../../sources/git.ts';
+import {
+  cloneRepo,
+  cleanupTempDir,
+  fetchSubmodules,
+  getGitTreeHash,
+  getHeadCommit,
+} from '../../sources/git.ts';
 import {
   discoverSkills,
   filterSkills,
@@ -1305,7 +1311,9 @@ async function fetchGlobalSource(
         note = 'GitHub API unavailable; checking via Git clone';
       }
     }
-    return { tempDir: await cloneRepo(entry.sourceUrl || entry.source, entry.ref), note };
+    const tempDir = await cloneRepo(entry.sourceUrl || entry.source, entry.ref);
+    await fetchSubmodules(tempDir);
+    return { tempDir, note };
   } catch {
     return { error: true };
   }
@@ -1750,6 +1758,7 @@ export async function pinProjectSkillCommits(names: string[], cwd: string): Prom
     const tempDir = url ? await cloneRepo(url, first.ref).catch(() => null) : null;
     if (!tempDir) return [];
     try {
+      await fetchSubmodules(tempDir);
       const commit = await getHeadCommit(tempDir);
       if (!commit) return [];
       const pins: Array<{ name: string; entry: LocalSkillLockEntry; commit: string }> = [];
@@ -1912,11 +1921,18 @@ export async function updateProjectSkills(
   }));
   printFetching(groups.filter((group) => group.cloneSource !== null).length);
   // Clone dir per group; null when the source is unresolvable or the clone failed.
-  const clones = await mapConcurrent(groups, ({ skillsForSource, cloneSource }) =>
-    cloneSource === null
-      ? Promise.resolve(null)
-      : cloneRepo(cloneSource, skillsForSource[0]!.entry.ref).catch(() => null)
-  );
+  const clones = await mapConcurrent(groups, async ({ skillsForSource, cloneSource }) => {
+    if (cloneSource === null) {
+      return null;
+    }
+    try {
+      const tempDir = await cloneRepo(cloneSource, skillsForSource[0]!.entry.ref);
+      await fetchSubmodules(tempDir);
+      return tempDir;
+    } catch {
+      return null;
+    }
+  });
 
   for (const [index, { skillsForSource, cloneSource }] of groups.entries()) {
     const firstEntry = skillsForSource[0]!.entry;

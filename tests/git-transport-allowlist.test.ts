@@ -5,7 +5,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanupTempDir, cloneRepo } from '../src/sources/git.ts';
+import { cleanupTempDir, cloneRepo, fetchSubmodules } from '../src/sources/git.ts';
 
 function runGit(args: string[], env: NodeJS.ProcessEnv): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -102,6 +102,7 @@ describe('cloneRepo transport allowlist', () => {
 
     // The top-level file:// clone succeeds, but its file: submodule is skipped.
     const cloneDir = await cloneRepo(pathToFileURL(parent).href);
+    await fetchSubmodules(cloneDir);
     try {
       expect(await readFile(join(cloneDir, 'SKILL.md'), 'utf8')).toContain('name: parent');
       expect(existsSync(join(cloneDir, 'vendor', 'secret.txt'))).toBe(false);

@@ -5,6 +5,7 @@ import { agents, getEveSubagents } from '../../agents/definitions.ts';
 import {
   cloneRepo,
   cleanupTempDir,
+  fetchSubmodules,
   getHeadCommit,
   isCommitSha,
   isGitPathMissing,
@@ -120,6 +121,7 @@ export async function pruneSkipReason(
   let original: string;
   try {
     original = await cloneRepo(cloneSource, entry.commit);
+    await fetchSubmodules(original);
   } catch {
     return 'the original installed commit cannot be retrieved';
   }
