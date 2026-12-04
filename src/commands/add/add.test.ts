@@ -250,6 +250,29 @@ describe('add command', () => {
     expect(Object.keys(lock.skills)).toEqual(['corea']);
   });
 
+  it.each([
+    ['--skill', 'draft-{one\\,two,three}', ['draft-three', 'draft-two']],
+    ['--exclude', 'draft-{one\\,two,three}', ['draft-one', 'draft-one,two']],
+    ['--skill', 'draft-@(one,two|three)', ['draft-one,two', 'draft-three']],
+    ['--exclude', 'draft-@(one,two|three)', ['draft-one', 'draft-two']],
+  ] as const)('uses Node glob rules for %s %s', (flag, pattern, expected) => {
+    const { sourceDir, projectDir } = createSkillFixture([
+      'draft-one',
+      'draft-one,two',
+      'draft-two',
+      'draft-three',
+    ]);
+
+    const result = runCli(
+      ['add', sourceDir, flag, pattern, '--agent', 'universal', '-y'],
+      projectDir
+    );
+
+    expect(result.exitCode).toBe(0);
+    const lock = JSON.parse(readFileSync(join(projectDir, 'skills-lock.json'), 'utf8'));
+    expect(Object.keys(lock.skills).sort()).toEqual(expected);
+  });
+
   it('applies exclusions when --all selects every skill and agent', () => {
     const { sourceDir, projectDir } = createSkillFixture(['alpha', 'beta']);
 
@@ -1909,7 +1932,7 @@ describe('shouldInstallInternalSkills', () => {
 
 describe('parseAddOptions', () => {
   it.each([
-    { exclude: 'skip-[(],beta,skip-*\\,comma', names: ['skip-(', 'skip-me,comma'] },
+    { exclude: 'skip-[(],beta,skip-me\\,comma', names: ['skip-(', 'skip-me,comma'] },
     { exclude: 'draft(,beta', names: ['draft('] },
     { exclude: 'draft-@(one,two|three),beta', names: ['draft-one,two', 'draft-three'] },
     { exclude: 'draft[,skip-{one,two},beta', names: ['draft[', 'skip-one', 'skip-two'] },
@@ -1918,26 +1941,18 @@ describe('parseAddOptions', () => {
       names: ['draft{', 'skip-one,two', 'skip-three'],
     },
     { exclude: 'draft-@(one,beta', names: ['draft-@(one'] },
-    { exclude: 'PART-[[:DIGIT:],],other-[]a,b],beta', names: ['part-1', 'other-b'] },
-    { exclude: 'part[[:upper:]],beta', names: ['partA'], keep: ['part1'] },
-    {
-      exclude: 'draft-{one\\,two,three},beta',
-      names: ['draft-one,two', 'draft-three'],
-      keep: ['draft-one', 'draft-two'],
-    },
-  ])(
-    'matches the comma-separated exclusions in $exclude',
-    async ({ exclude, names, keep = [] }) => {
-      const { options, errors } = parseAddOptions(['source', '--exclude', exclude]);
-      expect(errors).toEqual([]);
-      const excluded = await matchSkillExclusions(
-        [...names, 'beta', ...keep, 'keep'],
-        options.exclude,
-        (name) => [name]
-      );
-      expect(excluded).toEqual(new Set([...names, 'beta']));
-    }
-  );
+    { exclude: 'PART[--][[:DIGIT:],],other-[]a,b],beta', names: ['part-1', 'other-b'] },
+    { exclude: 'part[[:lower:]],beta', names: ['partA'], keep: ['part1'] },
+  ])('matches the comma-separated exclusions in $exclude', ({ exclude, names, keep = [] }) => {
+    const { options, errors } = parseAddOptions(['source', '--exclude', exclude]);
+    expect(errors).toEqual([]);
+    const excluded = matchSkillExclusions(
+      [...names, 'beta', ...keep, 'keep'],
+      options.exclude,
+      (name) => [name]
+    );
+    expect(excluded).toEqual(new Set([...names, 'beta']));
+  });
 
   it('keeps glob groups and escaped commas intact when parsing exclusions', () => {
     const result = parseAddOptions([

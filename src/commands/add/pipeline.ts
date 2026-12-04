@@ -289,7 +289,7 @@ export async function resolveSkills(
     /** `add` accepts glob selectors; internal and API callers keep exact matching. */
     cliSkillPatterns?: boolean;
     /** Select snapshots using the whole collection before downloading their files. */
-    selectBlobSkills?: (candidates: Skill[]) => Promise<Skill[]>;
+    selectBlobSkills?: (candidates: Skill[]) => Skill[];
     includeDuplicateNames?: boolean;
   },
   spinner: Spinner
@@ -356,7 +356,7 @@ export async function resolveSkills(
               ? undefined
               : parsed.skillFilter,
           selectSkills: selectBlobSkills
-            ? async (candidates) =>
+            ? (candidates) =>
                 missingRequestedSkill(candidates) ? null : selectBlobSkills(candidates)
             : undefined,
           ref: parsed.ref,

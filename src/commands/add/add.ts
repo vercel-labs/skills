@@ -150,12 +150,12 @@ interface AddJsonResult {
   fallback?: BlobFallback;
 }
 
-async function selectAddSkills(
+function selectAddSkills(
   discovered: Skill[],
   requested: string[],
   exclusions: string[] | undefined
 ) {
-  const excluded = await matchSkillExclusions(discovered, exclusions, (skill) => [
+  const excluded = matchSkillExclusions(discovered, exclusions, (skill) => [
     getSkillDisplayName(skill),
   ]);
   const available = discovered.filter((skill) => !excluded.has(skill));
@@ -428,7 +428,7 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
     const requested = options.skill?.includes('*') ? [] : (options.skill ?? []);
     const select = (skills: Skill[]) =>
       selectAddSkills(skills, options.list ? [] : requested, options.exclude);
-    let snapshotSelection: Awaited<ReturnType<typeof selectAddSkills>> | undefined;
+    let snapshotSelection: ReturnType<typeof selectAddSkills> | undefined;
     const resolved = await resolveSkills(
       parsed,
       {
@@ -437,8 +437,8 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
         requestedSkills: options.skill,
         cliSkillPatterns: true,
         selectBlobSkills: options.exclude?.length
-          ? async (candidates) => {
-              snapshotSelection = await select(candidates);
+          ? (candidates) => {
+              snapshotSelection = select(candidates);
               return options.list ? [] : snapshotSelection.selected;
             }
           : undefined,
@@ -461,7 +461,7 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
       emitJsonAndExit(1, error.message);
     }
 
-    const selection = snapshot ?? (await select(discoveredSkills));
+    const selection = snapshot ?? select(discoveredSkills);
     const { available: skills, skipped } = selection;
     if (skills.length === 0 && (options.list || requested.length === 0)) {
       spinner.stop('All discovered skills were excluded');

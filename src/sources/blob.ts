@@ -642,7 +642,7 @@ export async function tryBlobInstall(
     subpath?: string;
     skillFilter?: string;
     /** Choose from the discovered skills before downloading snapshots. Null falls back to git. */
-    selectSkills?: (candidates: Skill[]) => Promise<Skill[] | null>;
+    selectSkills?: (candidates: Skill[]) => Skill[] | null;
     ref?: string;
     getToken?: () => string | null;
     includeInternal?: boolean;
@@ -738,7 +738,7 @@ export async function tryBlobInstall(
 
   let filteredSkills = parsedSkills;
   if (options.selectSkills) {
-    const selected = await options.selectSkills(parsedSkills);
+    const selected = options.selectSkills(parsedSkills);
     if (selected === null) return null;
     const selectedSkills = new Set(selected);
     filteredSkills = parsedSkills.filter((skill) => selectedSkills.has(skill));

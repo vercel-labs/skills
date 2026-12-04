@@ -405,6 +405,11 @@ export function isSkillGlob(selector: string): boolean {
   return /[*?[\]{}]/.test(selector) || /[!+@]\(/.test(selector);
 }
 
+function createSkillGlobMatcher(selector: string): (name: string) => boolean {
+  const pattern = selector.toLowerCase();
+  return (name) => posix.matchesGlob(name.toLowerCase(), pattern);
+}
+
 /**
  * Skills whose names match a glob, compared case-insensitively on every platform.
  * A glob is a bulk selection, so it does not opt internal skills in.
@@ -414,11 +419,11 @@ export function matchSkillGlob<T extends { metadata?: unknown }>(
   selector: string,
   namesOf: (skill: T) => string[]
 ): T[] {
-  const pattern = selector.toLowerCase();
+  const matchesName = createSkillGlobMatcher(selector);
   return skills.filter(
     (skill) =>
       (!isInternalSkill(skill.metadata) || shouldInstallInternalSkills()) &&
-      namesOf(skill).some((name) => posix.matchesGlob(name.toLowerCase(), pattern))
+      namesOf(skill).some(matchesName)
   );
 }
 
@@ -428,27 +433,19 @@ export function matchSkillGlob<T extends { metadata?: unknown }>(
  * glob. Unlike `--skill`, a glob also matches internal skills: excluding one
  * can only narrow the installation.
  */
-export async function matchSkillExclusions<T>(
+export function matchSkillExclusions<T>(
   skills: T[],
   patterns: string[] | undefined,
   namesOf: (skill: T) => string[]
-): Promise<Set<T>> {
+): Set<T> {
   const excluded = new Set<T>();
   for (const pattern of patterns ?? []) {
-    // A comma inside one pattern is written `\,` on the command line.
+    // Unescape commas for literal names and pass the original glob to Node.
     const name = pattern.replaceAll('\\,', ',');
     let matches = pattern === '*' ? skills : matchSkillName(skills, name, namesOf);
-    if (matches.length === 0 && isSkillGlob(name)) {
-      // path.matchesGlob treats backslashes as path separators. Keep escapes
-      // in the pattern so a literal comma survives brace expansion.
-      const { Minimatch } = await import('minimatch');
-      const glob = new Minimatch(pattern.toLowerCase(), {
-        platform: 'linux',
-        nocase: true,
-        nonegate: true,
-        nocomment: true,
-      });
-      matches = skills.filter((skill) => namesOf(skill).some((n) => glob.match(n)));
+    if (matches.length === 0 && isSkillGlob(pattern)) {
+      const matchesName = createSkillGlobMatcher(pattern);
+      matches = skills.filter((skill) => namesOf(skill).some(matchesName));
     }
     for (const skill of matches) excluded.add(skill);
   }

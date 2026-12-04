@@ -86,6 +86,15 @@ For GitHub tree lookups, `skills` first tries the API anonymously, then an expli
 | `--exclude <skills...>`   | Skip skill names or glob patterns, even when selected by `--skill` or `--all`                                                                               |
 | `--bypass-audit`          | Skip skills.sh security audit checks                                                                                                                        |
 
+`--exclude` accepts comma-separated entries and can be repeated. Use
+`--exclude 'draft-one\,two'` to skip the literal name `draft-one,two`.
+Both `--skill` and `--exclude` use Node's glob syntax. To match a comma inside a
+glob alternative, use a quoted extglob such as `'draft-@(one,two|three)'`, which
+matches `draft-one,two` and `draft-three`.
+
+Some Node versions reject a literal hyphen in a glob with a POSIX character class.
+Use `'part[--][[:digit:],]'` to match names such as `part-1` or `part-,` on those versions.
+
 ### Examples
 
 ```bash
