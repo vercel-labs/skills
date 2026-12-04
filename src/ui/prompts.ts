@@ -1,4 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import type { Key } from 'node:readline';
+import type { Readable } from 'node:stream';
 import * as prompts from '@clack/prompts';
 import { pc } from './color.ts';
 
@@ -106,4 +108,20 @@ export function agentDetectedNote(agentName: string, action: 'installing' | 'rem
   p.log.info(
     `${pc.bgCyan(pc.black(pc.bold(` ${agentName} `)))} Agent detected — ${action} non-interactively`
   );
+}
+
+/** Normalize Ctrl+P/Ctrl+N before prompts handle input, including Clack prompts. */
+export function configurePromptKeybindings(input: Readable = process.stdin): () => void {
+  const normalize = (_text: string | undefined, key: Key | undefined): void => {
+    if (!key?.ctrl || key.meta || key.shift || (key.name !== 'n' && key.name !== 'p')) return;
+
+    // Clack's aliases only match key names, so they cannot distinguish Ctrl+N
+    // from plain n, which must remain available for search and yes/no answers.
+    key.name = key.name === 'n' ? 'down' : 'up';
+    delete key.sequence;
+    key.ctrl = false;
+  };
+
+  input.prependListener('keypress', normalize);
+  return () => input.removeListener('keypress', normalize);
 }
