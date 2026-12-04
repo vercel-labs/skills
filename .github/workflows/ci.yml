@@ -65,3 +65,33 @@ jobs:
 
       - name: Type check
         run: pnpm type-check
+
+  runtime-compatibility:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v6
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Setup build Node
+        uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build
+        run: pnpm build
+
+      - name: Setup minimum runtime Node
+        uses: actions/setup-node@v6
+        with:
+          node-version: '22.2.0'
+
+      - name: Run built CLI
+        run: node bin/cli.mjs --help

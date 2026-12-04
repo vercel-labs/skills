@@ -1,5 +1,6 @@
 import { readdir, readFile, realpath, stat } from 'fs/promises';
-import { join, basename, dirname, resolve, normalize, sep, relative, posix } from 'path';
+import { join, basename, dirname, resolve, normalize, sep, relative } from 'path';
+import { matchesGlob } from '../utils/glob.ts';
 import { AGENT_PROJECT_SKILL_DIRS } from '../agents/definitions.ts';
 import { parseFrontmatter } from './frontmatter.ts';
 import { diagnostics, warn } from '../diagnostics.ts';
@@ -417,7 +418,7 @@ export function matchSkillGlob<T extends { metadata?: unknown }>(
   return skills.filter(
     (skill) =>
       (!isInternalSkill(skill.metadata) || shouldInstallInternalSkills()) &&
-      namesOf(skill).some((name) => posix.matchesGlob(name.toLowerCase(), pattern))
+      namesOf(skill).some((name) => matchesGlob(name.toLowerCase(), pattern))
   );
 }
 

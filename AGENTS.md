@@ -79,6 +79,7 @@ src/
 └── utils/
     ├── ci.ts, constants.ts
     ├── concurrency.ts # Bounded parallel map for source clones/downloads (SKILLS_CLONE_CONCURRENCY)
+    ├── glob.ts        # Glob matching (path.matchesGlob with Node 22.2 fallback)
     ├── telemetry.ts   # Anonymous usage tracking
     └── test-utils.ts  # Test utilities
 
