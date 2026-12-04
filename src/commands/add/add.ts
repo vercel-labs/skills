@@ -860,7 +860,8 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
                 parsed,
                 skillFiles[skill.name],
                 computedHash,
-                resolved.commit
+                resolved.commit,
+                blobResult !== null
               );
             }
             await addSkillToLocalLock(

@@ -2011,11 +2011,16 @@ export async function updateProjectSkills(
         if (!skillPath || !current) continue;
 
         // Hash the clone the same way `add` records computedHash, so an
-        // unchanged skill is not reinstalled.
+        // unchanged skill is not reinstalled. Root blob installs only record
+        // SKILL.md, so compare just that file for them.
         const locked = asLocked(current, { name: skill.name, skillName: skill.entry.skillName });
-        const computedHash = await sourceSkillHash(locked).catch(() => null);
+        const skillFileScope = skill.entry.computedHashScope === 'skill-file';
+        const lockedHash = await sourceSkillHash(
+          locked,
+          skillFileScope ? basename(skillPath) : undefined
+        ).catch(() => null);
         const changed =
-          skillPath !== skill.entry.skillPath || computedHash !== skill.entry.computedHash;
+          skillPath !== skill.entry.skillPath || lockedHash !== skill.entry.computedHash;
         if (!changed && onDisk.has(skill.name)) {
           upToDateCount++;
           // Pin a lock written before commits were recorded, so restores stop following the branch
@@ -2036,7 +2041,12 @@ export async function updateProjectSkills(
           );
           continue;
         }
-        pending.push({ skill, skillPath, locked, computedHash });
+        pending.push({
+          skill,
+          skillPath,
+          locked,
+          computedHash: skillFileScope ? null : lockedHash,
+        });
       }
 
       // Check every update against the security audits before installing any.
@@ -2049,7 +2059,7 @@ export async function updateProjectSkills(
                 skills: pending.map(({ locked }) => locked),
               },
             ]);
-      for (const { skill, skillPath, locked, computedHash } of pending) {
+      for (const { skill, skillPath, locked, computedHash: initialHash } of pending) {
         if (!(await approveFlagged([locked], flagged, options))) continue;
         console.log(`${TEXT}Updating ${sanitizeMetadata(skill.name)}…${RESET}`);
         const results = await installToTargets(
@@ -2058,14 +2068,23 @@ export async function updateProjectSkills(
           await placementFor(skill.entry.subagents, skill.entry.installMode)
         );
         const outcome = targetOutcome(results);
-        if (outcome.ok && computedHash) {
-          await addSkillToLocalLock(skill.name, {
-            ...skill.entry,
-            skillPath,
-            computedHash,
-            // Drop a stale commit when the new one cannot be read
-            commit,
-          });
+        if (outcome.ok) {
+          // The reinstall copies the whole cloned folder, so record its folder
+          // hash and drop any narrower scope from a previous blob install.
+          const computedHash =
+            skill.entry.computedHashScope === 'skill-file'
+              ? await sourceSkillHash(locked).catch(() => null)
+              : initialHash;
+          if (computedHash) {
+            const { computedHashScope: _scope, ...entry } = skill.entry;
+            await addSkillToLocalLock(skill.name, {
+              ...entry,
+              skillPath,
+              computedHash,
+              // Drop a stale commit when the new one cannot be read
+              commit,
+            });
+          }
         }
         if (reportInstall(skill.name, outcome)) successCount++;
         else failCount++;
