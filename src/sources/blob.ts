@@ -16,6 +16,7 @@ import { AGENT_PROJECT_SKILL_DIRS } from '../agents/definitions.ts';
 import { parseFrontmatter } from '../skills/frontmatter.ts';
 import { sanitizeMetadata } from '../skills/sanitize.ts';
 import { getGitHubHost } from './github-host.ts';
+import { GITHUB_FULL_NAME } from './parser.ts';
 import type { Skill } from '../types.ts';
 import { DEFAULT_SKILL_CONTAINER_DEPTH } from '../utils/constants.ts';
 import { hashSkillFiles, isExcludedPath } from '../skills/hash.ts';
@@ -121,10 +122,10 @@ type ApiParser<T> = (data: unknown) => T | null;
 async function fetchGitHubApi<T>(
   endpoint: string,
   token: string | null,
-  parse: ApiParser<T>
+  parse: ApiParser<T>,
+  githubHost: string
 ): Promise<ApiFetchResult<T>> {
   try {
-    const githubHost = getGitHubHost();
     const apiBase =
       githubHost === 'github.com' ? 'https://api.github.com' : `https://${githubHost}/api/v3`;
     const headers: Record<string, string> = {
@@ -160,12 +161,13 @@ async function fetchGitHubApi<T>(
 async function fetchGitHubApiWithToken<T>(
   endpoints: string[],
   parsers: ApiParser<T>[],
-  getToken: () => string | null
+  getToken: () => string | null,
+  host: string
 ): Promise<T | null> {
   const token = getToken();
   if (!token) return null;
   for (const [index, endpoint] of endpoints.entries()) {
-    const result = await fetchGitHubApi(endpoint, token, parsers[index]!);
+    const result = await fetchGitHubApi(endpoint, token, parsers[index]!, host);
     if (result.value) return result.value;
   }
   return null;
@@ -173,14 +175,15 @@ async function fetchGitHubApiWithToken<T>(
 
 async function fetchGitHubApiWithGitHubCli<T>(
   endpoints: string[],
-  parsers: ApiParser<T>[]
+  parsers: ApiParser<T>[],
+  host: string
 ): Promise<T | null> {
   for (const [index, endpoint] of endpoints.entries()) {
     try {
       const stdout = await new Promise<string>((resolve, reject) => {
         execFile(
           'gh',
-          ['api', endpoint, '--method', 'GET', '--hostname', getGitHubHost()],
+          ['api', endpoint, '--method', 'GET', '--hostname', host],
           {
             encoding: 'utf8',
             timeout: FETCH_TIMEOUT,
@@ -206,13 +209,14 @@ async function fetchGitHubApiWithGitHubCli<T>(
 async function fetchGitHubApiWithAvailableAuth<T>(
   endpoints: string[],
   parsers: ApiParser<T>[],
+  host: string,
   getToken?: () => string | null
 ): Promise<T | null> {
   if (getToken) {
-    const value = await fetchGitHubApiWithToken(endpoints, parsers, getToken);
+    const value = await fetchGitHubApiWithToken(endpoints, parsers, getToken, host);
     if (value) return value;
   }
-  return fetchGitHubApiWithGitHubCli(endpoints, parsers);
+  return fetchGitHubApiWithGitHubCli(endpoints, parsers, host);
 }
 
 /**
@@ -231,19 +235,20 @@ async function fetchGitHubApiWithAvailableAuth<T>(
 async function fetchFirstGitHubApi<T>(
   endpoints: string[],
   parsers: ApiParser<T>[],
+  host: string,
   getToken?: () => string | null
 ): Promise<T | null> {
   // Fast path: once we've seen a rate limit in this process, don't bother
   // retrying unauth on subsequent calls. Go straight to auth.
   if (_rateLimitedThisSession) {
-    return fetchGitHubApiWithAvailableAuth(endpoints, parsers, getToken);
+    return fetchGitHubApiWithAvailableAuth(endpoints, parsers, host, getToken);
   }
 
   // First pass: unauthenticated.
   let rateLimited = false;
   let authRetryable = false;
   for (const [index, endpoint] of endpoints.entries()) {
-    const result = await fetchGitHubApi(endpoint, null, parsers[index]!);
+    const result = await fetchGitHubApi(endpoint, null, parsers[index]!, host);
     if (result.value) return result.value;
     if (result.rateLimited) {
       // All endpoints share the same rate-limit bucket on this IP, so it's
@@ -265,20 +270,23 @@ async function fetchFirstGitHubApi<T>(
   // A private-repo 404 is per-repo, not per-IP, so it must not set this flag.
   if (rateLimited) _rateLimitedThisSession = true;
 
-  return fetchGitHubApiWithAvailableAuth(endpoints, parsers, getToken);
+  return fetchGitHubApiWithAvailableAuth(endpoints, parsers, host, getToken);
 }
 
 /**
  * Fetch the full recursive tree for a GitHub repo.
  * Returns the tree data including all entries, or null on failure.
  * Tries branches in order: ref (if specified), then HEAD, main, and master.
+ * `host` is the GitHub host to query; it defaults to the one `GH_HOST` selects.
  * See fetchFirstGitHubApi for how authentication is used.
  */
 export async function fetchRepoTree(
   ownerRepo: string,
   ref?: string,
-  getToken?: () => string | null
+  getToken?: () => string | null,
+  host: string = getGitHubHost()
 ): Promise<RepoTree | null> {
+  if (!GITHUB_FULL_NAME.test(ownerRepo)) return null;
   const branches = ref ? [ref] : ['HEAD', 'main', 'master'];
   return fetchFirstGitHubApi(
     branches.map(
@@ -289,6 +297,7 @@ export async function fetchRepoTree(
       if (typeof sha !== 'string' || !Array.isArray(tree)) return null;
       return { sha, branch, tree: tree as TreeEntry[] };
     }),
+    host,
     getToken
   );
 }
@@ -301,8 +310,10 @@ export async function fetchRepoTree(
 export async function fetchTreeCommit(
   ownerRepo: string,
   tree: RepoTree,
-  getToken?: () => string | null
+  getToken?: () => string | null,
+  host: string = getGitHubHost()
 ): Promise<string | null> {
+  if (!GITHUB_FULL_NAME.test(ownerRepo)) return null;
   // The list endpoint omits per-file stats, unlike `commits/<ref>`.
   const branch = tree.branch === 'HEAD' ? '' : `&sha=${encodeURIComponent(tree.branch)}`;
   return fetchFirstGitHubApi(
@@ -320,6 +331,7 @@ export async function fetchTreeCommit(
         return matches ? sha.toLowerCase() : null;
       },
     ],
+    host,
     getToken
   );
 }
@@ -642,9 +654,11 @@ export async function tryBlobInstall(
   // could install different bytes than the tree and frontmatter resolved below.
   // Return null to use the caller's existing git clone fallback instead.
   if (options.ref !== undefined) return null;
+  if (!GITHUB_FULL_NAME.test(ownerRepo)) return null;
 
-  // 1. Fetch the full repo tree
-  const tree = await fetchRepoTree(ownerRepo, options.ref, options.getToken);
+  // 1. Fetch the full repo tree. The blob path serves github.com repositories only,
+  // so GH_HOST must not decide where the API request or its token goes.
+  const tree = await fetchRepoTree(ownerRepo, options.ref, options.getToken, 'github.com');
   if (!tree) {
     options.onFallback?.({ reason: _rateLimitedThisSession ? 'rate-limited' : 'tree-unavailable' });
     return null;
@@ -800,6 +814,6 @@ export async function tryBlobInstall(
   );
   if (!allCurrent) return null;
 
-  const commit = await fetchTreeCommit(ownerRepo, tree, options.getToken);
+  const commit = await fetchTreeCommit(ownerRepo, tree, options.getToken, 'github.com');
   return { skills: blobSkills, tree, ...(commit && { commit }) };
 }

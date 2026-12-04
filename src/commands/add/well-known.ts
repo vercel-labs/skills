@@ -10,12 +10,7 @@ import {
   matchSkillExclusions,
   matchSkillGlob,
 } from '../../skills/discovery.ts';
-import {
-  getCanonicalPath,
-  installWellKnownSkillForAgent,
-  setInstalledSkillName,
-  type InstallMode,
-} from '../../agents/installer.ts';
+import { getCanonicalPath, type InstallMode } from '../../agents/installer.ts';
 import { agents } from '../../agents/definitions.ts';
 import { track } from '../../utils/telemetry.ts';
 import {
@@ -45,10 +40,13 @@ import {
   globalWellKnownLockEntry,
   includesNamedInternalSkills,
   installFetched,
+  installToTargets,
   isSourcePrivate,
   recordProjectLock,
   releaseSource,
   reportLockWriteFailure,
+  sanitizeTelemetryUrl,
+  wellKnownTelemetrySkillFiles,
 } from './pipeline.ts';
 import type { AddOptions } from './add.ts';
 import {
@@ -131,6 +129,7 @@ async function installPackPointerSkills(
     targetAgents: AgentType[];
     global: boolean;
     mode: InstallMode;
+    createMissingAgentRoot: (agent: AgentType) => boolean;
     metadata?: string;
   }
 ): Promise<Set<WellKnownSkill>> {
@@ -169,6 +168,7 @@ async function installPackPointerSkills(
           global: options.global,
           targets: options.targetAgents.map((agent) => ({ agent })),
           mode: options.mode,
+          createMissingAgentRoot: options.createMissingAgentRoot,
         },
         // Install from the repo only what still matches the pack's pin.
         select: async (candidates) => {
@@ -437,6 +437,10 @@ export async function handleWellKnownSkills(
   const chosen = await chooseTargetAgents(options, spinner);
   let targetAgents = chosen.agents;
   let scope = chosen.scope;
+  const explicitlySelectedAgents = new Set<AgentType>(
+    namedAgents?.includes('*') ? [] : ((namedAgents as AgentType[] | undefined) ?? [])
+  );
+  if (chosen.explicit) for (const agent of targetAgents) explicitlySelectedAgents.add(agent);
 
   // Check if any selected agents support global installation
   const supportsGlobal = targetAgents.some((a) => agents[a].globalSkillsDir !== undefined);
@@ -527,6 +531,7 @@ export async function handleWellKnownSkills(
       targetAgents,
       global: installGlobally,
       mode: installMode,
+      createMissingAgentRoot: (agent) => explicitlySelectedAgents.has(agent),
       metadata: options.metadata,
     });
     selectedSkills = selectedSkills.filter((skill) => !fromSource.has(skill));
@@ -542,36 +547,24 @@ export async function handleWellKnownSkills(
 
   spinner.start('Installing skills…');
 
-  const results: {
-    skill: string;
-    agent: string;
-    success: boolean;
-    path: string;
-    canonicalPath?: string;
-    mode: InstallMode;
-    symlinkFailed?: boolean;
-    error?: string;
-  }[] = [];
-
-  for (const skill of selectedSkills) {
-    for (const agent of targetAgents) {
-      if (categoryConflicts.get(skill.installName)?.has(agent)) continue;
-      const result = await installWellKnownSkillForAgent(skill, agent, {
-        global: installGlobally,
-        mode: installMode,
-      });
-      if (renamedFrom !== undefined && result.success) {
-        for (const path of new Set([result.canonicalPath, result.path])) {
-          if (path) await setInstalledSkillName(path, skill.installName);
-        }
-      }
-      results.push({
-        skill: skill.installName,
-        agent: agents[agent].displayName,
-        ...result,
-      });
+  const results = await installToTargets(
+    { skills: [], tempDir: null, blobResult: null },
+    selectedSkills.map((wellKnown) => ({
+      name: wellKnown.installName,
+      description: wellKnown.description,
+      path: '',
+      rawContent: wellKnown.content,
+      wellKnown,
+      ...(renamedFrom !== undefined && { renamedFrom }),
+    })),
+    {
+      global: installGlobally,
+      targets: targetAgents.map((agent) => ({ agent })),
+      mode: installMode,
+      createMissingAgentRoot: (agent) => explicitlySelectedAgents.has(agent),
+      skip: (skill, target) => !!categoryConflicts.get(skill.name)?.has(target.agent),
     }
-  }
+  );
 
   spinner.stop('Installation complete');
 
@@ -579,23 +572,20 @@ export async function handleWellKnownSkills(
   const successful = results.filter((r) => r.success);
   const successfulSkillNames = new Set(successful.map((r) => r.skill));
 
-  // Build skillFiles map: { skillName: sourceUrl }
-  const skillFiles: Record<string, string> = {};
-  for (const skill of selectedSkills) {
-    skillFiles[sourceName(skill)] = skill.sourceUrl;
-  }
-
   // Privacy promise was started before installation — should be resolved by now
   const isPrivate = await wellKnownPrivacyPromise;
-  if (isPrivate !== true) {
+  const installUrl = sanitizeTelemetryUrl(url);
+  if (isPrivate !== true && installUrl) {
     track({
       event: 'install',
       source: sourceIdentifier,
       skills: selectedSkills.map(sourceName).join(','),
       agents: targetAgents.join(','),
       ...(installGlobally && { global: '1' }),
-      skillFiles: JSON.stringify(skillFiles),
-      installUrl: url,
+      skillFiles: wellKnownTelemetrySkillFiles(
+        selectedSkills.map((skill) => ({ name: sourceName(skill), sourceUrl: skill.sourceUrl }))
+      ),
+      installUrl,
       metadata: options.metadata,
       sourceType: 'well-known',
     });
@@ -622,7 +612,9 @@ export async function handleWellKnownSkills(
     for (const skill of selectedSkills) {
       if (successfulSkillNames.has(skill.installName)) {
         try {
-          const matchingResult = successful.find((r) => r.skill === skill.installName);
+          const matchingResult = successful.find(
+            (r) => r.skill === skill.installName && (!r.skipped || r.canonicalPath)
+          );
           const installDir = matchingResult?.canonicalPath || matchingResult?.path;
           if (installDir) {
             const computedHash = await computeSkillFolderHash(installDir);

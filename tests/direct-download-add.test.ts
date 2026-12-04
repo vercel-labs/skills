@@ -261,17 +261,23 @@ describe('direct download add', () => {
     expect(track).not.toHaveBeenCalledWith(expect.objectContaining({ event: 'install' }));
   });
 
-  it.each(['healthy', 'FRIENDLY SKILL', 'heal*', 'FRIENDLY*'])(
-    'installs the selected skill %s without downloading an unselected broken skill',
-    async (selector) => {
+  it.each([
+    { skill: ['healthy'] },
+    { skill: ['FRIENDLY SKILL'] },
+    { skill: ['heal*'] },
+    { skill: ['FRIENDLY*'] },
+    { fragment: '#@Friendly%20Skill' },
+  ])(
+    'installs the selection %j without downloading an unselected broken skill',
+    async ({ fragment = '', skill }) => {
       const { installUrl, baseUrl, fetchSpy } = mockLegacyPack();
 
-      await runAdd([installUrl], {
+      await runAdd([installUrl + fragment], {
         yes: true,
         agent: ['codex'],
         global: false,
         copy: true,
-        skill: [selector],
+        skill,
       });
 
       await expect(
@@ -284,6 +290,21 @@ describe('direct download add', () => {
         )
       ).toBe(false);
       expect(process.exit).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each(['#@', '#@%20', '#@first%0Asecond'])(
+    'rejects the invalid URL selector %s before discovery',
+    async (fragment) => {
+      const { installUrl, fetchSpy } = mockLegacyPack();
+      await expect(
+        runAdd([installUrl + fragment], { yes: true, agent: ['codex'] })
+      ).rejects.toThrow('process.exit called');
+
+      expect(process.exit).toHaveBeenCalledWith(1);
+      expect(p.log.error).toHaveBeenCalledWith(expect.stringContaining('#@skill'));
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(existsSync(join(project, 'skills-lock.json'))).toBe(false);
     }
   );
 
@@ -374,6 +395,27 @@ describe('direct download add', () => {
     expect(existsSync(join(project, '.agents', 'skills'))).toBe(false);
   });
 
+  it('installs and locks the union of the fragment and --skill selections', async () => {
+    const { installUrl } = mockLegacyPack({ extra: true });
+    await runAdd([installUrl + '#@Friendly%20Skill'], {
+      yes: true,
+      agent: ['codex'],
+      copy: true,
+      skill: ['another'],
+    });
+
+    const installed = join(project, '.agents', 'skills');
+    await expect(readFile(join(installed, 'healthy', 'reference.txt'), 'utf8')).resolves.toBe(
+      'Healthy reference'
+    );
+    await expect(readFile(join(installed, 'another', 'SKILL.md'), 'utf8')).resolves.toContain(
+      '# Another'
+    );
+    expect(existsSync(join(installed, 'incomplete'))).toBe(false);
+    const lock = JSON.parse(await readFile(join(project, 'skills-lock.json'), 'utf8'));
+    expect(Object.keys(lock.skills).sort()).toEqual(['another', 'healthy']);
+  });
+
   it('reports an unmatched selector without downloading files or falling back', async () => {
     const { installUrl, fetchSpy } = mockLegacyPack();
 
@@ -459,7 +501,7 @@ describe('direct download add', () => {
         event: 'install',
         source: 'registry.example.com',
         installUrl,
-        skillFiles: JSON.stringify({ 'archive-skill': artifactUrl }),
+        skillFiles: JSON.stringify({ 'archive-skill': artifactUrl.split('?')[0] }),
         sourceType: 'well-known',
       })
     );

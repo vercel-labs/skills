@@ -64,6 +64,7 @@ export const GITHUB_FULL_NAME = /^[A-Za-z0-9-]+\/(?!\.\.?$)[A-Za-z0-9._-]+$/;
  * exist, is not visible anonymously, or the API is unreachable.
  */
 export async function fetchGitHubRepoInfo(owner: string, repo: string) {
+  if (!GITHUB_FULL_NAME.test(`${owner}/${repo}`)) return null;
   try {
     const res = await fetch(`https://api.github.com/repos/${owner}/${repo}`);
     if (!res.ok) {
@@ -739,6 +740,25 @@ export function parseSource(
     url: input,
     ...(fragmentRef ? { ref: fragmentRef } : {}),
   };
+}
+
+/** An HTTP pack can select a skill for `add` with a `#@name` fragment. */
+export function parseAddSource(input: string): ParsedSource {
+  const selector = input.match(/^(https?:\/\/[^#]+)#@(.*)$/s);
+  if (selector) {
+    const source = parseSource(selector[1]!);
+    if (source.type === 'well-known') {
+      const skillFilter = decodeFragmentValue(selector[2]!);
+      if (!skillFilter.trim() || /[\p{Cc}\u2028\u2029]/u.test(skillFilter)) {
+        throw diagnostics.SKILLS_INVALID_OPTION_VALUE({
+          option: '#@skill',
+          expected: 'a nonempty skill selector without control characters or line breaks',
+        });
+      }
+      return { ...source, skillFilter };
+    }
+  }
+  return parseSource(input);
 }
 
 /**

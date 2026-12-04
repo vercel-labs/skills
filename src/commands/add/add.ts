@@ -14,7 +14,7 @@ import { pc } from '../../ui/color.ts';
 import { formatList, kebabToTitle, shortenPath } from '../../ui/format.ts';
 import { existsSync } from 'fs';
 import {
-  parseSource,
+  parseAddSource,
   getOwnerRepo,
   parseOwnerRepo,
   lookupGitHubRepo,
@@ -81,6 +81,7 @@ import {
   projectLockEntry,
   recordGlobalLock,
   includesNamedInternalSkills,
+  isGitHubComSource,
   reportLockWriteFailure,
   resolveSkills,
   sourceSkillHash,
@@ -362,7 +363,7 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
     const spinner = jsonMode ? silentSpinner : p.spinner();
 
     spinner.start('Parsing source…');
-    let parsed = parseSource(effectiveSource);
+    let parsed = parseAddSource(effectiveSource);
     let directDownload = parsed.type === 'download' || notionSourceLabel !== null;
     spinner.stop(
       notionSourceLabel !== null
@@ -377,6 +378,14 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
     const repoPrivacyPromise: Promise<boolean | null> = repoInfoPromise.then((info) =>
       info ? info.private : null
     );
+
+    // Merge the source's selector with --skill before either install path selects skills.
+    if (parsed.skillFilter) {
+      options.skill = options.skill || [];
+      if (!options.skill.includes(parsed.skillFilter)) {
+        options.skill.push(parsed.skillFilter);
+      }
+    }
 
     // Handle arbitrary URLs by trying well-known discovery first, then
     // falling back to a direct SKILL.md/archive download.
@@ -398,15 +407,6 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
         return;
       }
       directDownload = true;
-    }
-
-    // If skillFilter is present from @skill syntax (e.g., owner/repo@skill-name),
-    // merge it into options.skill
-    if (parsed.skillFilter) {
-      options.skill = options.skill || [];
-      if (!options.skill.includes(parsed.skillFilter)) {
-        options.skill.push(parsed.skillFilter);
-      }
     }
 
     // A name opts into internal discovery; glob selectors are bulk requests.
@@ -819,26 +819,24 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
     // Normalize source to owner/repo format for telemetry
     const normalizedSource = directDownload ? null : getOwnerRepo(parsed);
 
-    // Only track if we have a valid remote source and it's not a private repo.
-    // repoPrivacyPromise was started early (right after parsing) so it has
-    // already been running in parallel with the entire install — no stall here.
-    if (normalizedSource) {
-      // A GitHub repo is tracked only when confirmed public; unknown (null) errs
-      // on the side of caution. Non-GitHub sources have no privacy lookup.
-      const isPublic = parseOwnerRepo(normalizedSource)
-        ? (await repoPrivacyPromise) === false
-        : true;
-      if (isPublic) {
-        track({
-          event: 'install',
-          source: normalizedSource,
-          skills: selectedSkills.map(sourceSkillName).join(','),
-          agents: targetAgents.join(','),
-          ...(installGlobally && { global: '1' }),
-          skillFiles: JSON.stringify(telemetrySkillFiles(selectedSkills, skillFiles)),
-          metadata: options.metadata,
-        });
-      }
+    // A github.com repo is tracked only when confirmed public (unknown errs on the side of
+    // caution); repoPrivacyPromise was started right after parsing, so it has already been
+    // running in parallel with the install. Other hosts have no privacy lookup and are never
+    // sent to the GitHub API.
+    if (
+      normalizedSource &&
+      (!isGitHubComSource(parsed) ||
+        (parseOwnerRepo(normalizedSource) && (await repoPrivacyPromise) === false))
+    ) {
+      track({
+        event: 'install',
+        source: normalizedSource,
+        skills: selectedSkills.map(sourceSkillName).join(','),
+        agents: targetAgents.join(','),
+        ...(installGlobally && { global: '1' }),
+        skillFiles: JSON.stringify(telemetrySkillFiles(selectedSkills, skillFiles)),
+        metadata: options.metadata,
+      });
     }
 
     // Content hash per installed skill (blob snapshot or folder hash), for the

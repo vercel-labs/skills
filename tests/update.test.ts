@@ -1604,37 +1604,40 @@ describe('Update Cleanup Unit Tests', () => {
       expect(vi.mocked(add.installFetched).mock.calls[0]![1].placement.mode).toBe('copy');
     });
 
-    it('skips detected agents without a global skills dir', async () => {
-      // PromptScript is always added as a universal agent but has no global dir.
-      vi.mocked(addTargets.nonInteractiveTargetAgents).mockResolvedValue([
-        'claude-code',
-        'promptscript',
-      ]);
-      vi.mocked(skillLock.readSkillLock).mockResolvedValue({
-        version: 3,
-        skills: {
-          'skill-a': {
-            source: 'owner/repo',
-            skillPath: 'skills/skill-a/SKILL.md',
-            sourceType: 'github',
-            skillFolderHash: 'old',
-            installedAt: '',
-            updatedAt: '',
+    it.each([
+      { detected: ['claude-code', 'promptscript'], expected: ['claude-code'], notices: 1 },
+      { detected: ['promptscript'], expected: ['promptscript'], notices: 0 },
+    ] as const)(
+      'selects $expected for a global update with $detected',
+      async ({ detected, expected, notices }) => {
+        vi.mocked(addTargets.nonInteractiveTargetAgents).mockResolvedValue([...detected]);
+        vi.mocked(skillLock.readSkillLock).mockResolvedValue({
+          version: 3,
+          skills: {
+            'skill-a': {
+              source: 'owner/repo',
+              skillPath: 'skills/skill-a/SKILL.md',
+              sourceType: 'github',
+              skillFolderHash: 'old',
+              installedAt: '',
+              updatedAt: '',
+            },
           },
-        },
-      });
-      vi.mocked(blob.fetchRepoTree).mockResolvedValue({
-        sha: 'rootsha',
-        branch: 'main',
-        tree: [{ path: 'skills/skill-a/SKILL.md', type: 'blob', sha: 'sha1' }],
-      });
-      vi.mocked(blob.getSkillFolderHashFromTree).mockReturnValue('new');
+        });
+        vi.mocked(blob.fetchRepoTree).mockResolvedValue({
+          sha: 'rootsha',
+          branch: 'main',
+          tree: [{ path: 'skills/skill-a/SKILL.md', type: 'blob', sha: 'sha1' }],
+        });
+        vi.mocked(blob.getSkillFolderHashFromTree).mockReturnValue('new');
 
-      await updateGlobalSkills({ yes: true });
+        await updateGlobalSkills({ yes: true });
 
-      const { targets } = vi.mocked(add.installFetched).mock.calls[0]![1].placement;
-      expect(targets.map((t) => t.agent)).toEqual(['claude-code']);
-    });
+        const { targets } = vi.mocked(add.installFetched).mock.calls[0]![1].placement;
+        expect(targets.map((t) => t.agent)).toEqual(expected);
+        expect(p.log.info).toHaveBeenCalledTimes(notices);
+      }
+    );
 
     it('fetches every global update before installing any', async () => {
       vi.mocked(skillLock.readSkillLock).mockResolvedValue({
@@ -1983,6 +1986,195 @@ describe('Update Cleanup Unit Tests', () => {
       await runUpdate(['-g'], 'check');
 
       expect(add.installFetched).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('tips for --prune and --discover', () => {
+    it('prints a --prune tip when deleted project skills are skipped in non-interactive mode', async () => {
+      const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+      await promptDeletions(
+        'owner/repo',
+        ['skill-b'],
+        false,
+        { yes: true },
+        undefined,
+        '/tmp/repo'
+      );
+      const output = stripAnsi(logSpy.mock.calls.flat().join('\n'));
+      expect(output).toContain('npx skills update -p --prune');
+      logSpy.mockRestore();
+    });
+
+    it('prints a --prune tip when interactive deletion is declined for project skills', async () => {
+      const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+      vi.mocked(p.confirm).mockResolvedValue(false);
+      await promptDeletions('owner/repo', ['skill-b'], false, {}, undefined, '/tmp/repo');
+      const output = stripAnsi(logSpy.mock.calls.flat().join('\n'));
+      expect(output).toContain('npx skills update -p --prune');
+      logSpy.mockRestore();
+    });
+
+    it('does not print a --prune tip when interactive deletion is confirmed', async () => {
+      const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+      vi.mocked(p.confirm).mockResolvedValue(true);
+      await promptDeletions('owner/repo', ['skill-b'], false, {}, undefined, '/tmp/repo');
+      const output = stripAnsi(logSpy.mock.calls.flat().join('\n'));
+      expect(output).not.toContain('--prune');
+      logSpy.mockRestore();
+    });
+
+    it('does not print a --prune tip for global or non-Git deleted skills', async () => {
+      const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+      await promptDeletions('owner/repo', ['skill-b'], true, { yes: true });
+      await promptDeletions('https://skills.example.com', ['skill-b'], false, { yes: true });
+      const output = stripAnsi(logSpy.mock.calls.flat().join('\n'));
+      expect(output).not.toContain('--prune');
+      logSpy.mockRestore();
+    });
+
+    it('prints a --discover tip when a global GitHub repo tree contains new skills', async () => {
+      vi.mocked(skillLock.readSkillLock).mockResolvedValue({
+        version: 3,
+        skills: {
+          'skill-a': {
+            source: 'owner/repo',
+            skillPath: 'skills/skill-a/SKILL.md',
+            sourceType: 'github',
+            skillFolderHash: 'same',
+            installedAt: '',
+            updatedAt: '',
+          },
+        },
+      });
+      vi.mocked(blob.fetchRepoTree).mockResolvedValue({
+        sha: 'rootsha',
+        branch: 'main',
+        tree: [
+          { path: 'skills/skill-a/SKILL.md', type: 'blob', sha: 'sha1' },
+          { path: 'skills/skill-b/SKILL.md', type: 'blob', sha: 'sha2' },
+        ],
+      });
+      vi.mocked(blob.findSkillMdPaths).mockReturnValue([
+        'skills/skill-a/SKILL.md',
+        'skills/skill-b/SKILL.md',
+      ]);
+      vi.mocked(blob.getSkillFolderHashFromTree).mockReturnValue('same');
+
+      const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+      await updateGlobalSkills({ yes: true });
+      const output = stripAnsi(logSpy.mock.calls.flat().join('\n'));
+      expect(output).toContain('1 new skill available from owner/repo: skill-b');
+      expect(output).toContain('npx skills update -g --discover');
+      logSpy.mockRestore();
+    });
+
+    it('truncates long lists of new skills in the --discover tip', async () => {
+      const extraNames = ['s1', 's2', 's3', 's4', 's5', 's6', 's7'];
+      vi.mocked(skillLock.readSkillLock).mockResolvedValue({
+        version: 3,
+        skills: {
+          'skill-a': {
+            source: 'owner/repo',
+            skillPath: 'skills/skill-a/SKILL.md',
+            sourceType: 'github',
+            skillFolderHash: 'same',
+            installedAt: '',
+            updatedAt: '',
+          },
+        },
+      });
+      vi.mocked(blob.fetchRepoTree).mockResolvedValue({
+        sha: 'rootsha',
+        branch: 'main',
+        tree: [
+          { path: 'skills/skill-a/SKILL.md', type: 'blob', sha: 'sha1' },
+          ...extraNames.map((n) => ({
+            path: `skills/${n}/SKILL.md`,
+            type: 'blob' as const,
+            sha: `sha-${n}`,
+          })),
+        ],
+      });
+      vi.mocked(blob.findSkillMdPaths).mockReturnValue([
+        'skills/skill-a/SKILL.md',
+        ...extraNames.map((n) => `skills/${n}/SKILL.md`),
+      ]);
+      vi.mocked(blob.getSkillFolderHashFromTree).mockReturnValue('same');
+
+      const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+      await updateGlobalSkills({ yes: true });
+      const output = stripAnsi(logSpy.mock.calls.flat().join('\n'));
+      expect(output).toContain(
+        '7 new skills available from owner/repo: s1, s2, s3, s4, s5, and 2 more'
+      );
+      expect(output).toContain('npx skills update -g --discover');
+      logSpy.mockRestore();
+    });
+
+    it('ignores repo-installed project skills and locked mirrors in GitHub tree --discover tips', async () => {
+      vi.mocked(skillLock.readSkillLock).mockResolvedValue({
+        version: 3,
+        skills: {
+          'my-alias': {
+            source: 'owner/repo',
+            skillName: 'skill-a',
+            skillPath: 'skills/orig-a/SKILL.md',
+            sourceType: 'github',
+            skillFolderHash: 'same',
+            installedAt: '',
+            updatedAt: '',
+          },
+        },
+      });
+      vi.mocked(blob.fetchRepoTree).mockResolvedValue({
+        sha: 'rootsha',
+        branch: 'main',
+        tree: [
+          { path: 'skills-lock.json', type: 'blob', sha: 'locksha' },
+          { path: 'skills/orig-a/SKILL.md', type: 'blob', sha: 'sha1' },
+          { path: '.claude/skills/orig-a/SKILL.md', type: 'blob', sha: 'sha2' },
+          { path: '.agents/skills/dep-skill/SKILL.md', type: 'blob', sha: 'sha3' },
+        ],
+      });
+      vi.mocked(blob.findSkillMdPaths).mockReturnValue([
+        'skills/orig-a/SKILL.md',
+        '.claude/skills/orig-a/SKILL.md',
+        '.agents/skills/dep-skill/SKILL.md',
+      ]);
+      vi.mocked(blob.getSkillFolderHashFromTree).mockReturnValue('same');
+
+      const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+      await updateGlobalSkills({ yes: true });
+      const output = stripAnsi(logSpy.mock.calls.flat().join('\n'));
+      expect(output).not.toContain('--discover');
+      logSpy.mockRestore();
+    });
+
+    it('prints a --discover tip when a project Git repo contains new skills', async () => {
+      vi.mocked(localLock.readLocalLock).mockResolvedValue({
+        version: 2,
+        skills: {
+          'skill-a': {
+            source: 'owner/repo',
+            skillPath: 'skills/skill-a/SKILL.md',
+            sourceType: 'github',
+            computedHash: 'same',
+          },
+        },
+      });
+      vi.mocked(git.cloneRepo).mockResolvedValue('/tmp/repo');
+      vi.mocked(skills.discoverSkills).mockResolvedValue([
+        { name: 'skill-a', path: '/tmp/repo/skills/skill-a', description: 'A', rawContent: '' },
+        { name: 'skill-b', path: '/tmp/repo/skills/skill-b', description: 'B', rawContent: '' },
+      ]);
+      vi.mocked(localLock.computeSkillFolderHash).mockResolvedValue('same');
+
+      const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+      await updateProjectSkills({ yes: true });
+      const output = stripAnsi(logSpy.mock.calls.flat().join('\n'));
+      expect(output).toContain('1 new skill available from owner/repo: skill-b');
+      expect(output).toContain('npx skills update -p --discover');
+      logSpy.mockRestore();
     });
   });
 });

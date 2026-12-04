@@ -8,7 +8,7 @@
 
 import { describe, it, expect } from 'vitest';
 import { platform } from 'os';
-import { parseSource, getOwnerRepo } from '../src/sources/parser.ts';
+import { parseAddSource, parseSource, getOwnerRepo } from '../src/sources/parser.ts';
 
 const isWindows = platform() === 'win32';
 
@@ -344,6 +344,36 @@ describe('parseSource', () => {
   });
 
   describe('Generic URL tests', () => {
+    it('reads a nonempty #@ selector for well-known add URLs', () => {
+      const url = 'https://registry.example.com/pack?version=1%2F2';
+      const selected = url + '#@Friendly%20Skill';
+      expect(parseAddSource(selected)).toEqual({
+        type: 'well-known',
+        url,
+        skillFilter: 'Friendly Skill',
+      });
+      expect(parseSource(selected)).toEqual({ type: 'well-known', url: selected });
+      for (const anchor of ['#overview', '#overview#@healthy']) {
+        expect(parseAddSource(url + anchor)).toEqual({
+          type: 'well-known',
+          url: url + anchor,
+        });
+      }
+      const artifact = 'https://codeload.github.com/acme/skills/tar.gz/main#@healthy';
+      expect(parseAddSource(artifact)).toEqual({ type: 'download', url: artifact });
+    });
+
+    it.each([
+      ['https://registry.example.com/repos.git/pack', 'healthy'],
+      ['https://registry.example.com/pack', '*.git'],
+    ])('classifies %s before reading its selector', (url, skillFilter) => {
+      expect(parseAddSource(url + '#@' + skillFilter)).toEqual({
+        type: 'well-known',
+        url,
+        skillFilter,
+      });
+    });
+
     it('generic HTTP URL is parsed as well-known with direct download fallback', () => {
       const result = parseSource('https://internal.example.com/download?id=123');
       expect(result.type).toBe('well-known');

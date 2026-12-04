@@ -913,6 +913,30 @@ Instructions here.
     expect(existsSync(join(projectDir, 'agent', 'skills', 'eve-skill', 'SKILL.md'))).toBe(true);
   });
 
+  it('should not pick Eve alone for a global install in an Eve project', () => {
+    const sourceDir = join(testDir, 'source');
+    const skillDir = join(sourceDir, 'eve-skill');
+    mkdirSync(skillDir, { recursive: true });
+    writeFileSync(
+      join(skillDir, 'SKILL.md'),
+      `---\nname: eve-skill\ndescription: Global install from an Eve project\n---\n\n# Eve Skill\n`
+    );
+
+    const projectDir = join(testDir, 'project');
+    const home = join(testDir, 'home');
+    mkdirSync(join(projectDir, 'agent'), { recursive: true });
+    mkdirSync(join(home, '.codex'), { recursive: true });
+    writeFileSync(join(projectDir, 'package.json'), JSON.stringify({ dependencies: { eve: '1' } }));
+
+    const result = runCli(['add', sourceDir, '-g', '-y', '--copy'], projectDir, { HOME: home });
+
+    expect(result.exitCode, result.stdout + result.stderr).toBe(0);
+    expect(result.stdout).not.toContain('does not support global skill installation');
+    expect(result.stdout).toMatch(/Skipping [^\n]*\bEve\b[^\n]*: no global skills directory/);
+    expect(existsSync(join(home, '.agents', 'skills', 'eve-skill', 'SKILL.md'))).toBe(true);
+    expect(existsSync(join(projectDir, 'agent', 'skills', 'eve-skill'))).toBe(false);
+  });
+
   it('should filter skills by name with --skill flag', () => {
     // Create multiple test skills
     const skill1Dir = join(testDir, 'skills', 'skill-one');
@@ -1967,6 +1991,29 @@ This is a test skill for -y flag mode testing.
     expect(result.stdout).not.toContain('Install the find-skills skill');
     expect(result.stdout).not.toContain("One-time prompt - you won't be asked again");
     // Should complete successfully
+    expect(result.exitCode).toBe(0);
+  });
+
+  it('should not install find-skills when running inside an agent', () => {
+    const skillDir = join(testDir, 'test-skill');
+    const homeDir = join(testDir, 'home');
+    mkdirSync(skillDir, { recursive: true });
+    mkdirSync(homeDir, { recursive: true });
+    writeFileSync(
+      join(skillDir, 'SKILL.md'),
+      '---\nname: agent-mode-test-skill\ndescription: A test skill for agent mode testing\n---\n'
+    );
+
+    const result = runCli(['add', testDir, '--skill', 'agent-mode-test-skill'], testDir, {
+      AI_AGENT: 'claude',
+      HOME: homeDir,
+    });
+
+    expect(result.stdout).toContain('Agent detected — installing non-interactively');
+    expect(result.stdout).not.toContain('Install the find-skills skill');
+    expect(result.stdout).not.toContain('Installing find-skills skill');
+    expect(existsSync(join(homeDir, '.claude', 'skills', 'find-skills'))).toBe(false);
+    expect(existsSync(join(homeDir, '.agents', 'skills', 'find-skills'))).toBe(false);
     expect(result.exitCode).toBe(0);
   });
 });

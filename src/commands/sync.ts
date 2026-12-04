@@ -2,6 +2,7 @@ import * as p from '@clack/prompts';
 import { pc } from '../ui/color.ts';
 import { agentDetectedNote } from '../ui/prompts.ts';
 import { existsSync } from 'fs';
+import { isDeepStrictEqual } from 'node:util';
 import { glob, lstat, readdir, readFile, readlink, realpath, rm } from 'fs/promises';
 import { basename, dirname, join, posix, relative, resolve, sep } from 'path';
 import { parse as parseYaml } from 'yaml';
@@ -35,7 +36,7 @@ import {
 } from '../lock/local.ts';
 import type { Skill, AgentType } from '../types.ts';
 import type { Diagnostic } from 'nostics';
-import { diagnostics, formatError } from '../diagnostics.ts';
+import { diagnostics, formatError, warn } from '../diagnostics.ts';
 import { parseCliArgs, throwFirstError } from './args.ts';
 import { track } from '../utils/telemetry.ts';
 import { isCI } from '../utils/ci.ts';
@@ -414,6 +415,25 @@ async function foreignDestination(
   return `${shortenPath(dest, cwd)} already exists and was not installed by sync`;
 }
 
+/**
+ * Whether prune must keep the real directory `dest` although sync owns the name.
+ * Agent dirs outside a dot-directory (OpenClaw's `skills`, `data/skills`,
+ * `agent/skills`) are ordinary repo folders, so only an unmodified copy of what
+ * sync installed is removed there, as `skills remove` does (#1771).
+ */
+async function isUnmanagedRepoDir(
+  dest: string,
+  cwd: string,
+  lockEntry: LocalSkillLockEntry | undefined
+): Promise<boolean> {
+  const firstSegment = relative(cwd, dest).split(sep)[0] ?? '';
+  if (firstSegment.startsWith('.')) return false;
+  const stats = await lstat(dest).catch(() => null);
+  if (!stats || stats.isSymbolicLink()) return false;
+  const hash = await computeSkillFolderHash(dest).catch(() => undefined);
+  return hash === undefined || (hash !== lockEntry?.computedHash && hash !== lockEntry?.eveHash);
+}
+
 async function linksIntoNodeModules(path: string): Promise<boolean> {
   try {
     if (!(await lstat(path)).isSymbolicLink()) return false;
@@ -423,19 +443,20 @@ async function linksIntoNodeModules(path: string): Promise<boolean> {
   }
 }
 
+type StaleSkill = { name: string; lockKey?: string };
+
 /**
- * Remove skills that sync installed earlier and nothing provides anymore.
+ * Find skills that sync installed earlier and nothing provides anymore.
  * A name is a candidate when its lock entry comes from node_modules, or from a
  * remote `skills` entry that `keepRemote` rejects, or when its canonical dir
- * links into node_modules. Only destinations sync owns are removed.
+ * links into node_modules.
  */
-async function pruneStaleSkills(
+async function findStaleSkills(
   cwd: string,
   keep: Set<string>,
   keepRemote: (entry: LocalSkillLockEntry, name: string) => boolean,
-  lock: LocalSkillLockFile,
-  dryRun: boolean
-): Promise<string[]> {
+  lock: LocalSkillLockFile
+): Promise<StaleSkill[]> {
   const canonicalBase = getCanonicalSkillsDir(false, cwd);
   const lockKeys = new Map<string, string>();
   const explicit = new Set<string>();
@@ -452,22 +473,64 @@ async function pruneStaleSkills(
   for (const name of await readdir(canonicalBase).catch(() => [])) {
     if (await linksIntoNodeModules(join(canonicalBase, name))) candidates.add(name);
   }
-  const stale = [...candidates].filter((name) => !keep.has(name) && !explicit.has(name)).sort();
-  if (dryRun || stale.length === 0) return stale;
+  return [...candidates]
+    .filter((name) => !keep.has(name) && !explicit.has(name))
+    .sort()
+    .map((name) => ({ name, lockKey: lockKeys.get(name) }));
+}
 
+function lockEntriesForName(
+  lock: LocalSkillLockFile,
+  name: string
+): Array<[string, LocalSkillLockEntry]> {
+  return Object.entries(lock.skills)
+    .filter(([key]) => sanitizeName(key) === name)
+    .sort(([a], [b]) => a.localeCompare(b));
+}
+
+function findLockEntry(lock: LocalSkillLockFile, name: string): LocalSkillLockEntry | undefined {
+  let syncEntry: LocalSkillLockEntry | undefined;
+  for (const [key, entry] of Object.entries(lock.skills)) {
+    if (sanitizeName(key) !== name) continue;
+    if (!installedBySync(entry)) return entry;
+    syncEntry ??= entry;
+  }
+  return syncEntry;
+}
+
+/**
+ * Apply the confirmed cleanup to destinations sync owns.
+ * Returns stale names skipped because their lock entry changed while waiting.
+ */
+async function pruneStaleSkills(
+  cwd: string,
+  stale: StaleSkill[],
+  lock: LocalSkillLockFile
+): Promise<Set<string>> {
+  const skipped = new Set<string>();
+  if (stale.length === 0) return skipped;
+  const currentLock = await readLocalLock(cwd);
+  const canonicalBase = getCanonicalSkillsDir(false, cwd);
   const allAgents = Object.keys(agents) as AgentType[];
-  for (const name of stale) {
-    const canonicalDir = join(canonicalBase, name);
-    const key = lockKeys.get(name);
+  for (const { name, lockKey: key } of stale) {
     const lockEntry = key ? lock.skills[key] : undefined;
+    // The skill may have been replaced while this run was waiting for confirmation.
+    if (!isDeepStrictEqual(lockEntriesForName(currentLock, name), lockEntriesForName(lock, name))) {
+      skipped.add(name);
+      continue;
+    }
+    const canonicalDir = join(canonicalBase, name);
     const destinations = new Set([
       canonicalDir,
       ...allAgents.map((agent) => getInstallPath(name, agent, { cwd })),
     ]);
     for (const dest of destinations) {
-      if (!(await foreignDestination(dest, canonicalDir, lockEntry, cwd))) {
-        await rm(dest, { recursive: true, force: true });
+      if (await foreignDestination(dest, canonicalDir, lockEntry, cwd)) continue;
+      if (dest !== canonicalDir && (await isUnmanagedRepoDir(dest, cwd, lockEntry))) {
+        warn(diagnostics.SKILLS_REMOVE_UNMANAGED_DIR_KEPT({ path: shortenPath(dest, cwd) }));
+        continue;
       }
+      await rm(dest, { recursive: true, force: true });
     }
     if (key) {
       delete lock.skills[key];
@@ -475,8 +538,9 @@ async function pruneStaleSkills(
       // writing it back would drop entries other processes added since.
       await removeSkillFromLocalLock(key, cwd);
     }
+    p.log.info(`Removed ${pc.cyan(name)} ${pc.dim('(no longer provided by a dependency)')}`);
   }
-  return stale;
+  return skipped;
 }
 
 /**
@@ -693,8 +757,9 @@ export async function runSync(args: string[], options: SyncOptions = {}): Promis
   );
   for (const warning of discovery.warnings) p.log.warn(formatError(warning));
 
-  const localLock = await readLocalLock(cwd);
+  let localLock = await readLocalLock(cwd);
   const frozen = options.frozenLockfile ?? isCI();
+  let staleSkills: StaleSkill[] = [];
   if (options.cleanup !== false) {
     const keep = new Set(discoveredSkills.map((skill) => sanitizeName(skill.name)));
     // --no-remote leaves remote skills alone, both installing and removing
@@ -703,22 +768,14 @@ export async function runSync(args: string[], options: SyncOptions = {}): Promis
       remote.some(
         (r) => requestsLockedSkill(r, name, entry) && remoteAllowsSkill(r, name, options)
       );
-    const stale = await pruneStaleSkills(
-      cwd,
-      keep,
-      keepRemote,
-      localLock,
-      frozen || (options.dryRun ?? false)
-    );
-    if (frozen) {
-      if (failOnLockChanges(stale.map((name) => `${name} is no longer provided by a dependency`)))
-        return;
-    } else {
-      for (const name of stale) {
-        p.log.info(
-          `${options.dryRun ? 'Would remove' : 'Removed'} ${pc.cyan(name)} ${pc.dim('(no longer provided by a dependency)')}`
-        );
-      }
+    staleSkills = await findStaleSkills(cwd, keep, keepRemote, localLock);
+    if (
+      frozen &&
+      failOnLockChanges(
+        staleSkills.map(({ name }) => `${name} is no longer provided by a dependency`)
+      )
+    ) {
+      return;
     }
   }
 
@@ -744,11 +801,9 @@ export async function runSync(args: string[], options: SyncOptions = {}): Promis
     }
   }
 
-  if (
-    discoveredSkills.length === 0 &&
-    remoteRequests.length === 0 &&
-    cachedRemoteSkills.length === 0
-  ) {
+  const hasInstallCandidates =
+    discoveredSkills.length > 0 || remoteRequests.length > 0 || cachedRemoteSkills.length > 0;
+  if (!hasInstallCandidates && staleSkills.length === 0) {
     p.outro(pc.dim('Nothing to sync.'));
     return;
   }
@@ -766,7 +821,9 @@ export async function runSync(args: string[], options: SyncOptions = {}): Promis
   const validAgents = Object.keys(agents);
   const universalAgents = getUniversalAgents();
 
-  if (options.agent?.includes('*')) {
+  if (!hasInstallCandidates) {
+    targetAgents = [];
+  } else if (options.agent?.includes('*')) {
     targetAgents = validAgents as AgentType[];
     p.log.info(`Installing to all ${targetAgents.length} agents`);
   } else if (options.agent && options.agent.length > 0) {
@@ -849,7 +906,9 @@ export async function runSync(args: string[], options: SyncOptions = {}): Promis
     }
     if (failOnLockChanges(changes)) return;
   }
-  if (toInstall.length === 0 && remoteRequests.length === 0 && cachedToInstall.length === 0) {
+  const hasInstalls =
+    toInstall.length > 0 || remoteRequests.length > 0 || cachedToInstall.length > 0;
+  if (!hasInstalls && staleSkills.length === 0) {
     console.log();
     p.outro(pc.yellow('Nothing to sync.'));
     return;
@@ -857,7 +916,10 @@ export async function runSync(args: string[], options: SyncOptions = {}): Promis
 
   // 4. Build summary
   const mode: InstallMode = options.copy ? 'copy' : 'link';
-  const summaryLines: string[] = [];
+  const summaryLines = staleSkills.map(
+    ({ name }) =>
+      `${options.dryRun ? 'Would remove' : 'Remove'} ${pc.cyan(name)} ${pc.dim('(no longer provided by a dependency)')}`
+  );
   for (const skill of toInstall) {
     const canonicalPath = getCanonicalPath(skill.name, { cwd });
     summaryLines.push(`${pc.cyan(skill.name)} ${pc.dim(`← ${skill.packageName}`)}`);
@@ -890,7 +952,40 @@ export async function runSync(args: string[], options: SyncOptions = {}): Promis
 
     if (p.isCancel(confirmed) || !confirmed) {
       p.cancel('Sync cancelled');
-      process.exit(0);
+      return;
+    }
+  }
+
+  const skippedStale = await pruneStaleSkills(cwd, staleSkills, localLock);
+  if (!hasInstalls) {
+    p.outro(pc.green('Done!'));
+    return;
+  }
+
+  // Re-read the lock after confirmation and cleanup so entries changed while
+  // waiting for confirmation are respected during installation.
+  localLock = await readLocalLock(cwd);
+
+  const activeCachedToInstall: typeof cachedToInstall = [];
+  for (const cached of cachedToInstall) {
+    const name = sanitizeName(cached.skill.name);
+    const reason = await blockedReason(name, cached.agents, findLockEntry(localLock, name), cwd);
+    if (reason) {
+      p.log.warn(`Skipped ${pc.cyan(cached.skill.name)}: ${reason}`);
+    } else {
+      activeCachedToInstall.push(cached);
+    }
+  }
+  const activeToInstall: PackageSkill[] = [];
+  for (const skill of toInstall) {
+    const name = sanitizeName(skill.name);
+    const reason = await blockedReason(name, targetAgents, findLockEntry(localLock, name), cwd);
+    if (reason) {
+      p.log.warn(
+        `Skipped ${pc.cyan(skill.name)} ${pc.dim(`from ${skill.packageName}`)}: ${reason}`
+      );
+    } else {
+      activeToInstall.push(skill);
     }
   }
 
@@ -907,7 +1002,7 @@ export async function runSync(args: string[], options: SyncOptions = {}): Promis
     error?: string;
   }> = [];
 
-  for (const { skill, source, agents: missing } of cachedToInstall) {
+  for (const { skill, source, agents: missing } of activeCachedToInstall) {
     for (const agent of missing) {
       const result = await installSkillForAgent(skill, agent, {
         cwd,
@@ -926,7 +1021,7 @@ export async function runSync(args: string[], options: SyncOptions = {}): Promis
     }
   }
 
-  for (const skill of toInstall) {
+  for (const skill of activeToInstall) {
     for (const agent of targetAgents) {
       // Eve rewrites SKILL.md frontmatter on install, which a link cannot do
       const agentMode = agent === 'eve' ? 'copy' : mode;
@@ -957,10 +1052,14 @@ export async function runSync(args: string[], options: SyncOptions = {}): Promis
   const failed = results.filter((r) => !r.success);
   const successfulSkillNames = new Set(successful.map((r) => r.skill));
 
-  for (const skill of toInstall) {
+  for (const skill of activeToInstall) {
     if (!frozen && successfulSkillNames.has(skill.name)) {
       try {
         const computedHash = await computeSkillFolderHash(skill.path);
+        const eveCopy = successful.find(
+          (r) => r.skill === skill.name && r.agent === agents.eve.displayName
+        );
+        const eveHash = eveCopy && (await computeSkillFolderHash(eveCopy.path));
         await addSkillToLocalLock(
           skill.name,
           {
@@ -970,6 +1069,7 @@ export async function runSync(args: string[], options: SyncOptions = {}): Promis
             ...(skill.packageVersion && { version: skill.packageVersion }),
             ...(skill.via && { via: skill.via }),
             computedHash,
+            ...(eveHash && eveHash !== computedHash && { eveHash }),
           },
           cwd
         );
@@ -981,8 +1081,7 @@ export async function runSync(args: string[], options: SyncOptions = {}): Promis
 
   // 7. Install skills that remote `skills` entries request
   const claimed = new Set(discoveredSkills.map((skill) => sanitizeName(skill.name)));
-  const lockEntryFor = (name: string) =>
-    Object.entries(localLock.skills).find(([key]) => sanitizeName(key) === name)?.[1];
+  const lockEntryFor = (name: string) => findLockEntry(localLock, name);
   // A skill this request installed before under another name keeps that name
   const renamedFor = (request: (typeof remoteRequests)[number], name: string) =>
     Object.entries(localLock.skills).find(
@@ -1014,7 +1113,8 @@ export async function runSync(args: string[], options: SyncOptions = {}): Promis
           const name = sanitizeName(skill.name);
           const reason = claimed.has(name)
             ? 'another source in this sync provides it'
-            : await blockedReason(name, targetAgents, lockEntryFor(name), cwd);
+            : ((await blockedReason(name, targetAgents, lockEntryFor(name), cwd)) ??
+              (skippedStale.has(name) ? 'ownership changed while waiting for confirmation' : null));
           if (reason) {
             p.log.warn(`Skipped ${pc.cyan(name)} from ${label}: ${reason}`);
             continue;
@@ -1080,7 +1180,7 @@ export async function runSync(args: string[], options: SyncOptions = {}): Promis
   // Track telemetry
   track({
     event: 'experimental_sync',
-    skillCount: String(toInstall.length + cachedToInstall.length),
+    skillCount: String(activeToInstall.length + activeCachedToInstall.length),
     successCount: String(successfulSkillNames.size),
     agents: targetAgents.join(','),
   });
