@@ -11,7 +11,7 @@ import {
   agentDetectedNote,
 } from '../../ui/prompts.ts';
 import { pc } from '../../ui/color.ts';
-import { formatList, kebabToTitle, shortenPath } from '../../ui/format.ts';
+import { formatList, kebabToTitle } from '../../ui/format.ts';
 import { existsSync } from 'fs';
 import {
   parseAddSource,
@@ -28,7 +28,7 @@ import {
   filterSkillsForAdd,
   shouldInstallInternalSkills,
 } from '../../skills/discovery.ts';
-import { isSkillInstalled, getCanonicalPath, type InstallMode } from '../../agents/installer.ts';
+import { isSkillInstalled, type InstallMode } from '../../agents/installer.ts';
 import { agents, getEveSubagents } from '../../agents/definitions.ts';
 import { track } from '../../utils/telemetry.ts';
 import {
@@ -94,6 +94,7 @@ import {
   groupByPlugin,
   pushByPlugin,
   printDone,
+  buildSummaryPathLines,
   buildTargetSummaryLines,
   categoryConflictLine,
   checkInstallPlan,
@@ -666,16 +667,9 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
       for (const skill of skills) {
         if (summaryLines.length > 0) summaryLines.push('');
 
-        const canonicalPath =
-          installTargets.length === 1
-            ? getCanonicalPath(skill.name, {
-                global: installGlobally,
-                agent: installTargets[0]!.agent,
-                eveSubagent: installTargets[0]!.subagent,
-              })
-            : getCanonicalPath(skill.name, { global: installGlobally });
-        const shortCanonical = shortenPath(canonicalPath, cwd);
-        summaryLines.push(`${pc.cyan(shortCanonical)}`);
+        summaryLines.push(
+          ...buildSummaryPathLines(skill.name, installTargets, installMode, installGlobally, cwd)
+        );
         const skillConflicts = categoryConflicts.get(skill.name);
         const plannedTargets = installTargets.filter((t) => !skillConflicts?.has(targetKey(t)));
         summaryLines.push(...buildTargetSummaryLines(plannedTargets, installMode, installGlobally));
