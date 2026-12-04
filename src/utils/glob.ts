@@ -1,5 +1,13 @@
 import { posix } from 'path';
 
+type ExtglobOp = '@' | '?' | '+' | '*' | '!';
+
+interface Extglob {
+  op: ExtglobOp;
+  alts: string[];
+  end: number;
+}
+
 function findCharClassEnd(pattern: string, start: number): number {
   let i = start + 1;
   if (pattern[i] === '!' || pattern[i] === '^') i++;
@@ -25,12 +33,49 @@ function matchCharClass(pattern: string, start: number, end: number, ch: string)
   return negate ? !matched : matched;
 }
 
-function parseBraces(pattern: string): {
+function parseExtglob(pattern: string, start: number): Extglob | null {
+  const op = pattern[start];
+  if (
+    (op !== '@' && op !== '?' && op !== '+' && op !== '*' && op !== '!') ||
+    pattern[start + 1] !== '('
+  ) {
+    return null;
+  }
+
+  const alts: string[] = [];
+  let depth = 1;
+  let altStart = start + 2;
+
+  for (let i = start + 2; i < pattern.length; i++) {
+    const c = pattern[i];
+    if (c === '[') {
+      const end = findCharClassEnd(pattern, i);
+      if (end !== -1) i = end;
+    } else if (c === '(') {
+      depth++;
+    } else if (c === ')') {
+      depth--;
+      if (depth === 0) {
+        alts.push(pattern.slice(altStart, i));
+        return { op, alts, end: i + 1 };
+      }
+    } else if (c === '|' && depth === 1) {
+      alts.push(pattern.slice(altStart, i));
+      altStart = i + 1;
+    }
+  }
+
+  return null;
+}
+
+function parseStructure(pattern: string): {
   alts: Map<number, number[]>;
   exits: Map<number, number>;
+  extglobs: Map<number, Extglob>;
 } {
   const alts = new Map<number, number[]>();
   const exits = new Map<number, number>();
+  const extglobs = new Map<number, Extglob>();
   const stack: { open: number; starts: number[]; commas: number[] }[] = [];
 
   for (let i = 0; i < pattern.length; i++) {
@@ -38,7 +83,15 @@ function parseBraces(pattern: string): {
     if (c === '[') {
       const end = findCharClassEnd(pattern, i);
       if (end !== -1) i = end;
-    } else if (c === '{') {
+      continue;
+    }
+    const ext = parseExtglob(pattern, i);
+    if (ext) {
+      extglobs.set(i, ext);
+      i = ext.end - 1;
+      continue;
+    }
+    if (c === '{') {
       stack.push({ open: i, starts: [i + 1], commas: [] });
     } else if (c === ',' && stack.length > 0) {
       const top = stack[stack.length - 1]!;
@@ -54,16 +107,11 @@ function parseBraces(pattern: string): {
     }
   }
 
-  return { alts, exits };
+  return { alts, exits, extglobs };
 }
 
-/**
- * Memoized glob matcher supporting `*`, `**`, `?`, `[...]` (with `!` or `^`
- * negation and ranges), and `{a,b}` alternation. Runs in O(pattern * path)
- * time with no RegExp backtracking.
- */
-export function fallbackMatchesGlob(path: string, pattern: string): boolean {
-  const { alts, exits } = parseBraces(pattern);
+function matchGlobInternal(path: string, pattern: string, subMemo: Map<string, boolean>): boolean {
+  const { alts, exits, extglobs } = parseStructure(pattern);
   const pLen = pattern.length;
   const sLen = path.length;
   const stride = sLen + 1;
@@ -73,6 +121,20 @@ export function fallbackMatchesGlob(path: string, pattern: string): boolean {
   const skipExits = (i: number): number => {
     while (exits.has(i)) i = exits.get(i)!;
     return i;
+  };
+
+  const matchesSub = (sub: string, alt: string): boolean => {
+    const key = `${alt}\0${sub}`;
+    const cached = subMemo.get(key);
+    if (cached !== undefined) return cached;
+    const matched = matchGlobInternal(sub, alt, subMemo);
+    subMemo.set(key, matched);
+    return matched;
+  };
+
+  const matchesAnyAlt = (ext: Extglob, start: number, end: number): boolean => {
+    const sub = path.slice(start, end);
+    return ext.alts.some((alt) => matchesSub(sub, alt));
   };
 
   const match = (pi: number, si: number): boolean => {
@@ -86,6 +148,33 @@ export function fallbackMatchesGlob(path: string, pattern: string): boolean {
       res = si === sLen;
     } else if (alts.has(p)) {
       res = alts.get(p)!.some((start) => match(start, si));
+    } else if (extglobs.has(p)) {
+      const ext = extglobs.get(p)!;
+      const slash = path.indexOf('/', si);
+      const segEnd = slash === -1 ? sLen : slash;
+
+      if (ext.op === '@' || ext.op === '?') {
+        res = ext.op === '?' && match(ext.end, si);
+        for (let ej = si; !res && ej <= segEnd; ej++) {
+          if (matchesAnyAlt(ext, si, ej) && match(ext.end, ej)) res = true;
+        }
+      } else if (ext.op === '*') {
+        res = match(ext.end, si);
+        for (let ej = si + 1; !res && ej <= segEnd; ej++) {
+          if (matchesAnyAlt(ext, si, ej) && match(p, ej)) res = true;
+        }
+      } else if (ext.op === '+') {
+        for (let ej = si; !res && ej <= segEnd; ej++) {
+          if (matchesAnyAlt(ext, si, ej) && (match(ext.end, ej) || (ej > si && match(p, ej)))) {
+            res = true;
+          }
+        }
+      } else {
+        // `!(a|b)` matches any single-segment slice that none of the alternatives match.
+        for (let ej = si; !res && ej <= segEnd; ej++) {
+          if (!matchesAnyAlt(ext, si, ej) && match(ext.end, ej)) res = true;
+        }
+      }
     } else {
       const c = pattern[p]!;
       if (c === '*') {
@@ -132,6 +221,18 @@ export function fallbackMatchesGlob(path: string, pattern: string): boolean {
   return match(0, 0);
 }
 
+/**
+ * Memoized glob matcher supporting `*`, `**`, `?`, `[...]` (with `!` or `^`
+ * negation and ranges), `{a,b}` alternation, and extglobs (`!(...)`, `@(...)`,
+ * `?(...)`, `+(...)`, `*(...)`). Runs in polynomial time with no RegExp
+ * backtracking.
+ */
+export function fallbackMatchesGlob(path: string, pattern: string): boolean {
+  return matchGlobInternal(path, pattern, new Map());
+}
+
 /** `path.posix.matchesGlob` landed in Node 22.5; the CLI supports Node 22.2. */
-export const matchesGlob: typeof fallbackMatchesGlob =
-  (posix as { matchesGlob?: typeof fallbackMatchesGlob }).matchesGlob ?? fallbackMatchesGlob;
+export function matchesGlob(path: string, pattern: string): boolean {
+  const native = (posix as { matchesGlob?: typeof fallbackMatchesGlob }).matchesGlob;
+  return typeof native === 'function' ? native(path, pattern) : fallbackMatchesGlob(path, pattern);
+}
