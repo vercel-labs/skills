@@ -14,6 +14,7 @@ const hermesHome = process.env.HERMES_HOME?.trim() || join(home, '.hermes');
 const autohandHome = process.env.AUTOHAND_HOME?.trim() || join(home, '.autohand');
 const grokHome = process.env.GROK_HOME?.trim() || join(home, '.grok');
 const sarvamHome = process.env.SARVAM_HOME?.trim() || join(home, '.sarvam');
+const superaideHome = getSuperAideHome();
 const reasonixHome =
   process.env.REASONIX_HOME?.trim() ||
   (platform() === 'win32'
@@ -57,6 +58,22 @@ export function isZCodeInstalled(
   pathExists: (path: string) => boolean = existsSync
 ) {
   return pathExists(join(homeDir, '.zcode')) || pathExists('/Applications/ZCode.app');
+}
+
+/**
+ * SuperAide's data home: `SUPERAIDE_HOME`, then the legacy `DEEPWORK_HOME`, then `~/.superaide`.
+ * Skills are discovered from `<home>/skills` inside it.
+ */
+export function getSuperAideHome(homeDir = home, env: NodeJS.ProcessEnv = process.env): string {
+  return env.SUPERAIDE_HOME?.trim() || env.DEEPWORK_HOME?.trim() || join(homeDir, '.superaide');
+}
+
+export function isSuperAideInstalled(
+  homeDir = home,
+  pathExists: (path: string) => boolean = existsSync,
+  env: NodeJS.ProcessEnv = process.env
+) {
+  return pathExists(getSuperAideHome(homeDir, env));
 }
 
 export function isKimchiInstalled(
@@ -680,6 +697,15 @@ export const agents: Record<AgentType, AgentConfig> = {
     showInUniversalPrompt: false,
     detectInstalled: async () => {
       return existsSync(sarvamHome);
+    },
+  },
+  superaide: {
+    name: 'superaide',
+    displayName: 'SuperAide',
+    skillsDir: '.superaide/skills',
+    globalSkillsDir: join(superaideHome, 'skills'),
+    detectInstalled: async () => {
+      return existsSync(superaideHome);
     },
   },
   'tabnine-cli': {

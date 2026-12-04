@@ -63,6 +63,7 @@ export type AgentType =
   | 'roo'
   | 'rovodev'
   | 'sarvam-code'
+  | 'superaide'
   | 'tabnine-cli'
   | 'terramind'
   | 'tinycloud'
