@@ -83,6 +83,33 @@ export function sanitizeName(name: string): string {
     // - [.\-]+$ : one or more dots or hyphens at the end
     .replace(/^[.\-]+|[.\-]+$/g, '');
 
+  // Without this, every name written only in another script would share one folder.
+  const nonAscii = /[a-z0-9]/.test(sanitized) ? '' : sanitizeNonAsciiName(name);
+
   // Limit to 255 chars (common filesystem limit), fallback to 'unnamed-skill' if empty
-  return sanitized.substring(0, 255) || 'unnamed-skill';
+  return nonAscii || sanitized.substring(0, 255) || 'unnamed-skill';
+}
+
+/**
+ * Folder name for a skill name without ASCII letters or digits, such as "代码审查".
+ * Keeps letters, combining marks and numbers of any script, so path separators, dots and
+ * control characters still cannot reach the path. Returns '' when nothing is left.
+ */
+function sanitizeNonAsciiName(name: string): string {
+  const cleaned = name
+    .toLowerCase()
+    // The same visible name can be composed or decomposed; both must map to one folder.
+    .normalize('NFC')
+    .replace(/[^\p{L}\p{M}\p{N}]+/gu, '-')
+    .replace(/^-+/, '');
+
+  // Filesystems limit names to 255 bytes, and these characters take 2 to 4 each.
+  let result = '';
+  let bytes = 0;
+  for (const char of cleaned) {
+    bytes += Buffer.byteLength(char);
+    if (bytes > 255) break;
+    result += char;
+  }
+  return result.replace(/-+$/, '');
 }

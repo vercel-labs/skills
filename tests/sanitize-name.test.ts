@@ -120,6 +120,39 @@ describe('sanitizeName', () => {
     });
   });
 
+  describe('names without ASCII letters or digits', () => {
+    it('keeps the letters, so different names get different folders', () => {
+      expect(sanitizeName('代码审查')).toBe('代码审查');
+      expect(sanitizeName('数据分析')).toBe('数据分析');
+      expect(sanitizeName('مراجعة الكود')).toBe('مراجعة-الكود');
+      expect(sanitizeName('Проверка Кода')).toBe('проверка-кода');
+      expect(sanitizeName('कोड समीक्षा')).toBe('कोड-समीक्षा');
+    });
+
+    it('replaces separators and strips them from the ends', () => {
+      expect(sanitizeName('代码_审查')).toBe('代码-审查');
+      expect(sanitizeName('../代码/审查')).toBe('代码-审查');
+      expect(sanitizeName('..\\代码\u0000审查..')).toBe('代码-审查');
+      expect(sanitizeName('\u202e代码\u200b')).toBe('代码');
+    });
+
+    it('maps composed and decomposed forms to the same folder', () => {
+      expect(sanitizeName('й'.normalize('NFD'))).toBe(sanitizeName('й'.normalize('NFC')));
+    });
+
+    it('limits the name to 255 bytes without splitting a character', () => {
+      const result = sanitizeName('码'.repeat(300));
+      expect(result).toBe('码'.repeat(85));
+      expect(Buffer.byteLength(result)).toBe(255);
+    });
+
+    it('returns the same name when it is sanitized again', () => {
+      for (const name of ['代码 审查', 'Проверка Кода', '码'.repeat(300)]) {
+        expect(sanitizeName(sanitizeName(name))).toBe(sanitizeName(name));
+      }
+    });
+  });
+
   describe('real-world examples', () => {
     it('handles GitHub repo style names', () => {
       expect(sanitizeName('vercel/next.js')).toBe('vercel-next.js');
