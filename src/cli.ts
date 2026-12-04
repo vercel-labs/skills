@@ -182,6 +182,7 @@ ${BOLD}Add Options:${RESET}
   --metadata <json>      Attach valid JSON to the install telemetry event
   --subagent <names>     Install to Eve subagents (use 'root' for the root agent)
   --all                  Shorthand for --skill '*' --agent '*' -y
+  --exclude <skills>     Skip skill names or glob patterns
   --full-depth           Search all subdirectories even when a root SKILL.md exists
   --json                 Output results as JSON (machine-readable, no ANSI codes)
   -q, --quiet            Suppress informational output

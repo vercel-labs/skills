@@ -13,7 +13,11 @@ import { join, resolve } from 'path';
 import { tmpdir } from 'os';
 import { runCli, stripAnsi } from '../../utils/test-utils.ts';
 import { agents } from '../../agents/definitions.ts';
-import { isInternalSkill, shouldInstallInternalSkills } from '../../skills/discovery.ts';
+import {
+  isInternalSkill,
+  matchSkillExclusions,
+  shouldInstallInternalSkills,
+} from '../../skills/discovery.ts';
 import { parseAddOptions } from './add.ts';
 import { getLockSource, getProjectLockSourceUrl } from './pipeline.ts';
 import { buildSummaryPathLines, formatEveInstallPromptMessage } from './output.ts';
@@ -78,6 +82,217 @@ describe('add command', () => {
       nestedContent
     );
     expect(existsSync(join(testDir, '.agents/skills/root-skill'))).toBe(false);
+  });
+
+  function createSkillFixture(names: string[]) {
+    const sourceDir = join(testDir, 'source');
+    const projectDir = join(testDir, 'project');
+    for (const [index, name] of names.entries()) {
+      const dir = join(sourceDir, 'skills', `candidate-${index}`);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, 'SKILL.md'), `---\nname: '${name}'\ndescription: Test\n---\n`);
+    }
+    mkdirSync(projectDir, { recursive: true });
+    return { sourceDir, projectDir };
+  }
+
+  it('installs and locks only the skills left by a comma-separated exclusion', () => {
+    const { sourceDir, projectDir } = createSkillFixture(['alpha', 'skip-one', 'skip-two']);
+
+    const result = runCli(
+      [
+        'add',
+        sourceDir,
+        '--skill',
+        '*',
+        '--agent',
+        'universal',
+        '-y',
+        '--exclude=skip-one,skip-two',
+      ],
+      projectDir
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(existsSync(join(projectDir, '.agents/skills/alpha/SKILL.md'))).toBe(true);
+    expect(existsSync(join(projectDir, '.agents/skills/skip-one'))).toBe(false);
+    expect(existsSync(join(projectDir, '.agents/skills/skip-two'))).toBe(false);
+    const lock = JSON.parse(readFileSync(join(projectDir, 'skills-lock.json'), 'utf8'));
+    expect(Object.keys(lock.skills)).toEqual(['alpha']);
+  });
+
+  it('does not write files or a lock when all discovered skills are excluded', () => {
+    const { sourceDir, projectDir } = createSkillFixture(['alpha']);
+
+    const result = runCli(
+      ['add', sourceDir, '--skill', '*', '--exclude', '*', '--agent', 'universal', '-y'],
+      projectDir
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toContain('excluded');
+    expect(existsSync(join(projectDir, '.agents/skills'))).toBe(false);
+    expect(existsSync(join(projectDir, 'skills-lock.json'))).toBe(false);
+  });
+
+  it('keeps explicitly selected exclusions out of the installation and reports them in JSON', () => {
+    const { sourceDir, projectDir } = createSkillFixture(['alpha', 'beta']);
+
+    const result = runCli(
+      [
+        'add',
+        sourceDir,
+        '--skill',
+        'alpha',
+        'beta',
+        '--exclude',
+        'alpha',
+        '--agent',
+        'universal',
+        '-y',
+        '--json',
+      ],
+      projectDir
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          name: 'alpha',
+          status: 'skipped',
+          reason: 'Excluded by --exclude',
+        }),
+      ])
+    );
+    expect(existsSync(join(projectDir, '.agents/skills/alpha'))).toBe(false);
+    expect(existsSync(join(projectDir, '.agents/skills/beta/SKILL.md'))).toBe(true);
+  });
+
+  it.each(['alpha', '*'])(
+    'still fails JSON mode for an absent skill with --exclude %s',
+    (exclude) => {
+      const { sourceDir, projectDir } = createSkillFixture(['alpha', 'beta']);
+
+      const result = runCli(
+        [
+          'add',
+          sourceDir,
+          '--skill',
+          'alpha',
+          'beta',
+          'missing',
+          '--exclude',
+          exclude,
+          '--agent',
+          'universal',
+          '-y',
+          '--json',
+        ],
+        projectDir
+      );
+
+      expect(result.exitCode).toBe(1);
+      expect(JSON.parse(result.stdout)).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            name: 'alpha',
+            status: 'skipped',
+            reason: 'Excluded by --exclude',
+          }),
+          expect.objectContaining({
+            name: 'missing',
+            status: 'skipped',
+            reason: 'No matching skill found in source',
+          }),
+        ])
+      );
+      expect(existsSync(join(projectDir, '.agents/skills/beta/SKILL.md'))).toBe(exclude !== '*');
+    }
+  );
+
+  it('does not replace an excluded exact match with a slug match', () => {
+    const { sourceDir, projectDir } = createSkillFixture(['foo bar', 'foo-bar']);
+
+    const result = runCli(
+      [
+        'add',
+        sourceDir,
+        '--skill',
+        'foo bar',
+        '--exclude',
+        'foo *',
+        '--agent',
+        'universal',
+        '-y',
+        '--json',
+      ],
+      projectDir
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual([
+      { name: 'foo bar', status: 'skipped', reason: 'Excluded by --exclude' },
+    ]);
+    expect(existsSync(join(projectDir, 'skills-lock.json'))).toBe(false);
+  });
+
+  it('excludes only the literal skill when an exclusion also looks like a glob', () => {
+    const { sourceDir, projectDir } = createSkillFixture(['core[api]', 'corea']);
+
+    const result = runCli(
+      ['add', sourceDir, '--exclude', 'core[api]', '--agent', 'universal', '-y'],
+      projectDir
+    );
+
+    expect(result.exitCode).toBe(0);
+    const lock = JSON.parse(readFileSync(join(projectDir, 'skills-lock.json'), 'utf8'));
+    expect(Object.keys(lock.skills)).toEqual(['corea']);
+  });
+
+  it.each([
+    ['--skill', 'draft-{one\\,two,three}', ['draft-three', 'draft-two']],
+    ['--exclude', 'draft-{one\\,two,three}', ['draft-one', 'draft-one,two']],
+    ['--skill', 'draft-@(one,two|three)', ['draft-one,two', 'draft-three']],
+    ['--exclude', 'draft-@(one,two|three)', ['draft-one', 'draft-two']],
+  ] as const)('uses Node glob rules for %s %s', (flag, pattern, expected) => {
+    const { sourceDir, projectDir } = createSkillFixture([
+      'draft-one',
+      'draft-one,two',
+      'draft-two',
+      'draft-three',
+    ]);
+
+    const result = runCli(
+      ['add', sourceDir, flag, pattern, '--agent', 'universal', '-y'],
+      projectDir
+    );
+
+    expect(result.exitCode).toBe(0);
+    const lock = JSON.parse(readFileSync(join(projectDir, 'skills-lock.json'), 'utf8'));
+    expect(Object.keys(lock.skills).sort()).toEqual(expected);
+  });
+
+  it('applies exclusions when --all selects every skill and agent', () => {
+    const { sourceDir, projectDir } = createSkillFixture(['alpha', 'beta']);
+
+    const result = runCli(['add', sourceDir, '--all', '--exclude', 'beta'], projectDir);
+
+    expect(result.exitCode).toBe(0);
+    const lock = JSON.parse(readFileSync(join(projectDir, 'skills-lock.json'), 'utf8'));
+    expect(Object.keys(lock.skills)).toEqual(['alpha']);
+    expect(existsSync(join(projectDir, '.agents/skills/beta'))).toBe(false);
+  });
+
+  it('excludes names from the available skill listing', () => {
+    const { sourceDir, projectDir } = createSkillFixture(['alpha', 'beta']);
+
+    const result = runCli(['add', sourceDir, '--list', '--exclude', 'beta'], projectDir);
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toContain('alpha');
+    expect(result.stdout).not.toContain('beta');
+    expect(existsSync(join(projectDir, 'skills-lock.json'))).toBe(false);
   });
 
   it('should show error when no source provided', () => {
@@ -1716,6 +1931,45 @@ describe('shouldInstallInternalSkills', () => {
 });
 
 describe('parseAddOptions', () => {
+  it.each([
+    { exclude: 'skip-[(],beta,skip-me\\,comma', names: ['skip-(', 'skip-me,comma'] },
+    { exclude: 'draft(,beta', names: ['draft('] },
+    { exclude: 'draft-@(one,two|three),beta', names: ['draft-one,two', 'draft-three'] },
+    { exclude: 'draft[,skip-{one,two},beta', names: ['draft[', 'skip-one', 'skip-two'] },
+    {
+      exclude: 'draft{,skip-@(one,two|three),beta',
+      names: ['draft{', 'skip-one,two', 'skip-three'],
+    },
+    { exclude: 'draft-@(one,beta', names: ['draft-@(one'] },
+    { exclude: 'PART[--][[:DIGIT:],],other-[]a,b],beta', names: ['part-1', 'other-b'] },
+    { exclude: 'part[[:lower:]],beta', names: ['partA'], keep: ['part1'] },
+  ])('matches the comma-separated exclusions in $exclude', ({ exclude, names, keep = [] }) => {
+    const { options, errors } = parseAddOptions(['source', '--exclude', exclude]);
+    expect(errors).toEqual([]);
+    const excluded = matchSkillExclusions(
+      [...names, 'beta', ...keep, 'keep'],
+      options.exclude,
+      (name) => [name]
+    );
+    expect(excluded).toEqual(new Set([...names, 'beta']));
+  });
+
+  it('keeps glob groups and escaped commas intact when parsing exclusions', () => {
+    const result = parseAddOptions([
+      'source',
+      '--exclude',
+      'skip-{one,{two,three}}, literal-[a,b], escaped\\,comma',
+      '--exclude',
+      'other',
+    ]);
+    expect(result.options.exclude).toEqual([
+      'skip-{one,{two,three}}',
+      'literal-[a,b]',
+      'escaped\\,comma',
+      'other',
+    ]);
+  });
+
   it('should parse --all flag', () => {
     const result = parseAddOptions(['source', '--all']);
     expect(result.source).toEqual(['source']);

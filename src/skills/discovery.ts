@@ -380,28 +380,34 @@ export function getSkillDisplayName(skill: Skill): string {
   return skill.name || basename(skill.path);
 }
 
+function matchSkillName<T>(skills: T[], input: string, namesOf: (skill: T) => string[]): T[] {
+  const name = input.toLowerCase();
+  const exact = skills.filter((skill) => namesOf(skill).some((n) => n.toLowerCase() === name));
+  if (exact.length) return exact;
+  const slug = normalizeSkillName(input);
+  return skills.filter((skill) => namesOf(skill).some((n) => normalizeSkillName(n) === slug));
+}
+
 /**
  * Filter skills by name, falling back to slug matching when no exact name matches.
  */
 export function filterSkills(skills: Skill[], inputNames: string[]): Skill[] {
-  const selected = new Set<Skill>();
-  for (const input of inputNames) {
-    const exact = skills.filter(
-      (skill) => getSkillDisplayName(skill).toLowerCase() === input.toLowerCase()
-    );
-    const matches = exact.length
-      ? exact
-      : skills.filter(
-          (skill) => normalizeSkillName(getSkillDisplayName(skill)) === normalizeSkillName(input)
-        );
-    for (const skill of matches) selected.add(skill);
-  }
+  const selected = new Set(
+    inputNames.flatMap((input) =>
+      matchSkillName(skills, input, (skill) => [getSkillDisplayName(skill)])
+    )
+  );
   return skills.filter((skill) => selected.has(skill));
 }
 
 /** Whether a CLI selector is a glob, rather than an explicit skill name. */
 export function isSkillGlob(selector: string): boolean {
   return /[*?[\]{}]/.test(selector) || /[!+@]\(/.test(selector);
+}
+
+function createSkillGlobMatcher(selector: string): (name: string) => boolean {
+  const pattern = selector.toLowerCase();
+  return (name) => posix.matchesGlob(name.toLowerCase(), pattern);
 }
 
 /**
@@ -413,12 +419,37 @@ export function matchSkillGlob<T extends { metadata?: unknown }>(
   selector: string,
   namesOf: (skill: T) => string[]
 ): T[] {
-  const pattern = selector.toLowerCase();
+  const matchesName = createSkillGlobMatcher(selector);
   return skills.filter(
     (skill) =>
       (!isInternalSkill(skill.metadata) || shouldInstallInternalSkills()) &&
-      namesOf(skill).some((name) => posix.matchesGlob(name.toLowerCase(), pattern))
+      namesOf(skill).some(matchesName)
   );
+}
+
+/**
+ * Skills that `add --exclude` removes. Each pattern matches like an `add --skill`
+ * selector: a skill name (exact, then slug) wins over reading the pattern as a
+ * glob. Unlike `--skill`, a glob also matches internal skills: excluding one
+ * can only narrow the installation.
+ */
+export function matchSkillExclusions<T>(
+  skills: T[],
+  patterns: string[] | undefined,
+  namesOf: (skill: T) => string[]
+): Set<T> {
+  const excluded = new Set<T>();
+  for (const pattern of patterns ?? []) {
+    // Unescape commas for literal names and pass the original glob to Node.
+    const name = pattern.replaceAll('\\,', ',');
+    let matches = pattern === '*' ? skills : matchSkillName(skills, name, namesOf);
+    if (matches.length === 0 && isSkillGlob(pattern)) {
+      const matchesName = createSkillGlobMatcher(pattern);
+      matches = skills.filter((skill) => namesOf(skill).some(matchesName));
+    }
+    for (const skill of matches) excluded.add(skill);
+  }
+  return excluded;
 }
 
 /** `add --skill` accepts globs in addition to the API's exact name selectors. */
