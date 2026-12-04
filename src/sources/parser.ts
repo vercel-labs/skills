@@ -1,3 +1,4 @@
+import { lstatSync } from 'fs';
 import { isAbsolute, resolve, sep } from 'path';
 import type { ParsedSource } from '../types.ts';
 import { diagnostics } from '../diagnostics.ts';
@@ -741,6 +742,15 @@ export function parseSource(
     };
   }
 
+  // Bare domain (e.g. "openagreements.org", "skills.example.com:8443"): route to
+  // well-known over HTTPS unless a matching local entry or "<input>.git" exists in cwd.
+  if (isBareDomain(input) && !hasExistingLocalTarget(input, options.cwd)) {
+    return {
+      type: 'well-known',
+      url: `https://${input}`,
+    };
+  }
+
   // Fallback: treat as direct git URL
   return {
     type: 'git',
@@ -748,6 +758,27 @@ export function parseSource(
     ...(fragmentRef ? { ref: fragmentRef } : {}),
     ...(fragmentSkillFilter ? { skillFilter: fragmentSkillFilter } : {}),
   };
+}
+
+function hasExistingLocalTarget(input: string, cwd = process.cwd()): boolean {
+  return [input, `${input}.git`].some((name) => {
+    try {
+      lstatSync(resolve(cwd, name));
+      return true;
+    } catch {
+      return false;
+    }
+  });
+}
+
+function isBareDomain(input: string): boolean {
+  return (
+    !/\.git$/i.test(input) &&
+    /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.(?:[a-z]{2,}|xn--[a-z0-9-]{2,})(?::\d+)?$/i.test(
+      input
+    ) &&
+    isWellKnownUrl(`https://${input}`)
+  );
 }
 
 /** An HTTP pack can select a skill for `add` with a `#@name` fragment. */
