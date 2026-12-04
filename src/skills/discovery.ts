@@ -1,3 +1,4 @@
+import type { Dirent } from 'fs';
 import { readdir, readFile, realpath, stat } from 'fs/promises';
 import { join, basename, dirname, resolve, normalize, sep, relative, posix } from 'path';
 import { AGENT_PROJECT_SKILL_DIRS } from '../agents/definitions.ts';
@@ -280,14 +281,56 @@ export async function discoverSkills(
     }
   }
 
+  const dirEntriesCache = new Map<string, Promise<Dirent[] | null>>();
+  const readDirEntries = (dir: string): Promise<Dirent[] | null> => {
+    let pending = dirEntriesCache.get(dir);
+    if (!pending) {
+      pending = readdir(dir, { withFileTypes: true }).catch(() => null);
+      dirEntriesCache.set(dir, pending);
+    }
+    return pending;
+  };
+
+  // Resolve a relative container path to its real on-disk casing via readdir
+  // rather than realpath so case-insensitive filesystems preserve repo casing
+  // without dereferencing symlinks or rewriting the basePath prefix.
+  const resolveRealCase = async (base: string, relPath: string): Promise<string | null> => {
+    let current = base;
+    for (const segment of relPath.split(/[\\/]/)) {
+      if (!segment || segment === '.') continue;
+      const entries = await readDirEntries(current);
+      if (!entries) return null;
+
+      const lower = segment.toLowerCase();
+      const dirs = entries.filter((entry) => entry.isDirectory() || entry.isSymbolicLink());
+      const match =
+        dirs.find((entry) => entry.name === segment) ??
+        dirs.find((entry) => entry.name.toLowerCase() === lower);
+      if (!match) return null;
+
+      const next = join(current, match.name);
+      if (match.isSymbolicLink()) {
+        const realNext = await realpath(next).catch(() => null);
+        if (!realNext || !isWithinRealBase(realNext)) return null;
+      }
+      current = next;
+    }
+    return current;
+  };
+
   // Search common skill locations first
+  const resolvedPriorityDirs = await Promise.all(
+    [
+      'skills',
+      'skills/.curated',
+      'skills/.experimental',
+      'skills/.system',
+      ...AGENT_PROJECT_SKILL_DIRS,
+    ].map((dir) => resolveRealCase(searchPath, dir))
+  );
   const prioritySearchDirs = [
     searchPath,
-    join(searchPath, 'skills'),
-    join(searchPath, 'skills/.curated'),
-    join(searchPath, 'skills/.experimental'),
-    join(searchPath, 'skills/.system'),
-    ...AGENT_PROJECT_SKILL_DIRS.map((dir) => join(searchPath, dir)),
+    ...resolvedPriorityDirs.filter((dir): dir is string => dir !== null),
   ];
 
   // Add skill container dirs the repo declares in skills.sh.json `paths`
@@ -344,7 +387,8 @@ export async function discoverSkills(
   // outside the base must not be read either.
   for (const dir of options?.knownSkillDirs ?? []) {
     if (!realBase || !isSubpathSafe(basePath, dir)) continue;
-    const skillDir = join(basePath, dir);
+    const skillDir = await resolveRealCase(basePath, normalize(dir));
+    if (!skillDir) continue;
     const realDir = await realpath(skillDir).catch(() => null);
     if (!realDir || !isWithinRealBase(realDir)) continue;
     await tryAddSkillAt(skillDir);
