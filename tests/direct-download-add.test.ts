@@ -33,19 +33,24 @@ vi.mock('picocolors', async (importOriginal) => {
   return { ...actual, default: plain, createColors: () => plain };
 });
 
-vi.mock('../src/telemetry.ts', () => ({
+vi.mock('../src/utils/telemetry.ts', () => ({
   track: vi.fn(),
   setVersion: vi.fn(),
+  isEnabled: vi.fn(() => false),
+}));
+
+vi.mock('../src/security/audit.ts', async (importActual) => ({
+  ...(await importActual<typeof import('../src/security/audit.ts')>()),
   fetchAuditData: vi.fn().mockResolvedValue(null),
 }));
 
-vi.mock('../src/detect-agent.ts', () => ({
+vi.mock('../src/agents/detect.ts', () => ({
   detectAgent: vi.fn().mockResolvedValue({ isAgent: false, agent: { name: 'none' } }),
   getAgentType: vi.fn(),
   ensureUniversalAgents: vi.fn((agents: string[]) => agents),
 }));
 
-vi.mock('../src/prompts/search-multiselect.ts', () => ({
+vi.mock('../src/ui/search-multiselect.ts', () => ({
   searchMultiselect: vi.fn(async ({ items }) =>
     items
       .filter((item: { label: string }) => item.label === 'healthy')
@@ -53,8 +58,8 @@ vi.mock('../src/prompts/search-multiselect.ts', () => ({
   ),
 }));
 
-vi.mock('../src/source-parser.ts', async (importActual) => {
-  const actual = await importActual<typeof import('../src/source-parser.ts')>();
+vi.mock('../src/sources/parser.ts', async (importActual) => {
+  const actual = await importActual<typeof import('../src/sources/parser.ts')>();
   return {
     ...actual,
     isRepoPrivate: vi.fn().mockResolvedValue(false),
@@ -62,14 +67,15 @@ vi.mock('../src/source-parser.ts', async (importActual) => {
   };
 });
 
-import { runAdd, fetchSources, installFromSource } from '../src/add.ts';
-import { track } from '../src/telemetry.ts';
-import { searchMultiselect } from '../src/prompts/search-multiselect.ts';
+import { runAdd } from '../src/commands/add/add.ts';
+import { fetchSources, installFromSource } from '../src/commands/add/pipeline.ts';
+import { track } from '../src/utils/telemetry.ts';
+import { searchMultiselect } from '../src/ui/search-multiselect.ts';
 import * as p from '@clack/prompts';
 
 const DISCOVERY_SCHEMA_V2 = 'https://schemas.agentskills.io/discovery/0.2.0/schema.json';
 
-function mockLegacyPack({ internal = false } = {}) {
+function mockLegacyPack({ internal = false, extra = false } = {}) {
   const installUrl = 'https://registry.example.com/p/example-pack';
   const baseUrl = `${installUrl}/.well-known/agent-skills`;
   const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
@@ -83,6 +89,9 @@ function mockLegacyPack({ internal = false } = {}) {
             description: 'Incomplete skill.',
             files: ['SKILL.md', 'references/README.md'],
           },
+          ...(extra
+            ? [{ name: 'another', description: 'Another skill.', files: ['SKILL.md'] }]
+            : []),
         ],
       });
     }
@@ -99,6 +108,9 @@ function mockLegacyPack({ internal = false } = {}) {
     }
     if (href === `${baseUrl}/incomplete/references/README.md`) {
       return new Response('rate limited', { status: 429 });
+    }
+    if (href === `${baseUrl}/another/SKILL.md`) {
+      return new Response('---\nname: another\ndescription: Another skill.\n---\n# Another');
     }
     return new Response('not found', { status: 404 });
   });
@@ -183,6 +195,56 @@ describe('direct download add', () => {
     expect(existsSync(join(project, 'skills-lock.json'))).toBe(false);
   });
 
+  it.each([
+    'https://downloads.example.com/artifacts/direct-skill',
+    'https://skills.sh/p/example-pack/.well-known/skills/direct-skill/SKILL.md',
+  ])('installs a direct download from %s after an index probe returns 429', async (directUrl) => {
+    const skillMd = '---\nname: direct-skill\ndescription: Direct skill\n---\n\n# Direct skill\n';
+    const indexUrl = `${directUrl}/.well-known/agent-skills/index.json`;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
+      if (String(url) === indexUrl) return new Response(null, { status: 429 });
+      if (String(url) === directUrl) return new Response(skillMd);
+      return new Response(null, { status: 404 });
+    });
+
+    await runAdd([directUrl], { yes: true, agent: ['codex'], global: false, copy: true });
+
+    await expect(
+      readFile(join(project, '.agents', 'skills', 'direct-skill', 'SKILL.md'), 'utf-8')
+    ).resolves.toBe(skillMd);
+  });
+
+  it.each([404, 200])(
+    'preserves scoped pack HTTP 429 when the root index returns HTTP %s',
+    async (rootStatus) => {
+      const packUrl = 'https://skills.sh/p/example-pack';
+      const indexUrl = packUrl + '/.well-known/agent-skills/index.json';
+      const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
+        const href = String(url);
+        if (href === indexUrl) return new Response(null, { status: 429 });
+        if (
+          rootStatus === 200 &&
+          href === 'https://skills.sh/.well-known/agent-skills/index.json'
+        ) {
+          return Response.json({
+            skills: [{ name: 'unrelated', description: 'Root skill', files: ['SKILL.md'] }],
+          });
+        }
+        return new Response(null, { status: 404 });
+      });
+
+      await expect(
+        runAdd([packUrl], { yes: true, agent: ['codex'], global: false, copy: true })
+      ).rejects.toThrow('process.exit called');
+
+      expect(process.exit).toHaveBeenCalledWith(1);
+      expect(p.log.error).toHaveBeenCalledWith(expect.stringContaining('HTTP 429'));
+      expect(fetch.mock.calls.map(([url]) => String(url))).not.toContain(packUrl);
+      expect(existsSync(join(project, '.agents', 'skills'))).toBe(false);
+      expect(existsSync(join(project, 'skills-lock.json'))).toBe(false);
+    }
+  );
+
   it('stops before installing or falling back when a pack file cannot be downloaded', async () => {
     const { installUrl, fetchSpy } = mockLegacyPack();
 
@@ -200,17 +262,23 @@ describe('direct download add', () => {
     expect(track).not.toHaveBeenCalledWith(expect.objectContaining({ event: 'install' }));
   });
 
-  it.each(['healthy', 'FRIENDLY SKILL'])(
-    'installs the selected skill %s without downloading an unselected broken skill',
-    async (selector) => {
+  it.each([
+    { skill: ['healthy'] },
+    { skill: ['FRIENDLY SKILL'] },
+    { skill: ['heal*'] },
+    { skill: ['FRIENDLY*'] },
+    { fragment: '#@Friendly%20Skill' },
+  ])(
+    'installs the selection %j without downloading an unselected broken skill',
+    async ({ fragment = '', skill }) => {
       const { installUrl, baseUrl, fetchSpy } = mockLegacyPack();
 
-      await runAdd([installUrl], {
+      await runAdd([installUrl + fragment], {
         yes: true,
         agent: ['codex'],
         global: false,
         copy: true,
-        skill: [selector],
+        skill,
       });
 
       await expect(
@@ -223,6 +291,21 @@ describe('direct download add', () => {
         )
       ).toBe(false);
       expect(process.exit).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each(['#@', '#@%20', '#@first%0Asecond'])(
+    'rejects the invalid URL selector %s before discovery',
+    async (fragment) => {
+      const { installUrl, fetchSpy } = mockLegacyPack();
+      await expect(
+        runAdd([installUrl + fragment], { yes: true, agent: ['codex'] })
+      ).rejects.toThrow('process.exit called');
+
+      expect(process.exit).toHaveBeenCalledWith(1);
+      expect(p.log.error).toHaveBeenCalledWith(expect.stringContaining('#@skill'));
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(existsSync(join(project, 'skills-lock.json'))).toBe(false);
     }
   );
 
@@ -273,6 +356,27 @@ describe('direct download add', () => {
       true
     );
     expect(existsSync(join(project, '.agents', 'skills'))).toBe(false);
+  });
+
+  it('installs and locks the union of the fragment and --skill selections', async () => {
+    const { installUrl } = mockLegacyPack({ extra: true });
+    await runAdd([installUrl + '#@Friendly%20Skill'], {
+      yes: true,
+      agent: ['codex'],
+      copy: true,
+      skill: ['another'],
+    });
+
+    const installed = join(project, '.agents', 'skills');
+    await expect(readFile(join(installed, 'healthy', 'reference.txt'), 'utf8')).resolves.toBe(
+      'Healthy reference'
+    );
+    await expect(readFile(join(installed, 'another', 'SKILL.md'), 'utf8')).resolves.toContain(
+      '# Another'
+    );
+    expect(existsSync(join(installed, 'incomplete'))).toBe(false);
+    const lock = JSON.parse(await readFile(join(project, 'skills-lock.json'), 'utf8'));
+    expect(Object.keys(lock.skills).sort()).toEqual(['another', 'healthy']);
   });
 
   it('reports an unmatched selector without downloading files or falling back', async () => {
@@ -338,7 +442,7 @@ describe('direct download add', () => {
         event: 'install',
         source: 'registry.example.com',
         installUrl,
-        skillFiles: JSON.stringify({ 'archive-skill': artifactUrl }),
+        skillFiles: JSON.stringify({ 'archive-skill': artifactUrl.split('?')[0] }),
         sourceType: 'well-known',
       })
     );

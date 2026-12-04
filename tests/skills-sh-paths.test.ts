@@ -10,14 +10,14 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, rmSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
-import { discoverSkills } from '../src/skills.ts';
+import { discoverSkills } from '../src/skills/discovery.ts';
 import {
   findSkillMdPaths,
   resetRepoTreeAuthState,
   tryBlobInstall,
   type RepoTree,
-} from '../src/blob.ts';
-import { parseSkillsShPaths } from '../src/skills-sh-config.ts';
+} from '../src/sources/blob.ts';
+import { parseSkillsShPaths } from '../src/sources/skills-sh.ts';
 
 function skillMd(name: string): string {
   return `---\nname: ${name}\ndescription: ${name} description\n---\n\n# ${name}\n`;

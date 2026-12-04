@@ -15,7 +15,12 @@ vi.mock('node:child_process', async (importActual) => {
   return { ...actual, execFile: vi.fn() };
 });
 
-import { fetchRepoTree, fetchTreeCommit, resetRepoTreeAuthState } from '../src/blob.ts';
+import {
+  fetchRepoTree,
+  fetchTreeCommit,
+  resetRepoTreeAuthState,
+  tryBlobInstall,
+} from '../src/sources/blob.ts';
 
 const SAMPLE_TREE = {
   sha: 'deadbeef',
@@ -189,6 +194,52 @@ describe('fetchRepoTree lazy auth fallback', () => {
     const [, args] = vi.mocked(execFile).mock.calls[0]!;
     expect(args).toEqual(expect.arrayContaining(['--hostname', 'github.example.com']));
   });
+
+  it('keeps an explicit github.com host and its token off GH_HOST', async () => {
+    vi.stubEnv('GH_HOST', 'ghe.corp.internal');
+    fetchMock
+      .mockResolvedValueOnce(notFoundResponse())
+      .mockResolvedValueOnce(okResponse(SAMPLE_TREE));
+
+    const result = await fetchRepoTree('owner/repo', 'main', () => 'ghp_fake_token', 'github.com');
+
+    expect(result?.sha).toBe('deadbeef');
+    const urls = fetchMock.mock.calls.map(([url]) => String(url));
+    expect(urls).toHaveLength(2);
+    for (const url of urls) expect(url.startsWith('https://api.github.com/')).toBe(true);
+  });
+
+  it('keeps tryBlobInstall on api.github.com when GH_HOST is set', async () => {
+    vi.stubEnv('GH_HOST', 'ghe.corp.internal');
+    fetchMock.mockImplementation(async () => notFoundResponse());
+    // One `gh api` attempt per candidate branch (HEAD, main, master).
+    for (let i = 0; i < 3; i++) mockGhApiError();
+
+    const result = await tryBlobInstall('vercel/skills', { getToken: () => 'ghp_fake_token' });
+
+    expect(result).toBeNull();
+    expect(fetchMock).toHaveBeenCalled();
+    for (const [url] of fetchMock.mock.calls) {
+      expect(String(url).startsWith('https://api.github.com/')).toBe(true);
+    }
+    expect(execFile).toHaveBeenCalled();
+    for (const [, args] of vi.mocked(execFile).mock.calls) {
+      expect(args).toEqual(expect.arrayContaining(['--hostname', 'github.com']));
+    }
+  });
+
+  it.each(['owner/repo/../other', '../etc/passwd', 'owner/..', 'owner repo'])(
+    'rejects malformed owner/repo %j without a request',
+    async (ownerRepo) => {
+      const tree = { sha: 'a'.repeat(40), branch: 'main', tree: [] };
+
+      expect(await fetchRepoTree(ownerRepo, 'main', () => 'ghp_fake_token')).toBeNull();
+      expect(await fetchTreeCommit(ownerRepo, tree, () => 'ghp_fake_token')).toBeNull();
+      expect(await tryBlobInstall(ownerRepo)).toBeNull();
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(execFile).not.toHaveBeenCalled();
+    }
+  );
 
   it('does not flip the session rate-limit flag on a private-repo 404', async () => {
     // A 404 is per-repo, not an IP-level rate limit, so a later source must

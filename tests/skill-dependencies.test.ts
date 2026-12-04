@@ -2,7 +2,7 @@ import {
   resolveDependencyGraph,
   skillDependencies,
   rejectUnsupportedDependencies,
-} from '../src/skill-dependencies.ts';
+} from '../src/skills/dependencies.ts';
 import type { Skill } from '../src/types.ts';
 import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
@@ -18,7 +18,7 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { runCli } from '../src/test-utils.ts';
+import { runCli } from '../src/utils/test-utils.ts';
 
 describe('same-source dependencies', () => {
   let root: string;
@@ -126,7 +126,8 @@ describe('same-source dependencies', () => {
     symlinkSync(outside, join(source, 'b/SKILL.md'));
     const result = install();
     expect(result.exitCode).toBe(1);
-    expect(result.stdout).toContain('escapes source');
+    // discovery already refuses a SKILL.md that links outside the source
+    expect(result.stdout).toContain('missing dependency');
     expect(existsSync(join(project, 'skills-lock.json'))).toBe(false);
   });
 

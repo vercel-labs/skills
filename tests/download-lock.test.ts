@@ -5,21 +5,26 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import * as tar from 'tar';
 
-vi.mock('../src/telemetry.ts', () => ({
+vi.mock('../src/utils/telemetry.ts', () => ({
   track: vi.fn(),
   setVersion: vi.fn(),
+  isEnabled: vi.fn(() => false),
+}));
+
+vi.mock('../src/security/audit.ts', async (importActual) => ({
+  ...(await importActual<typeof import('../src/security/audit.ts')>()),
   fetchAuditData: vi.fn().mockResolvedValue(null),
 }));
 
-vi.mock('../src/detect-agent.ts', () => ({
+vi.mock('../src/agents/detect.ts', () => ({
   detectAgent: vi.fn().mockResolvedValue({ isAgent: false, agent: { name: 'none' } }),
   getAgentType: vi.fn(),
   ensureUniversalAgents: vi.fn((agents: string[]) => agents),
 }));
 
-import { runAdd } from '../src/add.ts';
-import { runUpdate } from '../src/update.ts';
-import { runInstallFromLock } from '../src/install.ts';
+import { runAdd } from '../src/commands/add/add.ts';
+import { runUpdate } from '../src/commands/update/update.ts';
+import { runInstallFromLock } from '../src/commands/install.ts';
 
 const SKILL_URL = 'https://downloads.example.com/skills/alpha.md';
 const ARCHIVE_URL = 'https://downloads.example.com/skills/pack.tgz';

@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
-import { runCli } from '../src/test-utils.ts';
+import { runCli } from '../src/utils/test-utils.ts';
 
 const CONFLICTED_LOCK = `<<<<<<< HEAD
 { "version": 2, "skills": {} }
@@ -82,8 +82,8 @@ describe('commands with an invalid skills-lock.json', { timeout: 30000 }, () => 
 
   it.each([
     ['update', ['update', '--project', '-y']],
-    ['experimental_install', ['experimental_install']],
-    ['experimental_sync', ['experimental_sync', '-y']],
+    ['install', ['install']],
+    ['sync', ['sync', '-y']],
   ])('%s refuses', (_, args) => {
     const result = runCli(args, projectDir);
 

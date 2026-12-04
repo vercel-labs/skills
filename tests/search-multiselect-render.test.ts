@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { stripVTControlCharacters } from 'node:util';
-import { cancelSymbol, searchMultiselect } from '../src/prompts/search-multiselect.ts';
+import { cancelSymbol, searchMultiselect } from '../src/ui/search-multiselect.ts';
 
 describe('searchMultiselect rendering', () => {
   it('redraws the prompt in one terminal write after navigation', async () => {

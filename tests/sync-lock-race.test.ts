@@ -3,21 +3,21 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
-vi.mock('../src/telemetry.ts', () => ({
+vi.mock('../src/utils/telemetry.ts', () => ({
   track: vi.fn(),
   setVersion: vi.fn(),
   setDetectedAgent: vi.fn(),
-  fetchAuditData: vi.fn().mockResolvedValue(null),
+  isEnabled: vi.fn(() => false),
 }));
 
-vi.mock('../src/detect-agent.ts', () => ({
+vi.mock('../src/agents/detect.ts', () => ({
   detectAgent: vi.fn().mockResolvedValue({ isAgent: false, agent: { name: 'none' } }),
   getAgentType: vi.fn(),
 }));
 
 // Simulate another process adding an entry right after sync reads the lock.
-vi.mock('../src/local-lock.ts', async (importActual) => {
-  const actual = await importActual<typeof import('../src/local-lock.ts')>();
+vi.mock('../src/lock/local.ts', async (importActual) => {
+  const actual = await importActual<typeof import('../src/lock/local.ts')>();
   let injected = false;
   return {
     ...actual,
@@ -36,7 +36,7 @@ vi.mock('../src/local-lock.ts', async (importActual) => {
   };
 });
 
-import { runSync } from '../src/sync.ts';
+import { runSync } from '../src/commands/sync.ts';
 
 let project: string;
 let originalCwd: string;

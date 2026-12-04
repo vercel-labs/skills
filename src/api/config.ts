@@ -1,4 +1,4 @@
-import { agents as agentConfigs } from '../agents.ts';
+import { agents as agentConfigs } from '../agents/definitions.ts';
 import type { AgentType } from '../types.ts';
 import { diagnostics } from '../diagnostics.ts';
 import type { AgentsConfig, BaseOptions, InstallMode, Scope, SkillsConfig } from './types.ts';

@@ -14,8 +14,8 @@ import { join, resolve } from 'path';
 import { execFileSync } from 'child_process';
 import { fileURLToPath, pathToFileURL } from 'url';
 import { tmpdir } from 'os';
-import { runCli } from '../src/test-utils.ts';
-import { computeLegacySkillFolderHash } from '../src/local-lock.ts';
+import { runCli } from '../src/utils/test-utils.ts';
+import { computeLegacySkillFolderHash } from '../src/lock/local.ts';
 
 function skillMd(name: string, description = `${name} description`): string {
   return `---
@@ -586,6 +586,53 @@ describe('sync command', () => {
       sync();
 
       expect(existsSync(join(testDir, '.claude', 'skills', 'gone'))).toBe(false);
+    });
+
+    it('keeps a skills/<name> folder sync did not write', () => {
+      syncThenRemoveDependency();
+      // OpenClaw's project skills dir is `skills/`, an ordinary repo folder.
+      const own = join(testDir, 'skills', 'gone');
+      writeSkill(own, 'gone');
+      writeFileSync(join(own, 'notes.md'), 'my work');
+
+      const result = sync();
+
+      expect(readFileSync(join(own, 'notes.md'), 'utf-8')).toBe('my work');
+      expect(result.stderr).toContain('SKILLS_REMOVE_UNMANAGED_DIR_KEPT');
+      expect(existsSync(canonical('gone'))).toBe(false);
+      expect(readLock().skills.gone).toBeUndefined();
+    });
+
+    it('removes an unmodified copy sync made in skills/<name>', () => {
+      syncThenRemoveDependency('-a', 'openclaw', '--copy');
+      expect(lstatSync(join(testDir, 'skills', 'gone')).isDirectory()).toBe(true);
+
+      sync();
+
+      expect(existsSync(join(testDir, 'skills', 'gone'))).toBe(false);
+    });
+
+    it('removes an unmodified copy sync made for Eve in agent/skills/<name>', () => {
+      // Eve rewrites SKILL.md frontmatter, so its copy never hashes to computedHash
+      syncThenRemoveDependency('-a', 'eve');
+      const eveCopy = join(testDir, 'agent', 'skills', 'gone');
+      expect(lstatSync(eveCopy).isDirectory()).toBe(true);
+
+      const result = sync();
+
+      expect(existsSync(eveCopy)).toBe(false);
+      expect(result.stderr).not.toContain('SKILLS_REMOVE_UNMANAGED_DIR_KEPT');
+    });
+
+    it('keeps an Eve copy the user edited', () => {
+      syncThenRemoveDependency('-a', 'eve');
+      const eveCopy = join(testDir, 'agent', 'skills', 'gone');
+      writeFileSync(join(eveCopy, 'notes.md'), 'my work');
+
+      const result = sync();
+
+      expect(readFileSync(join(eveCopy, 'notes.md'), 'utf-8')).toBe('my work');
+      expect(result.stderr).toContain('SKILLS_REMOVE_UNMANAGED_DIR_KEPT');
     });
 
     it('never removes skills installed with skills add or written by hand', () => {
@@ -1476,17 +1523,17 @@ describe('sync command', () => {
   });
 
   describe('CLI routing', () => {
-    it('advertises experimental_sync in help output with sync as an alias', () => {
+    it('advertises sync in help output', () => {
       const result = runCli(['--help']);
-      expect(result.stdout).toMatch(/^\s+experimental_sync\s+.*\(alias: sync\)/m);
-      expect(result.stdout).toContain('Experimental Sync Options:');
-      expect(result.stdout).not.toMatch(/^\s+sync\s/m);
+      expect(result.stdout).toMatch(/^\s+sync\s+Sync skills from node_modules/m);
+      expect(result.stdout).toContain('Sync Options:');
+      expect(result.stdout).not.toContain('experimental_sync');
     });
 
-    it('advertises experimental_sync in banner', () => {
+    it('advertises sync in banner', () => {
       const result = runCli([]);
-      expect(result.stdout).toContain('npx skills experimental_sync');
-      expect(result.stdout).not.toContain('npx skills sync');
+      expect(result.stdout).toContain('npx skills sync');
+      expect(result.stdout).not.toContain('experimental_');
     });
   });
 });

@@ -9,7 +9,7 @@ describe('Pi agent support', () => {
   });
 
   it('installs into the universal .agents/skills directory', async () => {
-    const { agents, isUniversalAgent } = await import('../src/agents.ts');
+    const { agents, isUniversalAgent } = await import('../src/agents/definitions.ts');
 
     expect(agents.pi.name).toBe('pi');
     expect(agents.pi.displayName).toBe('Pi');
@@ -22,7 +22,7 @@ describe('Pi agent support', () => {
   });
 
   it('accepts pi as a valid --agent for skills use', async () => {
-    const { parseUseOptions } = await import('../src/use.ts');
+    const { parseUseOptions } = await import('../src/commands/use.ts');
 
     const result = parseUseOptions(['vercel-labs/agent-skills', '--agent', 'pi']);
 

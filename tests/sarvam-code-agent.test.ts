@@ -10,7 +10,7 @@ describe('Sarvam Code agent support', () => {
   });
 
   it('installs into the universal .agents/skills directory', async () => {
-    const { agents, isUniversalAgent } = await import('../src/agents.ts');
+    const { agents, isUniversalAgent } = await import('../src/agents/definitions.ts');
 
     expect(agents['sarvam-code'].name).toBe('sarvam-code');
     expect(agents['sarvam-code'].displayName).toBe('Sarvam Code');
@@ -25,7 +25,7 @@ describe('Sarvam Code agent support', () => {
     vi.stubEnv('SARVAM_HOME', sarvamHome);
 
     try {
-      const { agents } = await import('../src/agents.ts');
+      const { agents } = await import('../src/agents/definitions.ts');
 
       await expect(agents['sarvam-code'].detectInstalled()).resolves.toBe(true);
     } finally {
@@ -37,13 +37,13 @@ describe('Sarvam Code agent support', () => {
     const sarvamHome = join(tmpdir(), `missing-sarvam-home-${Date.now()}`);
     vi.stubEnv('SARVAM_HOME', sarvamHome);
 
-    const { agents } = await import('../src/agents.ts');
+    const { agents } = await import('../src/agents/definitions.ts');
 
     await expect(agents['sarvam-code'].detectInstalled()).resolves.toBe(false);
   });
 
   it('accepts sarvam-code as a valid --agent for skills use', async () => {
-    const { parseUseOptions } = await import('../src/use.ts');
+    const { parseUseOptions } = await import('../src/commands/use.ts');
 
     const result = parseUseOptions(['vercel-labs/agent-skills', '--agent', 'sarvam-code']);
 

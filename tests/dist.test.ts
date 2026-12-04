@@ -32,6 +32,7 @@ describe('dist build', () => {
       'listSkills',
       'removeSkills',
       'resolveSource',
+      'searchSkills',
       'version',
     ]);
   });

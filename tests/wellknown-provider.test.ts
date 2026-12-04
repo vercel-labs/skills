@@ -1,7 +1,12 @@
 import { createHash } from 'node:crypto';
-import { gzipSync } from 'node:zlib';
+import { mkdtemp, rm, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { gunzipSync, gzipSync } from 'node:zlib';
+import { diagnostics } from '../src/diagnostics.ts';
 import { describe, it, expect, afterEach, vi } from 'vitest';
-import { WellKnownProvider, WellKnownScopeNotFoundError } from '../src/providers/wellknown.ts';
+import { installWellKnownSkillForAgent } from '../src/agents/installer.ts';
+import { WellKnownProvider, WellKnownScopeNotFoundError } from '../src/sources/wellknown.ts';
 import { createZip } from './fixtures/zip.ts';
 
 const SCHEMA_V2 = 'https://schemas.agentskills.io/discovery/0.2.0/schema.json';
@@ -17,14 +22,17 @@ function response(body: unknown, init?: ResponseInit): Response {
   return Response.json(body, init);
 }
 
-function createTarGz(files: Record<string, string>): Uint8Array {
+function createTarGz(
+  files: Record<string, string>,
+  modes: Record<string, number> = {}
+): Uint8Array {
   const chunks: Buffer[] = [];
 
   for (const [name, contents] of Object.entries(files)) {
     const body = Buffer.from(contents);
     const header = Buffer.alloc(512);
     header.write(name, 0, 100, 'utf8');
-    header.write('0000644\0', 100, 8, 'ascii');
+    header.write((modes[name] ?? 0o644).toString(8).padStart(7, '0') + '\0', 100, 8, 'ascii');
     header.write('0000000\0', 108, 8, 'ascii');
     header.write('0000000\0', 116, 8, 'ascii');
     header.write(body.length.toString(8).padStart(11, '0') + '\0', 124, 12, 'ascii');
@@ -465,9 +473,10 @@ describe('WellKnownProvider', () => {
           return response('---\nname: legacy-skill\ndescription: Legacy skill.\n---\n# Legacy');
         }
         if (failure === 'request') throw new Error('private network detail');
-        const result = response('Reference');
-        vi.spyOn(result, 'arrayBuffer').mockRejectedValue(new Error('private response detail'));
-        return result;
+        const body = new ReadableStream<Uint8Array>({
+          start: (controller) => controller.error(new Error('private response detail')),
+        });
+        return new Response(body);
       });
 
       await expect(
@@ -479,33 +488,35 @@ describe('WellKnownProvider', () => {
       ).rejects.toThrow('Failed to download "references/README.md" for skill "legacy-skill".');
     });
 
-    it('keeps supporting path-relative legacy indexes like code.claude.com/docs', async () => {
-      vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
-        const href = String(url);
-        if (href === 'https://code.claude.com/docs/.well-known/agent-skills/index.json') {
+    it.each([
+      { sourceUrl: 'https://code.claude.com/docs', status: 404 },
+      { sourceUrl: 'https://skills.sh/p/example-pack', status: 429 },
+    ])(
+      'uses the scoped legacy index at $sourceUrl after HTTP $status',
+      async ({ sourceUrl, status }) => {
+        const legacyUrl = `${sourceUrl}/.well-known/skills`;
+        vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
+          const href = String(url);
+          if (href === `${sourceUrl}/.well-known/agent-skills/index.json`) {
+            return response(null, { status });
+          }
+          if (href === `${legacyUrl}/index.json`) {
+            return response({
+              skills: [{ name: 'claude', description: 'Claude Code.', files: ['SKILL.md'] }],
+            });
+          }
+          if (href === `${legacyUrl}/claude/SKILL.md`) {
+            return response('---\nname: claude\ndescription: Claude Code.\n---\n# Claude');
+          }
           return response('not found', { status: 404 });
-        }
-        if (href === 'https://code.claude.com/.well-known/agent-skills/index.json') {
-          return response('not found', { status: 404 });
-        }
-        if (href === 'https://code.claude.com/docs/.well-known/skills/index.json') {
-          return response({
-            skills: [{ name: 'claude', description: 'Claude Code.', files: ['SKILL.md'] }],
-          });
-        }
-        if (href === 'https://code.claude.com/docs/.well-known/skills/claude/SKILL.md') {
-          return response('---\nname: claude\ndescription: Claude Code.\n---\n# Claude');
-        }
-        return response('not found', { status: 404 });
-      });
+        });
 
-      const skills = await provider.fetchAllSkills('https://code.claude.com/docs');
-      expect(skills).toHaveLength(1);
-      expect(skills[0]!.installName).toBe('claude');
-      expect(skills[0]!.sourceUrl).toBe(
-        'https://code.claude.com/docs/.well-known/skills/claude/SKILL.md'
-      );
-    });
+        const skills = await provider.fetchAllSkills(sourceUrl);
+        expect(skills).toHaveLength(1);
+        expect(skills[0]!.installName).toBe('claude');
+        expect(skills[0]!.sourceUrl).toBe(`${legacyUrl}/claude/SKILL.md`);
+      }
+    );
 
     it('fails instead of falling back to the root index when a scoped path has no index', async () => {
       vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
@@ -685,6 +696,72 @@ describe('WellKnownProvider', () => {
       expect(skills[0]!.files.has('references/README.md')).toBe(true);
     });
 
+    it('accepts ./-prefixed tar.gz entries', async () => {
+      const archive = createTarGz({
+        './SKILL.md': '---\nname: dot-skill\ndescription: Dot skill.\n---\n# Dot',
+        './scripts/run.sh': '#!/bin/sh\n',
+      });
+
+      const { files } = (provider as any).extractTarGz(archive);
+      expect([...files.keys()].sort()).toEqual(['SKILL.md', 'scripts/run.sh']);
+    });
+
+    it('rejects a truncated tar.gz entry', () => {
+      const header = createTarGz({ 'SKILL.md': 'x'.repeat(2000) });
+      const full = gunzipSync(header);
+      const truncated = new Uint8Array(gzipSync(full.subarray(0, 512 + 100)));
+
+      expect(() => (provider as any).extractTarGz(truncated)).toThrow(
+        expect.objectContaining({ code: 'SKILLS_ARCHIVE_INVALID' })
+      );
+    });
+
+    it('bounds the decompressed size of a tar.gz archive', () => {
+      const bomb = new Uint8Array(gzipSync(Buffer.alloc(60 * 1024 * 1024)));
+
+      let caught: unknown;
+      try {
+        (provider as any).extractTarGz(bomb);
+      } catch (error) {
+        caught = error;
+      }
+      expect(diagnostics.SKILLS_WELLKNOWN_ARCHIVE_TOO_LARGE.is(caught)).toBe(true);
+    });
+
+    it('rejects oversized index responses', async () => {
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+        response('x'.repeat(2 * 1024 * 1024))
+      );
+
+      await expect(provider.fetchAllSkills('https://example.com')).resolves.toEqual([]);
+    });
+
+    it.each(['http://example.com/artifact', 'data:text/plain,hello', 'file:///etc/hosts'])(
+      'ignores v0.2.0 entries on an https index that point to %s',
+      async (url) => {
+        const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+          if (String(input) === 'https://example.com/.well-known/agent-skills/index.json') {
+            return response({
+              $schema: SCHEMA_V2,
+              skills: [
+                {
+                  name: 'bad-skill',
+                  type: 'skill-md',
+                  description: 'Bad skill.',
+                  url,
+                  digest: digest('x'),
+                },
+              ],
+            });
+          }
+          return response('not found', { status: 404 });
+        });
+
+        await expect(provider.fetchAllSkills('https://example.com')).resolves.toEqual([]);
+        expect(fetchSpy.mock.calls.map(([input]) => String(input))).not.toContain(url);
+      }
+    );
+
     it('supports v0.2.0 zip archive entries through the shared archive reader', async () => {
       const archive = createZip([
         {
@@ -726,6 +803,66 @@ describe('WellKnownProvider', () => {
       expect(skills[0]!.files.has('references/README.md')).toBe(true);
     });
 
+    it.each(['tar.gz', 'zip'])(
+      'keeps the executable bit of %s archive entries on install',
+      async (format) => {
+        const skillMd = '---\nname: exec-skill\ndescription: Exec skill.\n---\n# Exec';
+        const archive =
+          format === 'zip'
+            ? createZip([
+                { path: 'SKILL.md', contents: skillMd },
+                { path: 'scripts/nested/run.sh', contents: '#!/bin/sh\n', unixMode: 0o104755 },
+                { path: 'scripts/notes.txt', contents: 'notes' },
+              ])
+            : createTarGz(
+                {
+                  'SKILL.md': skillMd,
+                  'scripts/nested/run.sh': '#!/bin/sh\n',
+                  'scripts/notes.txt': 'notes',
+                },
+                { 'scripts/nested/run.sh': 0o4755 }
+              );
+
+        vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
+          const href = String(url);
+          if (href === 'https://example.com/.well-known/agent-skills/index.json') {
+            return response({
+              $schema: SCHEMA_V2,
+              skills: [
+                {
+                  name: 'exec-skill',
+                  type: 'archive',
+                  description: 'Exec skill.',
+                  url: `/downloads/exec-skill.${format}`,
+                  digest: digest(archive),
+                },
+              ],
+            });
+          }
+          if (href === `https://example.com/downloads/exec-skill.${format}`) {
+            return response(archive);
+          }
+          return response('not found', { status: 404 });
+        });
+
+        const [skill] = await provider.fetchAllSkills('https://example.com');
+        const cwd = await mkdtemp(join(tmpdir(), 'skills-exec-'));
+        try {
+          const result = await installWellKnownSkillForAgent(skill!, 'amp', { cwd, mode: 'copy' });
+          expect(result.success).toBe(true);
+          const mode = async (path: string) => (await stat(join(result.path, path))).mode & 0o7777;
+          // Windows has no POSIX executable bit, so only check modes elsewhere.
+          if (process.platform !== 'win32') {
+            expect(await mode('scripts/nested/run.sh')).toBe(0o755 & ~process.umask());
+            expect((await mode('scripts/notes.txt')) & 0o111).toBe(0);
+            expect((await mode('SKILL.md')) & 0o111).toBe(0);
+          }
+        } finally {
+          await rm(cwd, { recursive: true, force: true });
+        }
+      }
+    );
+
     it('does not process unknown schemas', async () => {
       vi.spyOn(globalThis, 'fetch').mockResolvedValue(
         response({
@@ -742,7 +879,7 @@ describe('WellKnownProvider', () => {
 
 describe('parseSource with well-known URLs', async () => {
   // Import parseSource after provider is defined
-  const { parseSource } = await import('../src/source-parser.ts');
+  const { parseSource } = await import('../src/sources/parser.ts');
 
   it('should parse arbitrary URL as well-known type', () => {
     const result = parseSource('https://example.com');
