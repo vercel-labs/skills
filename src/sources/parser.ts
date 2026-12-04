@@ -1,4 +1,4 @@
-import { isAbsolute, resolve } from 'path';
+import { isAbsolute, resolve, sep } from 'path';
 import type { ParsedSource } from '../types.ts';
 import { diagnostics } from '../diagnostics.ts';
 import { getGitHubHost, isGitHubHost } from './github-host.ts';
@@ -395,6 +395,7 @@ function isLocalPath(input: string): boolean {
     isAbsolute(input) ||
     input.startsWith('./') ||
     input.startsWith('../') ||
+    (sep === '\\' && (input.startsWith('.\\') || input.startsWith('..\\'))) ||
     input === '.' ||
     input === '..' ||
     // Windows absolute paths like C:\ or D:\
@@ -449,6 +450,11 @@ function looksLikeGitSource(input: string): boolean {
       // Only treat gitlab.com fragments as refs for repo/tree URLs.
       if (parsed.hostname === 'gitlab.com') {
         return /^\/.+?\/[^/]+(?:\.git)?(?:\/-\/tree\/[^/]+(?:\/.*)?)?\/?$/.test(pathname);
+      }
+
+      // Self-hosted GitLab tree URLs have the same distinctive /-/tree/ marker.
+      if (/^\/.+?\/-\/tree\/[^/]+(?:\/.*)?$/.test(pathname)) {
+        return true;
       }
 
       if (matchMirroredRepoPath(pathname)) {
@@ -640,6 +646,7 @@ export function parseSource(
       url: `git@${host}:${owner}/${repo}.git`,
       ref,
       ...(subpath ? { subpath: sanitizeSubpath(subpath) } : {}),
+      ...(fragmentSkillFilter ? { skillFilter: fragmentSkillFilter } : {}),
     };
   }
 
@@ -739,6 +746,7 @@ export function parseSource(
     type: 'git',
     url: input,
     ...(fragmentRef ? { ref: fragmentRef } : {}),
+    ...(fragmentSkillFilter ? { skillFilter: fragmentSkillFilter } : {}),
   };
 }
 

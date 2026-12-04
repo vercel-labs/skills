@@ -6,6 +6,7 @@ import { stripTerminalEscapes } from '../../skills/sanitize.ts';
 import { diagnostics, warn } from '../../diagnostics.ts';
 import { getSkillDisplayName } from '../../skills/discovery.ts';
 import {
+  getCanonicalPath,
   getInstallPath,
   findCategoryDirSkills,
   isSkillInstalled,
@@ -186,6 +187,35 @@ export function buildTargetSummaryLines(
   }
 
   return lines;
+}
+
+/**
+ * Builds the path lines shown above the agent list in the installation summary.
+ * Copy mode writes straight into each agent's own skills directory, while
+ * symlink/link mode materializes at the canonical path. Shared paths collapse
+ * to a single line.
+ */
+export function buildSummaryPathLines(
+  skillName: string,
+  targets: InstallTarget[],
+  installMode: InstallMode,
+  installGlobally: boolean,
+  cwd: string
+): string[] {
+  const lines = new Set<string>();
+  for (const { agent, subagent } of targets) {
+    const dir =
+      installMode === 'copy'
+        ? getInstallPath(skillName, agent, { global: installGlobally, cwd, eveSubagent: subagent })
+        : getCanonicalPath(skillName, {
+            global: installGlobally,
+            cwd,
+            agent,
+            eveSubagent: subagent,
+          });
+    lines.add(pc.cyan(shortenPath(dir, cwd)));
+  }
+  return [...lines];
 }
 
 /**

@@ -1,12 +1,12 @@
 import { p, logInfo, confirmationNote } from '../../ui/prompts.ts';
 import { pc } from '../../ui/color.ts';
-import { formatList, shortenPath } from '../../ui/format.ts';
+import { formatList } from '../../ui/format.ts';
 import { parseSource } from '../../sources/parser.ts';
 import { searchMultiselect } from '../../ui/search-multiselect.ts';
 import { diagnostics, formatError } from '../../diagnostics.ts';
 import { getSkillDisplayName, isSkillGlob, matchSkillGlob } from '../../skills/discovery.ts';
 import { rejectUnsupportedDependencies } from '../../skills/dependencies.ts';
-import { getCanonicalPath, type InstallMode } from '../../agents/installer.ts';
+import type { InstallMode } from '../../agents/installer.ts';
 import { agents } from '../../agents/definitions.ts';
 import { track } from '../../utils/telemetry.ts';
 import {
@@ -47,6 +47,7 @@ import {
 import type { AddOptions } from './add.ts';
 import {
   buildAgentSummaryLines,
+  buildSummaryPathLines,
   reportInstallResults,
   printDone,
   categoryConflictLine,
@@ -58,11 +59,10 @@ import {
 import {
   defaultInstallMode,
   exitInstallationCancelled,
+  finalizeTargetAgents,
   isCancelled,
-  promptForInstallScope,
   chooseTargetAgents,
   promptForInstallMode,
-  skipAgentsWithoutGlobalDir,
 } from './targets.ts';
 
 function isSkillsShPackUrl(url: string): boolean {
@@ -261,7 +261,7 @@ export async function handleWellKnownSkills(
   url: string,
   options: AddOptions,
   spinner: Spinner,
-  namedAgents: string[] | undefined
+  explicitlySelected: ReadonlySet<AgentType>
 ): Promise<AgentType[] | null> {
   spinner.start('Discovering skills from well-known endpoint...');
 
@@ -418,24 +418,9 @@ export async function handleWellKnownSkills(
   const sourceName = (skill: WellKnownSkill) => renamedFrom ?? skill.installName;
 
   const chosen = await chooseTargetAgents(options, spinner);
-  let targetAgents = chosen.agents;
-  let scope = chosen.scope;
-  const explicitlySelectedAgents = new Set<AgentType>(
-    namedAgents?.includes('*') ? [] : ((namedAgents as AgentType[] | undefined) ?? [])
-  );
-  if (chosen.explicit) for (const agent of targetAgents) explicitlySelectedAgents.add(agent);
-
-  // Check if any selected agents support global installation
-  const supportsGlobal = targetAgents.some((a) => agents[a].globalSkillsDir !== undefined);
-
-  if (scope === undefined && !options.yes && supportsGlobal) {
-    scope = await promptForInstallScope();
-  }
-  const installGlobally = scope ?? false;
-
-  targetAgents = skipAgentsWithoutGlobalDir(targetAgents, {
-    global: installGlobally,
-    agent: namedAgents,
+  const { targetAgents, installGlobally } = await finalizeTargetAgents(chosen, {
+    yes: options.yes,
+    explicitlySelected,
   });
 
   // Surface an unusable lock before touching disk rather than after installing.
@@ -467,9 +452,15 @@ export async function handleWellKnownSkills(
   for (const skill of selectedSkills) {
     if (summaryLines.length > 0) summaryLines.push('');
 
-    const canonicalPath = getCanonicalPath(skill.installName, { global: installGlobally });
-    const shortCanonical = shortenPath(canonicalPath, cwd);
-    summaryLines.push(`${pc.cyan(shortCanonical)}`);
+    summaryLines.push(
+      ...buildSummaryPathLines(
+        skill.installName,
+        targetAgents.map((agent) => ({ agent })),
+        installMode,
+        installGlobally,
+        cwd
+      )
+    );
     const skillConflicts = categoryConflicts.get(skill.installName);
     const plannedAgents = targetAgents.filter((a) => !skillConflicts?.has(a));
     if (plannedAgents.length > 0) {
@@ -514,7 +505,7 @@ export async function handleWellKnownSkills(
       targetAgents,
       global: installGlobally,
       mode: installMode,
-      createMissingAgentRoot: (agent) => explicitlySelectedAgents.has(agent),
+      createMissingAgentRoot: (agent) => chosen.explicit || explicitlySelected.has(agent),
       metadata: options.metadata,
     });
     selectedSkills = selectedSkills.filter((skill) => !fromSource.has(skill));
@@ -544,7 +535,7 @@ export async function handleWellKnownSkills(
       global: installGlobally,
       targets: targetAgents.map((agent) => ({ agent })),
       mode: installMode,
-      createMissingAgentRoot: (agent) => explicitlySelectedAgents.has(agent),
+      createMissingAgentRoot: (agent) => chosen.explicit || explicitlySelected.has(agent),
       skip: (skill, target) => !!categoryConflicts.get(skill.name)?.has(target.agent),
     }
   );
