@@ -354,8 +354,14 @@ async function main(): Promise<void> {
     case 'remove':
     case 'rm':
     case 'r': {
-      const { skills, options: removeOptions } = parseRemoveOptions(restArgs);
-      await removeCommand(skills, removeOptions);
+      try {
+        const { skills, options: removeOptions } = parseRemoveOptions(restArgs);
+        await removeCommand(skills, removeOptions);
+      } catch (error) {
+        if (!diagnostics.is(error)) throw error;
+        console.error(`Error: ${formatError(error)}`);
+        process.exitCode = 1;
+      }
       break;
     }
     case 'sync':

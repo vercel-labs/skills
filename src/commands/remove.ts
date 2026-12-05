@@ -662,10 +662,10 @@ export async function trackRemovals(
  * Separates skill names from options flags.
  *
  * Supports both positional names (`skills remove foo`) and `-s/--skill`
- * (documented in the CLI help). Unknown options are ignored.
+ * (documented in the CLI help). Unknown options are rejected.
  */
 export function parseRemoveOptions(args: string[]): { skills: string[]; options: RemoveOptions } {
-  const { values, positionals, errors } = parseCliArgs(args, {
+  const { values, positionals, unknown, errors } = parseCliArgs(args, {
     global: { type: 'boolean', short: 'g' },
     yes: { type: 'boolean', short: 'y' },
     all: { type: 'boolean' },
@@ -673,6 +673,7 @@ export function parseRemoveOptions(args: string[]): { skills: string[]; options:
     skill: { type: 'list', short: 's', value: 'a skill name' },
     agent: { type: 'list', short: 'a', value: 'an agent name' },
   });
+  for (const option of unknown) errors.push(diagnostics.SKILLS_UNKNOWN_OPTION({ option }));
   throwFirstError(errors);
   const options: RemoveOptions = {};
   if (values.global) options.global = true;
