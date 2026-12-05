@@ -11,9 +11,11 @@ import {
 } from './test-utils.ts';
 
 describe('CLI test environment', () => {
-  it('redirects Grok and Sarvam home overrides into the test home', () => {
+  it('redirects agent home overrides into the test home', () => {
     const home = join(tmpdir(), 'isolated-skills-home');
     expect(createTestHomeEnvironment(home)).toMatchObject({
+      DSH_AGENTS_HOME: join(home, '.agents'),
+      DSH_HOME: join(home, '.dsh'),
       GROK_HOME: join(home, '.grok'),
       SARVAM_HOME: join(home, '.sarvam'),
     });

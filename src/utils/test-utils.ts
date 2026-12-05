@@ -113,6 +113,8 @@ export function createTestHomeEnvironment(home: string): Record<string, string> 
     APPDATA: join(home, 'AppData', 'Roaming'),
     LOCALAPPDATA: join(home, 'AppData', 'Local'),
     CODEX_HOME: join(home, '.codex'),
+    DSH_AGENTS_HOME: join(home, '.agents'),
+    DSH_HOME: join(home, '.dsh'),
     CLAUDE_CONFIG_DIR: join(home, '.claude'),
     VIBE_HOME: join(home, '.vibe'),
     HERMES_HOME: join(home, '.hermes'),
