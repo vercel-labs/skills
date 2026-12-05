@@ -21,6 +21,8 @@ for (const key of [
   'AUTOHAND_HOME',
   'CLAUDE_CONFIG_DIR',
   'CODEX_HOME',
+  'DSH_AGENTS_HOME',
+  'DSH_HOME',
   'FLATPAK_XDG_CONFIG_HOME',
   'GROK_HOME',
   'HERMES_HOME',
