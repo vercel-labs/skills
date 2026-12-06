@@ -474,3 +474,38 @@ not installed, or when its files did not match the version 1 hash. A source whos
 left untouched, and the command exits with code 1. A missing or empty lock is also
 an error. This is the default in CI; pass `--no-frozen-lockfile` to refresh the lock
 from CI instead.
+
+## `skills config`
+
+View, edit, and validate local (`./skills.config.yaml`) and global (`$XDG_CONFIG_HOME/skills/config.yaml`, fallback `~/.config/skills/config.yaml`) YAML configuration.
+
+Precedence is: `CLI flags > Env vars > Local config > Global config > Defaults`.
+
+Write/edit subcommands target local `./skills.config.yaml` by default; pass `-g` / `--global` to target the global config (mirroring `git config`). Global-only keys (`scope`, `telemetry`) are ignored with a warning if placed in local config.
+
+```bash
+# Show effective merged config with source origin (local / global / env / default)
+npx skills config
+npx skills config list [--local | --global] [--json]
+
+# Read one key (dot-notation for nested keys)
+npx skills config get mode
+npx skills config get agents.default
+
+# Write or remove keys (preserves YAML comments)
+npx skills config set mode copy
+npx skills config set -g scope global
+npx skills config set gitignore always
+npx skills config set audit.exclude acme-org/internal-skills
+npx skills config set agents.default claude-code codex
+npx skills config unset mode
+
+# Create a starter file, open in $VISUAL/$EDITOR, print paths, or validate strictly
+npx skills config init [--local | -g]
+npx skills config edit [--local | -g]
+npx skills config path [--local | -g]
+npx skills config validate [--local | -g]
+```
+
+Pass `--no-config` (or set `SKILLS_NO_CONFIG=1`) to ignore config files for a single run, or set `SKILLS_CONFIG=<path>` to load one explicit YAML config file.
+
