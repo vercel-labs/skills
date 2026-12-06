@@ -62,6 +62,7 @@ type TelemetryData =
 
 let cliVersion: string | null = null;
 let detectedAgentName: string | null = null;
+let configuredTelemetryEnabled: boolean | undefined = undefined;
 
 /**
  * Set the detected AI agent name for telemetry tracking.
@@ -71,14 +72,24 @@ export function setDetectedAgent(agentName: string | null): void {
   detectedAgentName = agentName;
 }
 
+/** Configure telemetry from config file or CLI override (`--no-telemetry`). */
+export function setTelemetryEnabled(enabled: boolean | undefined): void {
+  configuredTelemetryEnabled = enabled;
+}
+
 function isOptOutEnv(value: string | undefined): boolean {
   if (!value) return false;
   const normalized = value.trim().toLowerCase();
   return normalized !== '0' && normalized !== 'false';
 }
 
+export function isTelemetryEnvOptedOut(): boolean {
+  return isOptOutEnv(process.env.DISABLE_TELEMETRY) || isOptOutEnv(process.env.DO_NOT_TRACK);
+}
+
 export function isEnabled(): boolean {
-  return !isOptOutEnv(process.env.DISABLE_TELEMETRY) && !isOptOutEnv(process.env.DO_NOT_TRACK);
+  if (isTelemetryEnvOptedOut()) return false;
+  return configuredTelemetryEnabled ?? true;
 }
 
 export function setVersion(version: string): void {
