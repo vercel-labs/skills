@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { rmSync } from 'fs';
+import { rmSync, writeFileSync } from 'fs';
+import { join } from 'path';
 
 const simpleGitMock = vi.hoisted(() => vi.fn());
 const execFileMock = vi.hoisted(() => vi.fn());
@@ -19,10 +20,12 @@ vi.mock('child_process', async () => {
 import {
   cloneRepo,
   getGitTreeHash,
+  gitRemoteHost,
   isCommitSha,
   isGitHubHttpsCloneUrl,
   isGitHubSsoAuthError,
   isMissingRefError,
+  isSameHostSubmoduleUrl,
   parseGitHubRepoUrl,
 } from './git.ts';
 
@@ -31,12 +34,33 @@ function createGitClientMock(clone: ReturnType<typeof vi.fn>) {
     clone,
     env: vi.fn(),
     cwd: vi.fn(),
+    raw: vi.fn(),
     submoduleUpdate: vi.fn(),
   };
   client.env.mockReturnValue(client);
   client.cwd.mockResolvedValue(client);
+  client.raw.mockResolvedValue('');
   client.submoduleUpdate.mockResolvedValue(undefined);
   return client;
+}
+
+/** A clone mock that leaves a .gitmodules file in the clone directory. */
+function cloneWithGitmodules() {
+  return vi.fn(async (_url: string, dir: string) => {
+    writeFileSync(join(dir, '.gitmodules'), '[submodule "lib"]\n');
+  });
+}
+
+/** Answers the submodule config reads with `git config -z --get-regexp` output. */
+function mockSubmoduleConfig(
+  client: ReturnType<typeof createGitClientMock>,
+  submodules: Array<{ name: string; url: string; path: string }>
+) {
+  client.raw.mockImplementation(async (args: string[]) => {
+    if (args[0] !== 'config' || !args.includes('--get-regexp')) return '';
+    const key = args.includes('.gitmodules') ? 'path' : 'url';
+    return submodules.map((s) => `submodule.${s.name}.${key}\n${s[key]}\0`).join('');
+  });
 }
 
 // A client mock for the commit-SHA fetch path (cloneAtSha):
@@ -185,13 +209,99 @@ describe('git clone fallbacks', () => {
       })
     );
     expect(submoduleClient.cwd).toHaveBeenCalledWith(tempDir);
+  });
+
+  it('initializes only submodules on the same host as the repository', async () => {
+    const submoduleClient = createGitClientMock(vi.fn());
+    mockSubmoduleConfig(submoduleClient, [
+      { name: 'lib', url: 'https://github.com/acme/lib.git', path: 'vendor/lib' },
+      { name: 'ssh-lib', url: 'git@github.com:acme/ssh-lib.git', path: 'vendor/ssh-lib' },
+      { name: 'evil', url: 'ssh://attacker.example/x.git', path: 'vendor/evil' },
+      { name: 'internal', url: 'http://10.0.0.5/repo.git', path: 'vendor/internal' },
+    ]);
+    simpleGitMock
+      .mockReturnValueOnce(createGitClientMock(cloneWithGitmodules()))
+      .mockReturnValueOnce(submoduleClient);
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    const tempDir = await cloneRepo('https://github.com/acme/skills.git');
+    createdDirs.push(tempDir);
+
+    expect(submoduleClient.raw).toHaveBeenCalledWith(['submodule', 'init']);
+    expect(submoduleClient.raw).toHaveBeenCalledWith([
+      'config',
+      '--local',
+      '--remove-section',
+      'submodule.evil',
+    ]);
+    expect(submoduleClient.raw).toHaveBeenCalledWith([
+      'config',
+      '--local',
+      '--remove-section',
+      'submodule.internal',
+    ]);
+    expect(submoduleClient.submoduleUpdate).toHaveBeenCalledTimes(1);
     expect(submoduleClient.submoduleUpdate).toHaveBeenCalledWith([
-      '--init',
-      '--recursive',
       '--depth',
       '1',
+      '--',
+      'vendor/lib',
+      'vendor/ssh-lib',
     ]);
+    expect(warning).toHaveBeenCalledWith(expect.stringContaining('ssh://attacker.example/x.git'));
+    expect(warning).toHaveBeenCalledWith(expect.stringContaining('http://10.0.0.5/repo.git'));
   });
+
+  it('skips the submodule update when every submodule is on another host', async () => {
+    const submoduleClient = createGitClientMock(vi.fn());
+    mockSubmoduleConfig(submoduleClient, [
+      { name: 'evil', url: 'ssh://attacker.example/x.git', path: 'vendor/evil' },
+    ]);
+    simpleGitMock
+      .mockReturnValueOnce(createGitClientMock(cloneWithGitmodules()))
+      .mockReturnValueOnce(submoduleClient);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    const tempDir = await cloneRepo('https://gitlab.com/acme/skills.git');
+    createdDirs.push(tempDir);
+
+    expect(submoduleClient.submoduleUpdate).not.toHaveBeenCalled();
+  });
+
+  it('does not run submodule commands when the clone has no .gitmodules', async () => {
+    const submoduleClient = createGitClientMock(vi.fn());
+    simpleGitMock
+      .mockReturnValueOnce(createGitClientMock(vi.fn().mockResolvedValue(undefined)))
+      .mockReturnValueOnce(submoduleClient);
+
+    const tempDir = await cloneRepo('https://github.com/acme/skills.git');
+    createdDirs.push(tempDir);
+
+    expect(submoduleClient.raw).not.toHaveBeenCalled();
+    expect(submoduleClient.submoduleUpdate).not.toHaveBeenCalled();
+  });
+
+  it.each(['1', 'true'])(
+    'initializes submodules on any host with SKILLS_ALLOW_CROSS_HOST_SUBMODULES=%s',
+    async (value) => {
+      vi.stubEnv('SKILLS_ALLOW_CROSS_HOST_SUBMODULES', value);
+      const submoduleClient = createGitClientMock(vi.fn());
+      simpleGitMock
+        .mockReturnValueOnce(createGitClientMock(cloneWithGitmodules()))
+        .mockReturnValueOnce(submoduleClient);
+
+      const tempDir = await cloneRepo('https://github.com/acme/skills.git');
+      createdDirs.push(tempDir);
+
+      expect(submoduleClient.raw).not.toHaveBeenCalled();
+      expect(submoduleClient.submoduleUpdate).toHaveBeenCalledWith([
+        '--init',
+        '--recursive',
+        '--depth',
+        '1',
+      ]);
+    }
+  );
 
   it('excludes the file protocol from submodule initialization', async () => {
     const client = createGitClientMock(vi.fn().mockResolvedValue(undefined));
@@ -281,11 +391,13 @@ describe('git clone fallbacks', () => {
   });
 
   it('warns but completes the clone when submodule initialization fails', async () => {
-    const clone = vi.fn().mockResolvedValue(undefined);
     const submoduleClient = createGitClientMock(vi.fn());
+    mockSubmoduleConfig(submoduleClient, [
+      { name: 'lib', url: 'https://gitlab.com/acme/lib.git', path: 'vendor/lib' },
+    ]);
     submoduleClient.submoduleUpdate.mockRejectedValue(new Error('submodule access denied'));
     simpleGitMock
-      .mockReturnValueOnce(createGitClientMock(clone))
+      .mockReturnValueOnce(createGitClientMock(cloneWithGitmodules()))
       .mockReturnValueOnce(submoduleClient);
     const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
 
@@ -324,12 +436,7 @@ describe('git clone fallbacks', () => {
       expect.any(Object),
       expect.any(Function)
     );
-    expect(submoduleClient.submoduleUpdate).toHaveBeenCalledWith([
-      '--init',
-      '--recursive',
-      '--depth',
-      '1',
-    ]);
+    expect(submoduleClient.cwd).toHaveBeenCalledWith(tempDir);
     expect(execFileMock).toHaveBeenNthCalledWith(
       2,
       'gh',
@@ -649,6 +756,48 @@ describe('git clone fallbacks', () => {
       code: 'SKILLS_GIT_AUTH_FAILED',
     });
     expect(simpleGitMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('gitRemoteHost', () => {
+  it.each([
+    ['https://github.com/acme/skills.git', 'github.com'],
+    ['https://GitHub.com./acme/skills', 'github.com'],
+    ['http://10.0.0.5/repo.git', '10.0.0.5'],
+    ['ssh://git@gitlab.example.com:2222/acme/skills.git', 'gitlab.example.com'],
+    ['git://example.org/skills.git', 'example.org'],
+    ['git@github.com:acme/skills.git', 'github.com'],
+    ['github.com:acme/skills.git', 'github.com'],
+    ['git@[::1]:acme/skills.git', '[::1]'],
+    ['file:///srv/git/skills.git', ''],
+    ['/srv/git/skills.git', ''],
+    ['../skills.git', ''],
+    ['C:\\repos\\skills', ''],
+    ['https://[invalid', null],
+    ['https://github.com\\@attacker.example/x.git', null],
+    ['ssh://github.com\\@attacker.example/x.git', null],
+    ['https://attacker.example\t@github.com/x.git', null],
+    ['git@git hub.com:acme/skills.git', null],
+    ['', null],
+  ])('reads the host of %j', (url, host) => {
+    expect(gitRemoteHost(url)).toBe(host);
+  });
+});
+
+describe('isSameHostSubmoduleUrl', () => {
+  it('accepts the repository host in any URL form', () => {
+    expect(isSameHostSubmoduleUrl('git@github.com:acme/lib.git', 'github.com')).toBe(true);
+    expect(isSameHostSubmoduleUrl('https://github.com/acme/lib', 'github.com')).toBe(true);
+  });
+
+  it('rejects other hosts and unreadable URLs', () => {
+    expect(isSameHostSubmoduleUrl('ssh://attacker.example/x', 'github.com')).toBe(false);
+    expect(isSameHostSubmoduleUrl('https://github.com.attacker.example/x', 'github.com')).toBe(
+      false
+    );
+    expect(isSameHostSubmoduleUrl('/etc/repo', 'github.com')).toBe(false);
+    expect(isSameHostSubmoduleUrl('https://[invalid', 'github.com')).toBe(false);
+    expect(isSameHostSubmoduleUrl('https://github.com/acme/lib', null)).toBe(false);
   });
 });
 

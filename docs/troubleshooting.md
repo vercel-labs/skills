@@ -20,13 +20,19 @@ Ensure you have write access to the target directory.
 
 ## Environment Variables
 
-| Variable                  | Description                                                                |
-| ------------------------- | -------------------------------------------------------------------------- |
-| `INSTALL_INTERNAL_SKILLS` | Set to `1` or `true` to show and install skills marked as `internal: true` |
-| `DISABLE_TELEMETRY`       | Set to disable anonymous usage telemetry                                   |
-| `DO_NOT_TRACK`            | Alternative way to disable telemetry                                       |
-| `GITHUB_TOKEN`            | Optional explicit token for authenticated GitHub API requests              |
-| `GH_TOKEN`                | Fallback explicit token for authenticated GitHub API requests              |
+| Variable                             | Description                                                                |
+| ------------------------------------ | -------------------------------------------------------------------------- |
+| `INSTALL_INTERNAL_SKILLS`            | Set to `1` or `true` to show and install skills marked as `internal: true` |
+| `DISABLE_TELEMETRY`                  | Set to disable anonymous usage telemetry                                   |
+| `DO_NOT_TRACK`                       | Alternative way to disable telemetry                                       |
+| `GITHUB_TOKEN`                       | Optional explicit token for authenticated GitHub API requests              |
+| `GH_TOKEN`                           | Fallback explicit token for authenticated GitHub API requests              |
+| `SKILLS_ALLOW_CROSS_HOST_SUBMODULES` | Set to `1` or `true` to also clone Git submodules on other hosts           |
+
+Git submodules of a cloned skill repository are initialized only when they live on the same host
+as the repository. Others are skipped with a `SKILLS_SUBMODULE_OTHER_HOST` warning, because an
+untrusted `.gitmodules` could otherwise make Git connect to any host with your SSH keys or
+credential helpers.
 
 ```bash
 # Install internal skills

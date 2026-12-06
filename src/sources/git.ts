@@ -1,10 +1,12 @@
 import { simpleGit } from 'simple-git';
 import { join, normalize, resolve, sep } from 'path';
+import { existsSync } from 'fs';
 import { mkdtemp, mkdir, rm } from 'fs/promises';
 import { tmpdir } from 'os';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
-import { diagnostics } from '../diagnostics.ts';
+import { diagnostics, warn } from '../diagnostics.ts';
+import { sanitizeMetadata } from '../skills/sanitize.ts';
 import { isGitHubHost } from './github-host.ts';
 import { markClone, unmarkClone } from './clone-marker.ts';
 
@@ -296,7 +298,125 @@ function hasExplicitFileProtocolOptIn(env: NodeJS.ProcessEnv): boolean {
   return /(?:^|')protocol\.file\.allow=always(?:'|$)/i.test(env.GIT_CONFIG_PARAMETERS ?? '');
 }
 
-async function initializeSubmodules(repoDir: string, extraEnv?: NodeJS.ProcessEnv): Promise<void> {
+/** Nested submodules deeper than this are left uninitialized. */
+const MAX_SUBMODULE_DEPTH = 8;
+
+/** Whether the caller opted in to submodules on hosts other than the cloned repository's. */
+function allowsCrossHostSubmodules(): boolean {
+  const value = process.env.SKILLS_ALLOW_CROSS_HOST_SUBMODULES?.trim().toLowerCase();
+  return value === '1' || value === 'true';
+}
+
+/**
+ * Characters that WHATWG URL parsing drops or treats as `/` while Git and curl
+ * keep them, so `https://github.com\@attacker.example/` would read as
+ * github.com here but connect to attacker.example.
+ */
+const AMBIGUOUS_URL_CHARS = /[\\\s\u0000-\u001f\u007f]/;
+
+/**
+ * The host a Git remote URL connects to, lowercased: `''` for a local path or
+ * `file:` URL, `null` when the URL cannot be read unambiguously. Handles URL
+ * forms (`https://`, `ssh://`, `git://`, ...) and scp-like `user@host:path`.
+ */
+export function gitRemoteHost(url: string): string | null {
+  const value = url.trim();
+  if (!value) return null;
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(value)) {
+    if (AMBIGUOUS_URL_CHARS.test(value)) return null;
+    try {
+      return new URL(value).hostname.toLowerCase().replace(/\.$/, '');
+    } catch {
+      return null;
+    }
+  }
+  // Local paths: absolute, relative, or a Windows drive path.
+  if (/^(?:\/|\.{1,2}(?:[\\/]|$)|[a-z]:[\\/])/i.test(value)) return '';
+  // scp-like syntax: a colon before the first slash.
+  const scp = value.match(/^(?:[^@/]+@)?(\[[^\]/]+\]|[^:/]+):/);
+  if (scp) {
+    return AMBIGUOUS_URL_CHARS.test(scp[0]) ? null : scp[1]!.toLowerCase().replace(/\.$/, '');
+  }
+  return '';
+}
+
+/**
+ * Whether a submodule URL points at the same host as the repository it was
+ * cloned from. An unreadable URL never matches.
+ */
+export function isSameHostSubmoduleUrl(submoduleUrl: string, repoHost: string | null): boolean {
+  const host = gitRemoteHost(submoduleUrl);
+  return host !== null && repoHost !== null && host === repoHost;
+}
+
+/** Read `git config -z --get-regexp` output into a map of submodule name to value. */
+function parseSubmoduleConfig(output: string, suffix: '.url' | '.path'): Map<string, string> {
+  const values = new Map<string, string>();
+  for (const entry of output.split('\0')) {
+    const newline = entry.indexOf('\n');
+    if (newline < 0) continue;
+    const key = entry.slice(0, newline);
+    if (!key.startsWith('submodule.') || !key.endsWith(suffix)) continue;
+    values.set(key.slice('submodule.'.length, -suffix.length), entry.slice(newline + 1));
+  }
+  return values;
+}
+
+type GitClient = ReturnType<typeof createGitClient>;
+
+/**
+ * Initialize the submodules of `repoDir` whose URL is on `repoHost`, then
+ * theirs, recursively. A submodule on another host is deregistered before the
+ * update and reported, so an untrusted `.gitmodules` cannot make Git connect
+ * to arbitrary hosts with the user's SSH keys or credential helpers.
+ */
+async function updateSameHostSubmodules(
+  git: GitClient,
+  repoDir: string,
+  repoHost: string | null,
+  depth: number
+): Promise<void> {
+  if (depth > MAX_SUBMODULE_DEPTH || !existsSync(join(repoDir, '.gitmodules'))) return;
+
+  await git.cwd(repoDir);
+  // `init` copies each URL into .git/config, resolving relative URLs against
+  // the remote. It does not touch the network.
+  await git.raw(['submodule', 'init']);
+  const urls = parseSubmoduleConfig(
+    await git.raw(['config', '--local', '-z', '--get-regexp', '^submodule\\..*\\.url$']),
+    '.url'
+  );
+  const paths = parseSubmoduleConfig(
+    await git.raw(['config', '-f', '.gitmodules', '-z', '--get-regexp', '^submodule\\..*\\.path$']),
+    '.path'
+  );
+
+  const allowedPaths: string[] = [];
+  for (const [name, url] of urls) {
+    const path = paths.get(name);
+    if (path && isSameHostSubmoduleUrl(url, repoHost)) {
+      allowedPaths.push(path);
+      continue;
+    }
+    await git.raw(['config', '--local', '--remove-section', `submodule.${name}`]);
+    if (path) warn(diagnostics.SKILLS_SUBMODULE_OTHER_HOST({ url: sanitizeMetadata(url) }));
+  }
+  if (allowedPaths.length === 0) return;
+
+  await git.submoduleUpdate(['--depth', '1', '--', ...allowedPaths]);
+
+  for (const path of allowedPaths) {
+    const submoduleDir = resolve(repoDir, path);
+    if (!submoduleDir.startsWith(resolve(repoDir) + sep)) continue;
+    await updateSameHostSubmodules(git, submoduleDir, repoHost, depth + 1);
+  }
+}
+
+async function initializeSubmodules(
+  repoDir: string,
+  repoUrl: string,
+  extraEnv?: NodeJS.ProcessEnv
+): Promise<void> {
   try {
     // An untrusted repository's .gitmodules must not clone local repositories,
     // so `file` is allowed only when the caller explicitly opted in with
@@ -307,7 +427,11 @@ async function initializeSubmodules(repoDir: string, extraEnv?: NodeJS.ProcessEn
       GIT_ALLOW_PROTOCOL: allowFile ? TOP_LEVEL_GIT_PROTOCOLS : NETWORK_GIT_PROTOCOLS,
     });
     await git.cwd(repoDir);
-    await git.submoduleUpdate(['--init', '--recursive', '--depth', '1']);
+    if (allowsCrossHostSubmodules()) {
+      await git.submoduleUpdate(['--init', '--recursive', '--depth', '1']);
+      return;
+    }
+    await updateSameHostSubmodules(git, repoDir, gitRemoteHost(repoUrl), 0);
   } catch {
     console.warn(
       'Warning: failed to initialize Git submodules; installed skills may be incomplete.'
@@ -378,7 +502,7 @@ async function cloneIntoTempDir(url: string, ref?: string): Promise<string> {
       tempDir,
       cloneOptions
     );
-    await initializeSubmodules(tempDir);
+    await initializeSubmodules(tempDir, url);
     return tempDir;
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : String(error);
@@ -391,7 +515,7 @@ async function cloneIntoTempDir(url: string, ref?: string): Promise<string> {
       try {
         await resetTempDir(tempDir);
         await cloneAtSha(url, ref!, tempDir);
-        await initializeSubmodules(tempDir);
+        await initializeSubmodules(tempDir, url);
         return tempDir;
       } catch {
         // Fall through to the standard error handling below.
@@ -413,7 +537,7 @@ async function cloneIntoTempDir(url: string, ref?: string): Promise<string> {
       try {
         await resetTempDir(tempDir);
         if (await tryGhClone(repo, tempDir, ref)) {
-          await initializeSubmodules(tempDir);
+          await initializeSubmodules(tempDir, url);
           return tempDir;
         }
       } catch {
@@ -427,13 +551,13 @@ async function cloneIntoTempDir(url: string, ref?: string): Promise<string> {
         };
         try {
           await createGitClient(sshEnv).clone(repo.sshUrl, tempDir, cloneOptions);
-          await initializeSubmodules(tempDir, sshEnv);
+          await initializeSubmodules(tempDir, repo.sshUrl, sshEnv);
         } catch (sshError) {
           const sshMessage = sshError instanceof Error ? sshError.message : String(sshError);
           if (refCanBeSha && isMissingRefError(sshMessage)) {
             await resetTempDir(tempDir);
             await cloneAtSha(repo.sshUrl, ref!, tempDir, sshEnv);
-            await initializeSubmodules(tempDir, sshEnv);
+            await initializeSubmodules(tempDir, repo.sshUrl, sshEnv);
           } else {
             throw sshError;
           }

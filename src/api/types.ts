@@ -93,7 +93,8 @@ export type ProgressHandler = (event: ProgressEvent) => void;
  * Receives non-fatal problems as diagnostics, the same ones the CLI prints:
  * SKILLS_SKILL_SKIPPED (an invalid SKILL.md was not discovered) and
  * SKILLS_BROKEN_SYMLINK / SKILLS_SYMLINK_OUTSIDE_SKILL / SKILLS_SYMLINK_CYCLE
- * (an unsafe symlink inside a skill was not copied).
+ * (an unsafe symlink inside a skill was not copied), and
+ * SKILLS_SUBMODULE_OTHER_HOST (a Git submodule on another host was not cloned).
  */
 export type WarningHandler = (warning: Diagnostic<unknown>) => void;
 

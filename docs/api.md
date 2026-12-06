@@ -249,7 +249,9 @@ so handle unknown codes generically.
 `SKILL.md` was not discovered) and `SKILLS_BROKEN_SYMLINK`,
 `SKILLS_SYMLINK_OUTSIDE_SKILL`, `SKILLS_SYMLINK_CYCLE` (an unsafe symlink
 inside a skill was not copied). Their `data.path` is the file concerned, which
-may be inside a temporary clone.
+may be inside a temporary clone. `SKILLS_SUBMODULE_OTHER_HOST` reports a Git
+submodule on another host than the cloned repository that was not cloned; its
+`data.url` is the submodule URL.
 
 ## Stability
 
