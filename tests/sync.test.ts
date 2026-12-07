@@ -1682,6 +1682,47 @@ describe('sync command', () => {
       expect(frozen.exitCode).toBe(0);
       expect(readFileSync(gitignorePath(), 'utf-8')).toBe('node_modules/\n');
     });
+
+    it('respects gitignore setting from skills.config.yaml and allows CLI overrides', () => {
+      initGitRepo();
+      writeFileSync(gitignorePath(), 'node_modules/\n');
+      writeFileSync(join(testDir, 'skills.config.yaml'), 'gitignore: false\n');
+      declareDeps(['my-lib']);
+      writeSkill(join(createPackage('my-lib'), 'skills', 'helper'), 'helper');
+
+      // Local config disables .gitignore management
+      expect(sync().exitCode).toBe(0);
+      expect(readFileSync(gitignorePath(), 'utf-8')).toBe('node_modules/\n');
+
+      // CLI --gitignore overrides config
+      expect(sync('--gitignore').exitCode).toBe(0);
+      expect(readFileSync(gitignorePath(), 'utf-8')).toBe(
+        'node_modules/\n\n# skills:start\n/.agents/skills/helper\n/.claude/skills/helper\n# skills:end\n'
+      );
+
+      // --no-config ignores skills.config.yaml and falls back to auto
+      writeFileSync(gitignorePath(), 'node_modules/\n');
+      expect(sync('--no-config').exitCode).toBe(0);
+      expect(readFileSync(gitignorePath(), 'utf-8')).toBe(
+        'node_modules/\n\n# skills:start\n/.agents/skills/helper\n/.claude/skills/helper\n# skills:end\n'
+      );
+    });
+
+    it('creates .gitignore outside a git repo when skills.config.yaml sets gitignore: always', () => {
+      writeFileSync(join(testDir, 'skills.config.yaml'), 'gitignore: always\n');
+      declareDeps(['my-lib']);
+      writeSkill(join(createPackage('my-lib'), 'skills', 'helper'), 'helper');
+
+      // CLI --no-gitignore overrides config
+      expect(sync('--no-gitignore').exitCode).toBe(0);
+      expect(existsSync(gitignorePath())).toBe(false);
+
+      // Config `gitignore: always` creates .gitignore even without .git
+      expect(sync().exitCode).toBe(0);
+      expect(readFileSync(gitignorePath(), 'utf-8')).toBe(
+        '# skills:start\n/.agents/skills/helper\n/.claude/skills/helper\n# skills:end\n'
+      );
+    });
   });
 
   describe('CLI routing', () => {

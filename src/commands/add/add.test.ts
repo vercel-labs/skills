@@ -9,14 +9,14 @@ import {
   readFileSync,
   symlinkSync,
 } from 'fs';
-import { join } from 'path';
+import { join, resolve } from 'path';
 import { tmpdir } from 'os';
 import { runCli, stripAnsi } from '../../utils/test-utils.ts';
 import { agents } from '../../agents/definitions.ts';
 import { isInternalSkill, shouldInstallInternalSkills } from '../../skills/discovery.ts';
 import { parseAddOptions } from './add.ts';
 import { getLockSource, getProjectLockSourceUrl } from './pipeline.ts';
-import { formatEveInstallPromptMessage } from './output.ts';
+import { buildSummaryPathLines, formatEveInstallPromptMessage } from './output.ts';
 import { defaultInstallMode, type InstallTarget } from './targets.ts';
 
 function countPathLinesForSkill(text: string, skillName: string): number {
@@ -688,6 +688,35 @@ description: Mixed copied destination regression test
     expect(countPathLinesForSkill(result.stdout, 'multi-target-skill')).toBe(2);
   });
 
+  it('reports the real copied destination in the summary box for non-canonical agents', () => {
+    const sourceDir = join(testDir, 'source');
+    const skillDir = join(sourceDir, 'summary-path-skill');
+    mkdirSync(skillDir, { recursive: true });
+    writeFileSync(
+      join(skillDir, 'SKILL.md'),
+      `---
+name: summary-path-skill
+description: Summary box path regression test
+---
+
+# Summary Path Skill
+`
+    );
+
+    const projectDir = join(testDir, 'project');
+    mkdirSync(projectDir, { recursive: true });
+
+    // OpenClaw installs into `skills/`, not the canonical `.agents/skills`.
+    const result = runCli(['add', sourceDir, '-y', '--copy', '--agent', 'openclaw'], projectDir);
+
+    expect(result.exitCode).toBe(0);
+    const summary = result.stdout.slice(0, result.stdout.indexOf('Installation complete'));
+    expect(summary).toContain(join('skills', 'summary-path-skill'));
+    expect(summary).not.toContain(join('.agents', 'skills', 'summary-path-skill'));
+    expect(existsSync(join(projectDir, 'skills', 'summary-path-skill', 'SKILL.md'))).toBe(true);
+    expect(existsSync(join(projectDir, '.agents', 'skills', 'summary-path-skill'))).toBe(false);
+  });
+
   it('should describe Eve project installs as for the eve agent to use', () => {
     const sourceDir = join(testDir, 'source');
     const skillDir = join(sourceDir, 'eve-skill');
@@ -743,6 +772,64 @@ Instructions here.
     expect(result.stdout).toMatch(/Skipping [^\n]*\bEve\b[^\n]*: no global skills directory/);
     expect(existsSync(join(home, '.agents', 'skills', 'eve-skill', 'SKILL.md'))).toBe(true);
     expect(existsSync(join(projectDir, 'agent', 'skills', 'eve-skill'))).toBe(false);
+  });
+
+  describe('global agent selection', () => {
+    let source: string;
+    let project: string;
+    let agentHome: string;
+
+    beforeEach(() => {
+      source = join(testDir, 'source');
+      project = join(testDir, 'project');
+      agentHome = join(testDir, 'home');
+      mkdirSync(source);
+      mkdirSync(project);
+      mkdirSync(agentHome);
+      writeFileSync(join(source, 'SKILL.md'), '---\nname: scope-skill\ndescription: Scope\n---\n');
+    });
+
+    it('lets global --all override a named project-only agent', () => {
+      const result = runCli(['add', source, '-g', '--agent', 'promptscript', '--all'], project, {
+        HOME: agentHome,
+      });
+      const output = result.stdout + result.stderr;
+      const supported = Object.values(agents).filter(
+        (agent) => agent.globalSkillsDir !== undefined
+      ).length;
+
+      expect(result.exitCode).toBe(0);
+      expect(output).toContain(`Installing to all ${supported} agents`);
+      expect(output.match(/Skipping [^\n]*: no global skills directory/g)).toHaveLength(1);
+      expect(output).not.toContain('does not support global skill installation');
+      expect(existsSync(join(agentHome, '.agents', 'skills', 'scope-skill', 'SKILL.md'))).toBe(
+        true
+      );
+    });
+
+    it.each([
+      { label: 'detected agents', args: [] },
+      { label: '--all', args: ['--all'] },
+    ])('keeps an explicitly flagged Eve subagent with $label', ({ args }) => {
+      mkdirSync(join(agentHome, '.codex'));
+      const result = runCli(
+        ['add', source, '-g', '-y', '--subagent', 'root', '--json', ...args],
+        project,
+        { HOME: agentHome }
+      );
+
+      expect(result.exitCode).toBe(1);
+      expect(JSON.parse(result.stdout)).toEqual([
+        {
+          name: 'scope-skill',
+          status: 'failed',
+          error: 'Eve does not support global skill installation',
+        },
+      ]);
+      expect(existsSync(join(agentHome, '.agents', 'skills', 'scope-skill', 'SKILL.md'))).toBe(
+        true
+      );
+    });
   });
 
   it('should filter skills by name with --skill flag', () => {
@@ -1523,6 +1610,30 @@ describe('defaultInstallMode', () => {
   });
 });
 
+describe('buildSummaryPathLines', () => {
+  const cwd = resolve('/project');
+  const format = (targets: InstallTarget[], mode: 'copy' | 'symlink') =>
+    buildSummaryPathLines('my-skill', targets, mode, false, cwd).map((line) =>
+      stripAnsi(line).replace(/\\/g, '/')
+    );
+
+  it('uses each agent install dir and deduplicates shared dirs in copy mode', () => {
+    expect(format([{ agent: 'openclaw' }], 'copy')).toEqual(['./skills/my-skill']);
+    expect(
+      format([{ agent: 'codex' }, { agent: 'cursor' }, { agent: 'openclaw' }], 'copy')
+    ).toEqual(['./.agents/skills/my-skill', './skills/my-skill']);
+  });
+
+  it('uses the canonical path in symlink mode and preserves Eve subagent dirs', () => {
+    expect(format([{ agent: 'codex' }, { agent: 'openclaw' }], 'symlink')).toEqual([
+      './.agents/skills/my-skill',
+    ]);
+    expect(format([{ agent: 'eve', subagent: 'research' }], 'copy')).toEqual([
+      './agent/subagents/research/skills/my-skill',
+    ]);
+  });
+});
+
 describe('formatEveInstallPromptMessage', () => {
   it('describes selected skills as for the eve agent to use', () => {
     const message = formatEveInstallPromptMessage([
@@ -1754,6 +1865,29 @@ This is a test skill for -y flag mode testing.
     // Should complete successfully
     expect(result.exitCode).toBe(0);
   });
+
+  it('should not install find-skills when running inside an agent', () => {
+    const skillDir = join(testDir, 'test-skill');
+    const homeDir = join(testDir, 'home');
+    mkdirSync(skillDir, { recursive: true });
+    mkdirSync(homeDir, { recursive: true });
+    writeFileSync(
+      join(skillDir, 'SKILL.md'),
+      '---\nname: agent-mode-test-skill\ndescription: A test skill for agent mode testing\n---\n'
+    );
+
+    const result = runCli(['add', testDir, '--skill', 'agent-mode-test-skill'], testDir, {
+      AI_AGENT: 'claude',
+      HOME: homeDir,
+    });
+
+    expect(result.stdout).toContain('Agent detected — installing non-interactively');
+    expect(result.stdout).not.toContain('Install the find-skills skill');
+    expect(result.stdout).not.toContain('Installing find-skills skill');
+    expect(existsSync(join(homeDir, '.claude', 'skills', 'find-skills'))).toBe(false);
+    expect(existsSync(join(homeDir, '.agents', 'skills', 'find-skills'))).toBe(false);
+    expect(result.exitCode).toBe(0);
+  });
 });
 
 describe('add command --gitignore', () => {
@@ -1956,5 +2090,54 @@ describe('add command --gitignore', () => {
 
     expect(result.exitCode).toBe(0);
     expect(existsSync(join(projectDir, '.gitignore'))).toBe(false);
+  });
+
+  it('respects gitignore setting from skills.config.yaml and allows CLI overrides', () => {
+    writeFileSync(join(projectDir, 'skills.config.yaml'), 'gitignore: always\n');
+
+    // --no-gitignore overrides config `gitignore: always`
+    const skipped = runCli(
+      ['add', sourceDir, '--skill', 'alpha', '-a', 'universal', '-y', '--no-gitignore'],
+      projectDir
+    );
+    expect(skipped.exitCode).toBe(0);
+    expect(existsSync(join(projectDir, '.gitignore'))).toBe(false);
+
+    // --no-config ignores skills.config.yaml
+    const noConfig = runCli(
+      ['add', sourceDir, '--skill', 'alpha', '-a', 'universal', '-y', '--no-config'],
+      projectDir
+    );
+    expect(noConfig.exitCode).toBe(0);
+    expect(existsSync(join(projectDir, '.gitignore'))).toBe(false);
+
+    // Config `gitignore: always` updates .gitignore automatically
+    const fromConfig = runCli(
+      ['add', sourceDir, '--skill', 'alpha', '-a', 'universal', '-y'],
+      projectDir
+    );
+    expect(fromConfig.exitCode).toBe(0);
+    expect(readFileSync(join(projectDir, '.gitignore'), 'utf-8')).toBe(
+      '# skills:start\n/.agents/skills/alpha\n# skills:end\n'
+    );
+
+    // Config `gitignore: false` is overridden by explicit --gitignore
+    writeFileSync(join(projectDir, 'skills.config.yaml'), 'gitignore: false\n');
+    const override = runCli(
+      ['add', sourceDir, '--skill', 'beta', '-a', 'universal', '-y', '--gitignore'],
+      projectDir
+    );
+    expect(override.exitCode).toBe(0);
+    expect(readFileSync(join(projectDir, '.gitignore'), 'utf-8')).toBe(
+      '# skills:start\n/.agents/skills/alpha\n/.agents/skills/beta\n# skills:end\n'
+    );
+
+    // Last flag wins when both --gitignore and --no-gitignore are passed
+    expect(parseAddOptions(['owner/repo', '--gitignore', '--no-gitignore']).options.gitignore).toBe(
+      false
+    );
+    expect(parseAddOptions(['owner/repo', '--no-gitignore', '--gitignore']).options.gitignore).toBe(
+      true
+    );
   });
 });

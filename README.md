@@ -90,7 +90,7 @@ See the [`skills install` reference](docs/commands.md#skills-install) for option
 
 `skills-lock.json` (version 2) records a `computedHash` for each project skill. The hash covers the files the CLI installs into `.agents/skills/<name>`, so `list`, `check`, and `install --frozen-lockfile` can compare it with what is on disk. Tools that check skills themselves can compute the same value:
 
-1. Collect every file in the skill folder. Leave out `metadata.json` files and the `.git`, `__pycache__`, and `__pypackages__` folders, because the installer does not copy them. A symlink counts as the file or folder it points to. Leave out a symlink that is broken, loops, or points outside the skill folder.
+1. Collect every file in the skill folder. Leave out `metadata.json` files and the `.git`, `__pycache__`, and `__pypackages__` folders, because the installer does not copy them. A symlink counts as the file or folder it points to. Leave out a symlink that is broken, loops, points into a `.git` folder, or points outside the limit. For a skill from a Git source (`github`, `gitlab`, or `git`), the limit is the root of the repository. For a skill from a local path, the limit is the skill folder.
 2. Give each file a path relative to the skill folder, with `/` as the separator.
 3. For a text file (a file that contains no NUL byte), replace each CRLF with LF. Do not change binary files.
 4. Sort the files by the UTF-8 bytes of their paths. Do not use a locale-aware sort.

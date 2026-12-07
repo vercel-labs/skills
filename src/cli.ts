@@ -5,7 +5,9 @@ import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { runAdd, parseAddOptions } from './commands/add/add.ts';
 import { initTelemetry } from './commands/add/pipeline.ts';
-import { diagnostics, formatError } from './diagnostics.ts';
+import { runConfig } from './commands/config.ts';
+import { loadCliConfig } from './config/cli.ts';
+import { configDiagnostics, diagnostics, formatError } from './diagnostics.ts';
 import { runFind } from './commands/find.ts';
 import { runInit } from './commands/init.ts';
 import { runInstallFromLock } from './commands/install.ts';
@@ -83,6 +85,9 @@ function showBanner(): void {
   console.log(
     `  ${DIM}$${RESET} ${TEXT}npx skills sync${RESET}                 ${DIM}Sync skills from node_modules${RESET}`
   );
+  console.log(
+    `  ${DIM}$${RESET} ${TEXT}npx skills config${RESET}               ${DIM}View and edit YAML configuration${RESET}`
+  );
   console.log();
   console.log(`${DIM}try:${RESET} npx skills add vercel-labs/agent-skills`);
   console.log();
@@ -116,6 +121,8 @@ function showHelp(): void {
     ['skills init my-skill'],
     ['skills sync', 'sync from node_modules'],
     ['skills sync -y', 'sync without prompts'],
+    ['skills config', 'show effective configuration'],
+    ['skills config set -g scope global', 'set global default scope'],
   ];
   const exampleWidth = Math.max(
     ...examples.filter(([, description]) => description).map(([command]) => command.length)
@@ -163,6 +170,7 @@ ${BOLD}Project:${RESET}
                        With a package, works like add
   init [name]          Initialize a skill (creates <name>/SKILL.md or ./SKILL.md)
   sync                 Sync skills from node_modules into agent directories
+  config [subcommand]  View, edit, and validate local/global YAML configuration
 
 ${BOLD}Install Options:${RESET}
   -a, --agent <agents>   Link to these agents (default: last selected, else detected)
@@ -173,20 +181,28 @@ ${BOLD}Install Options:${RESET}
 
 ${BOLD}Add Options:${RESET}
   -g, --global           Install skill globally (user-level) instead of project-level
+  -p, --project          Install skill to the current project (overrides scope: global)
   -a, --agent <agents>   Specify agents to install to (use '*' for all agents)
   -s, --skill <skills>   Specify skill names or glob patterns (use '*' for all skills)
   -l, --list             List available skills in the repository without installing
   -y, --yes              Skip confirmation prompts
   --copy                 Copy files instead of symlinking to agent directories
+  --symlink              Symlink to agent directories (overrides mode: copy)
   --rename <name>        Install the one selected skill under a new name
   --metadata <json>      Attach valid JSON to the install telemetry event
   --subagent <names>     Install to Eve subagents (use 'root' for the root agent)
   --all                  Shorthand for --skill '*' --agent '*' -y
   --full-depth           Search all subdirectories even when a root SKILL.md exists
+  --no-full-depth        Disable full-depth discovery (overrides fullDepth: true)
+  --no-lockfile          Skip writing skills-lock.json or the global lock file
+  --no-telemetry         Disable telemetry for this invocation
+  --no-config            Ignore local and global YAML config files
   --json                 Output results as JSON (machine-readable, no ANSI codes)
   -q, --quiet            Suppress informational output
+  --audit                Run skills.sh security audit checks (overrides audit: false)
   --bypass-audit         Skip skills.sh security audit checks
   --gitignore            Add project-scoped installed skill paths to .gitignore
+  --no-gitignore         Do not modify .gitignore (overrides gitignore: always)
 
 ${BOLD}Use Options:${RESET}
   -s, --skill <skill>    Specify the skill to use
@@ -296,6 +312,8 @@ async function main(): Promise<void> {
   ) {
     if (command === 'remove' || command === 'rm' || command === 'r') {
       showRemoveHelp();
+    } else if (command === 'config') {
+      await runConfig(['--help']);
     } else {
       showHelp();
     }
@@ -303,14 +321,19 @@ async function main(): Promise<void> {
   }
 
   switch (command) {
+    case 'config':
+      await runConfig(restArgs);
+      break;
     case 'find':
     case 'search':
     case 'f':
-    case 's':
+    case 's': {
+      await loadCliConfig(restArgs);
       if (!inAgent) showLogo();
       console.log();
       await runFind(restArgs);
       break;
+    }
     case 'init':
       if (!inAgent) showLogo();
       console.log();
@@ -318,8 +341,9 @@ async function main(): Promise<void> {
       break;
     // Pre-1.9 name, kept as a compatibility alias
     case 'experimental_install': {
+      const { config } = await loadCliConfig(restArgs);
       if (!inAgent) showLogo();
-      await runInstallFromLock(restArgs);
+      await runInstallFromLock(restArgs, config);
       break;
     }
     case 'i':
@@ -329,8 +353,12 @@ async function main(): Promise<void> {
       const { source: addSource, options: addOpts, errors } = parseAddOptions(restArgs);
       // `skills install` with no source restores skills-lock.json, like `npm install`
       if ((command === 'i' || command === 'install') && addSource.length === 0) {
+        const { config } = await loadCliConfig(restArgs, {
+          noConfig: addOpts.noConfig,
+          noTelemetry: addOpts.noTelemetry,
+        });
         if (!inAgent) showLogo();
-        await runInstallFromLock(restArgs);
+        await runInstallFromLock(restArgs, config);
         break;
       }
       // JSON mode must keep stdout parseable — no logo
@@ -342,7 +370,12 @@ async function main(): Promise<void> {
         process.exitCode = 1;
         break;
       }
-      await runAdd(addSource, addOpts);
+      const { config } = await loadCliConfig(restArgs, {
+        noConfig: addOpts.noConfig,
+        noTelemetry: addOpts.noTelemetry,
+        auditOverride: addOpts.audit,
+      });
+      await runAdd(addSource, { ...addOpts, config });
       break;
     }
     case 'use': {
@@ -351,14 +384,22 @@ async function main(): Promise<void> {
         options: useOptions,
         errors: useErrors,
       } = parseUseOptions(restArgs);
-      await runUse(useSource, useOptions, useErrors);
+      const { config } = await loadCliConfig(restArgs, {
+        noConfig: useOptions.noConfig,
+        auditOverride: useOptions.audit,
+      });
+      await runUse(useSource, { ...useOptions, config }, useErrors);
       break;
     }
     case 'remove':
     case 'rm':
     case 'r': {
       const { skills, options: removeOptions } = parseRemoveOptions(restArgs);
-      await removeCommand(skills, removeOptions);
+      const { config } = await loadCliConfig(restArgs, {
+        noConfig: removeOptions.noConfig,
+        noTelemetry: removeOptions.noTelemetry,
+      });
+      await removeCommand(skills, { ...removeOptions, config });
       break;
     }
     case 'sync':
@@ -366,18 +407,30 @@ async function main(): Promise<void> {
     case 'experimental_sync': {
       if (!inAgent) showLogo();
       const { options: syncOptions } = parseSyncOptions(restArgs);
-      await runSync(restArgs, syncOptions);
+      const { config } = await loadCliConfig(restArgs, {
+        noConfig: syncOptions.noConfig,
+        noTelemetry: syncOptions.noTelemetry,
+      });
+      await runSync(restArgs, { ...syncOptions, config });
       break;
     }
     case 'list':
-    case 'ls':
-      await runList(restArgs);
+    case 'ls': {
+      const { config } = await loadCliConfig(restArgs);
+      await runList(restArgs, config);
       break;
+    }
     case 'check':
     case 'update':
     case 'upgrade':
       try {
-        await runUpdate(restArgs, command === 'check' ? 'check' : 'update');
+        const auditOverride = restArgs.includes('--audit')
+          ? true
+          : restArgs.includes('--bypass-audit')
+            ? false
+            : undefined;
+        const { config } = await loadCliConfig(restArgs, { auditOverride });
+        await runUpdate(restArgs, command === 'check' ? 'check' : 'update', config);
       } catch (error) {
         if (!diagnostics.is(error)) throw error;
         console.error(`Error: ${formatError(error)}`);
@@ -405,11 +458,15 @@ async function main(): Promise<void> {
 main()
   .catch((error: unknown) => {
     if (
+      !configDiagnostics.is(error) &&
       !diagnostics.SKILLS_INVALID_LOCAL_LOCK.is(error) &&
       !diagnostics.SKILLS_INVALID_GLOBAL_LOCK.is(error) &&
       !diagnostics.SKILLS_OPTION_REQUIRES_VALUE.is(error) &&
       !diagnostics.SKILLS_OPTION_TAKES_NO_VALUE.is(error) &&
-      !diagnostics.SKILLS_INVALID_OPTION_VALUE.is(error)
+      !diagnostics.SKILLS_UNKNOWN_OPTION.is(error) &&
+      !diagnostics.SKILLS_INVALID_OPTION_VALUE.is(error) &&
+      !diagnostics.SKILLS_INVALID_AGENTS.is(error) &&
+      !diagnostics.SKILLS_LOCAL_PATH_NOT_FOUND.is(error)
     ) {
       throw error;
     }

@@ -776,7 +776,10 @@ export async function collectInstalled(
 ): Promise<InstalledSkill[]> {
   const installed: InstalledSkill[] = [];
   for (const skill of skills) {
-    const target = results.find((r) => r.success && r.skill === getSkillDisplayName(skill));
+    const name = getSkillDisplayName(skill);
+    const target =
+      results.find((r) => r.success && r.skill === name && (!r.skipped || r.canonicalPath)) ??
+      results.find((r) => r.success && r.skill === name);
     if (target) installed.push({ skill, hash: await installedSkillHash(skill, target) });
   }
   return installed;

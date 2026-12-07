@@ -1,4 +1,5 @@
-import { isAbsolute, resolve } from 'path';
+import { lstatSync } from 'fs';
+import { isAbsolute, resolve, sep } from 'path';
 import type { ParsedSource } from '../types.ts';
 import { diagnostics } from '../diagnostics.ts';
 import { getGitHubHost, isGitHubHost } from './github-host.ts';
@@ -395,6 +396,7 @@ function isLocalPath(input: string): boolean {
     isAbsolute(input) ||
     input.startsWith('./') ||
     input.startsWith('../') ||
+    (sep === '\\' && (input.startsWith('.\\') || input.startsWith('..\\'))) ||
     input === '.' ||
     input === '..' ||
     // Windows absolute paths like C:\ or D:\
@@ -449,6 +451,11 @@ function looksLikeGitSource(input: string): boolean {
       // Only treat gitlab.com fragments as refs for repo/tree URLs.
       if (parsed.hostname === 'gitlab.com') {
         return /^\/.+?\/[^/]+(?:\.git)?(?:\/-\/tree\/[^/]+(?:\/.*)?)?\/?$/.test(pathname);
+      }
+
+      // Self-hosted GitLab tree URLs have the same distinctive /-/tree/ marker.
+      if (/^\/.+?\/-\/tree\/[^/]+(?:\/.*)?$/.test(pathname)) {
+        return true;
       }
 
       if (matchMirroredRepoPath(pathname)) {
@@ -640,6 +647,7 @@ export function parseSource(
       url: `git@${host}:${owner}/${repo}.git`,
       ref,
       ...(subpath ? { subpath: sanitizeSubpath(subpath) } : {}),
+      ...(fragmentSkillFilter ? { skillFilter: fragmentSkillFilter } : {}),
     };
   }
 
@@ -734,12 +742,62 @@ export function parseSource(
     };
   }
 
+  // Bare domain (e.g. "openagreements.org", "skills.example.com:8443"): route to
+  // well-known over HTTPS unless a matching local entry or "<input>.git" exists in cwd.
+  if (isBareDomain(input) && !hasExistingLocalTarget(input, options.cwd)) {
+    return {
+      type: 'well-known',
+      url: `https://${input}`,
+    };
+  }
+
   // Fallback: treat as direct git URL
   return {
     type: 'git',
     url: input,
     ...(fragmentRef ? { ref: fragmentRef } : {}),
+    ...(fragmentSkillFilter ? { skillFilter: fragmentSkillFilter } : {}),
   };
+}
+
+function hasExistingLocalTarget(input: string, cwd = process.cwd()): boolean {
+  return [input, `${input}.git`].some((name) => {
+    try {
+      lstatSync(resolve(cwd, name));
+      return true;
+    } catch {
+      return false;
+    }
+  });
+}
+
+function isBareDomain(input: string): boolean {
+  return (
+    !/\.git$/i.test(input) &&
+    /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.(?:[a-z]{2,}|xn--[a-z0-9-]{2,})(?::\d+)?$/i.test(
+      input
+    ) &&
+    isWellKnownUrl(`https://${input}`)
+  );
+}
+
+/** An HTTP pack can select a skill for `add` with a `#@name` fragment. */
+export function parseAddSource(input: string): ParsedSource {
+  const selector = input.match(/^(https?:\/\/[^#]+)#@(.*)$/s);
+  if (selector) {
+    const source = parseSource(selector[1]!);
+    if (source.type === 'well-known') {
+      const skillFilter = decodeFragmentValue(selector[2]!);
+      if (!skillFilter.trim() || /[\p{Cc}\u2028\u2029]/u.test(skillFilter)) {
+        throw diagnostics.SKILLS_INVALID_OPTION_VALUE({
+          option: '#@skill',
+          expected: 'a nonempty skill selector without control characters or line breaks',
+        });
+      }
+      return { ...source, skillFilter };
+    }
+  }
+  return parseSource(input);
 }
 
 /**
