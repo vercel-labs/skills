@@ -6,6 +6,7 @@ import { stripTerminalEscapes } from '../../skills/sanitize.ts';
 import { diagnostics, warn } from '../../diagnostics.ts';
 import { getSkillDisplayName } from '../../skills/discovery.ts';
 import {
+  getCanonicalPath,
   getInstallPath,
   findCategoryDirSkills,
   isSkillInstalled,
@@ -15,6 +16,12 @@ import { agents, isUniversalAgent, readsCanonicalGlobally } from '../../agents/d
 import type { Skill, AgentType } from '../../types.ts';
 import { getUpdateNotice } from '../update/notice.ts';
 import { EVE_AGENT_LABEL, targetDisplayName, targetKey, type InstallTarget } from './targets.ts';
+import {
+  GITIGNORE_END_MARKER,
+  GITIGNORE_START_MARKER,
+  addPathsToGitignore,
+  collectInstalledPathsForGitignore,
+} from '../../utils/gitignore.ts';
 
 function formatSkillPromptSubject(skills: Skill[]): string {
   const names = skills.map((skill) => pc.cyan(getSkillDisplayName(skill)));
@@ -186,6 +193,35 @@ export function buildTargetSummaryLines(
   }
 
   return lines;
+}
+
+/**
+ * Builds the path lines shown above the agent list in the installation summary.
+ * Copy mode writes straight into each agent's own skills directory, while
+ * symlink/link mode materializes at the canonical path. Shared paths collapse
+ * to a single line.
+ */
+export function buildSummaryPathLines(
+  skillName: string,
+  targets: InstallTarget[],
+  installMode: InstallMode,
+  installGlobally: boolean,
+  cwd: string
+): string[] {
+  const lines = new Set<string>();
+  for (const { agent, subagent } of targets) {
+    const dir =
+      installMode === 'copy'
+        ? getInstallPath(skillName, agent, { global: installGlobally, cwd, eveSubagent: subagent })
+        : getCanonicalPath(skillName, {
+            global: installGlobally,
+            cwd,
+            agent,
+            eveSubagent: subagent,
+          });
+    lines.add(pc.cyan(shortenPath(dir, cwd)));
+  }
+  return [...lines];
 }
 
 /**
@@ -418,4 +454,36 @@ export async function printDone(updateNotice: Promise<string | null>): Promise<v
   p.outro(
     pc.green('Done!') + pc.dim('  Review skills before use; they run with full agent permissions.')
   );
+}
+
+/** Add project-scoped installed paths to `.gitignore` when `skills add --gitignore` is used. */
+export async function applyAddGitignore(
+  cwd: string,
+  writtenPaths: readonly string[]
+): Promise<void> {
+  try {
+    const paths = await collectInstalledPathsForGitignore(cwd, writtenPaths);
+    if (paths.length === 0) return;
+
+    const result = await addPathsToGitignore({ cwd, paths });
+    if (result.status === 'malformed') {
+      p.log.warn(
+        `Skipped updating ${pc.cyan('.gitignore')}: found ${GITIGNORE_START_MARKER} without matching ${GITIGNORE_END_MARKER}`
+      );
+      return;
+    }
+
+    if (result.status === 'created' || result.status === 'updated') {
+      const parts: string[] = [];
+      if (result.added.length > 0) parts.push(`+${result.added.length}`);
+      if (result.removed.length > 0) parts.push(`-${result.removed.length}`);
+      const summary = parts.length > 0 ? ` ${pc.dim(`(${parts.join(', ')})`)}` : '';
+      const verb = result.status === 'created' ? 'Created' : 'Updated';
+      p.log.info(`${verb} ${pc.cyan('.gitignore')}${summary}`);
+    }
+  } catch (error) {
+    p.log.warn(
+      `Could not update .gitignore: ${error instanceof Error ? error.message : String(error)}`
+    );
+  }
 }

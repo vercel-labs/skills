@@ -1,4 +1,7 @@
-import { afterEach, describe, it, expect, vi } from 'vitest';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import { parseSource } from './parser.js';
 
 describe('source-parser', () => {
@@ -232,6 +235,75 @@ describe('source-parser', () => {
       expect(parseSource('https://github.com/owner/repo')).toEqual({
         type: 'github',
         url: 'https://github.com/owner/repo.git',
+      });
+    });
+  });
+
+  describe('Bare Domain Well-Known Discovery', () => {
+    it.each([
+      'openagreements.org',
+      'skills.example.com',
+      'skills.example.com:8443',
+      'my-skills.example-host.com',
+    ])('routes bare domain %s to well-known over https', (domain) => {
+      expect(parseSource(domain)).toEqual({
+        type: 'well-known',
+        url: `https://${domain}`,
+      });
+    });
+
+    it.each([
+      'repo.git',
+      'repo.GIT',
+      'intranet',
+      'github.com',
+      'gitlab.com',
+      'raw.githubusercontent.com',
+      'example.com:99999',
+      '127.0.0.1',
+      '1.2.3',
+    ])('leaves %s to the git fallback', (input) => {
+      expect(parseSource(input)).toEqual({
+        type: 'git',
+        url: input,
+      });
+    });
+
+    describe('with existing local targets', () => {
+      let dir: string;
+
+      beforeEach(() => {
+        dir = mkdtempSync(join(tmpdir(), 'skills-bare-domain-'));
+      });
+
+      afterEach(() => {
+        rmSync(dir, { recursive: true, force: true });
+      });
+
+      it('preserves an existing dotted directory, file, or <domain>.git repo', () => {
+        mkdirSync(join(dir, 'example.com'));
+        mkdirSync(join(dir, 'bare.example.com.git'));
+        writeFileSync(join(dir, 'skills.bundle'), '');
+
+        for (const input of ['example.com', 'bare.example.com', 'skills.bundle']) {
+          expect(parseSource(input, { cwd: dir })).toEqual({
+            type: 'git',
+            url: input,
+          });
+        }
+      });
+
+      it('still routes explicit https:// and ./ when a same-named local directory exists', () => {
+        mkdirSync(join(dir, 'example.com'));
+        expect(parseSource('https://example.com', { cwd: dir })).toEqual({
+          type: 'well-known',
+          url: 'https://example.com',
+        });
+        expect(parseSource('./example.com', { cwd: dir })).toEqual({
+          type: 'local',
+          url: join(dir, 'example.com'),
+          localPath: join(dir, 'example.com'),
+        });
       });
     });
   });

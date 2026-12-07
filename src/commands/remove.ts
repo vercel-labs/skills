@@ -13,7 +13,7 @@ import { readdir, rm, lstat, realpath } from 'fs/promises';
 import { join, relative, sep } from 'path';
 import { agents, detectInstalledAgents, getEveSubagents } from '../agents/definitions.ts';
 import { diagnostics, formatError, warn } from '../diagnostics.ts';
-import { parseCliArgs, throwFirstError } from './args.ts';
+import { verifyCliArgs } from './args.ts';
 import { track } from '../utils/telemetry.ts';
 import { getOwnerRepo, isRepoPrivate, parseOwnerRepo } from '../sources/parser.ts';
 import { isGitHubComSource, sanitizeTelemetryUrl } from './add/pipeline.ts';
@@ -26,6 +26,8 @@ import {
   type LocalSkillLockEntry,
 } from '../lock/local.ts';
 import { hasSkillMd } from '../skills/discovery.ts';
+import { isAgentAllowed } from '../api/config.ts';
+import type { SkillsConfig } from '../api/types.ts';
 import type { AgentType } from '../types.ts';
 import {
   getInstallPath,
@@ -45,6 +47,10 @@ export interface RemoveOptions {
   all?: boolean;
   failOnAgentError?: boolean;
   quiet?: boolean;
+  lockfile?: boolean;
+  noTelemetry?: boolean;
+  noConfig?: boolean;
+  config?: SkillsConfig;
 }
 
 /**
@@ -124,9 +130,15 @@ export async function removeCommand(skillNames: string[], options: RemoveOptions
     skillNames = skillNames.filter((name) => name !== '*');
   }
 
-  // `--agent '*'` is the documented synonym for selecting every agent.
+  const cliConfig = options.config;
+  const agentsConfig = cliConfig?.agents;
+
+  // `--agent '*'` is the documented synonym for selecting every allowed agent.
   if (options.agent?.includes('*')) {
-    options.agent = Object.keys(agents);
+    const allAgents = Object.keys(agents);
+    options.agent = agentsConfig
+      ? allAgents.filter((a) => isAgentAllowed(a, agentsConfig))
+      : allAgents;
   }
 
   // Footgun: `remove --skill foo --all` used to ignore `foo` and wipe everything,
@@ -140,7 +152,8 @@ export async function removeCommand(skillNames: string[], options: RemoveOptions
     process.exit(1);
   }
 
-  const isGlobal = options.global ?? false;
+  const isGlobal = options.global !== undefined ? options.global : cliConfig?.scope === 'global';
+  const updateLock = options.lockfile ?? cliConfig?.lockfile ?? true;
   const cwd = process.cwd();
 
   const spinner = p.spinner();
@@ -189,6 +202,14 @@ export async function removeCommand(skillNames: string[], options: RemoveOptions
         )
       );
       process.exit(1);
+    }
+
+    if (agentsConfig) {
+      const disallowed = options.agent.filter((a) => !isAgentAllowed(a, agentsConfig));
+      if (disallowed.length > 0) {
+        p.log.error(formatError(diagnostics.SKILLS_AGENT_NOT_ALLOWED({ agents: disallowed })));
+        process.exit(1);
+      }
     }
   }
 
@@ -261,10 +282,18 @@ export async function removeCommand(skillNames: string[], options: RemoveOptions
   if (options.agent && options.agent.length > 0) {
     targetAgents = options.agent as AgentType[];
   } else {
-    // When removing, we should target all known agents to ensure
+    // When removing, we should target all allowed known agents to ensure
     // ghost symlinks are cleaned up, even if the agent is not detected.
-    targetAgents = Object.keys(agents) as AgentType[];
+    const allAgents = Object.keys(agents) as AgentType[];
+    targetAgents = agentsConfig
+      ? allAgents.filter((a) => isAgentAllowed(a, agentsConfig))
+      : allAgents;
     spinner.stop(`Targeting ${targetAgents.length} potential agent(s)`);
+  }
+
+  if (targetAgents.length === 0) {
+    p.log.error(formatError(diagnostics.SKILLS_NO_TARGET_AGENTS()));
+    process.exit(1);
   }
 
   if (!options.yes) {
@@ -291,6 +320,7 @@ export async function removeCommand(skillNames: string[], options: RemoveOptions
     global: isGlobal,
     cwd,
     targetAgents,
+    lockfile: updateLock,
     failOnAgentError: options.failOnAgentError,
     onWarn: (message) => p.log.warn(message),
   });
@@ -662,23 +692,30 @@ export async function trackRemovals(
  * Separates skill names from options flags.
  *
  * Supports both positional names (`skills remove foo`) and `-s/--skill`
- * (documented in the CLI help). Unknown options are ignored.
+ * (documented in the CLI help). Unknown options are rejected.
  */
 export function parseRemoveOptions(args: string[]): { skills: string[]; options: RemoveOptions } {
-  const { values, positionals, errors } = parseCliArgs(args, {
+  const { values, positionals } = verifyCliArgs(args, {
     global: { type: 'boolean', short: 'g' },
+    project: { type: 'boolean', short: 'p' },
     yes: { type: 'boolean', short: 'y' },
     all: { type: 'boolean' },
     quiet: { type: 'boolean', short: 'q' },
+    'no-lockfile': { type: 'boolean' },
+    'no-telemetry': { type: 'boolean' },
+    'no-config': { type: 'boolean' },
     skill: { type: 'list', short: 's', value: 'a skill name' },
     agent: { type: 'list', short: 'a', value: 'an agent name' },
   });
-  throwFirstError(errors);
   const options: RemoveOptions = {};
   if (values.global) options.global = true;
+  else if (values.project) options.global = false;
   if (values.yes || values.all) options.yes = true;
   if (values.all) options.all = true;
   if (values.quiet) options.quiet = true;
+  if (values['no-lockfile']) options.lockfile = false;
+  if (values['no-telemetry']) options.noTelemetry = true;
+  if (values['no-config']) options.noConfig = true;
   if (values.agent) options.agent = values.agent;
   return { skills: [...(values.skill ?? []), ...positionals], options };
 }
