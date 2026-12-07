@@ -170,6 +170,7 @@ describe('sync exclusions under forced fallbackMatchesGlob', () => {
       yes: true,
       agent: ['universal'],
       exclude: ['@acme/!(public)', '@acme/public#!(pub-keep)', '@(other-lib|unused)'],
+      frozenLockfile: false,
     });
 
     const installed = (name: string) => existsSync(join(projectDir!, '.agents', 'skills', name));
