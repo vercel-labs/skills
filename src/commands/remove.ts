@@ -13,7 +13,7 @@ import { readdir, rm, lstat, realpath } from 'fs/promises';
 import { join, relative, sep } from 'path';
 import { agents, detectInstalledAgents, getEveSubagents } from '../agents/definitions.ts';
 import { diagnostics, formatError, warn } from '../diagnostics.ts';
-import { parseCliArgs, throwFirstError } from './args.ts';
+import { verifyCliArgs } from './args.ts';
 import { track } from '../utils/telemetry.ts';
 import { getOwnerRepo, isRepoPrivate, parseOwnerRepo } from '../sources/parser.ts';
 import { isGitHubComSource, sanitizeTelemetryUrl } from './add/pipeline.ts';
@@ -662,10 +662,10 @@ export async function trackRemovals(
  * Separates skill names from options flags.
  *
  * Supports both positional names (`skills remove foo`) and `-s/--skill`
- * (documented in the CLI help). Unknown options are ignored.
+ * (documented in the CLI help). Unknown options are rejected.
  */
 export function parseRemoveOptions(args: string[]): { skills: string[]; options: RemoveOptions } {
-  const { values, positionals, errors } = parseCliArgs(args, {
+  const { values, positionals } = verifyCliArgs(args, {
     global: { type: 'boolean', short: 'g' },
     yes: { type: 'boolean', short: 'y' },
     all: { type: 'boolean' },
@@ -673,7 +673,6 @@ export function parseRemoveOptions(args: string[]): { skills: string[]; options:
     skill: { type: 'list', short: 's', value: 'a skill name' },
     agent: { type: 'list', short: 'a', value: 'an agent name' },
   });
-  throwFirstError(errors);
   const options: RemoveOptions = {};
   if (values.global) options.global = true;
   if (values.yes || values.all) options.yes = true;

@@ -271,8 +271,11 @@ async function isRepoPublic(owner: string, repo: string): Promise<boolean> {
   return isPrivate === false;
 }
 
-export async function runFind(args: string[]): Promise<void> {
-  const { query, options: findOptions, errors } = parseFindOptions(args);
+export async function runFind(
+  args: string[],
+  parsed: ParseFindOptionsResult = parseFindOptions(args)
+): Promise<void> {
+  const { query, options: findOptions, errors } = parsed;
   const owner = findOptions.owner;
   const isNonInteractive = !process.stdin.isTTY;
   const agentTip = `${DIM}Tip: if running in a coding agent, follow these steps:${RESET}
@@ -282,6 +285,7 @@ ${DIM}  2) npx skills add <owner/repo@skill>${RESET}`;
   if (errors.length > 0) {
     for (const error of errors) console.error(formatError(error));
     console.error('Usage: npx skills find <query> [--owner <owner>]');
+    process.exitCode = 1;
     return;
   }
 

@@ -95,24 +95,20 @@ const USE_OPTIONS = {
   help: { type: 'boolean', short: 'h' },
   'full-depth': { type: 'boolean' },
   'bypass-audit': { type: 'boolean' },
-  skill: { type: 'string', short: 's', value: 'a skill name' },
+  skill: { type: 'string', short: 's', value: 'a skill name', single: true },
   agent: { type: 'list', short: 'a', value: 'an agent name' },
 } as const;
 
 export function parseUseOptions(args: string[]): ParseUseOptionsResult {
-  const { values, positionals, unknown, errors } = parseCliArgs(args, USE_OPTIONS);
+  const { values, positionals, errors } = parseCliArgs(args, USE_OPTIONS);
   const options: UseOptions = {
     help: values.help,
     fullDepth: values['full-depth'],
     bypassAudit: values['bypass-audit'],
-    skill: values.skill?.[0],
+    skill: values.skill,
     agent: values.agent,
   };
 
-  if (values.skill && values.skill.length > 1) {
-    errors.push(diagnostics.SKILLS_DUPLICATE_OPTION({ option: '--skill' }));
-  }
-  for (const option of unknown) errors.push(diagnostics.SKILLS_UNKNOWN_OPTION({ option }));
   errors.push(...validateUseAgentOption(options.agent));
 
   return { source: positionals, options, errors };

@@ -6,9 +6,9 @@ import { fileURLToPath } from 'url';
 import { runAdd, parseAddOptions } from './commands/add/add.ts';
 import { initTelemetry } from './commands/add/pipeline.ts';
 import { diagnostics, formatError } from './diagnostics.ts';
-import { runFind } from './commands/find.ts';
-import { runInit } from './commands/init.ts';
-import { runInstallFromLock } from './commands/install.ts';
+import { runFind, parseFindOptions } from './commands/find.ts';
+import { runInit, parseInitOptions } from './commands/init.ts';
+import { runInstallFromLock, parseInstallOptions } from './commands/install.ts';
 import { runList } from './commands/list.ts';
 import { removeCommand, parseRemoveOptions } from './commands/remove.ts';
 import { runSync, parseSyncOptions } from './commands/sync.ts';
@@ -303,20 +303,27 @@ async function main(): Promise<void> {
     case 'find':
     case 'search':
     case 'f':
-    case 's':
+    case 's': {
+      const parsedFind = parseFindOptions(restArgs);
+      if (parsedFind.errors.length === 0 && !inAgent) {
+        showLogo();
+        console.log();
+      }
+      await runFind(restArgs, parsedFind);
+      break;
+    }
+    case 'init': {
+      const initOptions = parseInitOptions(restArgs);
       if (!inAgent) showLogo();
       console.log();
-      await runFind(restArgs);
+      runInit(restArgs, initOptions);
       break;
-    case 'init':
-      if (!inAgent) showLogo();
-      console.log();
-      runInit(restArgs);
-      break;
+    }
     // Pre-1.9 name, kept as a compatibility alias
     case 'experimental_install': {
+      const { options: installOptions } = parseInstallOptions(restArgs);
       if (!inAgent) showLogo();
-      await runInstallFromLock(restArgs);
+      await runInstallFromLock(restArgs, installOptions);
       break;
     }
     case 'i':
@@ -326,12 +333,11 @@ async function main(): Promise<void> {
       const { source: addSource, options: addOpts, errors } = parseAddOptions(restArgs);
       // `skills install` with no source restores skills-lock.json, like `npm install`
       if ((command === 'i' || command === 'install') && addSource.length === 0) {
+        const { options: installOptions } = parseInstallOptions(restArgs);
         if (!inAgent) showLogo();
-        await runInstallFromLock(restArgs);
+        await runInstallFromLock(restArgs, installOptions);
         break;
       }
-      // JSON mode must keep stdout parseable — no logo
-      if (!inAgent && !addOpts.json && !addOpts.quiet) showLogo();
       if (errors.length > 0) {
         for (const error of errors) console.error(`Error: ${formatError(error)}`);
         // JSON mode promises exactly one JSON value on stdout, even here
@@ -339,6 +345,8 @@ async function main(): Promise<void> {
         process.exitCode = 1;
         break;
       }
+      // JSON mode must keep stdout parseable — no logo
+      if (!inAgent && !addOpts.json && !addOpts.quiet) showLogo();
       await runAdd(addSource, addOpts);
       break;
     }
@@ -361,8 +369,8 @@ async function main(): Promise<void> {
     case 'sync':
     // Pre-1.9 name, kept as a compatibility alias
     case 'experimental_sync': {
-      if (!inAgent) showLogo();
       const { options: syncOptions } = parseSyncOptions(restArgs);
+      if (!inAgent) showLogo();
       await runSync(restArgs, syncOptions);
       break;
     }
@@ -373,13 +381,7 @@ async function main(): Promise<void> {
     case 'check':
     case 'update':
     case 'upgrade':
-      try {
-        await runUpdate(restArgs, command === 'check' ? 'check' : 'update');
-      } catch (error) {
-        if (!diagnostics.is(error)) throw error;
-        console.error(`Error: ${formatError(error)}`);
-        process.exitCode = 1;
-      }
+      await runUpdate(restArgs, command === 'check' ? 'check' : 'update');
       break;
     case '--help':
     case '-h':
@@ -401,12 +403,7 @@ async function main(): Promise<void> {
 // aborts the process with a libuv UV_HANDLE_CLOSING assertion.
 main()
   .catch((error: unknown) => {
-    if (
-      !diagnostics.SKILLS_INVALID_LOCAL_LOCK.is(error) &&
-      !diagnostics.SKILLS_INVALID_GLOBAL_LOCK.is(error) &&
-      !diagnostics.SKILLS_OPTION_REQUIRES_VALUE.is(error) &&
-      !diagnostics.SKILLS_OPTION_TAKES_NO_VALUE.is(error)
-    ) {
+    if (!diagnostics.is(error)) {
       throw error;
     }
     console.error(`Error: ${formatError(error)}`);
