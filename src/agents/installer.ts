@@ -885,6 +885,83 @@ export async function listInstalledSkills(
   // Use a Map to deduplicate skills by scope:name
   const skillsMap: Map<string, InstalledSkill> = new Map();
   const scopes: Array<{ global: boolean; path: string; agentTypes?: AgentType[] }> = [];
+  const parsedSkillCache = new Map<string, Skill | null>();
+  const agentSkillIndexCache = new Map<
+    string,
+    {
+      dirNames: Set<string>;
+      skillNames: Set<string>;
+    }
+  >();
+
+  async function parseSkillMdForList(skillMdPath: string): Promise<Skill | null> {
+    if (parsedSkillCache.has(skillMdPath)) {
+      return parsedSkillCache.get(skillMdPath)!;
+    }
+
+    const realSkillMdPath = await realpath(skillMdPath).catch(() => skillMdPath);
+    let skill: Skill | null;
+    if (parsedSkillCache.has(realSkillMdPath)) {
+      skill = parsedSkillCache.get(realSkillMdPath)!;
+    } else {
+      skill = await parseSkillMd(skillMdPath, { includeInternal: true });
+      parsedSkillCache.set(realSkillMdPath, skill);
+    }
+
+    parsedSkillCache.set(skillMdPath, skill);
+    return skill;
+  }
+
+  async function getAgentSkillIndex(agentBase: string): Promise<{
+    dirNames: Set<string>;
+    skillNames: Set<string>;
+  }> {
+    const cached = agentSkillIndexCache.get(agentBase);
+    if (cached) {
+      return cached;
+    }
+
+    const realBase = await realpath(agentBase).catch(() => agentBase);
+    const cachedByReal = agentSkillIndexCache.get(realBase);
+    if (cachedByReal) {
+      agentSkillIndexCache.set(agentBase, cachedByReal);
+      return cachedByReal;
+    }
+
+    const index = {
+      dirNames: new Set<string>(),
+      skillNames: new Set<string>(),
+    };
+
+    try {
+      const agentEntries = await readdir(realBase, { withFileTypes: true });
+      for (const agentEntry of agentEntries) {
+        const candidateDir = join(realBase, agentEntry.name);
+        if (!(await isDirEntryOrSymlinkToDir(agentEntry, candidateDir))) continue;
+        if (!isPathSafe(realBase, candidateDir)) continue;
+
+        index.dirNames.add(agentEntry.name);
+
+        const candidateSkillMd = join(candidateDir, 'SKILL.md');
+        try {
+          await stat(candidateSkillMd);
+        } catch {
+          continue;
+        }
+
+        const candidateSkill = await parseSkillMdForList(candidateSkillMd);
+        if (candidateSkill) {
+          index.skillNames.add(candidateSkill.name);
+        }
+      }
+    } catch {
+      // Agent base directory doesn't exist or cannot be scanned.
+    }
+
+    agentSkillIndexCache.set(realBase, index);
+    agentSkillIndexCache.set(agentBase, index);
+    return index;
+  }
 
   function addAgentDir(
     global: boolean,
@@ -1038,7 +1115,7 @@ export async function listInstalledSkills(
         }
 
         // Parse the skill
-        const skill = await parseSkillMd(skillMdPath, { includeInternal: true });
+        const skill = await parseSkillMdForList(skillMdPath);
         options.onSkillDirectory?.(skillDir, skill?.name);
         if (!skill) {
           continue;
@@ -1060,6 +1137,14 @@ export async function listInstalledSkills(
 
         // For canonical directory, check which agents have this skill
         const sanitizedSkillName = sanitizeName(skill.name);
+        const possibleNames = [
+          entry.name,
+          sanitizedSkillName,
+          skill.name
+            .toLowerCase()
+            .replace(/\s+/g, '-')
+            .replace(/[\/\\:\0]/g, ''),
+        ];
         const installedAgents: AgentType[] = [];
         const canonicalReaders =
           options.includeDetails && agentFilter
@@ -1078,61 +1163,10 @@ export async function listInstalledSkills(
           }
 
           const agentBase = getAgentBaseDir(agentType, scope.global, cwd);
-          let found = false;
-
-          // Try exact directory name matches
-          const possibleNames = Array.from(
-            new Set([
-              entry.name,
-              sanitizedSkillName,
-              skill.name
-                .toLowerCase()
-                .replace(/\s+/g, '-')
-                .replace(/[\/\\:\0]/g, ''),
-            ])
-          );
-
-          for (const possibleName of possibleNames) {
-            const agentSkillDir = join(agentBase, possibleName);
-            if (!isPathSafe(agentBase, agentSkillDir)) continue;
-
-            try {
-              await access(agentSkillDir);
-              found = true;
-              break;
-            } catch {
-              // Try next name
-            }
-          }
-
-          // Fallback: scan all directories and check SKILL.md files
-          // Handles cases where directory names don't match (e.g., "git-review" vs "Git Review Before Commit")
-          if (!found) {
-            try {
-              const agentEntries = await readdir(agentBase, { withFileTypes: true });
-              for (const agentEntry of agentEntries) {
-                const candidateDir = join(agentBase, agentEntry.name);
-                if (!(await isDirEntryOrSymlinkToDir(agentEntry, candidateDir))) continue;
-                if (!isPathSafe(agentBase, candidateDir)) continue;
-
-                try {
-                  const candidateSkillMd = join(candidateDir, 'SKILL.md');
-                  await stat(candidateSkillMd);
-                  const candidateSkill = await parseSkillMd(candidateSkillMd, {
-                    includeInternal: true,
-                  });
-                  if (candidateSkill && candidateSkill.name === skill.name) {
-                    found = true;
-                    break;
-                  }
-                } catch {
-                  // Not a valid skill directory
-                }
-              }
-            } catch {
-              // Agent base directory doesn't exist
-            }
-          }
+          const agentIndex = await getAgentSkillIndex(agentBase);
+          const found =
+            possibleNames.some((name) => agentIndex.dirNames.has(name)) ||
+            agentIndex.skillNames.has(skill.name);
 
           if (found) {
             installedAgents.push(agentType);
