@@ -15,6 +15,7 @@ import {
   unsetConfigValue,
 } from '../config/index.ts';
 import { diagnostics, formatError } from '../diagnostics.ts';
+import { sanitizeMetadata } from '../skills/sanitize.ts';
 import { BOLD, CYAN, DIM, pc, RESET, YELLOW } from '../ui/color.ts';
 import { parseCliArgs, throwFirstError } from './args.ts';
 
@@ -50,9 +51,9 @@ ${BOLD}Keys:${RESET}
   mode                      'auto' | 'symlink' | 'copy'
   lockfile                  true | false
   gitignore                 'auto' | 'always' | false (true aliases 'auto')
-  audit                     true | false
-  audit.enabled             true | false
-  audit.exclude             <owner/repo | owner/repo@skill>...
+  audit                     true | false (global only)
+  audit.enabled             true | false (global only)
+  audit.exclude             <owner/repo | owner/repo@skill>... (global only)
   fullDepth                 true | false
   includeInternal           true | false
   duplicates                'first' | 'error'
@@ -76,12 +77,14 @@ ${BOLD}Examples:${RESET}
 function formatDisplayValue(value: unknown): string {
   if (value === undefined) return `${DIM}(unset)${RESET}`;
   if (Array.isArray(value)) {
-    return value.length === 0 ? `${DIM}[]${RESET}` : value.join(', ');
+    return value.length === 0
+      ? `${DIM}[]${RESET}`
+      : value.map((v) => sanitizeMetadata(String(v))).join(', ');
   }
   if (typeof value === 'object' && value !== null) {
-    return JSON.stringify(value);
+    return sanitizeMetadata(JSON.stringify(value));
   }
-  return String(value);
+  return sanitizeMetadata(String(value));
 }
 
 function formatOriginBadge(origin: string): string {
@@ -161,7 +164,7 @@ async function handleList(options: {
     if (discovered.warning && !options.json) {
       console.warn(formatError(discovered.warning));
     }
-    const parsed = await readConfigFile(discovered.path, scope);
+    const parsed = await readConfigFile(discovered.path, scope, options.cwd);
     if (!options.json) {
       for (const warning of parsed.warnings) console.warn(formatError(warning));
     }
@@ -256,7 +259,7 @@ async function handleGet(
     const scope = options.global ? 'global' : 'local';
     const canonical = scope === 'global' ? getGlobalConfigPath() : getLocalConfigPath(options.cwd);
     const discovered = discoverConfigFile(canonical);
-    const parsed = discovered ? await readConfigFile(discovered.path, scope) : null;
+    const parsed = discovered ? await readConfigFile(discovered.path, scope, options.cwd) : null;
     const value = parsed ? getRawConfigValue(parsed.config, key) : undefined;
     if (options.json) {
       console.log(
@@ -324,7 +327,7 @@ async function handleUnset(
   }
   const scope = resolveTargetScope(options);
   const targetPath = resolveTargetWritePath(scope, options.cwd);
-  const removed = await unsetConfigValue(targetPath, key);
+  const removed = await unsetConfigValue(targetPath, key, scope);
   if (removed) {
     console.log(`${pc.green('Unset')} ${BOLD}${key}${RESET} ${DIM}(${targetPath})${RESET}`);
   } else {
@@ -442,7 +445,7 @@ async function handleValidate(options: {
       });
     }
     try {
-      const parsed = await readConfigFile(discovered.path, target.scope);
+      const parsed = await readConfigFile(discovered.path, target.scope, options.cwd);
       for (const warning of parsed.warnings) {
         issues.push({
           scope: target.scope,

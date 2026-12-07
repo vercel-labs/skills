@@ -1,11 +1,13 @@
+import { randomBytes } from 'crypto';
 import { existsSync } from 'fs';
-import { mkdir, readFile, rename, rm, writeFile } from 'fs/promises';
-import { dirname, join } from 'path';
+import { mkdir, readFile, realpath, rename, rm, writeFile } from 'fs/promises';
+import { dirname, join, relative, resolve, sep } from 'path';
 import { isMap, parseDocument, type Document } from 'yaml';
 import { agents as agentConfigs } from '../agents/definitions.ts';
 import { diagnostics } from '../diagnostics.ts';
+import { stripTerminalEscapes } from '../skills/sanitize.ts';
 import { CONFIG_SCHEMA_URL } from './paths.ts';
-import { CONFIG_KEY_PATHS, GLOBAL_ONLY_KEYS, type ConfigKeyPath } from './schema.ts';
+import { CONFIG_KEY_PATHS, isGlobalOnlyKeyPath, type ConfigKeyPath } from './schema.ts';
 
 function isValidKeyPath(key: string): key is ConfigKeyPath {
   return (CONFIG_KEY_PATHS as readonly string[]).includes(key);
@@ -144,15 +146,39 @@ export function parseConfigSetValue(key: ConfigKeyPath, rawValues: readonly stri
   }
 }
 
-async function atomicWriteFile(filePath: string, content: string): Promise<void> {
-  await mkdir(dirname(filePath), { recursive: true });
+async function resolveSafeWriteTarget(
+  filePath: string,
+  scope: 'local' | 'global'
+): Promise<string> {
+  if (!existsSync(filePath)) return filePath;
+  const target = await realpath(filePath).catch(() => filePath);
+  if (scope === 'local') {
+    const baseDir = await realpath(dirname(filePath)).catch(() => resolve(dirname(filePath)));
+    const rel = relative(baseDir, target);
+    if (rel.startsWith('..') || rel.includes(`${sep}..${sep}`) || rel === '..') {
+      throw diagnostics.SKILLS_CONFIG_PARSE_ERROR({
+        path: filePath,
+        detail: 'local config symlink points outside the project directory',
+      });
+    }
+  }
+  return target;
+}
+
+async function atomicWriteFile(
+  filePath: string,
+  content: string,
+  scope: 'local' | 'global'
+): Promise<void> {
+  const target = await resolveSafeWriteTarget(filePath, scope);
+  await mkdir(dirname(target), { recursive: true });
   const tempPath = join(
-    dirname(filePath),
-    `.skills-config-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}.tmp`
+    dirname(target),
+    `.skills-config-${process.pid}-${randomBytes(8).toString('hex')}.tmp`
   );
   try {
-    await writeFile(tempPath, content, 'utf-8');
-    await rename(tempPath, filePath);
+    await writeFile(tempPath, content, { encoding: 'utf-8', flag: 'wx', mode: 0o600 });
+    await rename(tempPath, target);
   } catch (error) {
     await rm(tempPath, { force: true }).catch(() => {});
     throw error;
@@ -172,7 +198,7 @@ async function loadDocumentForEdit(filePath: string): Promise<Document> {
       path: filePath,
       line: pos?.line,
       col: pos?.col,
-      detail: first.message.replace(/\s+/g, ' ').trim(),
+      detail: stripTerminalEscapes(first.message).replace(/\s+/g, ' ').trim(),
     });
   }
   if (doc.contents === null) {
@@ -201,7 +227,7 @@ export async function setConfigValue(
   options: { scope: 'local' | 'global' }
 ): Promise<unknown> {
   assertValidConfigKey(key);
-  if (options.scope === 'local' && GLOBAL_ONLY_KEYS.has(key)) {
+  if (options.scope === 'local' && isGlobalOnlyKeyPath(key)) {
     throw diagnostics.SKILLS_CONFIG_KEY_GLOBAL_ONLY({ key });
   }
 
@@ -219,7 +245,7 @@ export async function setConfigValue(
   }
 
   doc.setIn(pathParts, parsedValue);
-  await atomicWriteFile(filePath, serializeDocument(doc));
+  await atomicWriteFile(filePath, serializeDocument(doc), options.scope);
   return parsedValue;
 }
 
@@ -227,7 +253,11 @@ export async function setConfigValue(
  * Remove a key from `filePath`, preserving comments and pruning empty parent maps.
  * Returns `true` if the key existed and was removed, `false` otherwise.
  */
-export async function unsetConfigValue(filePath: string, key: string): Promise<boolean> {
+export async function unsetConfigValue(
+  filePath: string,
+  key: string,
+  scope: 'local' | 'global' = 'local'
+): Promise<boolean> {
   assertValidConfigKey(key);
   if (!existsSync(filePath)) return false;
 
@@ -239,7 +269,7 @@ export async function unsetConfigValue(filePath: string, key: string): Promise<b
     if (typeof existingAudit === 'boolean') {
       if (pathParts[1] === 'enabled') {
         doc.delete('audit');
-        await atomicWriteFile(filePath, serializeDocument(doc));
+        await atomicWriteFile(filePath, serializeDocument(doc), scope);
         return true;
       }
       return false;
@@ -256,7 +286,7 @@ export async function unsetConfigValue(filePath: string, key: string): Promise<b
     }
   }
 
-  await atomicWriteFile(filePath, serializeDocument(doc));
+  await atomicWriteFile(filePath, serializeDocument(doc), scope);
   return true;
 }
 
@@ -266,7 +296,7 @@ export function buildStarterConfigTemplate(scope: 'local' | 'global'): string {
       `# yaml-language-server: $schema=${CONFIG_SCHEMA_URL}`,
       '# Global skills CLI configuration (~/.config/skills/config.yaml)',
       '# Local project settings in ./skills.config.yaml override these per key',
-      '# (except global-only keys: scope, telemetry).',
+      '# (except global-only keys: scope, telemetry, audit).',
       '',
       '# Default scope for commands: project | global',
       '# scope: global',
@@ -298,7 +328,7 @@ export function buildStarterConfigTemplate(scope: 'local' | 'global'): string {
   return [
     `# yaml-language-server: $schema=${CONFIG_SCHEMA_URL}`,
     '# Project skills CLI configuration (./skills.config.yaml)',
-    '# Note: global-only keys (scope, telemetry) belong in ~/.config/skills/config.yaml.',
+    '# Note: global-only keys (scope, telemetry, audit) belong in ~/.config/skills/config.yaml.',
     '',
     '# Install method: auto | symlink | copy',
     '# mode: auto',
@@ -308,12 +338,6 @@ export function buildStarterConfigTemplate(scope: 'local' | 'global'): string {
     '',
     '# Manage .gitignore entries for project skills: auto | always | false',
     '# gitignore: auto',
-    '',
-    '# Security audit checks: true | false | { enabled, exclude }',
-    '# audit:',
-    '#   enabled: true',
-    '#   exclude:',
-    '#     - owner/repo',
     '',
     '# Strictness & discovery',
     '# fullDepth: false',
@@ -338,5 +362,5 @@ export async function initConfigFile(
   if (existsSync(filePath) && !options.force) {
     throw diagnostics.SKILLS_CONFIG_FILE_EXISTS({ path: filePath });
   }
-  await atomicWriteFile(filePath, buildStarterConfigTemplate(options.scope));
+  await atomicWriteFile(filePath, buildStarterConfigTemplate(options.scope), options.scope);
 }

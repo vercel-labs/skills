@@ -1,6 +1,6 @@
-import { readFile } from 'fs/promises';
+import { readFile, realpath, stat } from 'fs/promises';
 import { existsSync } from 'fs';
-import { resolve } from 'path';
+import { relative, resolve, sep } from 'path';
 import { parseDocument } from 'yaml';
 import type { Diagnostic } from 'nostics';
 import type {
@@ -12,6 +12,7 @@ import type {
   SkillsConfig,
 } from '../api/types.ts';
 import { diagnostics, warn } from '../diagnostics.ts';
+import { stripTerminalEscapes } from '../skills/sanitize.ts';
 import { discoverConfigFile, getGlobalConfigPath, getLocalConfigPath } from './paths.ts';
 import {
   DEFAULT_CONFIG_VALUES,
@@ -19,6 +20,14 @@ import {
   validateRawConfig,
   type ConfigLayer,
 } from './schema.ts';
+
+const MAX_CONFIG_BYTES = 256 * 1024;
+const MAX_YAML_ALIASES = 50;
+
+function isPathInsideDir(targetPath: string, baseDir: string): boolean {
+  const rel = relative(baseDir, targetPath);
+  return rel === '' || (!rel.startsWith('..') && !rel.includes(`${sep}..${sep}`) && rel !== '..');
+}
 
 function isTruthyEnv(value: string | undefined): boolean {
   if (!value) return false;
@@ -40,12 +49,33 @@ export interface ParsedConfigFile {
 
 /**
  * Read, parse, and validate one YAML config file.
- * Throws `SKILLS_CONFIG_PARSE_ERROR` on syntax errors or non-mapping roots.
+ * Throws `SKILLS_CONFIG_PARSE_ERROR` on syntax errors, non-mapping roots,
+ * oversized files, YAML alias bombs, or local symlinks escaping `cwd`.
  */
 export async function readConfigFile(
   filePath: string,
-  layer: ConfigLayer
+  layer: ConfigLayer,
+  cwd?: string
 ): Promise<ParsedConfigFile> {
+  if (layer === 'local') {
+    const baseDir = await realpath(cwd || process.cwd()).catch(() => resolve(cwd || process.cwd()));
+    const resolvedTarget = await realpath(filePath).catch(() => null);
+    if (!resolvedTarget || !isPathInsideDir(resolvedTarget, baseDir)) {
+      throw diagnostics.SKILLS_CONFIG_PARSE_ERROR({
+        path: filePath,
+        detail: 'local config symlink points outside the project directory',
+      });
+    }
+  }
+
+  const info = await stat(filePath);
+  if (info.size > MAX_CONFIG_BYTES) {
+    throw diagnostics.SKILLS_CONFIG_PARSE_ERROR({
+      path: filePath,
+      detail: `config file exceeds maximum size of ${MAX_CONFIG_BYTES} bytes`,
+    });
+  }
+
   const content = await readFile(filePath, 'utf-8');
   const doc = parseDocument(content, { prettyErrors: false });
 
@@ -56,11 +86,20 @@ export async function readConfigFile(
       path: filePath,
       line: pos?.line,
       col: pos?.col,
-      detail: first.message.replace(/\s+/g, ' ').trim(),
+      detail: stripTerminalEscapes(first.message).replace(/\s+/g, ' ').trim(),
     });
   }
 
-  const raw = doc.toJS();
+  let raw: unknown;
+  try {
+    raw = doc.toJS({ maxAliasCount: MAX_YAML_ALIASES });
+  } catch (error) {
+    throw diagnostics.SKILLS_CONFIG_PARSE_ERROR({
+      path: filePath,
+      detail: stripTerminalEscapes(error instanceof Error ? error.message : String(error)),
+    });
+  }
+
   const { config, warnings } = validateRawConfig(raw, { path: filePath, layer });
   return { path: filePath, config, warnings };
 }
@@ -240,7 +279,7 @@ export async function loadConfigLayers(
         const discovered = discoverConfigFile(getLocalConfigPath(cwd));
         if (discovered) {
           if (discovered.warning) emitWarning(discovered.warning);
-          const parsed = await readConfigFile(discovered.path, 'local');
+          const parsed = await readConfigFile(discovered.path, 'local', cwd);
           for (const warning of parsed.warnings) emitWarning(warning);
           mergeLayerInto(merged, origins, parsed.config, 'local');
           sources.local = parsed.path;

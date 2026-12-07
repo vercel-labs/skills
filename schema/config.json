@@ -57,7 +57,7 @@
         }
       ],
       "default": true,
-      "description": "Security audit checks (boolean shorthand or { enabled, exclude })."
+      "description": "Security audit checks (boolean shorthand or { enabled, exclude }; global config only, ignored in local skills.config.yaml)."
     },
     "fullDepth": {
       "type": "boolean",

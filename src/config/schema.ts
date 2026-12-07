@@ -9,10 +9,16 @@ import type {
   SkillsConfig,
 } from '../api/types.ts';
 import { diagnostics } from '../diagnostics.ts';
+import { sanitizeMetadata } from '../skills/sanitize.ts';
 
 export type ConfigLayer = 'local' | 'global' | 'file';
 
-export const GLOBAL_ONLY_KEYS = new Set<string>(['scope', 'telemetry']);
+export const GLOBAL_ONLY_KEYS = new Set<string>(['scope', 'telemetry', 'audit']);
+
+export function isGlobalOnlyKeyPath(key: string): boolean {
+  const topLevel = key.split('.')[0]!;
+  return GLOBAL_ONLY_KEYS.has(topLevel);
+}
 
 export const TOP_LEVEL_CONFIG_KEYS = [
   'scope',
@@ -119,7 +125,7 @@ function validateAgentArray(
   const list = validateStringArray(value, path, key, warnings);
   if (!list) return undefined;
   const valid = Object.keys(agentConfigs);
-  const invalid = list.filter((id) => !isKnownAgent(id));
+  const invalid = list.filter((id) => !isKnownAgent(id)).map((id) => sanitizeMetadata(id));
   if (invalid.length > 0) {
     warnings.push(
       diagnostics.SKILLS_CONFIG_INVALID_AGENTS({
@@ -171,7 +177,7 @@ export function validateRawConfig(
       warnings.push(
         diagnostics.SKILLS_CONFIG_UNKNOWN_KEY({
           path,
-          key,
+          key: sanitizeMetadata(key),
           valid: validTopLevel,
         })
       );
@@ -278,7 +284,7 @@ export function validateRawConfig(
               warnings.push(
                 diagnostics.SKILLS_CONFIG_UNKNOWN_KEY({
                   path,
-                  key: `audit.${subKey}`,
+                  key: `audit.${sanitizeMetadata(subKey)}`,
                   valid: validAuditKeys.map((k) => `audit.${k}`),
                 })
               );
@@ -380,7 +386,7 @@ export function validateRawConfig(
               warnings.push(
                 diagnostics.SKILLS_CONFIG_UNKNOWN_KEY({
                   path,
-                  key: `agents.${subKey}`,
+                  key: `agents.${sanitizeMetadata(subKey)}`,
                   valid: validAgentKeys.map((k) => `agents.${k}`),
                 })
               );

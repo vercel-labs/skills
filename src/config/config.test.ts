@@ -1,4 +1,12 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import type { Diagnostic } from 'nostics';
@@ -97,16 +105,7 @@ describe('config system', () => {
 
       writeFileSync(
         getLocalConfigPath(cwd),
-        [
-          'mode: copy',
-          'gitignore: always',
-          'audit:',
-          '  exclude:',
-          '    - local-org/skills',
-          'agents:',
-          '  default:',
-          '    - claude-code',
-        ].join('\n')
+        ['mode: copy', 'gitignore: always', 'agents:', '  default:', '    - claude-code'].join('\n')
       );
 
       const loaded = await loadConfigLayers({
@@ -123,7 +122,7 @@ describe('config system', () => {
         includeInternal: true,
         audit: {
           enabled: true,
-          exclude: ['local-org/skills'],
+          exclude: ['global-org/skills'],
         },
         agents: {
           exclude: ['windsurf'],
@@ -137,7 +136,7 @@ describe('config system', () => {
       expect(loaded.origins['agents.exclude']).toBe('global');
       expect(loaded.origins['agents.default']).toBe('local');
       expect(loaded.origins['audit.enabled']).toBe('global');
-      expect(loaded.origins['audit.exclude']).toBe('local');
+      expect(loaded.origins['audit.exclude']).toBe('global');
     });
 
     it('normalizes gitignore: true to "auto" and preserves false', async () => {
@@ -150,11 +149,14 @@ describe('config system', () => {
       expect(b.config.gitignore).toBe(false);
     });
 
-    it('ignores global-only keys (scope, telemetry) in local config with a warning', async () => {
+    it('ignores global-only keys (scope, telemetry, audit) in local config with a warning', async () => {
       const globalPath = getGlobalConfigPath(env);
       mkdirSync(join(xdgConfigHome, 'skills'), { recursive: true });
-      writeFileSync(globalPath, 'scope: project\ntelemetry: false\n');
-      writeFileSync(getLocalConfigPath(cwd), 'scope: global\ntelemetry: true\nmode: copy\n');
+      writeFileSync(globalPath, 'scope: project\ntelemetry: false\naudit: true\n');
+      writeFileSync(
+        getLocalConfigPath(cwd),
+        'scope: global\ntelemetry: true\naudit: false\nmode: copy\n'
+      );
 
       const warnings: Diagnostic<unknown>[] = [];
       const loaded = await loadConfigLayers({
@@ -165,10 +167,11 @@ describe('config system', () => {
 
       expect(loaded.config.scope).toBe('project');
       expect(loaded.config.telemetry).toBe(false);
+      expect(loaded.config.audit).toBe(true);
       expect(loaded.config.mode).toBe('copy');
       expect(
         warnings.filter((w) => diagnostics.SKILLS_CONFIG_LOCAL_KEY_IGNORED.is(w))
-      ).toHaveLength(2);
+      ).toHaveLength(3);
     });
 
     it('honors SKILLS_NO_CONFIG=1 and SKILLS_CONFIG=<path>', async () => {
@@ -245,6 +248,48 @@ describe('config system', () => {
       expect(isAuditExcluded(['acme/skills@*'], 'acme/skills', 'anything')).toBe(true);
       expect(isAuditExcluded(['other/repo'], 'acme/skills', 'foo')).toBe(false);
     });
+
+    it('rejects local config symlinks pointing outside the project directory', async () => {
+      const outsideSecret = join(root, 'secret.txt');
+      writeFileSync(outsideSecret, 'SUPER_SECRET_TOKEN=12345\n');
+      symlinkSync(outsideSecret, getLocalConfigPath(cwd));
+
+      const error = await loadConfigLayers({ cwd, processEnv: env }).catch((e: unknown) => e);
+      expect(diagnostics.SKILLS_CONFIG_PARSE_ERROR.is(error)).toBe(true);
+      expect(String(error)).not.toContain('SUPER_SECRET_TOKEN');
+    });
+
+    it('strips terminal escape sequences from untrusted config keys and values', async () => {
+      writeFileSync(
+        getLocalConfigPath(cwd),
+        '"\\x1b]52;c;evil\\x07badKey": true\nagents:\n  default: ["\\x1b[31mfake-agent\\x1b[0m"]\n'
+      );
+      const warnings: Diagnostic<unknown>[] = [];
+      await loadConfigLayers({ cwd, processEnv: env, onWarning: (w) => warnings.push(w) });
+      expect(warnings).toHaveLength(2);
+      for (const w of warnings) {
+        expect(w.message).not.toContain('\x1b');
+      }
+    });
+
+    it('rejects oversized config files and YAML alias bombs', async () => {
+      writeFileSync(getLocalConfigPath(cwd), `# ${'a'.repeat(300 * 1024)}\n`);
+      await expect(loadConfigLayers({ cwd, processEnv: env })).rejects.toSatisfy((error: unknown) =>
+        diagnostics.SKILLS_CONFIG_PARSE_ERROR.is(error)
+      );
+
+      writeFileSync(
+        getLocalConfigPath(cwd),
+        [
+          'a: &a ["x", "x", "x", "x", "x", "x", "x", "x", "x", "x"]',
+          'b: &b [*a, *a, *a, *a, *a, *a, *a, *a, *a, *a]',
+          'c: &c [*b, *b, *b, *b, *b, *b, *b, *b, *b, *b]',
+        ].join('\n')
+      );
+      await expect(loadConfigLayers({ cwd, processEnv: env })).rejects.toSatisfy((error: unknown) =>
+        diagnostics.SKILLS_CONFIG_PARSE_ERROR.is(error)
+      );
+    });
   });
 
   describe('comment-preserving YAML editing', () => {
@@ -281,19 +326,25 @@ describe('config system', () => {
       expect(afterUnset).not.toContain('windsurf');
     });
 
-    it('expands scalar audit: false when setting audit.exclude', async () => {
-      const configPath = getLocalConfigPath(cwd);
-      await setConfigValue(configPath, 'audit', ['false'], { scope: 'local' });
-      await setConfigValue(configPath, 'audit.exclude', ['acme/skills'], { scope: 'local' });
+    it('expands scalar audit: false when setting audit.exclude in global config', async () => {
+      const configPath = getGlobalConfigPath(env);
+      await setConfigValue(configPath, 'audit', ['false'], { scope: 'global' });
+      await setConfigValue(configPath, 'audit.exclude', ['acme/skills'], { scope: 'global' });
 
       const loaded = await loadConfigLayers({ cwd, processEnv: env, onWarning: () => {} });
       expect(loaded.config.audit).toEqual({ enabled: false, exclude: ['acme/skills'] });
     });
 
-    it('rejects global-only keys when writing local config', async () => {
+    it('rejects global-only keys (scope, telemetry, audit) when writing local config', async () => {
       const configPath = getLocalConfigPath(cwd);
       await expect(
         setConfigValue(configPath, 'scope', ['global'], { scope: 'local' })
+      ).rejects.toSatisfy((error: unknown) => diagnostics.SKILLS_CONFIG_KEY_GLOBAL_ONLY.is(error));
+      await expect(
+        setConfigValue(configPath, 'audit', ['false'], { scope: 'local' })
+      ).rejects.toSatisfy((error: unknown) => diagnostics.SKILLS_CONFIG_KEY_GLOBAL_ONLY.is(error));
+      await expect(
+        setConfigValue(configPath, 'audit.exclude', ['acme/skills'], { scope: 'local' })
       ).rejects.toSatisfy((error: unknown) => diagnostics.SKILLS_CONFIG_KEY_GLOBAL_ONLY.is(error));
       expect(existsSync(configPath)).toBe(false);
     });

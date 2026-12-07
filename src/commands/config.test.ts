@@ -62,7 +62,22 @@ describe('skills config CLI & integration', () => {
     expect(setScopeGlobal.exitCode).toBe(0);
     expect(existsSync(join(homeDir, '.config', 'skills', 'config.yaml'))).toBe(true);
 
-    const setAuditExclude = cli(['config', 'set', 'audit.exclude', 'acme-org/internal-skills']);
+    const setAuditExcludeLocal = cli([
+      'config',
+      'set',
+      'audit.exclude',
+      'acme-org/internal-skills',
+    ]);
+    expect(setAuditExcludeLocal.exitCode).toBe(1);
+    expect(setAuditExcludeLocal.stderr).toContain('SKILLS_CONFIG_KEY_GLOBAL_ONLY');
+
+    const setAuditExclude = cli([
+      'config',
+      'set',
+      '-g',
+      'audit.exclude',
+      'acme-org/internal-skills',
+    ]);
     expect(setAuditExclude.exitCode).toBe(0);
 
     const getMode = cli(['config', 'get', 'mode']);
@@ -76,7 +91,7 @@ describe('skills config CLI & integration', () => {
     expect(parsed.effective.scope).toEqual({ value: 'global', source: 'global' });
     expect(parsed.effective['audit.exclude']).toEqual({
       value: ['acme-org/internal-skills'],
-      source: 'local',
+      source: 'global',
     });
 
     const validateOk = cli(['config', 'validate']);
