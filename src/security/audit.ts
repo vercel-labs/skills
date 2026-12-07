@@ -8,6 +8,7 @@ import type { ParsedSource, Skill } from '../types.ts';
 import { pc } from '../ui/color.ts';
 import { mapConcurrent } from '../utils/concurrency.ts';
 import { isEnabled as isTelemetryEnabled } from '../utils/telemetry.ts';
+import { isAuditExcluded } from '../config/schema.ts';
 
 const AUDIT_URL = 'https://www.skills.sh/tele/audit';
 const AUDIT_DETAIL_URL = 'https://skills.sh/api/v1/skills/audit';
@@ -84,7 +85,31 @@ type AuditDetail = Pick<
   slug: string;
 };
 
+export interface AuditPolicy {
+  enabled?: boolean;
+  /** Force audits on even when DISABLE_TELEMETRY/DO_NOT_TRACK is set (CLI `--audit`). */
+  forceEnabled?: boolean;
+  exclude?: readonly string[];
+}
+
+let auditPolicy: AuditPolicy | undefined;
+
+export function setAuditPolicy(policy: AuditPolicy | undefined): void {
+  auditPolicy = policy;
+}
+
+function isEnvOptOut(value: string | undefined): boolean {
+  if (!value) return false;
+  const normalized = value.trim().toLowerCase();
+  return normalized !== '0' && normalized !== 'false';
+}
+
 export function isAuditEnabled(): boolean {
+  if (auditPolicy?.forceEnabled) return true;
+  if (auditPolicy?.enabled === false) return false;
+  if (auditPolicy?.enabled === true) {
+    return !isEnvOptOut(process.env.DISABLE_TELEMETRY) && !isEnvOptOut(process.env.DO_NOT_TRACK);
+  }
   return isTelemetryEnabled();
 }
 
@@ -222,7 +247,9 @@ export async function fetchAuditData(
   timeoutMs = 3000
 ): Promise<AuditResponse | null> {
   if (!isAuditEnabled()) return null;
-  const uniqueSlugs = [...new Set(skillSlugs)];
+  const uniqueSlugs = [...new Set(skillSlugs)].filter(
+    (slug) => !isAuditExcluded(auditPolicy?.exclude, source, slug)
+  );
   if (uniqueSlugs.length === 0) return null;
 
   const controller = new AbortController();
