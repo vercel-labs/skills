@@ -224,6 +224,16 @@ This is a test skill.
       expect(existsSync(join(skillsDir, 'skill-three'))).toBe(true);
     });
 
+    it('rejects unknown options without removing anything', () => {
+      const result = runCli(['remove', '--dry-run', 'skill-one', '-y'], testDir);
+
+      expect(result.exitCode).toBe(1);
+      expect(result.stderr).toContain('Unknown option: --dry-run');
+      expect(existsSync(join(skillsDir, 'skill-one'))).toBe(true);
+      expect(existsSync(join(skillsDir, 'skill-two'))).toBe(true);
+      expect(existsSync(join(skillsDir, 'skill-three'))).toBe(true);
+    });
+
     it('should remove multiple skills by name', () => {
       const result = runCli(['remove', 'skill-one', 'skill-two', '-y'], testDir);
 
