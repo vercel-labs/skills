@@ -23,6 +23,7 @@ import { filterSkills, getSkillDisplayName } from '../skills/discovery.ts';
 import { sanitizeName } from '../agents/installer.ts';
 import { withGitHubRepoInfoCache } from '../sources/parser.ts';
 import { flushTelemetry, setVersion } from '../utils/telemetry.ts';
+import { addPathsToGitignore, collectInstalledPathsForGitignore } from '../utils/gitignore.ts';
 import type { AgentType, Skill } from '../types.ts';
 import { version } from './version.ts';
 import { assertKnownAgents, isAgentAllowed, resolveConfig, type ResolvedConfig } from './config.ts';
@@ -112,6 +113,22 @@ async function install(
     const installed = await collectInstalled(skills, results);
     if (config.lockfile && installed.length > 0) {
       await recordLock(fetched, installed, config, config.mode === 'copy');
+    }
+    if (config.scope === 'project' && config.gitignore === 'always' && installed.length > 0) {
+      const writtenPaths = results
+        .filter((r) => r.success)
+        .flatMap((r) =>
+          r.skipped ? (r.canonicalPath ? [r.canonicalPath] : []) : [r.canonicalPath, r.path]
+        )
+        .filter((p): p is string => Boolean(p));
+      try {
+        const paths = await collectInstalledPathsForGitignore(config.cwd, writtenPaths);
+        if (paths.length > 0) {
+          await addPathsToGitignore({ cwd: config.cwd, paths });
+        }
+      } catch {
+        // Best-effort: .gitignore is advisory and must not leak untyped errors from the API.
+      }
     }
     if (config.telemetry && installed.length > 0) {
       setVersion(version);

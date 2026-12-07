@@ -1,6 +1,6 @@
 {
   "name": "skills",
-  "version": "1.10.0",
+  "version": "1.10.1",
   "description": "The open agent skills ecosystem",
   "type": "module",
   "exports": {
@@ -20,6 +20,7 @@
     "dist",
     "bin",
     "docs",
+    "schema",
     "README.md",
     "ThirdPartyNoticeText.txt"
   ],
@@ -162,7 +163,7 @@
   "packageManager": "pnpm@12.18.0",
   "dependencies": {
     "nostics": "^1.4.0",
-    "tar": "^7.5.22",
+    "tar": "^8.1.2",
     "yaml": "^2.9.1"
   }
 }

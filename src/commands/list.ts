@@ -2,18 +2,20 @@ import { formatList, kebabToTitle, shortenPath } from '../ui/format.ts';
 import type { AgentType } from '../types.ts';
 import { agents } from '../agents/definitions.ts';
 import { diagnostics, formatError } from '../diagnostics.ts';
-import { parseCliArgs, throwFirstError } from './args.ts';
+import { verifyCliArgs } from './args.ts';
 import { listInstalledSkills, type InstalledSkill } from '../agents/installer.ts';
 import { getSkillListState, type ListLockEntry } from '../skills/list-state.ts';
 import { sanitizeMetadata } from '../skills/sanitize.ts';
 import { readSkillLock } from '../lock/global.ts';
 import { readLocalLock } from '../lock/local.ts';
+import type { SkillsConfig } from '../api/types.ts';
 import { BOLD, CYAN, DIM, RESET, YELLOW } from '../ui/color.ts';
 
 interface ListOptions {
   global?: boolean;
   agent?: string[];
   json?: boolean;
+  noConfig?: boolean;
 }
 
 /** ` (renamed from <name>)` for a skill installed under another name, else empty. */
@@ -24,13 +26,15 @@ function renamedLabel(entry: ListLockEntry | undefined): string {
 }
 
 export function parseListOptions(args: string[]): ListOptions {
-  const { values, errors } = parseCliArgs(args, {
+  const { values } = verifyCliArgs(args, {
     global: { type: 'boolean', short: 'g' },
+    project: { type: 'boolean', short: 'p' },
     json: { type: 'boolean' },
+    'no-config': { type: 'boolean' },
     agent: { type: 'list', short: 'a', value: 'an agent name' },
   });
-  throwFirstError(errors);
-  return { global: values.global, json: values.json, agent: values.agent };
+  const global = values.global ? true : values.project ? false : undefined;
+  return { global, json: values.json, agent: values.agent, noConfig: values['no-config'] };
 }
 
 /** Listing is read-only, so an unusable lock only costs source info. */
@@ -51,11 +55,11 @@ async function readLockOrWarn(
   }
 }
 
-export async function runList(args: string[]): Promise<void> {
+export async function runList(args: string[], config?: SkillsConfig): Promise<void> {
   const options = parseListOptions(args);
 
-  // Default to project only (local), use -g for global
-  const scope = options.global === true ? true : false;
+  // Default to project (or global when configured), overridden by -g / -p
+  const scope = options.global !== undefined ? options.global : config?.scope === 'global';
 
   // Validate agent filter if provided
   let agentFilter: AgentType[] | undefined;

@@ -13,6 +13,8 @@ import {
 } from '../../agents/definitions.ts';
 import { detectAgent, getAgentType } from '../../agents/detect.ts';
 import { getLastSelectedAgents, saveSelectedAgents } from '../../lock/global.ts';
+import { isAgentAllowed } from '../../api/config.ts';
+import type { AgentsConfig } from '../../api/types.ts';
 import type { AgentType, Spinner } from '../../types.ts';
 
 // Helper to check if a value is a cancel symbol (works with both clack and our custom prompts)
@@ -188,23 +190,67 @@ export async function promptForAgents(
 /**
  * Agents picked automatically (detected, the agent we run inside, or every agent
  * with --yes) that have no global skills directory are skipped with one notice
- * on a global install, instead of failing once per skill. Agents named with
- * --agent keep that error, and so does a selection where no agent supports
- * global installs.
- * `--agent '*'` selects every agent like --yes does, so it is not named.
+ * on a global install, instead of failing once per skill. Explicit choices keep
+ * that error, and so does a selection where no agent supports global installs.
  */
 export function skipAgentsWithoutGlobalDir(
   targetAgents: AgentType[],
-  options: { global: boolean; agent?: string[] }
+  { global, explicitlySelected }: { global: boolean; explicitlySelected?: ReadonlySet<AgentType> }
 ): AgentType[] {
-  const named = options.agent !== undefined && !options.agent.includes('*');
-  if (!options.global || named) return targetAgents;
-  const skipped = targetAgents.filter((a) => agents[a].globalSkillsDir === undefined);
-  if (skipped.length === 0 || skipped.length === targetAgents.length) return targetAgents;
+  if (!global) return targetAgents;
+  const skipped = targetAgents.filter(
+    (a) => agents[a].globalSkillsDir === undefined && !explicitlySelected?.has(a)
+  );
+  if (skipped.length === 0 || !targetAgents.some((a) => agents[a].globalSkillsDir !== undefined)) {
+    return targetAgents;
+  }
   p.log.info(
     `Skipping ${skipped.map((a) => agents[a].displayName).join(', ')}: no global skills directory`
   );
-  return targetAgents.filter((a) => agents[a].globalSkillsDir !== undefined);
+  return targetAgents.filter(
+    (a) => agents[a].globalSkillsDir !== undefined || explicitlySelected?.has(a)
+  );
+}
+
+interface AgentSelection {
+  agents: AgentType[];
+  scope: boolean | undefined;
+  explicit: boolean;
+  automatic?: 'all' | 'detected';
+}
+
+/** Resolve the install scope before filtering and reporting automatic targets. */
+export async function finalizeTargetAgents(
+  chosen: AgentSelection,
+  options: {
+    yes?: boolean;
+    explicitlySelected: ReadonlySet<AgentType>;
+    onCancel?: () => Promise<void>;
+  }
+): Promise<{ targetAgents: AgentType[]; installGlobally: boolean }> {
+  let scope = chosen.scope;
+  if (
+    scope === undefined &&
+    !options.yes &&
+    chosen.agents.some((a) => agents[a].globalSkillsDir !== undefined)
+  ) {
+    scope = await promptForInstallScope(options.onCancel);
+  }
+  const installGlobally = scope ?? false;
+  const targetAgents = chosen.explicit
+    ? chosen.agents
+    : skipAgentsWithoutGlobalDir(chosen.agents, {
+        global: installGlobally,
+        explicitlySelected: options.explicitlySelected,
+      });
+  if (chosen.automatic === 'all') {
+    p.log.info(`Installing to all ${targetAgents.length} agents`);
+  } else if (chosen.automatic === 'detected') {
+    p.log.info(
+      `Installing to: ${targetAgents.map((a) => pc.cyan(agents[a].displayName)).join(', ')}`
+    );
+  }
+  return { targetAgents, installGlobally };
 }
 
 /**
@@ -244,9 +290,13 @@ export async function promptForInstallScope(onCancel?: () => Promise<void>): Pro
  */
 export async function selectAgentsInteractive(options: {
   global?: boolean;
+  agentsConfig?: AgentsConfig;
 }): Promise<AgentType[] | symbol> {
+  const allowed = (a: AgentType) =>
+    !options.agentsConfig || isAgentAllowed(a, options.agentsConfig);
   // Filter out agents that don't support global installation when --global is used
-  const supportsGlobalFilter = (a: AgentType) => !options.global || agents[a].globalSkillsDir;
+  const supportsGlobalFilter = (a: AgentType) =>
+    allowed(a) && (!options.global || Boolean(agents[a].globalSkillsDir));
   const coveredByCanonical = (a: AgentType) =>
     options.global ? readsCanonicalGlobally(a) : isUniversalAgent(a);
   const isLocked = (a: AgentType) => supportsGlobalFilter(a) && coveredByCanonical(a);
@@ -348,7 +398,7 @@ export const EVE_AGENT_LABEL = 'eve agent';
  * and `explicit` is true when the user chose the agents in a prompt.
  */
 export async function chooseTargetAgents(
-  options: { agent?: string[]; yes?: boolean; global?: boolean },
+  options: { agent?: string[]; yes?: boolean; global?: boolean; agentsConfig?: AgentsConfig },
   spinner: Spinner,
   hooks: {
     /** Runs before exiting when the user cancels a prompt. */
@@ -356,10 +406,13 @@ export async function chooseTargetAgents(
     /** Offer a detected Eve project as the only target. Without it Eve gets no special handling. */
     eve?: { interactive: boolean; promptMessage: string };
   } = {}
-): Promise<{ agents: AgentType[]; scope: boolean | undefined; explicit: boolean }> {
+): Promise<AgentSelection> {
   const { onCancel, eve } = hooks;
+  const agentsConfig = options.agentsConfig;
+  const filterAllowed = (list: AgentType[]): AgentType[] =>
+    agentsConfig ? list.filter((agent) => isAgentAllowed(agent, agentsConfig)) : list;
   let scope = options.global;
-  const allAgents = Object.keys(agents) as AgentType[];
+  const allAgents = filterAllowed(Object.keys(agents) as AgentType[]);
   const cancel = async (): Promise<never> => {
     await onCancel?.();
     exitInstallationCancelled();
@@ -367,22 +420,21 @@ export async function chooseTargetAgents(
   const pickInteractively = async () => {
     // Ask the scope first: a global prompt offers agents with their own global dir.
     scope ??= await promptForInstallScope(onCancel);
-    const selected = await selectAgentsInteractive({ global: scope });
+    const selected = await selectAgentsInteractive({ global: scope, agentsConfig });
     if (isCancelled(selected)) await cancel();
     return { agents: selected as AgentType[], scope, explicit: true };
   };
 
   if (options.agent?.includes('*')) {
-    // --agent '*' selects all agents
-    p.log.info(`Installing to all ${allAgents.length} agents`);
-    return { agents: allAgents, scope, explicit: false };
+    // --agent '*' selects all allowed agents
+    return { agents: allAgents, scope, explicit: false, automatic: 'all' };
   }
   if (options.agent && options.agent.length > 0) {
     // Already validated at the start of runAdd.
     return { agents: options.agent as AgentType[], scope, explicit: false };
   }
 
-  const installedAgents = await detectAgentsWithSpinner(spinner);
+  const installedAgents = filterAllowed(await detectAgentsWithSpinner(spinner));
 
   // Eve has no global skills directory, so a global install never prefers it.
   if (
@@ -402,14 +454,16 @@ export async function chooseTargetAgents(
 
   if (installedAgents.length === 0) {
     if (options.yes) {
-      p.log.info('Installing to all agents');
-      return { agents: allAgents, scope, explicit: false };
+      return { agents: allAgents, scope, explicit: false, automatic: 'all' };
     }
     p.log.info('Select agents to install skills to');
     const selected = await promptForAgents(
       'Which agents do you want to install to?',
       allAgents
-        .filter((agent) => !eve || agent !== 'eve')
+        .filter(
+          (agent) =>
+            (!eve || agent !== 'eve') && (!scope || agents[agent].globalSkillsDir !== undefined)
+        )
         .map((agent) => ({ value: agent, label: agents[agent].displayName }))
     );
     if (isCancelled(selected)) await cancel();
@@ -418,10 +472,12 @@ export async function chooseTargetAgents(
 
   if (installedAgents.length === 1 || options.yes) {
     // Auto-select detected agents + ensure universal agents are included
-    p.log.info(
-      `Installing to: ${installedAgents.map((a) => pc.cyan(agents[a].displayName)).join(', ')}`
-    );
-    return { agents: ensureUniversalAgents(installedAgents), scope, explicit: false };
+    return {
+      agents: filterAllowed(ensureUniversalAgents(installedAgents)),
+      scope,
+      explicit: false,
+      automatic: 'detected',
+    };
   }
 
   return pickInteractively();
