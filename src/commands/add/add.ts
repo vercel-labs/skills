@@ -92,6 +92,7 @@ import {
 } from './pipeline.ts';
 import { handleWellKnownSkills } from './well-known.ts';
 import {
+  applyAddGitignore,
   reportInstallResults,
   groupByPlugin,
   pushByPlugin,
@@ -134,6 +135,8 @@ export interface AddOptions {
   bypassAudit?: boolean;
   /** Force skills.sh security audit checks (overrides `audit: false` in config). */
   audit?: boolean;
+  /** Add or skip adding project-scoped installed skill paths to `.gitignore`. */
+  gitignore?: boolean;
   /** Disable telemetry for this invocation (`--no-telemetry`). */
   noTelemetry?: boolean;
   /** Ignore local and global config files (`--no-config`). */
@@ -929,6 +932,18 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
       }
     }
 
+    // Update .gitignore for project-scoped installs when --gitignore or config `gitignore: always` is set
+    const shouldUpdateGitignore =
+      options.gitignore !== undefined ? options.gitignore : cliConfig?.gitignore === 'always';
+    if (shouldUpdateGitignore && successful.length > 0 && !installGlobally) {
+      const writtenPaths = successful
+        .flatMap((r) =>
+          r.skipped ? (r.canonicalPath ? [r.canonicalPath] : []) : [r.canonicalPath, r.path]
+        )
+        .filter((p): p is string => Boolean(p));
+      await applyAddGitignore(cwd, writtenPaths);
+    }
+
     // JSON output: one entry per skill, collapsing per-skill×agent results.
     // A skill is failed if any target failed, otherwise installed.
     if (jsonMode) {
@@ -1111,6 +1126,8 @@ const ADD_OPTIONS = {
   rename: { type: 'string', value: 'a skill name' },
   'bypass-audit': { type: 'boolean' },
   audit: { type: 'boolean' },
+  gitignore: { type: 'boolean' },
+  'no-gitignore': { type: 'boolean' },
 } as const;
 
 // Parse and verify command line options from args array.
@@ -1128,6 +1145,12 @@ export function parseAddOptions(args: string[]): {
       ? false
       : undefined;
   const audit = values.audit ? true : values['bypass-audit'] ? false : undefined;
+  let gitignore: boolean | undefined;
+  for (const arg of args) {
+    if (arg === '--') break;
+    if (arg === '--gitignore') gitignore = true;
+    else if (arg === '--no-gitignore') gitignore = false;
+  }
   const options: AddOptions = {
     global,
     yes: values.yes,
@@ -1145,6 +1168,7 @@ export function parseAddOptions(args: string[]): {
     subagent: values.subagent,
     bypassAudit: values['bypass-audit'],
     audit,
+    gitignore,
     noTelemetry: values['no-telemetry'],
     noConfig: values['no-config'],
   };

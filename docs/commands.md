@@ -84,6 +84,8 @@ For GitHub tree lookups, `skills` first tries the API anonymously, then an expli
 | `--all`                   | Install all skills to all agents without prompts                                                                                                            |
 | `-q, --quiet`             | Suppress informational output                                                                                                                               |
 | `--bypass-audit`          | Skip skills.sh security audit checks                                                                                                                        |
+| `--gitignore`             | Add project-scoped installed skill paths to `.gitignore` (skips target folders already ignored)                                                             |
+| `--no-gitignore`          | Do not modify `.gitignore` (overrides `gitignore: always` in config)                                                                                        |
 
 ### Examples
 
@@ -406,13 +408,29 @@ When two skills share a name, sync applies these rules in order:
 | `--no-remote`             | Skip installing and removing remote skills                  |
 | `--include <patterns...>` | Include skills by package or `package#skill` pattern        |
 | `--exclude <patterns...>` | Exclude skills by package or `package#skill` pattern        |
-| `-r, --recursive`         | Also read dependencies of workspace packages                |
-| `--frozen-lockfile`       | Fail instead of changing `skills-lock.json` (default in CI) |
-| `--no-frozen-lockfile`    | Allow `skills-lock.json` to change in CI                    |
+| `-r, --recursive`         | Also read dependencies of workspace packages                                     |
+| `--frozen-lockfile`       | Fail instead of changing `skills-lock.json` (default in CI)                      |
+| `--no-frozen-lockfile`    | Allow `skills-lock.json` to change in CI                                         |
+| `--gitignore [mode]`      | Manage `.gitignore` for synced skills: `auto`, `always`, `never` (default `auto`) |
+| `--no-gitignore`          | Do not modify `.gitignore`                                                       |
 
 The include/exclude filters apply to both packaged and remote skills. For remote
 skills, the package pattern matches the package declaring the entry (`.` for the
 project's own field). Eve always receives copies because it rewrites skill frontmatter.
+
+By default (`--gitignore auto`), sync maintains a `# skills:start` / `# skills:end`
+section in `.gitignore` with the vendored skill paths when running inside a Git
+repository or when `.gitignore` already exists. If a target folder (such as
+`.agents/skills/` or `.claude/skills/`) is already ignored by existing `.gitignore`
+rules, sync skips appending entries under it. Stale entries are removed when synced
+skills are pruned, while existing entries for other agents remain intact for active
+skills so teammates using different agents do not conflict. Pass `--gitignore` (or
+`--gitignore always`) to manage `.gitignore` even outside a Git repository, or
+`--no-gitignore` (`--gitignore never`) to leave `.gitignore` untouched. You can
+also configure the default in `skills.config.yaml` via `gitignore: auto | always | false`
+(with `gitignore: always` also enabling automatic `.gitignore` updates for
+project-scoped `skills add`). Under `--frozen-lockfile`, `auto` mode leaves
+`.gitignore` unchanged.
 
 With `--frozen-lockfile`, sync installs only what `skills-lock.json` already records.
 It exits with code 1 and changes nothing when a packaged skill is missing from the
