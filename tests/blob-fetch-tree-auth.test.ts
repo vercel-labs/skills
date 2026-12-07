@@ -15,7 +15,12 @@ vi.mock('node:child_process', async (importActual) => {
   return { ...actual, execFile: vi.fn() };
 });
 
-import { fetchRepoTree, resetRepoTreeAuthState } from '../src/blob.ts';
+import {
+  fetchRepoTree,
+  fetchTreeCommit,
+  resetRepoTreeAuthState,
+  tryBlobInstall,
+} from '../src/sources/blob.ts';
 
 const SAMPLE_TREE = {
   sha: 'deadbeef',
@@ -190,6 +195,52 @@ describe('fetchRepoTree lazy auth fallback', () => {
     expect(args).toEqual(expect.arrayContaining(['--hostname', 'github.example.com']));
   });
 
+  it('keeps an explicit github.com host and its token off GH_HOST', async () => {
+    vi.stubEnv('GH_HOST', 'ghe.corp.internal');
+    fetchMock
+      .mockResolvedValueOnce(notFoundResponse())
+      .mockResolvedValueOnce(okResponse(SAMPLE_TREE));
+
+    const result = await fetchRepoTree('owner/repo', 'main', () => 'ghp_fake_token', 'github.com');
+
+    expect(result?.sha).toBe('deadbeef');
+    const urls = fetchMock.mock.calls.map(([url]) => String(url));
+    expect(urls).toHaveLength(2);
+    for (const url of urls) expect(url.startsWith('https://api.github.com/')).toBe(true);
+  });
+
+  it('keeps tryBlobInstall on api.github.com when GH_HOST is set', async () => {
+    vi.stubEnv('GH_HOST', 'ghe.corp.internal');
+    fetchMock.mockImplementation(async () => notFoundResponse());
+    // One `gh api` attempt per candidate branch (HEAD, main, master).
+    for (let i = 0; i < 3; i++) mockGhApiError();
+
+    const result = await tryBlobInstall('vercel/skills', { getToken: () => 'ghp_fake_token' });
+
+    expect(result).toBeNull();
+    expect(fetchMock).toHaveBeenCalled();
+    for (const [url] of fetchMock.mock.calls) {
+      expect(String(url).startsWith('https://api.github.com/')).toBe(true);
+    }
+    expect(execFile).toHaveBeenCalled();
+    for (const [, args] of vi.mocked(execFile).mock.calls) {
+      expect(args).toEqual(expect.arrayContaining(['--hostname', 'github.com']));
+    }
+  });
+
+  it.each(['owner/repo/../other', '../etc/passwd', 'owner/..', 'owner repo'])(
+    'rejects malformed owner/repo %j without a request',
+    async (ownerRepo) => {
+      const tree = { sha: 'a'.repeat(40), branch: 'main', tree: [] };
+
+      expect(await fetchRepoTree(ownerRepo, 'main', () => 'ghp_fake_token')).toBeNull();
+      expect(await fetchTreeCommit(ownerRepo, tree, () => 'ghp_fake_token')).toBeNull();
+      expect(await tryBlobInstall(ownerRepo)).toBeNull();
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(execFile).not.toHaveBeenCalled();
+    }
+  );
+
   it('does not flip the session rate-limit flag on a private-repo 404', async () => {
     // A 404 is per-repo, not an IP-level rate limit, so a later source must
     // still attempt the unauthenticated request first.
@@ -268,6 +319,63 @@ describe('fetchRepoTree lazy auth fallback', () => {
     const secondCallFirstInit = fetchMock.mock.calls[2]?.[1] as RequestInit;
     expect((secondCallFirstInit.headers as Record<string, string>)['Authorization']).toBe(
       'Bearer ghp_fake_token'
+    );
+  });
+});
+
+describe('fetchTreeCommit', () => {
+  const COMMIT = 'a'.repeat(40);
+  const tree = { sha: 'deadbeef', branch: 'main', tree: [] };
+  let fetchMock: ReturnType<typeof vi.fn>;
+  let originalFetch: typeof globalThis.fetch;
+
+  beforeEach(() => {
+    resetRepoTreeAuthState();
+    originalFetch = globalThis.fetch;
+    fetchMock = vi.fn();
+    globalThis.fetch = fetchMock as unknown as typeof globalThis.fetch;
+    vi.mocked(execFile).mockReset();
+  });
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  it('returns the branch tip whose tree is the fetched tree', async () => {
+    fetchMock.mockResolvedValueOnce(
+      okResponse([{ sha: COMMIT, commit: { tree: { sha: 'deadbeef' } } }])
+    );
+
+    expect(await fetchTreeCommit('vercel/skills', tree)).toBe(COMMIT);
+    expect(fetchMock.mock.calls[0]?.[0]).toBe(
+      'https://api.github.com/repos/vercel/skills/commits?per_page=1&sha=main'
+    );
+  });
+
+  it('accepts the commit SHA the Trees API reports for a branch', async () => {
+    fetchMock.mockResolvedValueOnce(
+      okResponse([{ sha: COMMIT, commit: { tree: { sha: 'root-tree' } } }])
+    );
+
+    expect(await fetchTreeCommit('vercel/skills', { ...tree, sha: COMMIT })).toBe(COMMIT);
+  });
+
+  it('returns null when the branch moved after the tree was fetched', async () => {
+    fetchMock.mockResolvedValueOnce(
+      okResponse([{ sha: COMMIT, commit: { tree: { sha: 'newer-tree' } } }])
+    );
+
+    expect(await fetchTreeCommit('vercel/skills', tree)).toBeNull();
+  });
+
+  it('asks for the default branch when the tree came from HEAD', async () => {
+    fetchMock.mockResolvedValueOnce(
+      okResponse([{ sha: COMMIT, commit: { tree: { sha: 'deadbeef' } } }])
+    );
+
+    expect(await fetchTreeCommit('vercel/skills', { ...tree, branch: 'HEAD' })).toBe(COMMIT);
+    expect(fetchMock.mock.calls[0]?.[0]).toBe(
+      'https://api.github.com/repos/vercel/skills/commits?per_page=1'
     );
   });
 });

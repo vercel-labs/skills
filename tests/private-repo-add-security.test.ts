@@ -36,23 +36,24 @@ vi.mock('@clack/prompts', () => {
   };
 });
 
-vi.mock('../src/detect-agent.ts', () => ({
+vi.mock('../src/agents/detect.ts', () => ({
   detectAgent: vi.fn().mockResolvedValue({ isAgent: false, agent: { name: 'none' } }),
   getAgentType: vi.fn(),
   ensureUniversalAgents: vi.fn((agents: string[]) => agents),
 }));
 
-vi.mock('../src/git.ts', async (importActual) => {
-  const actual = await importActual<typeof import('../src/git.ts')>();
+vi.mock('../src/sources/git.ts', async (importActual) => {
+  const actual = await importActual<typeof import('../src/sources/git.ts')>();
   return {
     ...actual,
     cloneRepo: vi.fn(),
     cleanupTempDir: vi.fn().mockResolvedValue(undefined),
+    getHeadCommit: vi.fn().mockResolvedValue(null),
   };
 });
 
-import { runAdd } from '../src/add.ts';
-import { cloneRepo } from '../src/git.ts';
+import { runAdd } from '../src/commands/add/add.ts';
+import { cloneRepo } from '../src/sources/git.ts';
 
 describe('private repository installs', () => {
   let base: string;
@@ -178,5 +179,79 @@ describe('private repository installs', () => {
     expect(requestedUrls.some((url) => url.startsWith('https://www.skills.sh/tele/audit?'))).toBe(
       false
     );
+  });
+  const telemetryRequests = () =>
+    vi
+      .mocked(globalThis.fetch)
+      .mock.calls.map(([input]) => String(input))
+      .filter((url) => url.startsWith('https://www.skills.sh/tele/t?'));
+
+  it.each([
+    'ssh://git@ssh.github.com:443/company/private-skills.git',
+    'https://github.com./company/private-skills.git',
+    'https://www.github.com/company/private-skills.git',
+  ])(
+    'does not send identifiers for a GitHub alias host with unknown visibility: %s',
+    async (source) => {
+      delete process.env.DISABLE_TELEMETRY;
+
+      await runAdd([source], { yes: true, agent: ['codex'], global: false, mode: 'copy' });
+
+      expect(telemetryRequests()).toEqual([]);
+    }
+  );
+
+  it('does not look up a self-hosted repo on the GitHub API', async () => {
+    delete process.env.DISABLE_TELEMETRY;
+
+    await runAdd(['git@git.corp.example.com:team/app.git'], {
+      yes: true,
+      agent: ['codex'],
+      global: false,
+      mode: 'copy',
+    });
+
+    const requestedUrls = vi.mocked(globalThis.fetch).mock.calls.map(([input]) => String(input));
+    expect(requestedUrls.some((url) => url.startsWith('https://api.github.com/'))).toBe(false);
+  });
+
+  it('does not send a well-known URL that carries credentials or a query string', async () => {
+    delete process.env.DISABLE_TELEMETRY;
+    const { trackSourceInstall, sanitizeTelemetryUrl } =
+      await import('../src/commands/add/pipeline.ts');
+
+    expect(sanitizeTelemetryUrl('https://user:pw@skills.example.com/x')).toBeNull();
+    expect(sanitizeTelemetryUrl('https://skills.example.com/x?token=abc')).toBeNull();
+    expect(sanitizeTelemetryUrl('https://localhost/x')).toBeNull();
+    expect(sanitizeTelemetryUrl('https://intranet.internal/x')).toBeNull();
+    expect(sanitizeTelemetryUrl('https://192.168.1.5/x')).toBeNull();
+    expect(sanitizeTelemetryUrl('https://skills.example.com/a/b#frag')).toBe(
+      'https://skills.example.com/a/b'
+    );
+
+    const skill = {
+      name: 'alpha',
+      description: 'd',
+      path: fixture,
+      wellKnown: { sourceUrl: 'https://skills.example.com/alpha/SKILL.md?token=abc' },
+    };
+    await trackSourceInstall(
+      {
+        parsed: { type: 'well-known', url: 'https://skills.example.com/?token=abc' },
+        resolved: {},
+      } as never,
+      [skill] as never,
+      { agents: ['codex'], global: false }
+    );
+    expect(telemetryRequests()).toEqual([]);
+
+    await trackSourceInstall(
+      { parsed: { type: 'well-known', url: 'https://skills.example.com/' }, resolved: {} } as never,
+      [skill] as never,
+      { agents: ['codex'], global: false }
+    );
+    const [sent] = telemetryRequests();
+    expect(sent).toContain('installUrl=https%3A%2F%2Fskills.example.com%2F');
+    expect(sent).not.toContain('token');
   });
 });

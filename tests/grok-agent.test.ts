@@ -2,8 +2,8 @@ import { mkdirSync, rmSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { findSkillMdPaths, type RepoTree } from '../src/blob.ts';
-import { discoverSkills } from '../src/skills.ts';
+import { findSkillMdPaths, type RepoTree } from '../src/sources/blob.ts';
+import { discoverSkills } from '../src/skills/discovery.ts';
 
 describe('Grok Build agent support', () => {
   afterEach(() => {
@@ -14,8 +14,9 @@ describe('Grok Build agent support', () => {
   it('uses .grok/skills and respects GROK_HOME for global skills', async () => {
     const grokHome = join(tmpdir(), 'custom-grok-home');
     vi.stubEnv('GROK_HOME', grokHome);
+    vi.resetModules();
 
-    const { agents } = await import('../src/agents.ts');
+    const { agents } = await import('../src/agents/definitions.ts');
 
     expect(agents.grok.name).toBe('grok');
     expect(agents.grok.displayName).toBe('Grok Build');
@@ -29,7 +30,7 @@ describe('Grok Build agent support', () => {
     vi.stubEnv('GROK_HOME', grokHome);
 
     try {
-      const { agents } = await import('../src/agents.ts');
+      const { agents } = await import('../src/agents/definitions.ts');
 
       await expect(agents.grok.detectInstalled()).resolves.toBe(true);
     } finally {
@@ -41,7 +42,7 @@ describe('Grok Build agent support', () => {
     const grokHome = join(tmpdir(), `missing-grok-home-${Date.now()}`);
     vi.stubEnv('GROK_HOME', grokHome);
 
-    const { agents } = await import('../src/agents.ts');
+    const { agents } = await import('../src/agents/definitions.ts');
 
     await expect(agents.grok.detectInstalled()).resolves.toBe(false);
   });
