@@ -54,7 +54,10 @@ export function applyRuntimeConfig(
   } else if (overrides.auditOverride === false) {
     setAuditPolicy({ enabled: false, exclude: auditFields.exclude });
   } else if (auditFields.enabled !== undefined || auditFields.exclude !== undefined) {
-    setAuditPolicy({ enabled: auditFields.enabled, exclude: auditFields.exclude });
+    setAuditPolicy({ enabled: auditFields.enabled ?? true, exclude: auditFields.exclude });
+  } else if (config.telemetry === false || overrides.noTelemetry) {
+    // Decouple config telemetry opt-out from security audits.
+    setAuditPolicy({ enabled: true });
   } else {
     setAuditPolicy(undefined);
   }

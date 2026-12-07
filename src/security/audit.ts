@@ -7,7 +7,7 @@ import { getOwnerRepo, lookupGitHubRepo } from '../sources/parser.ts';
 import type { ParsedSource, Skill } from '../types.ts';
 import { pc } from '../ui/color.ts';
 import { mapConcurrent } from '../utils/concurrency.ts';
-import { isTelemetryEnvOptedOut } from '../utils/telemetry.ts';
+import { isEnabled as isTelemetryEnabled } from '../utils/telemetry.ts';
 import { isAuditExcluded } from '../config/schema.ts';
 
 const AUDIT_URL = 'https://www.skills.sh/tele/audit';
@@ -98,10 +98,19 @@ export function setAuditPolicy(policy: AuditPolicy | undefined): void {
   auditPolicy = policy;
 }
 
+function isEnvOptOut(value: string | undefined): boolean {
+  if (!value) return false;
+  const normalized = value.trim().toLowerCase();
+  return normalized !== '0' && normalized !== 'false';
+}
+
 export function isAuditEnabled(): boolean {
   if (auditPolicy?.forceEnabled) return true;
   if (auditPolicy?.enabled === false) return false;
-  return !isTelemetryEnvOptedOut();
+  if (auditPolicy?.enabled === true) {
+    return !isEnvOptOut(process.env.DISABLE_TELEMETRY) && !isEnvOptOut(process.env.DO_NOT_TRACK);
+  }
+  return isTelemetryEnabled();
 }
 
 export function isFlaggedAudit(audit: PartnerAudit | undefined): audit is PartnerAudit {
