@@ -1,4 +1,5 @@
 import { simpleGit } from 'simple-git';
+import { parseEnv } from '@simple-git/argv-parser';
 import { join, normalize, resolve, sep } from 'path';
 import { mkdtemp, mkdir, rm } from 'fs/promises';
 import { tmpdir } from 'os';
@@ -7,6 +8,7 @@ import { promisify } from 'util';
 import { diagnostics } from '../diagnostics.ts';
 import { isGitHubHost } from './github-host.ts';
 import { markClone, unmarkClone } from './clone-marker.ts';
+import { gitEnvForOtherRepo, NO_REPO_EXECUTABLES } from './git-env.ts';
 
 const DEFAULT_CLONE_TIMEOUT_MS = 300_000; // 5 minutes
 const NETWORK_GIT_PROTOCOLS = 'https:http:ssh:git';
@@ -180,7 +182,7 @@ function isAuthFailure(message: string): boolean {
 
 function createGitClient(extraEnv?: NodeJS.ProcessEnv) {
   const env: NodeJS.ProcessEnv = {
-    ...process.env,
+    ...gitEnvForOtherRepo(),
     GIT_TERMINAL_PROMPT: '0',
     GIT_ALLOW_PROTOCOL: NETWORK_GIT_PROTOCOLS,
     // When git-lfs IS installed, tell it not to download LFS content
@@ -224,6 +226,7 @@ function createGitClient(extraEnv?: NodeJS.ProcessEnv) {
       'filter.lfs.clean=',
       'filter.lfs.process=',
       'core.longpaths=true',
+      ...NO_REPO_EXECUTABLES,
     ],
     // simple-git rejects Git options and environment variables that can run
     // commands. Only the flags below are enabled, and each is needed for a
@@ -237,8 +240,6 @@ function createGitClient(extraEnv?: NodeJS.ProcessEnv) {
     //   UrlRewrite, ProtocolOverride: only so caller-controlled GIT_CONFIG_*
     //   values such as `url.<base>.insteadOf` and `protocol.file.allow` keep
     //   working. Clone URLs and refs can never set them.
-    // Pack, Exec, TemplateDir, HooksPath, Submodule, Alias and the other
-    // argv-only flags stay disabled.
     // Calling `.env()` below replaces simple-git's normally inherited process
     // environment. Preserve that existing Git behavior for credentials,
     // configuration, SSH, proxies, editors, pagers, and related tooling. These
@@ -263,6 +264,9 @@ function createGitClient(extraEnv?: NodeJS.ProcessEnv) {
       allowUnsafeSshCommand: true,
       allowUnsafeProtocolOverride: true,
       allowUnsafeUrlRewrite: true,
+      allowUnsafeHooksPath: true,
+      allowUnsafeFsMonitor: true,
+      ...Object.fromEntries(parseEnv(env).vulnerabilities.map(({ category }) => [category, true])),
     },
   });
 
@@ -336,9 +340,15 @@ async function tryGhClone(repo: GitHubRepoInfo, tempDir: string, ref?: string): 
   await execFileAsync('gh', ['repo', 'clone', cloneTarget, tempDir, '--', ...gitFlags], {
     timeout: CLONE_TIMEOUT_MS,
     env: {
-      ...process.env,
+      ...gitEnvForOtherRepo(),
       GIT_TERMINAL_PROMPT: '0',
       GIT_ALLOW_PROTOCOL: NETWORK_GIT_PROTOCOLS,
+      GIT_CONFIG_PARAMETERS: [
+        process.env.GIT_CONFIG_PARAMETERS,
+        ...NO_REPO_EXECUTABLES.map((entry) => `'${entry}'`),
+      ]
+        .filter(Boolean)
+        .join(' '),
     },
   });
   return true;
@@ -492,7 +502,7 @@ export async function isGitPathMissing(repoDir: string, path: string): Promise<b
       {
         encoding: 'utf8',
         timeout: CLONE_TIMEOUT_MS,
-        env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
+        env: { ...gitEnvForOtherRepo(), GIT_OPTIONAL_LOCKS: '0' },
       }
     );
     return !stdout.split('\0').some((entry) => {
@@ -517,7 +527,7 @@ async function revParse(repoDir: string, revision: string): Promise<string | nul
         {
           encoding: 'utf8',
           timeout: CLONE_TIMEOUT_MS,
-          env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0' },
+          env: { ...gitEnvForOtherRepo(), GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0' },
         },
         (error, output) => {
           if (error) reject(error);

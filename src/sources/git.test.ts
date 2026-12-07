@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { rmSync } from 'fs';
+import { devNull } from 'os';
 
 const simpleGitMock = vi.hoisted(() => vi.fn());
 const execFileMock = vi.hoisted(() => vi.fn());
@@ -80,6 +81,9 @@ describe('git clone fallbacks', () => {
   beforeEach(() => {
     simpleGitMock.mockReset();
     execFileMock.mockReset();
+    for (const key of Object.keys(process.env)) {
+      if (key.startsWith('GIT_')) vi.stubEnv(key, undefined);
+    }
   });
 
   afterEach(() => {
@@ -151,6 +155,8 @@ describe('git clone fallbacks', () => {
           'filter.lfs.clean=',
           'filter.lfs.process=',
           'core.longpaths=true',
+          `core.hooksPath=${devNull}`,
+          'core.fsmonitor=false',
         ],
         unsafe: {
           allowUnsafeAskPass: true,
@@ -164,6 +170,8 @@ describe('git clone fallbacks', () => {
           allowUnsafeProtocolOverride: true,
           allowUnsafeSshCommand: true,
           allowUnsafeUrlRewrite: true,
+          allowUnsafeHooksPath: true,
+          allowUnsafeFsMonitor: true,
         },
         allowEnvironment: expect.arrayContaining([
           'EDITOR',
@@ -334,7 +342,11 @@ describe('git clone fallbacks', () => {
       2,
       'gh',
       ['repo', 'clone', 'Giphy/giphy-codex-skills', tempDir, '--', '--depth=1'],
-      expect.any(Object),
+      expect.objectContaining({
+        env: expect.objectContaining({
+          GIT_CONFIG_PARAMETERS: `'core.hooksPath=${devNull}' 'core.fsmonitor=false'`,
+        }),
+      }),
       expect.any(Function)
     );
   });
@@ -534,7 +546,6 @@ describe('git clone fallbacks', () => {
       'allowUnsafePack',
       'allowUnsafeExec',
       'allowUnsafeTemplateDir',
-      'allowUnsafeHooksPath',
       'allowUnsafeSubmodule',
       'allowUnsafeAlias',
     ]) {
