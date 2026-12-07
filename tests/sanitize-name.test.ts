@@ -138,12 +138,26 @@ describe('sanitizeName', () => {
 
     it('maps composed and decomposed forms to the same folder', () => {
       expect(sanitizeName('й'.normalize('NFD'))).toBe(sanitizeName('й'.normalize('NFC')));
+      expect(sanitizeName('Й'.normalize('NFD'))).toBe(sanitizeName('Й'.normalize('NFC')));
+      expect(sanitizeName('äöü'.normalize('NFD'))).toBe('äöü');
+      expect(sanitizeName('é'.normalize('NFD'))).toBe('é');
     });
 
-    it('limits the name to 255 bytes without splitting a character', () => {
+    it('drops unattached combining marks and falls back when nothing else remains', () => {
+      expect(sanitizeName('\u0301')).toBe('unnamed-skill');
+      expect(sanitizeName('\u0301-\u0302')).toBe('unnamed-skill');
+      expect(sanitizeName('\u0301代码')).toBe('代码');
+      expect(sanitizeName('代码 \u0301审查')).toBe('代码-审查');
+    });
+
+    it('limits the name to 255 bytes without splitting a character or grapheme cluster', () => {
       const result = sanitizeName('码'.repeat(300));
       expect(result).toBe('码'.repeat(85));
       expect(Buffer.byteLength(result)).toBe(255);
+
+      const conjunct = sanitizeName('क'.repeat(83) + 'क्ष');
+      expect(conjunct).toBe('क'.repeat(83));
+      expect(Buffer.byteLength(conjunct)).toBe(249);
     });
 
     it('returns the same name when it is sanitized again', () => {
