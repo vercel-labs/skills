@@ -10,7 +10,7 @@ import {
   matchSkillExclusions,
   matchSkillGlob,
 } from '../../skills/discovery.ts';
-import type { InstallMode } from '../../agents/installer.ts';
+import { getCanonicalPath, getInstallPath, type InstallMode } from '../../agents/installer.ts';
 import { agents } from '../../agents/definitions.ts';
 import { track } from '../../utils/telemetry.ts';
 import {
@@ -50,6 +50,7 @@ import {
 } from './pipeline.ts';
 import type { AddOptions } from './add.ts';
 import {
+  applyAddGitignore,
   buildAgentSummaryLines,
   buildSummaryPathLines,
   reportInstallResults,
@@ -513,6 +514,9 @@ export async function handleWellKnownSkills(
     }
   }
 
+  const shouldUpdateGitignore =
+    options.gitignore !== undefined ? options.gitignore : options.config?.gitignore === 'always';
+
   // Public skills in skills.sh packs install from their original repo, so
   // updates, lock entries, and install counts follow the real skill. Anything
   // that fails there still installs from the pack's own copy below. A renamed
@@ -525,6 +529,13 @@ export async function handleWellKnownSkills(
       createMissingAgentRoot: (agent) => chosen.explicit || explicitlySelected.has(agent),
       metadata: options.metadata,
     });
+    if (shouldUpdateGitignore && !installGlobally && fromSource.size > 0) {
+      const pointerPaths = [...fromSource].flatMap((skill) => [
+        getCanonicalPath(skill.installName, { cwd }),
+        ...targetAgents.map((agent) => getInstallPath(skill.installName, agent, { cwd })),
+      ]);
+      await applyAddGitignore(cwd, pointerPaths);
+    }
     selectedSkills = selectedSkills.filter((skill) => !fromSource.has(skill));
     if (selectedSkills.length === 0) {
       await printDone(updateNotice);
@@ -627,6 +638,16 @@ export async function handleWellKnownSkills(
         }
       }
     }
+  }
+
+  // Update .gitignore for project-scoped installs when --gitignore or config `gitignore: always` is set
+  if (shouldUpdateGitignore && successful.length > 0 && !installGlobally) {
+    const writtenPaths = successful
+      .flatMap((r) =>
+        r.skipped ? (r.canonicalPath ? [r.canonicalPath] : []) : [r.canonicalPath, r.path]
+      )
+      .filter((p): p is string => Boolean(p));
+    await applyAddGitignore(cwd, writtenPaths);
   }
 
   reportInstallResults(results, targetAgents, installGlobally, cwd);

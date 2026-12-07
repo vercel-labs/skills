@@ -2143,3 +2143,255 @@ This is a test skill for -y flag mode testing.
     expect(result.exitCode).toBe(0);
   });
 });
+
+describe('add command --gitignore', () => {
+  let testDir: string;
+  let sourceDir: string;
+  let projectDir: string;
+
+  beforeEach(() => {
+    testDir = join(
+      tmpdir(),
+      `skills-add-gitignore-test-${Date.now()}-${Math.random().toString(36).slice(2)}`
+    );
+    sourceDir = join(testDir, 'source');
+    projectDir = join(testDir, 'project');
+    mkdirSync(join(sourceDir, 'skills', 'alpha'), { recursive: true });
+    mkdirSync(join(sourceDir, 'skills', 'beta'), { recursive: true });
+    mkdirSync(projectDir, { recursive: true });
+    writeFileSync(
+      join(sourceDir, 'skills', 'alpha', 'SKILL.md'),
+      '---\nname: alpha\ndescription: Alpha skill\n---\n'
+    );
+    writeFileSync(
+      join(sourceDir, 'skills', 'beta', 'SKILL.md'),
+      '---\nname: beta\ndescription: Beta skill\n---\n'
+    );
+  });
+
+  afterEach(() => {
+    if (existsSync(testDir)) {
+      rmSync(testDir, { recursive: true, force: true });
+    }
+  });
+
+  it('parses --gitignore before or after source without consuming source', () => {
+    expect(parseAddOptions(['owner/repo', '--gitignore'])).toMatchObject({
+      source: ['owner/repo'],
+      options: { gitignore: true },
+      errors: [],
+    });
+    expect(parseAddOptions(['--gitignore', 'owner/repo'])).toMatchObject({
+      source: ['owner/repo'],
+      options: { gitignore: true },
+      errors: [],
+    });
+    expect(parseAddOptions(['owner/repo', '--gitignore=true']).errors).toHaveLength(1);
+  });
+
+  it('adds project-scoped installed skill paths to .gitignore and git ignores them', () => {
+    execFileSync('git', ['init', '-q'], { cwd: projectDir });
+
+    const result = runCli(
+      ['add', sourceDir, '--skill', 'alpha', '-a', 'claude-code', 'universal', '-y', '--gitignore'],
+      projectDir
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(readFileSync(join(projectDir, '.gitignore'), 'utf-8')).toBe(
+      '# skills:start\n/.agents/skills/alpha\n/.claude/skills/alpha\n# skills:end\n'
+    );
+    const untracked = execFileSync('git', ['status', '--porcelain', '-uall'], {
+      cwd: projectDir,
+      encoding: 'utf-8',
+    });
+    expect(untracked).not.toContain('.agents/skills/alpha');
+    expect(untracked).not.toContain('.claude/skills/alpha');
+  });
+
+  it('merges into existing managed block, works in --copy mode, and survives skills sync', () => {
+    execFileSync('git', ['init', '-q'], { cwd: projectDir });
+    writeFileSync(join(projectDir, '.gitignore'), 'node_modules/\n');
+
+    expect(
+      runCli(
+        [
+          'add',
+          sourceDir,
+          '--skill',
+          'alpha',
+          '-a',
+          'claude-code',
+          'universal',
+          '-y',
+          '--gitignore',
+        ],
+        projectDir
+      ).exitCode
+    ).toBe(0);
+
+    expect(
+      runCli(
+        ['add', sourceDir, '--skill', 'beta', '-a', 'claude-code', '--copy', '-y', '--gitignore'],
+        projectDir
+      ).exitCode
+    ).toBe(0);
+
+    expect(readFileSync(join(projectDir, '.gitignore'), 'utf-8')).toBe(
+      [
+        'node_modules/',
+        '',
+        '# skills:start',
+        '/.agents/skills/alpha',
+        '/.claude/skills/alpha',
+        '/.claude/skills/beta',
+        '# skills:end',
+        '',
+      ].join('\n')
+    );
+
+    // Running `skills sync` afterwards must keep entries added via `skills add --gitignore`.
+    writeFileSync(
+      join(projectDir, 'package.json'),
+      JSON.stringify({ name: 'test-project', dependencies: { 'my-lib': '*' } })
+    );
+    mkdirSync(join(projectDir, 'node_modules', 'my-lib', 'skills', 'synced'), { recursive: true });
+    writeFileSync(
+      join(projectDir, 'node_modules', 'my-lib', 'package.json'),
+      JSON.stringify({ name: 'my-lib', version: '1.0.0' })
+    );
+    writeFileSync(
+      join(projectDir, 'node_modules', 'my-lib', 'skills', 'synced', 'SKILL.md'),
+      '---\nname: synced\ndescription: Synced skill\n---\n'
+    );
+
+    expect(runCli(['sync', '-y', '-a', 'claude-code'], projectDir).exitCode).toBe(0);
+    expect(readFileSync(join(projectDir, '.gitignore'), 'utf-8')).toBe(
+      [
+        'node_modules/',
+        '',
+        '# skills:start',
+        '/.agents/skills/alpha',
+        '/.agents/skills/synced',
+        '/.claude/skills/alpha',
+        '/.claude/skills/beta',
+        '/.claude/skills/synced',
+        '# skills:end',
+        '',
+      ].join('\n')
+    );
+  });
+
+  it('skips folders already ignored in .gitignore', () => {
+    writeFileSync(join(projectDir, '.gitignore'), '.claude/skills/\n');
+
+    const result = runCli(
+      ['add', sourceDir, '--skill', 'alpha', '-a', 'claude-code', 'universal', '-y', '--gitignore'],
+      projectDir
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(readFileSync(join(projectDir, '.gitignore'), 'utf-8')).toBe(
+      '.claude/skills/\n\n# skills:start\n/.agents/skills/alpha\n# skills:end\n'
+    );
+  });
+
+  it('does not touch project .gitignore for --global installs', () => {
+    const fakeHome = join(testDir, 'home');
+    mkdirSync(fakeHome, { recursive: true });
+
+    const result = runCli(
+      ['add', sourceDir, '--skill', 'alpha', '-g', '-a', 'universal', '-y', '--gitignore'],
+      projectDir,
+      { HOME: fakeHome, USERPROFILE: fakeHome }
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(existsSync(join(projectDir, '.gitignore'))).toBe(false);
+  });
+
+  it('works with --json and --quiet without polluting output', () => {
+    const jsonRun = runCli(
+      ['add', sourceDir, '--skill', 'alpha', '-a', 'universal', '-y', '--json', '--gitignore'],
+      projectDir
+    );
+    expect(jsonRun.exitCode).toBe(0);
+    const parsed = JSON.parse(jsonRun.stdout);
+    expect(parsed).toMatchObject([{ name: 'alpha', status: 'installed' }]);
+    expect(readFileSync(join(projectDir, '.gitignore'), 'utf-8')).toBe(
+      '# skills:start\n/.agents/skills/alpha\n# skills:end\n'
+    );
+
+    const quietRun = runCli(
+      ['add', sourceDir, '--skill', 'beta', '-a', 'universal', '-y', '--quiet', '--gitignore'],
+      projectDir
+    );
+    expect(quietRun.exitCode).toBe(0);
+    expect(quietRun.stdout).toBe('');
+    expect(quietRun.stderr).toBe('');
+    expect(readFileSync(join(projectDir, '.gitignore'), 'utf-8')).toBe(
+      '# skills:start\n/.agents/skills/alpha\n/.agents/skills/beta\n# skills:end\n'
+    );
+  });
+
+  it('does not touch .gitignore when --gitignore is not passed', () => {
+    execFileSync('git', ['init', '-q'], { cwd: projectDir });
+
+    const result = runCli(
+      ['add', sourceDir, '--skill', 'alpha', '-a', 'universal', '-y'],
+      projectDir
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(existsSync(join(projectDir, '.gitignore'))).toBe(false);
+  });
+
+  it('respects gitignore setting from skills.config.yaml and allows CLI overrides', () => {
+    writeFileSync(join(projectDir, 'skills.config.yaml'), 'gitignore: always\n');
+
+    // --no-gitignore overrides config `gitignore: always`
+    const skipped = runCli(
+      ['add', sourceDir, '--skill', 'alpha', '-a', 'universal', '-y', '--no-gitignore'],
+      projectDir
+    );
+    expect(skipped.exitCode).toBe(0);
+    expect(existsSync(join(projectDir, '.gitignore'))).toBe(false);
+
+    // --no-config ignores skills.config.yaml
+    const noConfig = runCli(
+      ['add', sourceDir, '--skill', 'alpha', '-a', 'universal', '-y', '--no-config'],
+      projectDir
+    );
+    expect(noConfig.exitCode).toBe(0);
+    expect(existsSync(join(projectDir, '.gitignore'))).toBe(false);
+
+    // Config `gitignore: always` updates .gitignore automatically
+    const fromConfig = runCli(
+      ['add', sourceDir, '--skill', 'alpha', '-a', 'universal', '-y'],
+      projectDir
+    );
+    expect(fromConfig.exitCode).toBe(0);
+    expect(readFileSync(join(projectDir, '.gitignore'), 'utf-8')).toBe(
+      '# skills:start\n/.agents/skills/alpha\n# skills:end\n'
+    );
+
+    // Config `gitignore: false` is overridden by explicit --gitignore
+    writeFileSync(join(projectDir, 'skills.config.yaml'), 'gitignore: false\n');
+    const override = runCli(
+      ['add', sourceDir, '--skill', 'beta', '-a', 'universal', '-y', '--gitignore'],
+      projectDir
+    );
+    expect(override.exitCode).toBe(0);
+    expect(readFileSync(join(projectDir, '.gitignore'), 'utf-8')).toBe(
+      '# skills:start\n/.agents/skills/alpha\n/.agents/skills/beta\n# skills:end\n'
+    );
+
+    // Last flag wins when both --gitignore and --no-gitignore are passed
+    expect(parseAddOptions(['owner/repo', '--gitignore', '--no-gitignore']).options.gitignore).toBe(
+      false
+    );
+    expect(parseAddOptions(['owner/repo', '--no-gitignore', '--gitignore']).options.gitignore).toBe(
+      true
+    );
+  });
+});

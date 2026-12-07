@@ -85,6 +85,8 @@ For GitHub tree lookups, `skills` first tries the API anonymously, then an expli
 | `-q, --quiet`             | Suppress informational output                                                                                                                               |
 | `--exclude <skills...>`   | Skip skill names or glob patterns, even when selected by `--skill` or `--all`                                                                               |
 | `--bypass-audit`          | Skip skills.sh security audit checks                                                                                                                        |
+| `--gitignore`             | Add project-scoped installed skill paths to `.gitignore` (skips target folders already ignored)                                                             |
+| `--no-gitignore`          | Do not modify `.gitignore` (overrides `gitignore: always` in config)                                                                                        |
 
 `--exclude` accepts comma-separated entries and can be repeated. Use
 `--exclude 'draft-one\,two'` to skip the literal name `draft-one,two`.
@@ -416,13 +418,29 @@ When two skills share a name, sync applies these rules in order:
 | `--no-remote`             | Skip installing and removing remote skills                  |
 | `--include <patterns...>` | Include skills by package or `package#skill` pattern        |
 | `--exclude <patterns...>` | Exclude skills by package or `package#skill` pattern        |
-| `-r, --recursive`         | Also read dependencies of workspace packages                |
-| `--frozen-lockfile`       | Fail instead of changing `skills-lock.json` (default in CI) |
-| `--no-frozen-lockfile`    | Allow `skills-lock.json` to change in CI                    |
+| `-r, --recursive`         | Also read dependencies of workspace packages                                     |
+| `--frozen-lockfile`       | Fail instead of changing `skills-lock.json` (default in CI)                      |
+| `--no-frozen-lockfile`    | Allow `skills-lock.json` to change in CI                                         |
+| `--gitignore [mode]`      | Manage `.gitignore` for synced skills: `auto`, `always`, `never` (default `auto`) |
+| `--no-gitignore`          | Do not modify `.gitignore`                                                       |
 
 The include/exclude filters apply to both packaged and remote skills. For remote
 skills, the package pattern matches the package declaring the entry (`.` for the
 project's own field). Eve always receives copies because it rewrites skill frontmatter.
+
+By default (`--gitignore auto`), sync maintains a `# skills:start` / `# skills:end`
+section in `.gitignore` with the vendored skill paths when running inside a Git
+repository or when `.gitignore` already exists. If a target folder (such as
+`.agents/skills/` or `.claude/skills/`) is already ignored by existing `.gitignore`
+rules, sync skips appending entries under it. Stale entries are removed when synced
+skills are pruned, while existing entries for other agents remain intact for active
+skills so teammates using different agents do not conflict. Pass `--gitignore` (or
+`--gitignore always`) to manage `.gitignore` even outside a Git repository, or
+`--no-gitignore` (`--gitignore never`) to leave `.gitignore` untouched. You can
+also configure the default in `skills.config.yaml` via `gitignore: auto | always | false`
+(with `gitignore: always` also enabling automatic `.gitignore` updates for
+project-scoped `skills add`). Under `--frozen-lockfile`, `auto` mode leaves
+`.gitignore` unchanged.
 
 With `--frozen-lockfile`, sync installs only what `skills-lock.json` already records.
 It exits with code 1 and changes nothing when a packaged skill is missing from the
@@ -487,3 +505,38 @@ not installed, or when its files did not match the version 1 hash. A source whos
 left untouched, and the command exits with code 1. A missing or empty lock is also
 an error. This is the default in CI; pass `--no-frozen-lockfile` to refresh the lock
 from CI instead.
+
+## `skills config`
+
+View, edit, and validate local (`./skills.config.yaml`) and global (`$XDG_CONFIG_HOME/skills/config.yaml`, fallback `~/.config/skills/config.yaml`) YAML configuration.
+
+Precedence is: `CLI flags > Env vars > Local config > Global config > Defaults`.
+
+Write/edit subcommands target local `./skills.config.yaml` by default; pass `-g` / `--global` to target the global config (mirroring `git config`). Global-only keys (`scope`, `telemetry`, `audit`) are ignored with a warning if placed in local config.
+
+```bash
+# Show effective merged config with source origin (local / global / env / default)
+npx skills config
+npx skills config list [--local | --global] [--json]
+
+# Read one key (dot-notation for nested keys)
+npx skills config get mode
+npx skills config get agents.default
+
+# Write or remove keys (preserves YAML comments)
+npx skills config set mode copy
+npx skills config set -g scope global
+npx skills config set gitignore always
+npx skills config set -g audit.exclude acme-org/internal-skills
+npx skills config set agents.default claude-code codex
+npx skills config unset mode
+
+# Create a starter file, open in $VISUAL/$EDITOR, print paths, or validate strictly
+npx skills config init [--local | -g]
+npx skills config edit [--local | -g]
+npx skills config path [--local | -g]
+npx skills config validate [--local | -g]
+```
+
+Pass `--no-config` (or set `SKILLS_NO_CONFIG=1`) to ignore config files for a single run, or set `SKILLS_CONFIG=<path>` to load one explicit YAML config file.
+
