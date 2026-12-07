@@ -34,6 +34,8 @@ export interface ParseFindOptionsResult {
 export function parseFindOptions(args: string[]): ParseFindOptionsResult {
   const { values, positionals, errors } = parseCliArgs(args, {
     owner: { type: 'string', value: 'a GitHub owner' },
+    'no-config': { type: 'boolean' },
+    'no-telemetry': { type: 'boolean' },
   });
   const options: FindOptions = {};
 

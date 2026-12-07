@@ -18,32 +18,47 @@ import { parseSource } from '../sources/parser.ts';
 import { isCI } from '../utils/ci.ts';
 import { getCanonicalPath, getInstallPath, installSkillForAgent } from '../agents/installer.ts';
 import { getLastSelectedAgents } from '../lock/global.ts';
+import { isAgentAllowed } from '../api/config.ts';
+import type { AgentsConfig, SkillsConfig } from '../api/types.ts';
 import type { AgentType, Skill } from '../types.ts';
 
 /**
  * The agents a restore installs to, without prompting: `--agent` when given,
- * else the last selection saved by `skills add`, else the agents detected on
- * this machine. Universal agents are always included, so with nothing else the
- * restore only fills `.agents/skills/`.
+ * else `config.agents.default`, else the last selection saved by `skills add`,
+ * else the agents detected on this machine. Universal agents are always
+ * included, so with nothing else the restore only fills `.agents/skills/`.
  */
 export async function resolveRestoreAgents(
   requested: string[] | undefined,
-  cwd: string
+  cwd: string,
+  agentsConfig?: AgentsConfig
 ): Promise<AgentType[]> {
   const valid = Object.keys(agents) as AgentType[];
-  if (requested?.includes('*')) return valid;
+  const filterAllowed = (list: AgentType[]): AgentType[] =>
+    agentsConfig ? list.filter((agent) => isAgentAllowed(agent, agentsConfig)) : list;
+
+  if (requested?.includes('*')) return filterAllowed(valid);
   let chosen: AgentType[];
   if (requested && requested.length > 0) {
     const invalid = requested.filter((a) => !valid.includes(a as AgentType));
     if (invalid.length > 0) throw diagnostics.SKILLS_INVALID_AGENTS({ invalid, valid });
+    if (agentsConfig) {
+      const disallowed = requested.filter((a) => !isAgentAllowed(a, agentsConfig));
+      if (disallowed.length > 0) {
+        throw diagnostics.SKILLS_AGENT_NOT_ALLOWED({ agents: disallowed });
+      }
+    }
     chosen = requested as AgentType[];
+  } else if (agentsConfig?.default && agentsConfig.default.length > 0) {
+    chosen = filterAllowed(agentsConfig.default as AgentType[]);
   } else {
     const last = (await getLastSelectedAgents().catch(() => undefined))?.filter((a) =>
       valid.includes(a as AgentType)
     ) as AgentType[] | undefined;
-    chosen = last && last.length > 0 ? last : await detectInstalledAgents(cwd);
+    const candidates = last && last.length > 0 ? last : await detectInstalledAgents(cwd);
+    chosen = filterAllowed(candidates);
   }
-  return [...new Set([...chosen, ...getUniversalAgents()])];
+  return [...new Set([...chosen, ...filterAllowed(getUniversalAgents())])];
 }
 
 export interface InstallFromLockOptions {
@@ -51,6 +66,8 @@ export interface InstallFromLockOptions {
   dryRun?: boolean;
   frozenLockfile?: boolean;
   force?: boolean;
+  noConfig?: boolean;
+  noTelemetry?: boolean;
 }
 
 const INSTALL_OPTIONS = {
@@ -59,6 +76,8 @@ const INSTALL_OPTIONS = {
   'frozen-lockfile': { type: 'boolean' },
   'no-frozen-lockfile': { type: 'boolean' },
   force: { type: 'boolean' },
+  'no-config': { type: 'boolean' },
+  'no-telemetry': { type: 'boolean' },
 } as const;
 
 export function parseInstallOptions(args: string[]): { options: InstallFromLockOptions } {
@@ -69,6 +88,8 @@ export function parseInstallOptions(args: string[]): { options: InstallFromLockO
   if (values['frozen-lockfile']) options.frozenLockfile = true;
   if (values['no-frozen-lockfile']) options.frozenLockfile = false;
   if (values.force) options.force = true;
+  if (values['no-config']) options.noConfig = true;
+  if (values['no-telemetry']) options.noTelemetry = true;
   return { options };
 }
 
@@ -86,6 +107,7 @@ export function parseInstallOptions(args: string[]): { options: InstallFromLockO
  */
 export async function runInstallFromLock(
   args: string[],
+  config?: SkillsConfig,
   parsedOptions?: InstallFromLockOptions
 ): Promise<void> {
   const cwd = process.cwd();
@@ -113,7 +135,7 @@ export async function runInstallFromLock(
 
   let targetAgents: AgentType[];
   try {
-    targetAgents = await resolveRestoreAgents(installOptions.agent, cwd);
+    targetAgents = await resolveRestoreAgents(installOptions.agent, cwd, config?.agents);
   } catch (error) {
     p.log.error(formatError(error));
     process.exitCode = 1;
@@ -315,6 +337,7 @@ export async function runInstallFromLock(
         frozenLockfile: frozen,
         yes: true,
         agent: targetAgents,
+        ...(config && { config }),
       });
     } catch (error) {
       p.log.error(

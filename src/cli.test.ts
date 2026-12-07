@@ -143,6 +143,7 @@ describe('skills CLI', () => {
       ['install with source', ['install', 'owner/repo', '--not-a-real-flag']],
       ['install with restore-only flag and source', ['install', 'owner/repo', '--force']],
       ['experimental_install', ['experimental_install', '--not-a-real-flag']],
+      ['config', ['config', '--not-a-real-flag']],
       ['find', ['find', 'react', '--not-a-real-flag']],
       ['init', ['init', '--not-a-real-flag']],
       ['list', ['list', '--not-a-real-flag']],

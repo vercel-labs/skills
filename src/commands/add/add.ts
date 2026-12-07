@@ -51,6 +51,8 @@ import {
 import type { Skill, AgentType } from '../../types.ts';
 import { type BlobFallback } from '../../sources/blob.ts';
 import { parseCliArgs } from '../args.ts';
+import { isAgentAllowed } from '../../api/config.ts';
+import type { SkillsConfig } from '../../api/types.ts';
 import {
   isNotionSource,
   parseNotionSkillUrl,
@@ -114,7 +116,10 @@ export interface AddOptions {
   list?: boolean;
   all?: boolean;
   fullDepth?: boolean;
+  includeInternal?: boolean;
+  lockfile?: boolean;
   copy?: boolean;
+  symlink?: boolean;
   /**
    * Eve subagent targets. Each value is a subagent name; `root` (or `.`)
    * selects the root agent. Implies installing for Eve.
@@ -127,6 +132,14 @@ export interface AddOptions {
   quiet?: boolean;
   /** Skip skills.sh security audit checks. */
   bypassAudit?: boolean;
+  /** Force skills.sh security audit checks (overrides `audit: false` in config). */
+  audit?: boolean;
+  /** Disable telemetry for this invocation (`--no-telemetry`). */
+  noTelemetry?: boolean;
+  /** Ignore local and global config files (`--no-config`). */
+  noConfig?: boolean;
+  /** Resolved CLI config from YAML files and curated env vars. */
+  config?: SkillsConfig;
 }
 
 /** One entry per skill in `add --json` output. */
@@ -234,8 +247,20 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
     emitJsonAndExit(1, 'Missing required argument: source');
   }
 
-  // Capture command-line intent before agent-context detection populates
-  // options.agent with automatic defaults.
+  const cliConfig = options.config;
+  const agentsConfig = cliConfig?.agents;
+
+  // Apply explicit config defaults when the corresponding CLI flag was not supplied.
+  if (options.global === undefined && cliConfig?.scope !== undefined) {
+    options.global = cliConfig.scope === 'global';
+  }
+  if (options.fullDepth === undefined && cliConfig?.fullDepth !== undefined) {
+    options.fullDepth = cliConfig.fullDepth;
+  }
+  const writeLockfile = options.lockfile ?? cliConfig?.lockfile ?? true;
+
+  // Capture command-line intent before agent-context detection or config defaults
+  // populate options.agent.
   // A global --all overrides named agents. Project installs still use the
   // original names to decide which missing agent directories to create.
   const explicitlySelectedAgents = new Set<AgentType>(
@@ -251,6 +276,18 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
     options.yes = true;
   }
 
+  // Apply configured default agents when no --agent flag was supplied.
+  if (!options.agent && agentsConfig?.default && agentsConfig.default.length > 0) {
+    const allowedDefaults = agentsConfig.default.filter((a) => isAgentAllowed(a, agentsConfig));
+    if (allowedDefaults.length === 0) {
+      const error = diagnostics.SKILLS_NO_TARGET_AGENTS();
+      p.log.error(formatError(error));
+      emitJsonAndExit(1, error.message);
+    }
+    options.agent = [...allowedDefaults];
+    for (const agent of allowedDefaults) explicitlySelectedAgents.add(agent as AgentType);
+  }
+
   // Auto-enable non-interactive mode when running inside an AI agent
   const agentResult = await detectAgent();
   if (agentResult.isAgent) {
@@ -259,7 +296,10 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
     if (!options.agent || options.agent.length === 0) {
       const mappedAgent = getAgentType(agentResult.agent.name);
       if (mappedAgent) {
-        options.agent = ensureUniversalAgents([mappedAgent]);
+        const autoAgents = ensureUniversalAgents([mappedAgent]);
+        options.agent = agentsConfig
+          ? autoAgents.filter((a) => isAgentAllowed(a, agentsConfig))
+          : autoAgents;
       }
     }
   }
@@ -306,6 +346,15 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
       });
       p.log.error(formatError(error));
       emitJsonAndExit(1, error.message);
+    }
+
+    if (agentsConfig) {
+      const disallowed = options.agent.filter((a) => !isAgentAllowed(a, agentsConfig));
+      if (disallowed.length > 0) {
+        const error = diagnostics.SKILLS_AGENT_NOT_ALLOWED({ agents: disallowed });
+        p.log.error(formatError(error));
+        emitJsonAndExit(1, error.message);
+      }
     }
   }
 
@@ -384,7 +433,11 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
 
     // A name opts into internal discovery; glob selectors are bulk requests.
     const includeInternal =
-      includesNamedInternalSkills(options.skill) || shouldInstallInternalSkills();
+      options.includeInternal !== undefined
+        ? options.includeInternal
+        : includesNamedInternalSkills(options.skill) ||
+          shouldInstallInternalSkills() ||
+          cliConfig?.includeInternal === true;
 
     if (parsed.type === 'local') {
       spinner.start('Validating local path…');
@@ -572,7 +625,7 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
       emitJsonAndExit(1, error instanceof Error ? error.message : String(error));
     }
 
-    const chosen = await chooseTargetAgents(options, spinner, {
+    const chosen = await chooseTargetAgents({ ...options, agentsConfig }, spinner, {
       onCancel: () => cleanup(tempDir),
       eve: {
         interactive: !agentResult.isAgent,
@@ -582,6 +635,12 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
     if (options.subagent?.length) {
       explicitlySelectedAgents.add('eve');
       if (!chosen.agents.includes('eve')) chosen.agents = [...chosen.agents, 'eve'];
+    }
+    if (chosen.agents.length === 0) {
+      const error = diagnostics.SKILLS_NO_TARGET_AGENTS();
+      p.log.error(formatError(error));
+      await cleanup(tempDir);
+      emitJsonAndExit(1, error.message);
     }
     const { targetAgents, installGlobally } = await finalizeTargetAgents(chosen, {
       yes: options.yes,
@@ -630,23 +689,30 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
     const installTargets = buildInstallTargets(targetAgents, eveSubagentTargets);
 
     // Surface an unusable lock before touching disk rather than after installing.
-    if (!installGlobally) await readLocalLock();
+    if (writeLockfile && !installGlobally) await readLocalLock();
     const updateNotice = jsonMode
       ? Promise.resolve(null)
       : startUpdateNotice(installGlobally, selectedSkills);
 
-    // Only prompt for install mode when a symlink would actually mean something.
-    let installMode: InstallMode = options.copy
+    // Only prompt for install mode when neither CLI nor config already decided it.
+    const configuredMode = options.copy
       ? 'copy'
-      : defaultInstallMode(installTargets, installGlobally);
+      : options.symlink
+        ? 'symlink'
+        : cliConfig?.mode === 'copy' || cliConfig?.mode === 'symlink'
+          ? cliConfig.mode
+          : undefined;
+    let installMode: InstallMode =
+      configuredMode ?? defaultInstallMode(installTargets, installGlobally);
 
-    if (!options.copy && !options.yes && installMode === 'symlink') {
+    if (configuredMode === undefined && !options.yes && installMode === 'symlink') {
       installMode = await promptForInstallMode(() => cleanup(tempDir));
     }
     // Recorded only when chosen: otherwise `update` derives the same mode from its targets.
     const lockedInstallMode =
       installMode === 'copy' &&
-      (options.copy || defaultInstallMode(installTargets, installGlobally) === 'symlink')
+      (configuredMode === 'copy' ||
+        defaultInstallMode(installTargets, installGlobally) === 'symlink')
         ? { installMode: 'copy' as const }
         : {};
 
@@ -794,6 +860,7 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
     // Add to skill lock file for update tracking (only for global installs).
     // Downloads (raw URL, archive, Notion) are locked by the URL that fetches them again.
     if (
+      writeLockfile &&
       successful.length > 0 &&
       installGlobally &&
       (normalizedSource || parsed.type === 'local' || resolved.downloads)
@@ -810,7 +877,7 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
     }
 
     // Add to local lock file for project-scoped installs
-    if (successful.length > 0 && !installGlobally) {
+    if (writeLockfile && successful.length > 0 && !installGlobally) {
       // Record Eve subagent placement (root = '') so `update` can restore it.
       // Only meaningful when Eve is among the targets and a non-root subagent
       // was selected; otherwise omit for a clean, minimal lock entry.
@@ -1022,6 +1089,7 @@ export async function promptForFindSkills(
 
 const ADD_OPTIONS = {
   global: { type: 'boolean', short: 'g' },
+  project: { type: 'boolean', short: 'p' },
   yes: { type: 'boolean', short: 'y' },
   list: { type: 'boolean', short: 'l' },
   all: { type: 'boolean' },
@@ -1029,12 +1097,20 @@ const ADD_OPTIONS = {
   skill: { type: 'list', short: 's', value: 'a skill name' },
   metadata: { type: 'string', value: 'a JSON value' },
   'full-depth': { type: 'boolean' },
+  'no-full-depth': { type: 'boolean' },
+  'include-internal': { type: 'boolean' },
+  'no-include-internal': { type: 'boolean' },
+  'no-lockfile': { type: 'boolean' },
+  'no-telemetry': { type: 'boolean' },
+  'no-config': { type: 'boolean' },
   json: { type: 'boolean' },
   quiet: { type: 'boolean', short: 'q' },
   copy: { type: 'boolean' },
+  symlink: { type: 'boolean' },
   subagent: { type: 'list', value: 'a subagent name' },
   rename: { type: 'string', value: 'a skill name' },
   'bypass-audit': { type: 'boolean' },
+  audit: { type: 'boolean' },
 } as const;
 
 // Parse and verify command line options from args array.
@@ -1044,19 +1120,33 @@ export function parseAddOptions(args: string[]): {
   errors: Diagnostic[];
 } {
   const { values, positionals, errors } = parseCliArgs(args, ADD_OPTIONS);
+  const global = values.global ? true : values.project ? false : undefined;
+  const fullDepth = values['full-depth'] ? true : values['no-full-depth'] ? false : undefined;
+  const includeInternal = values['include-internal']
+    ? true
+    : values['no-include-internal']
+      ? false
+      : undefined;
+  const audit = values.audit ? true : values['bypass-audit'] ? false : undefined;
   const options: AddOptions = {
-    global: values.global,
+    global,
     yes: values.yes,
     list: values.list,
     all: values.all,
     agent: values.agent,
     skill: values.skill,
-    fullDepth: values['full-depth'],
+    fullDepth,
+    includeInternal,
+    lockfile: values['no-lockfile'] ? false : undefined,
     json: values.json,
     quiet: values.quiet,
     copy: values.copy,
+    symlink: values.symlink,
     subagent: values.subagent,
     bypassAudit: values['bypass-audit'],
+    audit,
+    noTelemetry: values['no-telemetry'],
+    noConfig: values['no-config'],
   };
 
   const rename = values.rename?.at(-1);
