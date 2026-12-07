@@ -74,6 +74,7 @@ import {
 } from '../../security/audit.ts';
 import {
   resolveSkillLocations,
+  resolveTreeSkillPath,
   type DiscoveredSkillLocation,
   type SkillLocationResolution,
 } from './relocation.ts';
@@ -195,19 +196,21 @@ async function discoverCloneSkills(
   // A SKILL.md linked to a host file would lend its local name and metadata to
   // the update and to the audit request that follows it.
   const realRoot = realpathSync(tempDir);
-  const contained = skills.filter((skill) => isSkillWithin(realRoot, skill.path));
+  const contained = skills.filter((skill) =>
+    isSkillWithin(realRoot, skill.path, skill.skillMdFile)
+  );
   return { skills: contained, locations: cloneSkillLocations(tempDir, contained) };
 }
 
 /** Repo-relative `SKILL.md` path, with forward slashes, as the lock records it. */
-function repoSkillMdPath(root: string, skillDir: string): string {
-  return join(relative(root, skillDir), 'SKILL.md').split(sep).join('/');
+function repoSkillMdPath(root: string, skillDir: string, skillMdFile = 'SKILL.md'): string {
+  return join(relative(root, skillDir), skillMdFile).split(sep).join('/');
 }
 
 function cloneSkillLocations(tempDir: string, skills: Skill[]): DiscoveredSkillLocation[] {
   return skills.map((skill) => ({
     name: skill.name,
-    skillPath: repoSkillMdPath(tempDir, skill.path),
+    skillPath: repoSkillMdPath(tempDir, skill.path, skill.skillMdFile),
   }));
 }
 
@@ -854,8 +857,10 @@ interface DownloadUpdateItem {
 function findDownloadedSkill(resolved: ResolvedSkills, item: DownloadUpdateItem) {
   const named = resolved.skills.filter((skill) => skill.name === sourceNameOf(item));
   return (
-    named.find((skill) => downloadSkillPath(resolved.rootDir!, skill.path) === item.skillPath) ??
-    named[0]
+    named.find(
+      (skill) =>
+        downloadSkillPath(resolved.rootDir!, skill.path, skill.skillMdFile) === item.skillPath
+    ) ?? named[0]
   );
 }
 
@@ -923,7 +928,11 @@ async function processDownloadUpdates(
         );
         const outcome = targetOutcome(results);
         if (outcome.ok) {
-          await record(item, downloadSkillPath(source.resolved.rootDir!, skill.path), hash);
+          await record(
+            item,
+            downloadSkillPath(source.resolved.rootDir!, skill.path, skill.skillMdFile),
+            hash
+          );
         }
         if (reportInstall(item.name, outcome)) successCount++;
         else failCount++;
@@ -1026,14 +1035,14 @@ async function findNewGitSkills(
   const found: string[] = [];
   for (const skill of candidates) {
     const name = sanitizeName(skill.name);
-    const skillPath = repoSkillMdPath(tempDir, skill.path);
+    const skillPath = repoSkillMdPath(tempDir, skill.path, skill.skillMdFile);
     if (
       isInternalSkill(skill.metadata) ||
       lockedNames.has(name) ||
       lockedSourcePaths.has(skillPath) ||
       onDiskNames.has(name) ||
       counts.get(name) !== 1 ||
-      !isSkillWithin(root, skill.path)
+      !isSkillWithin(root, skill.path, skill.skillMdFile)
     ) {
       continue;
     }
@@ -1137,7 +1146,7 @@ async function installNewGitSkills(
 
   for (const skill of candidates) {
     const name = sanitizeName(skill.name);
-    const skillPath = repoSkillMdPath(tempDir, skill.path);
+    const skillPath = repoSkillMdPath(tempDir, skill.path, skill.skillMdFile);
     if (
       isInternalSkill(skill.metadata) ||
       lockedNames.has(name) ||
@@ -1162,7 +1171,7 @@ async function installNewGitSkills(
       );
       continue;
     }
-    if (!isSkillWithin(root, skill.path)) {
+    if (!isSkillWithin(root, skill.path, skill.skillMdFile)) {
       warn(
         diagnostics.SKILLS_SKILL_SKIPPED({
           path: sanitizeMetadata(skill.name),
@@ -1312,7 +1321,10 @@ async function fetchGlobalSource(
       const tree = await fetchRepoTree(entry.source, entry.ref, getGitHubToken);
       if (tree) {
         const treePaths = new Set(tree.tree.filter((e) => e.type === 'blob').map((e) => e.path));
-        if (lockedSkillPaths.every((path) => !path || treePaths.has(path))) return { tree };
+        if (
+          lockedSkillPaths.every((path) => !path || resolveTreeSkillPath(treePaths, path) !== null)
+        )
+          return { tree };
         note = 'Skill paths changed; resolving via Git clone';
       } else {
         note = 'GitHub API unavailable; checking via Git clone';
@@ -1464,10 +1476,21 @@ export async function updateGlobalSkills(
     }
 
     if ('tree' in checkout) {
+      const treePaths = new Set(
+        checkout.tree.tree.filter((e) => e.type === 'blob').map((e) => e.path)
+      );
       for (const { name: skillName, entry } of itemsForSource) {
-        const latestHash = getSkillFolderHashFromTree(checkout.tree, entry.skillPath!);
+        const resolvedPath = resolveTreeSkillPath(treePaths, entry.skillPath!) ?? entry.skillPath!;
+        const casingHealed = resolvedPath !== entry.skillPath;
+        const latestHash = getSkillFolderHashFromTree(checkout.tree, resolvedPath);
         if (latestHash && (latestHash !== entry.skillFolderHash || !onDisk.has(skillName))) {
-          updates.push({ name: skillName, entry, skillFolderHash: latestHash });
+          updates.push({
+            name: skillName,
+            entry: casingHealed ? { ...entry, skillPath: resolvedPath } : entry,
+            skillFolderHash: latestHash,
+          });
+        } else if (latestHash && casingHealed && !options.reportOutdated) {
+          await addSkillToLock(skillName, { ...entry, skillPath: resolvedPath });
         }
       }
       if (!options.discover) {
@@ -1652,9 +1675,9 @@ function isRealpathWithin(realRoot: string, path: string): boolean {
 }
 
 /** Whether a skill directory and its SKILL.md both resolve inside the clone. */
-function isSkillWithin(realRoot: string, skillDir: string): boolean {
+function isSkillWithin(realRoot: string, skillDir: string, skillMdFile = 'SKILL.md'): boolean {
   return (
-    isRealpathWithin(realRoot, skillDir) && isRealpathWithin(realRoot, join(skillDir, 'SKILL.md'))
+    isRealpathWithin(realRoot, skillDir) && isRealpathWithin(realRoot, join(skillDir, skillMdFile))
   );
 }
 
@@ -1667,7 +1690,7 @@ async function findRestorableProjectSkill(
 ): Promise<Skill | undefined> {
   if (!entry.skillPath || !isSubpathSafe(tempDir, entry.skillPath)) return;
   const skillMdPath = join(tempDir, entry.skillPath);
-  if (!isSkillWithin(realpathSync(tempDir), dirname(skillMdPath))) return;
+  if (!isSkillWithin(realpathSync(tempDir), dirname(skillMdPath), basename(skillMdPath))) return;
 
   const source = buildLocalUpdateSource({ ...entry, ref: commit });
   if (!source) return;
@@ -1689,7 +1712,7 @@ async function findRestorableProjectSkill(
   if (
     selected.length === 1 &&
     match?.name === sourceName &&
-    join(match.path, 'SKILL.md') === skillMdPath
+    join(match.path, match.skillMdFile ?? 'SKILL.md') === skillMdPath
   )
     return match;
 }
@@ -1704,11 +1727,26 @@ async function readLockedSkills(
   for (const name of names) {
     const skillPath = lockSkills[name]?.skillPath;
     if (!skillPath || !isSubpathSafe(tempDir, skillPath)) return null;
-    const skillMdPath = join(tempDir, skillPath);
+    let skillMdPath = join(tempDir, skillPath);
     if (!existsSync(skillMdPath)) return null;
+    // On case-insensitive filesystems, existsSync matches `skill.md` via `SKILL.md`.
+    // Resolve the actual filename casing when the directory is readable so the lock heals.
+    try {
+      const dir = dirname(skillMdPath);
+      const expected = basename(skillMdPath);
+      const entries = readdirSync(dir);
+      if (!entries.includes(expected)) {
+        const lower = expected.toLowerCase();
+        const matches = entries.filter((entry) => entry.toLowerCase() === lower);
+        if (matches.length !== 1) return null;
+        skillMdPath = join(dir, matches[0]!);
+      }
+    } catch {
+      // Directory unreadable or mocked in unit tests; proceed with skillMdPath.
+    }
     // The lexical check above does not see symlinks; a linked skill directory
     // or SKILL.md could point at host files outside the clone.
-    if (!isSkillWithin(realRoot, dirname(skillMdPath))) return null;
+    if (!isSkillWithin(realRoot, dirname(skillMdPath), basename(skillMdPath))) return null;
     // An unparseable locked skill may have moved; let full discovery decide.
     const skill = await parseSkillMd(skillMdPath);
     if (!skill) return null;

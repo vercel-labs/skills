@@ -43,14 +43,36 @@ export function isInternalSkill(metadata: unknown): boolean {
   return internal === true || internal === 'true' || internal === '1';
 }
 
-export async function hasSkillMd(dir: string): Promise<boolean> {
+/**
+ * Locate the SKILL.md entrypoint in `dir` case-insensitively while preserving
+ * its actual filename casing on disk. Prefers exact `SKILL.md` if multiple exist.
+ */
+export async function findSkillMdFile(dir: string): Promise<string | null> {
   try {
-    const skillPath = join(dir, 'SKILL.md');
-    const stats = await stat(skillPath);
-    return stats.isFile();
+    const entries = await readdir(dir, { withFileTypes: true });
+    let fallback: string | null = null;
+    for (const entry of entries) {
+      if (entry.name.toLowerCase() !== 'skill.md') continue;
+      const fullPath = join(dir, entry.name);
+      const isFile =
+        entry.isFile() ||
+        (entry.isSymbolicLink() &&
+          (await stat(fullPath).then(
+            (s) => s.isFile(),
+            () => false
+          )));
+      if (!isFile) continue;
+      if (entry.name === 'SKILL.md') return fullPath;
+      fallback ??= fullPath;
+    }
+    return fallback;
   } catch {
-    return false;
+    return null;
   }
+}
+
+export async function hasSkillMd(dir: string): Promise<boolean> {
+  return (await findSkillMdFile(dir)) !== null;
 }
 
 function warnSkippedSkill(skillMdPath: string, reason: string): void {
@@ -118,12 +140,15 @@ export async function parseSkillMd(
     return null;
   }
 
+  const skillMdFile = basename(skillMdPath);
+
   return {
     name,
     description,
     path: dirname(skillMdPath),
     rawContent: content,
     metadata,
+    ...(skillMdFile !== 'SKILL.md' && { skillMdFile }),
   };
 }
 
@@ -254,7 +279,9 @@ export async function discoverSkills(
   // 2. Deduplicates internal symlink aliases (e.g. `.claude` -> `.agents`) so one
   //    skill tree exposed at two paths collapses to one discovery entry.
   const parseSkillAt = async (skillDir: string): Promise<Skill | null> => {
-    const skillMdPath = resolve(skillDir, 'SKILL.md');
+    const found = await findSkillMdFile(skillDir);
+    if (!found) return null;
+    const skillMdPath = resolve(found);
     const realSkillMd = await realpath(skillMdPath).catch(() => null);
     if (!realSkillMd || !isWithinRealBase(realSkillMd)) return null;
     if (parsedSkillPaths.has(realSkillMd)) return null;

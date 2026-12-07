@@ -220,9 +220,13 @@ function isLockableDownloadUrl(url: string): boolean {
 }
 
 /** Path of a skill's SKILL.md within the download unpacked at `rootDir`, with `/` separators. */
-export function downloadSkillPath(rootDir: string, skillDir: string): string {
+export function downloadSkillPath(
+  rootDir: string,
+  skillDir: string,
+  skillMdFile = 'SKILL.md'
+): string {
   const folder = relative(rootDir, skillDir).split(sep).join('/');
-  return folder ? `${folder}/SKILL.md` : 'SKILL.md';
+  return folder ? `${folder}/${skillMdFile}` : skillMdFile;
 }
 
 /** The download root holding `skill`, or undefined when it was not downloaded. */
@@ -257,7 +261,7 @@ export function downloadLockFields<T extends Skill>(
       source: isNotionPackUrl(root.url) ? 'notion' : root.url,
       sourceUrl: root.url,
       sourceType: 'download',
-      skillPath: downloadSkillPath(root.rootDir, skill.path),
+      skillPath: downloadSkillPath(root.rootDir, skill.path, skill.skillMdFile),
     });
   }
   for (const [url, names] of unlockable) {
@@ -595,12 +599,13 @@ export function getSkillRepoPaths(
   const { tempDir, blobResult } = resolved;
   const skillFiles: Record<string, string> = {};
   for (const skill of skills) {
+    const skillMdFile = skill.skillMdFile ?? 'SKILL.md';
     if (blobResult && 'repoPath' in skill) {
       // Blob-based: repoPath is already the repo-relative path (e.g., "skills/react/SKILL.md")
       skillFiles[skill.name] = (skill as BlobSkill).repoPath;
     } else if (tempDir && skill.path === tempDir) {
       // Skill is at root level of repo
-      skillFiles[skill.name] = 'SKILL.md';
+      skillFiles[skill.name] = skillMdFile;
     } else if (tempDir && skill.path.startsWith(tempDir + sep)) {
       // Compute path relative to repo root (tempDir), not search path
       // Use forward slashes for telemetry (URL-style paths)
@@ -608,7 +613,9 @@ export function getSkillRepoPaths(
         skill.path
           .slice(tempDir.length + 1)
           .split(sep)
-          .join('/') + '/SKILL.md';
+          .join('/') +
+        '/' +
+        skillMdFile;
     }
   }
   return skillFiles;
@@ -1118,7 +1125,7 @@ export async function sourceSkillHash(skill: Skill): Promise<string> {
     : await collectSkillFolderFiles(skill.path);
   return hashSkillFiles(
     files.map((file) =>
-      file.path === 'SKILL.md'
+      file.path.toLowerCase() === 'skill.md'
         ? { ...file, content: setFrontmatterName(file.content.toString(), skill.name) }
         : file
     )

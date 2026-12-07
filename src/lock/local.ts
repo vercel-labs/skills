@@ -174,13 +174,20 @@ export async function readLocalLock(
   return parsed;
 }
 
+async function hasSkillMdEntry(dir: string): Promise<boolean> {
+  if (existsSync(join(dir, 'SKILL.md'))) return true;
+  const entries = await readdir(dir).catch(() => []);
+  const match = entries.find((name) => name.toLowerCase() === 'skill.md');
+  return match !== undefined && existsSync(join(dir, match));
+}
+
 /**
  * The v2 hash for a v1 entry. Disk is trusted only when it still matches the
  * locked v1 hash; otherwise the entry gets no hash, so a frozen install fails
  * and a normal install fetches the skill again instead of trusting edited files.
  */
 async function migrateComputedHash(dir: string, v1Hash: string): Promise<string> {
-  if (!v1Hash || !existsSync(join(dir, 'SKILL.md'))) return '';
+  if (!v1Hash || !(await hasSkillMdEntry(dir))) return '';
   try {
     if ((await computeLegacySkillFolderHash(dir)) !== v1Hash) return '';
     return await computeSkillFolderHash(dir);
@@ -233,7 +240,7 @@ export async function getLockedSkillState(
   /** Where the skill is installed, when not `.agents/skills/<name>`. */
   dir: string = getInstalledSkillDir(skillName, cwd)
 ): Promise<'tracked' | 'missing' | 'modified'> {
-  if (!existsSync(join(dir, 'SKILL.md'))) return 'missing';
+  if (!(await hasSkillMdEntry(dir))) return 'missing';
   // No hash means the files could not be verified when a v1 lock was migrated
   if (!entry.computedHash) return 'modified';
   const hash = await computeSkillFolderHash(dir).catch(() => null);

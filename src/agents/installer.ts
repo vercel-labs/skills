@@ -30,7 +30,7 @@ import { AGENTS_DIR, SKILLS_SUBDIR } from '../utils/constants.ts';
 import { diagnostics, warn } from '../diagnostics.ts';
 import { parseFrontmatter, setFrontmatterName } from '../skills/frontmatter.ts';
 import { stringify } from 'yaml';
-import { parseSkillMd } from '../skills/discovery.ts';
+import { findSkillMdFile, parseSkillMd } from '../skills/discovery.ts';
 import { isAllowedLinkTarget, isExcluded, isExcludedPath, linkRoot } from '../skills/hash.ts';
 import { sanitizeMetadata, sanitizeName } from '../skills/sanitize.ts';
 
@@ -475,7 +475,8 @@ export function installSkillForAgent(
 export async function setInstalledSkillName(path: string, name: string): Promise<void> {
   const stats = await lstat(path).catch(() => null);
   if (!stats || stats.isSymbolicLink()) return;
-  const file = stats.isDirectory() ? join(path, 'SKILL.md') : path;
+  const file = stats.isDirectory() ? await findSkillMdFile(path) : path;
+  if (!file) return;
   const fileStats = await lstat(file).catch(() => null);
   if (!fileStats?.isFile()) return;
   const raw = await readFile(file, 'utf-8');
@@ -547,8 +548,17 @@ const SKIPPED_SYMLINK = {
  * folder and be recorded as a success.
  */
 async function assertSkillMdCopyable(skillDir: string): Promise<void> {
-  const skillMd = join(skillDir, 'SKILL.md');
   const notCopyable = (reason: string) => diagnostics.SKILLS_SKILL_MD_NOT_COPYABLE({ reason });
+  let skillMd = join(skillDir, 'SKILL.md');
+  try {
+    const entries = await readdir(skillDir);
+    const match =
+      entries.find((name) => name === 'SKILL.md') ??
+      entries.find((name) => name.toLowerCase() === 'skill.md');
+    if (match) skillMd = join(skillDir, match);
+  } catch {
+    // Let lstat below report missing SKILL.md.
+  }
   const entry = await lstat(skillMd).catch(() => null);
   if (!entry) throw notCopyable('SKILL.md is missing');
   if (!entry.isSymbolicLink()) return;
@@ -1026,12 +1036,10 @@ export async function listInstalledSkills(
         const skillDir = join(scope.path, entry.name);
         if (!(await isDirEntryOrSymlinkToDir(entry, skillDir))) continue;
 
-        const skillMdPath = join(skillDir, 'SKILL.md');
+        const skillMdPath = await findSkillMdFile(skillDir);
 
         // Check if SKILL.md exists
-        try {
-          await stat(skillMdPath);
-        } catch {
+        if (!skillMdPath) {
           options.onSkillDirectory?.(skillDir);
           // SKILL.md doesn't exist, skip this directory
           continue;
@@ -1116,8 +1124,8 @@ export async function listInstalledSkills(
                 if (!isPathSafe(agentBase, candidateDir)) continue;
 
                 try {
-                  const candidateSkillMd = join(candidateDir, 'SKILL.md');
-                  await stat(candidateSkillMd);
+                  const candidateSkillMd = await findSkillMdFile(candidateDir);
+                  if (!candidateSkillMd) continue;
                   const candidateSkill = await parseSkillMd(candidateSkillMd, {
                     includeInternal: true,
                   });

@@ -88,11 +88,12 @@ export function formatSourceInput(sourceUrl: string, ref?: string): string {
  * Returns '' when the skill lives at the repo root.
  */
 function deriveSkillFolder(skillPath: string): string {
-  let folder = skillPath;
-  if (folder.endsWith('/SKILL.md')) {
+  let folder = skillPath.replace(/\\/g, '/').replace(/\/+/g, '/');
+  const lower = folder.toLowerCase();
+  if (lower.endsWith('/skill.md')) {
     folder = folder.slice(0, -9);
-  } else if (folder.endsWith('SKILL.md')) {
-    folder = folder.slice(0, -8);
+  } else if (lower === 'skill.md') {
+    folder = '';
   }
   if (folder.endsWith('/')) {
     folder = folder.slice(0, -1);

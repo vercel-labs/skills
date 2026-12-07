@@ -380,13 +380,14 @@ export async function fetchTreeCommit(
  * This replaces the per-skill GitHub API call previously done in fetchSkillFolderHash().
  */
 export function getSkillFolderHashFromTree(tree: RepoTree, skillPath: string): string | null {
-  let folderPath = skillPath.replace(/\\/g, '/');
+  let folderPath = skillPath.replace(/\\/g, '/').replace(/\/+/g, '/');
 
   // Remove SKILL.md suffix to get folder path (case-insensitive)
-  if (folderPath.toLowerCase().endsWith('/skill.md')) {
+  const lower = folderPath.toLowerCase();
+  if (lower.endsWith('/skill.md')) {
     folderPath = folderPath.slice(0, -9);
-  } else if (folderPath.toLowerCase().endsWith('skill.md')) {
-    folderPath = folderPath.slice(0, -8);
+  } else if (lower === 'skill.md') {
+    folderPath = '';
   }
   if (folderPath.endsWith('/')) {
     folderPath = folderPath.slice(0, -1);
@@ -397,8 +398,14 @@ export function getSkillFolderHashFromTree(tree: RepoTree, skillPath: string): s
     return tree.sha;
   }
 
-  const entry = tree.tree.find((e) => e.type === 'tree' && e.path === folderPath);
-  return entry?.sha ?? null;
+  const exact = tree.tree.find((e) => e.type === 'tree' && e.path === folderPath);
+  if (exact) return exact.sha;
+
+  const lowerFolder = folderPath.toLowerCase();
+  const caseInsensitive = tree.tree.filter(
+    (e) => e.type === 'tree' && e.path.toLowerCase() === lowerFolder
+  );
+  return caseInsensitive.length === 1 ? caseInsensitive[0]!.sha : null;
 }
 
 // ─── Skill discovery from tree ───
