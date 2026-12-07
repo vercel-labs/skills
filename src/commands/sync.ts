@@ -50,12 +50,16 @@ import {
   renameSkill,
 } from './add/pipeline.ts';
 
+import { isAgentAllowed } from '../api/config.ts';
+import type { SkillsConfig } from '../api/types.ts';
+
 const isCancelled = (value: unknown): value is symbol => typeof value === 'symbol';
 
 export interface SyncOptions {
   agent?: string[];
   yes?: boolean;
   copy?: boolean;
+  symlink?: boolean;
   dryRun?: boolean;
   cleanup?: boolean;
   include?: string[];
@@ -64,6 +68,9 @@ export interface SyncOptions {
   recursive?: boolean;
   /** Fail instead of changing skills-lock.json. Defaults to isCI(). */
   frozenLockfile?: boolean;
+  noTelemetry?: boolean;
+  noConfig?: boolean;
+  config?: SkillsConfig;
 }
 
 /**
@@ -820,14 +827,23 @@ export async function runSync(args: string[], options: SyncOptions = {}): Promis
   let targetAgents: AgentType[];
   const validAgents = Object.keys(agents);
   const universalAgents = getUniversalAgents();
+  const agentsConfig = options.config?.agents;
+  const filterAllowed = <T extends string>(list: T[]): T[] =>
+    agentsConfig ? list.filter((agent) => isAgentAllowed(agent, agentsConfig)) : list;
+
+  const effectiveRequestedAgents =
+    options.agent ??
+    (agentsConfig?.default && agentsConfig.default.length > 0
+      ? [...agentsConfig.default]
+      : undefined);
 
   if (!hasInstallCandidates) {
     targetAgents = [];
-  } else if (options.agent?.includes('*')) {
-    targetAgents = validAgents as AgentType[];
+  } else if (effectiveRequestedAgents?.includes('*')) {
+    targetAgents = filterAllowed(validAgents as AgentType[]);
     p.log.info(`Installing to all ${targetAgents.length} agents`);
-  } else if (options.agent && options.agent.length > 0) {
-    const invalidAgents = options.agent.filter((a) => !validAgents.includes(a));
+  } else if (effectiveRequestedAgents && effectiveRequestedAgents.length > 0) {
+    const invalidAgents = effectiveRequestedAgents.filter((a) => !validAgents.includes(a));
     if (invalidAgents.length > 0) {
       p.log.error(
         formatError(
@@ -836,27 +852,34 @@ export async function runSync(args: string[], options: SyncOptions = {}): Promis
       );
       process.exit(1);
     }
-    targetAgents = options.agent as AgentType[];
+    if (agentsConfig) {
+      const disallowed = effectiveRequestedAgents.filter((a) => !isAgentAllowed(a, agentsConfig));
+      if (disallowed.length > 0) {
+        p.log.error(formatError(diagnostics.SKILLS_AGENT_NOT_ALLOWED({ agents: disallowed })));
+        process.exit(1);
+      }
+    }
+    targetAgents = effectiveRequestedAgents as AgentType[];
   } else {
     spinner.start('Loading agents…');
-    const installedAgents = await detectInstalledAgents();
+    const installedAgents = filterAllowed(await detectInstalledAgents());
     const totalAgents = Object.keys(agents).length;
     spinner.stop(`${totalAgents} agents`);
 
     if (installedAgents.length === 0 && options.yes) {
-      targetAgents = universalAgents;
+      targetAgents = filterAllowed(universalAgents);
       p.log.info('Installing to universal agents');
     } else if (installedAgents.length === 1 || options.yes) {
       // Ensure universal agents are included
       targetAgents = [...installedAgents];
-      for (const ua of universalAgents) {
+      for (const ua of filterAllowed(universalAgents)) {
         if (!targetAgents.includes(ua)) {
           targetAgents.push(ua);
         }
       }
     } else {
       // No detected agents: offer all; several: offer the detected ones
-      const choices = getNonUniversalAgents().filter(
+      const choices = filterAllowed(getNonUniversalAgents()).filter(
         (a) => installedAgents.length === 0 || installedAgents.includes(a)
       );
       const selected = await promptForAgentChoice(
@@ -867,7 +890,7 @@ export async function runSync(args: string[], options: SyncOptions = {}): Promis
         p.cancel('Sync cancelled');
         process.exit(0);
       }
-      targetAgents = selected;
+      targetAgents = filterAllowed(selected);
     }
   }
 
@@ -915,7 +938,8 @@ export async function runSync(args: string[], options: SyncOptions = {}): Promis
   }
 
   // 4. Build summary
-  const mode: InstallMode = options.copy ? 'copy' : 'link';
+  const useCopy = options.copy ? true : options.symlink ? false : options.config?.mode === 'copy';
+  const mode: InstallMode = useCopy ? 'copy' : 'link';
   const summaryLines = staleSkills.map(
     ({ name }) =>
       `${options.dryRun ? 'Would remove' : 'Remove'} ${pc.cyan(name)} ${pc.dim('(no longer provided by a dependency)')}`
@@ -1195,11 +1219,14 @@ export function parseSyncOptions(args: string[]): { options: SyncOptions } {
   const { values, errors } = parseCliArgs(args, {
     yes: { type: 'boolean', short: 'y' },
     copy: { type: 'boolean' },
+    symlink: { type: 'boolean' },
     'dry-run': { type: 'boolean' },
     'no-cleanup': { type: 'boolean' },
     'no-remote': { type: 'boolean' },
     'frozen-lockfile': { type: 'boolean' },
     'no-frozen-lockfile': { type: 'boolean' },
+    'no-telemetry': { type: 'boolean' },
+    'no-config': { type: 'boolean' },
     recursive: { type: 'boolean', short: 'r' },
     agent: { type: 'list', short: 'a', value: 'an agent name' },
     include: { type: 'list', value: 'a pattern' },
@@ -1210,11 +1237,14 @@ export function parseSyncOptions(args: string[]): { options: SyncOptions } {
   const options: SyncOptions = {};
   if (values.yes) options.yes = true;
   if (values.copy) options.copy = true;
+  if (values.symlink) options.symlink = true;
   if (values['dry-run']) options.dryRun = true;
   if (values['no-cleanup']) options.cleanup = false;
   if (values['no-remote']) options.remote = false;
   if (values['frozen-lockfile']) options.frozenLockfile = true;
   if (values['no-frozen-lockfile']) options.frozenLockfile = false;
+  if (values['no-telemetry']) options.noTelemetry = true;
+  if (values['no-config']) options.noConfig = true;
   if (values.recursive) options.recursive = true;
   if (values.agent) options.agent = values.agent;
   if (values.include) options.include = values.include;

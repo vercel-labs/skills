@@ -16,6 +16,7 @@ import { getOwnerRepo, parseSource } from '../sources/parser.ts';
 import type { AgentType, Skill } from '../types.ts';
 import { downloadSource } from '../sources/download.ts';
 import { confirmFlaggedSkill, findFlaggedAudits } from '../security/audit.ts';
+import type { SkillsConfig } from '../api/types.ts';
 import {
   wellKnownProvider,
   type DiscoveredWellKnownSkill,
@@ -27,7 +28,10 @@ export interface UseOptions {
   agent?: string[];
   fullDepth?: boolean;
   bypassAudit?: boolean;
+  audit?: boolean;
+  noConfig?: boolean;
   help?: boolean;
+  config?: SkillsConfig;
 }
 
 export interface ParseUseOptionsResult {
@@ -94,17 +98,24 @@ const SUPPORTED_USE_AGENTS = Object.keys(USE_AGENT_CONFIGS) as AgentType[];
 const USE_OPTIONS = {
   help: { type: 'boolean', short: 'h' },
   'full-depth': { type: 'boolean' },
+  'no-full-depth': { type: 'boolean' },
   'bypass-audit': { type: 'boolean' },
+  audit: { type: 'boolean' },
+  'no-config': { type: 'boolean' },
   skill: { type: 'string', short: 's', value: 'a skill name' },
   agent: { type: 'list', short: 'a', value: 'an agent name' },
 } as const;
 
 export function parseUseOptions(args: string[]): ParseUseOptionsResult {
   const { values, positionals, unknown, errors } = parseCliArgs(args, USE_OPTIONS);
+  const fullDepth = values['full-depth'] ? true : values['no-full-depth'] ? false : undefined;
+  const audit = values.audit ? true : values['bypass-audit'] ? false : undefined;
   const options: UseOptions = {
     help: values.help,
-    fullDepth: values['full-depth'],
+    fullDepth,
     bypassAudit: values['bypass-audit'],
+    audit,
+    noConfig: values['no-config'],
     skill: values.skill?.[0],
     agent: values.agent,
   };
@@ -196,11 +207,12 @@ export async function runUse(
     const parsed = parseSource(source);
 
     const selector = resolveSelector(parsed.skillFilter, options.skill);
-    const includeInternal = selector !== undefined;
+    const includeInternal = selector !== undefined || options.config?.includeInternal === true;
+    const fullDepth = options.fullDepth ?? options.config?.fullDepth ?? false;
 
     let selectedSkill: UseSkill;
     const discover = (dir: string, subpath?: string) =>
-      discoverSkills(dir, subpath, { includeInternal, fullDepth: options.fullDepth });
+      discoverSkills(dir, subpath, { includeInternal, fullDepth });
     const diskSkill = (skill: Skill): UseSkill => ({
       kind: 'disk',
       name: skill.name,
@@ -234,7 +246,7 @@ export async function runUse(
         }
         skills = await discover(parsed.localPath!, parsed.subpath);
       } else {
-        if (parsed.type === 'github' && !options.fullDepth) {
+        if (parsed.type === 'github' && !fullDepth) {
           const ownerRepo = getOwnerRepo(parsed);
           const owner = ownerRepo?.split('/')[0]?.toLowerCase();
           if (ownerRepo && owner && BLOB_ALLOWED_OWNERS.includes(owner)) {
