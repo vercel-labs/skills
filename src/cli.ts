@@ -7,10 +7,10 @@ import { runAdd, parseAddOptions } from './commands/add/add.ts';
 import { initTelemetry } from './commands/add/pipeline.ts';
 import { runConfig } from './commands/config.ts';
 import { loadCliConfig } from './config/cli.ts';
-import { configDiagnostics, diagnostics, formatError } from './diagnostics.ts';
-import { runFind } from './commands/find.ts';
-import { runInit } from './commands/init.ts';
-import { runInstallFromLock } from './commands/install.ts';
+import { diagnostics, formatError } from './diagnostics.ts';
+import { runFind, parseFindOptions } from './commands/find.ts';
+import { runInit, parseInitOptions } from './commands/init.ts';
+import { runInstallFromLock, parseInstallOptions } from './commands/install.ts';
 import { runList } from './commands/list.ts';
 import { removeCommand, parseRemoveOptions } from './commands/remove.ts';
 import { runSync, parseSyncOptions } from './commands/sync.ts';
@@ -328,22 +328,33 @@ async function main(): Promise<void> {
     case 'search':
     case 'f':
     case 's': {
-      await loadCliConfig(restArgs);
-      if (!inAgent) showLogo();
-      console.log();
-      await runFind(restArgs);
+      const parsedFind = parseFindOptions(restArgs);
+      if (parsedFind.errors.length === 0) {
+        await loadCliConfig(restArgs);
+        if (!inAgent) {
+          showLogo();
+          console.log();
+        }
+      }
+      await runFind(restArgs, parsedFind);
       break;
     }
-    case 'init':
+    case 'init': {
+      const initOptions = parseInitOptions(restArgs);
       if (!inAgent) showLogo();
       console.log();
-      runInit(restArgs);
+      runInit(restArgs, initOptions);
       break;
+    }
     // Pre-1.9 name, kept as a compatibility alias
     case 'experimental_install': {
-      const { config } = await loadCliConfig(restArgs);
+      const { options: installOptions } = parseInstallOptions(restArgs);
+      const { config } = await loadCliConfig(restArgs, {
+        noConfig: installOptions.noConfig,
+        noTelemetry: installOptions.noTelemetry,
+      });
       if (!inAgent) showLogo();
-      await runInstallFromLock(restArgs, config);
+      await runInstallFromLock(restArgs, config, installOptions);
       break;
     }
     case 'i':
@@ -353,16 +364,15 @@ async function main(): Promise<void> {
       const { source: addSource, options: addOpts, errors } = parseAddOptions(restArgs);
       // `skills install` with no source restores skills-lock.json, like `npm install`
       if ((command === 'i' || command === 'install') && addSource.length === 0) {
+        const { options: installOptions } = parseInstallOptions(restArgs);
         const { config } = await loadCliConfig(restArgs, {
-          noConfig: addOpts.noConfig,
-          noTelemetry: addOpts.noTelemetry,
+          noConfig: installOptions.noConfig,
+          noTelemetry: installOptions.noTelemetry,
         });
         if (!inAgent) showLogo();
-        await runInstallFromLock(restArgs, config);
+        await runInstallFromLock(restArgs, config, installOptions);
         break;
       }
-      // JSON mode must keep stdout parseable — no logo
-      if (!inAgent && !addOpts.json && !addOpts.quiet) showLogo();
       if (errors.length > 0) {
         for (const error of errors) console.error(`Error: ${formatError(error)}`);
         // JSON mode promises exactly one JSON value on stdout, even here
@@ -370,6 +380,8 @@ async function main(): Promise<void> {
         process.exitCode = 1;
         break;
       }
+      // JSON mode must keep stdout parseable — no logo
+      if (!inAgent && !addOpts.json && !addOpts.quiet) showLogo();
       const { config } = await loadCliConfig(restArgs, {
         noConfig: addOpts.noConfig,
         noTelemetry: addOpts.noTelemetry,
@@ -405,12 +417,12 @@ async function main(): Promise<void> {
     case 'sync':
     // Pre-1.9 name, kept as a compatibility alias
     case 'experimental_sync': {
-      if (!inAgent) showLogo();
       const { options: syncOptions } = parseSyncOptions(restArgs);
       const { config } = await loadCliConfig(restArgs, {
         noConfig: syncOptions.noConfig,
         noTelemetry: syncOptions.noTelemetry,
       });
+      if (!inAgent) showLogo();
       await runSync(restArgs, { ...syncOptions, config });
       break;
     }
@@ -422,21 +434,16 @@ async function main(): Promise<void> {
     }
     case 'check':
     case 'update':
-    case 'upgrade':
-      try {
-        const auditOverride = restArgs.includes('--audit')
-          ? true
-          : restArgs.includes('--bypass-audit')
-            ? false
-            : undefined;
-        const { config } = await loadCliConfig(restArgs, { auditOverride });
-        await runUpdate(restArgs, command === 'check' ? 'check' : 'update', config);
-      } catch (error) {
-        if (!diagnostics.is(error)) throw error;
-        console.error(`Error: ${formatError(error)}`);
-        process.exitCode = 1;
-      }
+    case 'upgrade': {
+      const auditOverride = restArgs.includes('--audit')
+        ? true
+        : restArgs.includes('--bypass-audit')
+          ? false
+          : undefined;
+      const { config } = await loadCliConfig(restArgs, { auditOverride });
+      await runUpdate(restArgs, command === 'check' ? 'check' : 'update', config);
       break;
+    }
     case '--help':
     case '-h':
       showHelp();
@@ -457,17 +464,7 @@ async function main(): Promise<void> {
 // aborts the process with a libuv UV_HANDLE_CLOSING assertion.
 main()
   .catch((error: unknown) => {
-    if (
-      !configDiagnostics.is(error) &&
-      !diagnostics.SKILLS_INVALID_LOCAL_LOCK.is(error) &&
-      !diagnostics.SKILLS_INVALID_GLOBAL_LOCK.is(error) &&
-      !diagnostics.SKILLS_OPTION_REQUIRES_VALUE.is(error) &&
-      !diagnostics.SKILLS_OPTION_TAKES_NO_VALUE.is(error) &&
-      !diagnostics.SKILLS_UNKNOWN_OPTION.is(error) &&
-      !diagnostics.SKILLS_INVALID_OPTION_VALUE.is(error) &&
-      !diagnostics.SKILLS_INVALID_AGENTS.is(error) &&
-      !diagnostics.SKILLS_LOCAL_PATH_NOT_FOUND.is(error)
-    ) {
+    if (!diagnostics.is(error)) {
       throw error;
     }
     console.error(`Error: ${formatError(error)}`);

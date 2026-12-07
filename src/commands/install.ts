@@ -3,7 +3,8 @@ import * as p from '@clack/prompts';
 import { pc } from '../ui/color.ts';
 import { getLockedSkillState, readLocalLock } from '../lock/local.ts';
 import { fetchSources, installFromSource, renameSkill } from './add/pipeline.ts';
-import { runSync, parseSyncOptions } from './sync.ts';
+import { verifyCliArgs } from './args.ts';
+import { runSync } from './sync.ts';
 import {
   agents,
   detectInstalledAgents,
@@ -60,6 +61,38 @@ export async function resolveRestoreAgents(
   return [...new Set([...chosen, ...filterAllowed(getUniversalAgents())])];
 }
 
+export interface InstallFromLockOptions {
+  agent?: string[];
+  dryRun?: boolean;
+  frozenLockfile?: boolean;
+  force?: boolean;
+  noConfig?: boolean;
+  noTelemetry?: boolean;
+}
+
+const INSTALL_OPTIONS = {
+  agent: { type: 'list', short: 'a', value: 'an agent name' },
+  'dry-run': { type: 'boolean' },
+  'frozen-lockfile': { type: 'boolean' },
+  'no-frozen-lockfile': { type: 'boolean' },
+  force: { type: 'boolean' },
+  'no-config': { type: 'boolean' },
+  'no-telemetry': { type: 'boolean' },
+} as const;
+
+export function parseInstallOptions(args: string[]): { options: InstallFromLockOptions } {
+  const { values } = verifyCliArgs(args, INSTALL_OPTIONS);
+  const options: InstallFromLockOptions = {};
+  if (values.agent) options.agent = values.agent;
+  if (values['dry-run']) options.dryRun = true;
+  if (values['frozen-lockfile']) options.frozenLockfile = true;
+  if (values['no-frozen-lockfile']) options.frozenLockfile = false;
+  if (values.force) options.force = true;
+  if (values['no-config']) options.noConfig = true;
+  if (values['no-telemetry']) options.noTelemetry = true;
+  return { options };
+}
+
 /**
  * Install the skills from the local skills-lock.json that are not already in
  * .agents/skills/ (all of them with --force) into the agents picked by
@@ -72,14 +105,17 @@ export async function resolveRestoreAgents(
  *
  * node_modules skills are handled via sync.
  */
-export async function runInstallFromLock(args: string[], config?: SkillsConfig): Promise<void> {
+export async function runInstallFromLock(
+  args: string[],
+  config?: SkillsConfig,
+  parsedOptions?: InstallFromLockOptions
+): Promise<void> {
   const cwd = process.cwd();
-  const { options: syncOptions } = parseSyncOptions(args);
-  if (config) syncOptions.config = config;
-  const frozen = syncOptions.frozenLockfile ?? isCI();
-  const force = args.includes('--force');
+  const installOptions = parsedOptions ?? parseInstallOptions(args).options;
+  const frozen = installOptions.frozenLockfile ?? isCI();
+  const force = installOptions.force ?? false;
   // A v1 lock is rewritten as v2 unless this run must not write the lock
-  const lock = await readLocalLock(cwd, { persistMigration: !frozen && !syncOptions.dryRun });
+  const lock = await readLocalLock(cwd, { persistMigration: !frozen && !installOptions.dryRun });
   const skillEntries = Object.entries(lock.skills);
 
   if (skillEntries.length === 0) {
@@ -99,7 +135,7 @@ export async function runInstallFromLock(args: string[], config?: SkillsConfig):
 
   let targetAgents: AgentType[];
   try {
-    targetAgents = await resolveRestoreAgents(syncOptions.agent, cwd, config?.agents);
+    targetAgents = await resolveRestoreAgents(installOptions.agent, cwd, config?.agents);
   } catch (error) {
     p.log.error(formatError(error));
     process.exitCode = 1;
@@ -184,22 +220,22 @@ export async function runInstallFromLock(args: string[], config?: SkillsConfig):
 
   if (modifiedSkills.length > 0) {
     p.log.warn(
-      `${modifiedSkills.map((name) => pc.cyan(name)).join(', ')} ${modifiedSkills.length === 1 ? 'does' : 'do'} not match skills-lock.json; ${syncOptions.dryRun ? 'would restore' : 'restoring'} the locked version`
+      `${modifiedSkills.map((name) => pc.cyan(name)).join(', ')} ${modifiedSkills.length === 1 ? 'does' : 'do'} not match skills-lock.json; ${installOptions.dryRun ? 'would restore' : 'restoring'} the locked version`
     );
   }
 
   const remoteCount = skillEntries.length - nodeModuleSkills.length - alreadyInstalled.length;
   if (remoteCount > 0) {
     p.log.info(
-      `${syncOptions.dryRun ? 'Would restore' : 'Restoring'} ${pc.cyan(String(remoteCount))} skill${remoteCount !== 1 ? 's' : ''} from skills-lock.json into ${pc.dim('.agents/skills/')}`
+      `${installOptions.dryRun ? 'Would restore' : 'Restoring'} ${pc.cyan(String(remoteCount))} skill${remoteCount !== 1 ? 's' : ''} from skills-lock.json into ${pc.dim('.agents/skills/')}`
     );
   }
   if (linkedAgents.length > 0 && (remoteCount > 0 || alreadyInstalled.length > 0)) {
     p.log.info(
-      `${syncOptions.dryRun ? 'Would link' : 'Linking'} to ${linkedAgents.map((a) => agents[a].displayName).join(', ')}`
+      `${installOptions.dryRun ? 'Would link' : 'Linking'} to ${linkedAgents.map((a) => agents[a].displayName).join(', ')}`
     );
   }
-  if (syncOptions.dryRun) {
+  if (installOptions.dryRun) {
     for (const { source, copy, skills } of bySource.values()) {
       p.log.message(
         `${skills.map((name) => pc.cyan(name)).join(', ')} ${pc.dim(`from ${source}${copy ? ' (copy)' : ''}`)}`
@@ -277,7 +313,7 @@ export async function runInstallFromLock(args: string[], config?: SkillsConfig):
   }
 
   // Restored skills record their commit; also pin installed Git skills an older lock left unpinned
-  if (!frozen && !syncOptions.dryRun) {
+  if (!frozen && !installOptions.dryRun) {
     try {
       const pinned = await pinProjectSkillCommits(alreadyInstalled, cwd);
       if (pinned > 0) {
@@ -297,10 +333,11 @@ export async function runInstallFromLock(args: string[], config?: SkillsConfig):
     );
     try {
       await runSync(args, {
-        ...syncOptions,
+        dryRun: installOptions.dryRun,
         frozenLockfile: frozen,
         yes: true,
         agent: targetAgents,
+        ...(config && { config }),
       });
     } catch (error) {
       p.log.error(

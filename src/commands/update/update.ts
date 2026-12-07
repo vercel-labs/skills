@@ -78,7 +78,7 @@ import {
   type SkillLocationResolution,
 } from './relocation.ts';
 import { getCanonicalPath, getInstallPath, listInstalledSkills } from '../../agents/installer.ts';
-import { parseCliArgs, throwFirstError } from '../args.ts';
+import { verifyCliArgs } from '../args.ts';
 import {
   wellKnownProvider,
   computeWellKnownSkillDigest,
@@ -282,7 +282,7 @@ function parseUpdateSource(installUrl: string, sourceType: string) {
 }
 
 export function parseUpdateOptions(args: string[]): UpdateCheckOptions {
-  const { values, positionals, unknown, errors } = parseCliArgs(args, {
+  const { values, positionals } = verifyCliArgs(args, {
     global: { type: 'boolean', short: 'g' },
     project: { type: 'boolean', short: 'p' },
     yes: { type: 'boolean', short: 'y' },
@@ -292,13 +292,8 @@ export function parseUpdateOptions(args: string[]): UpdateCheckOptions {
     audit: { type: 'boolean' },
     'no-telemetry': { type: 'boolean' },
     'no-config': { type: 'boolean' },
-    source: { type: 'string', value: 'a skill source' },
+    source: { type: 'string', value: 'a skill source', single: true },
   });
-  for (const option of unknown) errors.push(diagnostics.SKILLS_UNKNOWN_OPTION({ option }));
-  throwFirstError(errors);
-  if (values.source && values.source.length > 1) {
-    throw diagnostics.SKILLS_DUPLICATE_OPTION({ option: '--source' });
-  }
   const options: UpdateCheckOptions = {};
   if (values.global) options.global = true;
   if (values.project) options.project = true;
@@ -309,7 +304,7 @@ export function parseUpdateOptions(args: string[]): UpdateCheckOptions {
   if (values.audit) options.audit = true;
   if (values['no-telemetry']) options.noTelemetry = true;
   if (values['no-config']) options.noConfig = true;
-  if (values.source?.[0]) options.source = values.source[0];
+  if (values.source) options.source = values.source;
   if (positionals.length > 0) options.skills = positionals;
   return options;
 }

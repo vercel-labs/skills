@@ -38,7 +38,7 @@ import {
 import type { Skill, AgentType } from '../types.ts';
 import type { Diagnostic } from 'nostics';
 import { diagnostics, formatError, warn } from '../diagnostics.ts';
-import { parseCliArgs, throwFirstError } from './args.ts';
+import { verifyCliArgs } from './args.ts';
 import { track } from '../utils/telemetry.ts';
 import { isCI } from '../utils/ci.ts';
 import { detectAgent, getAgentType } from '../agents/detect.ts';
@@ -1550,7 +1550,7 @@ export function parseSyncOptions(args: string[]): { options: SyncOptions } {
     normalizedArgs.push(arg);
   }
 
-  const { values, errors } = parseCliArgs(normalizedArgs, {
+  const { values } = verifyCliArgs(normalizedArgs, {
     yes: { type: 'boolean', short: 'y' },
     copy: { type: 'boolean' },
     symlink: { type: 'boolean' },
@@ -1568,7 +1568,6 @@ export function parseSyncOptions(args: string[]): { options: SyncOptions } {
     include: { type: 'list', value: 'a pattern' },
     exclude: { type: 'list', value: 'a pattern' },
   });
-  throwFirstError(errors);
 
   let parsedGitignore: GitignoreMode | undefined;
   if (values.gitignore) {
