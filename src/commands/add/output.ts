@@ -16,6 +16,12 @@ import { agents, isUniversalAgent, readsCanonicalGlobally } from '../../agents/d
 import type { Skill, AgentType } from '../../types.ts';
 import { getUpdateNotice } from '../update/notice.ts';
 import { EVE_AGENT_LABEL, targetDisplayName, targetKey, type InstallTarget } from './targets.ts';
+import {
+  GITIGNORE_END_MARKER,
+  GITIGNORE_START_MARKER,
+  addPathsToGitignore,
+  collectInstalledPathsForGitignore,
+} from '../../utils/gitignore.ts';
 
 function formatSkillPromptSubject(skills: Skill[]): string {
   const names = skills.map((skill) => pc.cyan(getSkillDisplayName(skill)));
@@ -421,4 +427,36 @@ export async function printDone(updateNotice: Promise<string | null>): Promise<v
   p.outro(
     pc.green('Done!') + pc.dim('  Review skills before use; they run with full agent permissions.')
   );
+}
+
+/** Add project-scoped installed paths to `.gitignore` when `skills add --gitignore` is used. */
+export async function applyAddGitignore(
+  cwd: string,
+  writtenPaths: readonly string[]
+): Promise<void> {
+  try {
+    const paths = await collectInstalledPathsForGitignore(cwd, writtenPaths);
+    if (paths.length === 0) return;
+
+    const result = await addPathsToGitignore({ cwd, paths });
+    if (result.status === 'malformed') {
+      p.log.warn(
+        `Skipped updating ${pc.cyan('.gitignore')}: found ${GITIGNORE_START_MARKER} without matching ${GITIGNORE_END_MARKER}`
+      );
+      return;
+    }
+
+    if (result.status === 'created' || result.status === 'updated') {
+      const parts: string[] = [];
+      if (result.added.length > 0) parts.push(`+${result.added.length}`);
+      if (result.removed.length > 0) parts.push(`-${result.removed.length}`);
+      const summary = parts.length > 0 ? ` ${pc.dim(`(${parts.join(', ')})`)}` : '';
+      const verb = result.status === 'created' ? 'Created' : 'Updated';
+      p.log.info(`${verb} ${pc.cyan('.gitignore')}${summary}`);
+    }
+  } catch (error) {
+    p.log.warn(
+      `Could not update .gitignore: ${error instanceof Error ? error.message : String(error)}`
+    );
+  }
 }

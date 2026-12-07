@@ -29,4 +29,20 @@ describe('parseRemoveOptions', () => {
     expect(result.options.all).toBe(true);
     expect(result.options.yes).toBe(true);
   });
+
+  it('rejects unknown options instead of running the removal', () => {
+    expect(() => parseRemoveOptions(['--dry-run', 'skill-one', '-y'])).toThrow(
+      'Unknown option: --dry-run'
+    );
+  });
+
+  it('rejects a misspelled agent option', () => {
+    expect(() => parseRemoveOptions(['--agnet', 'claude-code', 'skill-one', '-y'])).toThrow(
+      'Unknown option: --agnet'
+    );
+  });
+
+  it('rejects unknown short options', () => {
+    expect(() => parseRemoveOptions(['-z', 'skill-one'])).toThrow('Unknown option: -z');
+  });
 });

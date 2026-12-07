@@ -78,7 +78,7 @@ import {
   type SkillLocationResolution,
 } from './relocation.ts';
 import { getCanonicalPath, getInstallPath, listInstalledSkills } from '../../agents/installer.ts';
-import { parseCliArgs, throwFirstError } from '../args.ts';
+import { verifyCliArgs } from '../args.ts';
 import {
   wellKnownProvider,
   computeWellKnownSkillDigest,
@@ -95,6 +95,7 @@ import {
   isUniversalAgent,
 } from '../../agents/definitions.ts';
 import type { AgentType, ParsedSource, Skill } from '../../types.ts';
+import type { SkillsConfig } from '../../api/types.ts';
 import { BOLD, CLEAR_LINE, DIM, RESET, TEXT } from '../../ui/color.ts';
 import { pruneSkipReason, type PruneLockEntry } from './prune.ts';
 
@@ -255,6 +256,14 @@ export interface UpdateCheckOptions {
   discover?: boolean;
   /** Skip skills.sh security audit checks. */
   bypassAudit?: boolean;
+  /** Force skills.sh security audit checks (overrides `audit: false` in config). */
+  audit?: boolean;
+  /** Disable telemetry for this invocation (`--no-telemetry`). */
+  noTelemetry?: boolean;
+  /** Ignore local and global config files (`--no-config`). */
+  noConfig?: boolean;
+  /** Resolved CLI config from YAML files and curated env vars. */
+  config?: SkillsConfig;
   /** Only look at entries from this lock source. */
   source?: string;
   /** Optional skill name(s) to filter on (positional args) */
@@ -273,20 +282,18 @@ function parseUpdateSource(installUrl: string, sourceType: string) {
 }
 
 export function parseUpdateOptions(args: string[]): UpdateCheckOptions {
-  const { values, positionals, unknown, errors } = parseCliArgs(args, {
+  const { values, positionals } = verifyCliArgs(args, {
     global: { type: 'boolean', short: 'g' },
     project: { type: 'boolean', short: 'p' },
     yes: { type: 'boolean', short: 'y' },
     prune: { type: 'boolean' },
     discover: { type: 'boolean' },
     'bypass-audit': { type: 'boolean' },
-    source: { type: 'string', value: 'a skill source' },
+    audit: { type: 'boolean' },
+    'no-telemetry': { type: 'boolean' },
+    'no-config': { type: 'boolean' },
+    source: { type: 'string', value: 'a skill source', single: true },
   });
-  for (const option of unknown) errors.push(diagnostics.SKILLS_UNKNOWN_OPTION({ option }));
-  throwFirstError(errors);
-  if (values.source && values.source.length > 1) {
-    throw diagnostics.SKILLS_DUPLICATE_OPTION({ option: '--source' });
-  }
   const options: UpdateCheckOptions = {};
   if (values.global) options.global = true;
   if (values.project) options.project = true;
@@ -294,7 +301,10 @@ export function parseUpdateOptions(args: string[]): UpdateCheckOptions {
   if (values.prune) options.prune = true;
   if (values.discover) options.discover = true;
   if (values['bypass-audit']) options.bypassAudit = true;
-  if (values.source?.[0]) options.source = values.source[0];
+  if (values.audit) options.audit = true;
+  if (values['no-telemetry']) options.noTelemetry = true;
+  if (values['no-config']) options.noConfig = true;
+  if (values.source) options.source = values.source;
   if (positionals.length > 0) options.skills = positionals;
   return options;
 }
@@ -351,6 +361,9 @@ export async function resolveUpdateScope(options: UpdateCheckOptions): Promise<U
   }
   if (options.project) {
     return 'project';
+  }
+  if (options.config?.scope) {
+    return options.config.scope;
   }
 
   if (options.yes || !process.stdin.isTTY) {
@@ -2148,9 +2161,11 @@ export function printLegacyProjectSkills(
 
 export async function runUpdate(
   args: string[] = [],
-  mode: 'update' | 'check' = 'update'
+  mode: 'update' | 'check' = 'update',
+  config?: SkillsConfig
 ): Promise<void> {
   const options = parseUpdateOptions(args);
+  if (config) options.config = config;
   let outdatedCount = 0;
   let modifiedCount = 0;
   if (mode === 'check') {

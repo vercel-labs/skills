@@ -15,6 +15,8 @@ import {
 import { detectAgent, getAgentType } from '../../agents/detect.ts';
 import { getLastSelectedAgents, saveSelectedAgents } from '../../lock/global.ts';
 import { stripTerminalEscapes } from '../../skills/sanitize.ts';
+import { isAgentAllowed } from '../../api/config.ts';
+import type { AgentsConfig } from '../../api/types.ts';
 import type { AgentType, Spinner } from '../../types.ts';
 
 // Helper to check if a value is a cancel symbol (works with both clack and our custom prompts)
@@ -344,9 +346,13 @@ export async function promptForInstallScope(onCancel?: () => Promise<void>): Pro
  */
 export async function selectAgentsInteractive(options: {
   global?: boolean;
+  agentsConfig?: AgentsConfig;
 }): Promise<AgentType[] | symbol> {
+  const allowed = (a: AgentType) =>
+    !options.agentsConfig || isAgentAllowed(a, options.agentsConfig);
   // Filter out agents that don't support global installation when --global is used
-  const supportsGlobalFilter = (a: AgentType) => !options.global || agents[a].globalSkillsDir;
+  const supportsGlobalFilter = (a: AgentType) =>
+    allowed(a) && (!options.global || Boolean(agents[a].globalSkillsDir));
   const coveredByCanonical = (a: AgentType) =>
     options.global ? readsCanonicalGlobally(a) : isUniversalAgent(a);
   const isLocked = (a: AgentType) => supportsGlobalFilter(a) && coveredByCanonical(a);
@@ -448,7 +454,7 @@ export const EVE_AGENT_LABEL = 'eve agent';
  * and `explicit` is true when the user chose the agents in a prompt.
  */
 export async function chooseTargetAgents(
-  options: { agent?: string[]; yes?: boolean; global?: boolean },
+  options: { agent?: string[]; yes?: boolean; global?: boolean; agentsConfig?: AgentsConfig },
   spinner: Spinner,
   hooks: {
     /** Runs before exiting when the user cancels a prompt. */
@@ -458,8 +464,11 @@ export async function chooseTargetAgents(
   } = {}
 ): Promise<AgentSelection> {
   const { onCancel, eve } = hooks;
+  const agentsConfig = options.agentsConfig;
+  const filterAllowed = (list: AgentType[]): AgentType[] =>
+    agentsConfig ? list.filter((agent) => isAgentAllowed(agent, agentsConfig)) : list;
   let scope = options.global;
-  const allAgents = Object.keys(agents) as AgentType[];
+  const allAgents = filterAllowed(Object.keys(agents) as AgentType[]);
   const cancel = async (): Promise<never> => {
     await onCancel?.();
     exitInstallationCancelled();
@@ -467,13 +476,13 @@ export async function chooseTargetAgents(
   const pickInteractively = async () => {
     // Ask the scope first: a global prompt offers agents with their own global dir.
     scope ??= await promptForInstallScope(onCancel);
-    const selected = await selectAgentsInteractive({ global: scope });
+    const selected = await selectAgentsInteractive({ global: scope, agentsConfig });
     if (isCancelled(selected)) await cancel();
     return { agents: selected as AgentType[], scope, explicit: true };
   };
 
   if (options.agent?.includes('*')) {
-    // --agent '*' selects all agents
+    // --agent '*' selects all allowed agents
     return { agents: allAgents, scope, explicit: false, automatic: 'all' };
   }
   if (options.agent && options.agent.length > 0) {
@@ -481,7 +490,7 @@ export async function chooseTargetAgents(
     return { agents: options.agent as AgentType[], scope, explicit: false };
   }
 
-  const installedAgents = await detectAgentsWithSpinner(spinner);
+  const installedAgents = filterAllowed(await detectAgentsWithSpinner(spinner));
 
   // Eve has no global skills directory, so a global install never prefers it.
   if (
@@ -520,7 +529,7 @@ export async function chooseTargetAgents(
   if (installedAgents.length === 1 || options.yes) {
     // Auto-select detected agents + ensure universal agents are included
     return {
-      agents: ensureUniversalAgents(installedAgents),
+      agents: filterAllowed(ensureUniversalAgents(installedAgents)),
       scope,
       explicit: false,
       automatic: 'detected',

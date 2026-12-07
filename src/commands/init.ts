@@ -2,12 +2,18 @@ import { writeFileSync, existsSync, mkdirSync } from 'fs';
 import { basename, join } from 'path';
 import { stringify as stringifyYaml } from 'yaml';
 import { DIM, RESET, TEXT } from '../ui/color.ts';
+import { verifyCliArgs } from './args.ts';
+
+export function parseInitOptions(args: string[]): { name?: string } {
+  const { positionals } = verifyCliArgs(args, {});
+  return { name: positionals[0] };
+}
 
 /** `skills init [name]`: write a SKILL.md template into the cwd or a new `<name>/` folder. */
-export function runInit(args: string[]): void {
+export function runInit(args: string[], parsed = parseInitOptions(args)): void {
   const cwd = process.cwd();
-  const skillName = args[0] || basename(cwd);
-  const hasName = args[0] !== undefined;
+  const skillName = parsed.name || basename(cwd);
+  const hasName = parsed.name !== undefined;
 
   const skillDir = hasName ? join(cwd, skillName) : cwd;
   const skillFile = join(skillDir, 'SKILL.md');
