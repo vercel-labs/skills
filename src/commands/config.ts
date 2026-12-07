@@ -524,12 +524,11 @@ const CONFIG_OPTIONS = {
 } as const;
 
 export async function runConfig(args: string[], cwd: string = process.cwd()): Promise<void> {
-  const { values, positionals, unknown, errors } = parseCliArgs(args, CONFIG_OPTIONS);
+  const { values, positionals, errors } = parseCliArgs(args, CONFIG_OPTIONS);
   if (values.help) {
     showConfigHelp();
     return;
   }
-  for (const option of unknown) errors.push(diagnostics.SKILLS_UNKNOWN_OPTION({ option }));
   throwFirstError(errors);
 
   const [subcommand, ...rest] = positionals;

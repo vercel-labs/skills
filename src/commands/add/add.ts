@@ -1113,8 +1113,7 @@ const ADD_OPTIONS = {
   audit: { type: 'boolean' },
 } as const;
 
-// Parse command line options from args array. Unknown options are ignored:
-// `skills install` passes restore flags (`--force`, `--frozen-lockfile`) through here.
+// Parse and verify command line options from args array.
 export function parseAddOptions(args: string[]): {
   source: string[];
   options: AddOptions;

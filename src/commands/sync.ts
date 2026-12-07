@@ -37,7 +37,7 @@ import {
 import type { Skill, AgentType } from '../types.ts';
 import type { Diagnostic } from 'nostics';
 import { diagnostics, formatError, warn } from '../diagnostics.ts';
-import { parseCliArgs, throwFirstError } from './args.ts';
+import { verifyCliArgs } from './args.ts';
 import { track } from '../utils/telemetry.ts';
 import { isCI } from '../utils/ci.ts';
 import { detectAgent, getAgentType } from '../agents/detect.ts';
@@ -1216,7 +1216,7 @@ export async function runSync(args: string[], options: SyncOptions = {}): Promis
 }
 
 export function parseSyncOptions(args: string[]): { options: SyncOptions } {
-  const { values, errors } = parseCliArgs(args, {
+  const { values } = verifyCliArgs(args, {
     yes: { type: 'boolean', short: 'y' },
     copy: { type: 'boolean' },
     symlink: { type: 'boolean' },
@@ -1232,7 +1232,6 @@ export function parseSyncOptions(args: string[]): { options: SyncOptions } {
     include: { type: 'list', value: 'a pattern' },
     exclude: { type: 'list', value: 'a pattern' },
   });
-  throwFirstError(errors);
 
   const options: SyncOptions = {};
   if (values.yes) options.yes = true;

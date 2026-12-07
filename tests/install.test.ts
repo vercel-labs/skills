@@ -7,7 +7,6 @@ vi.mock('../src/lock/local.ts');
 vi.mock('../src/commands/add/pipeline.ts');
 vi.mock('../src/commands/sync.ts', () => ({
   runSync: vi.fn(),
-  parseSyncOptions: vi.fn().mockReturnValue({ options: {} }),
 }));
 vi.mock('../src/agents/definitions.ts', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../src/agents/definitions.ts')>()),

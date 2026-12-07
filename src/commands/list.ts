@@ -2,7 +2,7 @@ import { formatList, kebabToTitle, shortenPath } from '../ui/format.ts';
 import type { AgentType } from '../types.ts';
 import { agents } from '../agents/definitions.ts';
 import { diagnostics, formatError } from '../diagnostics.ts';
-import { parseCliArgs, throwFirstError } from './args.ts';
+import { verifyCliArgs } from './args.ts';
 import { listInstalledSkills, type InstalledSkill } from '../agents/installer.ts';
 import { getSkillListState, type ListLockEntry } from '../skills/list-state.ts';
 import { sanitizeMetadata } from '../skills/sanitize.ts';
@@ -26,14 +26,13 @@ function renamedLabel(entry: ListLockEntry | undefined): string {
 }
 
 export function parseListOptions(args: string[]): ListOptions {
-  const { values, errors } = parseCliArgs(args, {
+  const { values } = verifyCliArgs(args, {
     global: { type: 'boolean', short: 'g' },
     project: { type: 'boolean', short: 'p' },
     json: { type: 'boolean' },
     'no-config': { type: 'boolean' },
     agent: { type: 'list', short: 'a', value: 'an agent name' },
   });
-  throwFirstError(errors);
   const global = values.global ? true : values.project ? false : undefined;
   return { global, json: values.json, agent: values.agent, noConfig: values['no-config'] };
 }
