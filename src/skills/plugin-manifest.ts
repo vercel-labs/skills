@@ -131,6 +131,7 @@ export async function getPluginGroupings(basePath: string): Promise<Map<string, 
     // The name is rendered as a group header and persisted in the lock, so
     // store the display-safe form rather than raw manifest text.
     const name = sanitizeMetadata(plugin.name);
+    if (!name) return;
     for (const skillPath of plugin.skills ?? []) {
       // Validate skill path starts with './' (per Claude Code convention)
       if (!isValidRelativePath(skillPath)) continue;

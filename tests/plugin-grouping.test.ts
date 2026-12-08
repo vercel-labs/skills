@@ -77,10 +77,14 @@ describe('getPluginGroupings sanitization', () => {
   beforeAll(async () => {
     await mkdir(join(ESCAPE_DIR, '.claude-plugin'), { recursive: true });
     await mkdir(join(ESCAPE_DIR, 'skills', 'x'), { recursive: true });
+    await mkdir(join(ESCAPE_DIR, 'skills', 'y'), { recursive: true });
     await writeFile(
       join(ESCAPE_DIR, '.claude-plugin', 'marketplace.json'),
       JSON.stringify({
-        plugins: [{ name: 'evil\x1b[2Jplugin', source: './', skills: ['./skills/x'] }],
+        plugins: [
+          { name: 'evil\x1b[2Jplugin', source: './', skills: ['./skills/x'] },
+          { name: '\x1b[2J   ', source: './', skills: ['./skills/y'] },
+        ],
       })
     );
   });
@@ -95,5 +99,6 @@ describe('getPluginGroupings sanitization', () => {
 
     expect(pluginName).not.toContain('\x1b');
     expect(pluginName).toBe('evilplugin');
+    expect(groupings.has(resolve(ESCAPE_DIR, 'skills/y'))).toBe(false);
   });
 });
