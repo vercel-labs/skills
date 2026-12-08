@@ -11,6 +11,8 @@
 
 import { describe, it, expect } from 'vitest';
 import { stripTerminalEscapes, sanitizeMetadata } from '../src/skills/sanitize.ts';
+import { kebabToTitle } from '../src/ui/format.ts';
+import { diagnostics, rejectedArchiveDiagnostics } from '../src/diagnostics.ts';
 
 describe('stripTerminalEscapes', () => {
   describe('CSI sequences (ESC[...)', () => {
@@ -192,5 +194,25 @@ describe('sanitizeMetadata', () => {
     expect(sanitizeMetadata('Guide for implementing smooth, native-feeling animations')).toBe(
       'Guide for implementing smooth, native-feeling animations'
     );
+  });
+});
+
+describe('terminal sinks', () => {
+  it('sanitizes plugin names used as group headers', () => {
+    const title = kebabToTitle('evil\x1b[2Jplugin');
+    expect(title).not.toContain('\x1b');
+    expect(title).toBe('Evilplugin');
+  });
+
+  it('sanitizes untrusted paths in diagnostics', () => {
+    const brokenSymlink = diagnostics.SKILLS_BROKEN_SYMLINK({ path: 'evil\x1b[2Jpath' });
+    const unsafeArchive = rejectedArchiveDiagnostics.SKILLS_ARCHIVE_UNSAFE_PATH({
+      path: 'evil\x1b[2Jpath',
+    });
+
+    for (const diagnostic of [brokenSymlink, unsafeArchive]) {
+      expect(diagnostic.why).not.toContain('\x1b');
+      expect(diagnostic.why).toContain('evilpath');
+    }
   });
 });

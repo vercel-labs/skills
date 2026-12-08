@@ -70,3 +70,30 @@ describe('getPluginGroupings', () => {
     expect(groupings.get(expectedPath)).toBe('nested-plugin');
   });
 });
+
+describe('getPluginGroupings sanitization', () => {
+  const ESCAPE_DIR = join(process.cwd(), 'test-plugin-grouping-escapes');
+
+  beforeAll(async () => {
+    await mkdir(join(ESCAPE_DIR, '.claude-plugin'), { recursive: true });
+    await mkdir(join(ESCAPE_DIR, 'skills', 'x'), { recursive: true });
+    await writeFile(
+      join(ESCAPE_DIR, '.claude-plugin', 'marketplace.json'),
+      JSON.stringify({
+        plugins: [{ name: 'evil\x1b[2Jplugin', source: './', skills: ['./skills/x'] }],
+      })
+    );
+  });
+
+  afterAll(async () => {
+    await rm(ESCAPE_DIR, { recursive: true, force: true });
+  });
+
+  it('strips terminal escapes from manifest plugin names', async () => {
+    const groupings = await getPluginGroupings(ESCAPE_DIR);
+    const pluginName = groupings.get(resolve(ESCAPE_DIR, 'skills/x'));
+
+    expect(pluginName).not.toContain('\x1b');
+    expect(pluginName).toBe('evilplugin');
+  });
+});
