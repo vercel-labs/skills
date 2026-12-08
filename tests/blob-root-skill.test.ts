@@ -3,8 +3,8 @@ import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { resetRepoTreeAuthState, tryBlobInstall } from '../src/blob.ts';
-import { computeSkillFolderHash } from '../src/local-lock.ts';
+import { resetRepoTreeAuthState, tryBlobInstall } from '../src/sources/blob.ts';
+import { computeSkillFolderHash } from '../src/lock/local.ts';
 
 const ROOT_SKILL_MD = `---
 name: eve

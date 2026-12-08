@@ -1,5 +1,5 @@
 /**
- * Unit tests for source-parser.ts
+ * Unit tests for sources/parser.ts
  *
  * These tests verify the URL parsing logic - they don't make network requests
  * or clone repositories. They ensure that given a URL string, the parser
@@ -8,7 +8,8 @@
 
 import { describe, it, expect } from 'vitest';
 import { platform } from 'os';
-import { parseSource, getOwnerRepo } from '../src/source-parser.ts';
+import { resolve } from 'path';
+import { parseAddSource, parseSource, getOwnerRepo } from '../src/sources/parser.ts';
 
 const isWindows = platform() === 'win32';
 
@@ -143,6 +144,124 @@ describe('parseSource', () => {
       expect(result.type).toBe('gitlab');
       expect(result.url).toBe('https://gitlab.com/group/subgroup/repo.git');
     });
+
+    // #2122: the GitLab UI adds ?ref_type=heads to every tree URL.
+    it.each([
+      [
+        'https://gitlab.com/owner/repo/-/tree/develop?ref_type=heads',
+        { type: 'gitlab', url: 'https://gitlab.com/owner/repo.git', ref: 'develop' },
+      ],
+      [
+        'https://gitlab.com/owner/repo/-/tree/develop/?ref_type=heads',
+        { type: 'gitlab', url: 'https://gitlab.com/owner/repo.git', ref: 'develop' },
+      ],
+      [
+        'https://gitlab.com/owner/repo/-/tree/main/src/skills?ref_type=heads',
+        {
+          type: 'gitlab',
+          url: 'https://gitlab.com/owner/repo.git',
+          ref: 'main',
+          subpath: 'src/skills',
+        },
+      ],
+      [
+        'https://gitlab.example.com/group/subgroup/repo/-/tree/v1.2.0/path/to/skill?ref_type=tags',
+        {
+          type: 'gitlab',
+          url: 'https://gitlab.example.com/group/subgroup/repo.git',
+          ref: 'v1.2.0',
+          subpath: 'path/to/skill',
+        },
+      ],
+    ])('GitLab URL - tree URL with a query: %s', (url, expected) => {
+      expect(parseSource(url)).toEqual(expected);
+    });
+  });
+
+  // GitHub and GitLab web URLs share one parser: the query, fragment, empty
+  // segments, and a trailing slash never reach the ref or subpath.
+  describe('GitHub and GitLab web URL edge cases', () => {
+    it.each([
+      [
+        'https://github.com/owner/repo/tree/main/skills/foo?plain=1',
+        {
+          type: 'github',
+          url: 'https://github.com/owner/repo.git',
+          ref: 'main',
+          subpath: 'skills/foo',
+        },
+      ],
+      [
+        'https://github.com/owner/repo/tree/main/',
+        { type: 'github', url: 'https://github.com/owner/repo.git', ref: 'main' },
+      ],
+      [
+        'https://github.com/owner/repo.git/tree/main/skills//foo/',
+        {
+          type: 'github',
+          url: 'https://github.com/owner/repo.git',
+          ref: 'main',
+          subpath: 'skills/foo',
+        },
+      ],
+      [
+        'https://github.com/owner/repo/tree/feature%2Fx/my%20skill',
+        {
+          type: 'github',
+          url: 'https://github.com/owner/repo.git',
+          ref: 'feature/x',
+          subpath: 'my skill',
+        },
+      ],
+      [
+        'https://github.com/owner/repo/tree/main/skills#@review',
+        {
+          type: 'github',
+          url: 'https://github.com/owner/repo.git',
+          ref: 'main',
+          subpath: 'skills',
+          skillFilter: 'review',
+        },
+      ],
+      [
+        'https://gitlab.com/group/sub/repo/-/blob/main/skills/foo/SKILL.md',
+        { type: 'gitlab', url: 'https://gitlab.com/group/sub/repo.git' },
+      ],
+      [
+        'https://gitlab.com/group/repo/-/merge_requests?scope=all',
+        { type: 'gitlab', url: 'https://gitlab.com/group/repo.git' },
+      ],
+      [
+        'https://gitlab.com/group/repo/-/tree/main/my%20skill?ref_type=heads#@review',
+        {
+          type: 'gitlab',
+          url: 'https://gitlab.com/group/repo.git',
+          ref: 'main',
+          subpath: 'my skill',
+          skillFilter: 'review',
+        },
+      ],
+      [
+        'https://user:token@git.corp.com:8443/group/repo.git/-/tree/main/skills/',
+        {
+          type: 'gitlab',
+          url: 'https://user:token@git.corp.com:8443/group/repo.git',
+          ref: 'main',
+          subpath: 'skills',
+        },
+      ],
+    ])('%s', (url, expected) => {
+      expect(parseSource(url)).toEqual(expected);
+    });
+
+    it.each([
+      'https://github.com/owner/repo/tree/main/../../etc?x=1',
+      'https://github.com/owner/repo/tree/main/%2e%2e/etc',
+      'https://gitlab.com/owner/repo/-/tree/main/..%2F..%2Fetc',
+      'https://git.corp.com/owner/repo/-/tree/main/a/../../etc',
+    ])('rejects path traversal: %s', (url) => {
+      expect(() => parseSource(url)).toThrow(/Unsafe subpath/);
+    });
   });
 
   describe('Azure Repos URL tests', () => {
@@ -226,6 +345,36 @@ describe('parseSource', () => {
   });
 
   describe('Generic URL tests', () => {
+    it('reads a nonempty #@ selector for well-known add URLs', () => {
+      const url = 'https://registry.example.com/pack?version=1%2F2';
+      const selected = url + '#@Friendly%20Skill';
+      expect(parseAddSource(selected)).toEqual({
+        type: 'well-known',
+        url,
+        skillFilter: 'Friendly Skill',
+      });
+      expect(parseSource(selected)).toEqual({ type: 'well-known', url: selected });
+      for (const anchor of ['#overview', '#overview#@healthy']) {
+        expect(parseAddSource(url + anchor)).toEqual({
+          type: 'well-known',
+          url: url + anchor,
+        });
+      }
+      const artifact = 'https://codeload.github.com/acme/skills/tar.gz/main#@healthy';
+      expect(parseAddSource(artifact)).toEqual({ type: 'download', url: artifact });
+    });
+
+    it.each([
+      ['https://registry.example.com/repos.git/pack', 'healthy'],
+      ['https://registry.example.com/pack', '*.git'],
+    ])('classifies %s before reading its selector', (url, skillFilter) => {
+      expect(parseAddSource(url + '#@' + skillFilter)).toEqual({
+        type: 'well-known',
+        url,
+        skillFilter,
+      });
+    });
+
     it('generic HTTP URL is parsed as well-known with direct download fallback', () => {
       const result = parseSource('https://internal.example.com/download?id=123');
       expect(result.type).toBe('well-known');
@@ -430,7 +579,48 @@ describe('parseSource', () => {
     });
   });
 
+  describe('fragment skill filters', () => {
+    it.each([
+      ['https://github.com/owner/repo', undefined],
+      ['https://gitlab.com/group/subgroup/repo', undefined],
+      ['https://gitlab.example.com/group/repo/-/tree/main', undefined],
+      ['https://gitlab.example.com/group/repo/-/tree/main/skills', 'skills'],
+      ['https://git.example.com/owner/repo.git', undefined],
+      ['ssh://git@example.com/owner/repo.git', undefined],
+      ['git@example.com:owner/repo.git', undefined],
+      ['git@github.com:owner/repo/tree/main', undefined],
+      ['git@github.com:owner/repo/tree/main/skills', 'skills'],
+    ])('preserves the selected skill for %s', (source, subpath) => {
+      const result = parseSource(`${source}#main@my%20skill`);
+      expect(result.ref).toBe('main');
+      expect(result.skillFilter).toBe('my skill');
+      expect(result.subpath).toBe(subpath);
+      expect(result.url).not.toContain('#');
+    });
+
+    it.each([
+      'https://github.com/owner/repo/tree/main#other@review',
+      'https://gitlab.example.com/group/repo/-/tree/main#other@review',
+      'git@github.com:owner/repo/tree/main#other@review',
+    ])('keeps the tree URL ref when the fragment specifies another ref: %s', (source) => {
+      const result = parseSource(source);
+      expect(result.ref).toBe('main');
+      expect(result.skillFilter).toBe('review');
+    });
+  });
+
   describe('Local path tests', () => {
+    it.runIf(isWindows).each(['.\\my skills', '..\\my skills'])(
+      'resolves Windows relative path %s against the supplied cwd',
+      (input) => {
+        const cwd = 'C:\\work\\project';
+        expect(parseSource(input, { cwd })).toMatchObject({
+          type: 'local',
+          localPath: resolve(cwd, input),
+        });
+      }
+    );
+
     it('Local path - relative with ./', () => {
       const result = parseSource('./my-skills');
       expect(result.type).toBe('local');

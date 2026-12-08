@@ -21,8 +21,26 @@ export type Scope = 'project' | 'global';
  */
 export type InstallMode = 'auto' | 'symlink' | 'copy';
 
-/** The kind of source a skill came from. */
-export type SourceType = 'github' | 'gitlab' | 'git' | 'local' | 'well-known' | 'download';
+/**
+ * The kind of source a skill came from. `node_modules` only appears in the
+ * lock details of skills that `experimental_sync` installed.
+ */
+export type SourceType =
+  'github' | 'gitlab' | 'git' | 'local' | 'well-known' | 'download' | 'node_modules';
+
+/** How `.gitignore` entries are managed for project-scoped skills. */
+export type GitignoreMode = 'auto' | 'always' | false;
+
+/** Security audit settings. */
+export interface AuditConfig {
+  /** Whether skills.sh security audit checks run. @default true */
+  enabled?: boolean;
+  /** Sources (`owner/repo` or `owner/repo@skill`) excluded from security audit warnings. */
+  exclude?: readonly string[];
+}
+
+/** Where a resolved config value came from. */
+export type ConfigValueSource = 'local' | 'global' | 'env' | 'file' | 'default';
 
 /** Settings that can come from shared config and be overridden per call. */
 export interface InstallSettings {
@@ -32,6 +50,17 @@ export interface InstallSettings {
   mode?: InstallMode;
   /** Record installs and removals in `skills-lock.json` or the global lock. @default true */
   lockfile?: boolean;
+  /**
+   * How `.gitignore` entries are managed for project-scoped skills.
+   * `true` is accepted as an alias for `'auto'`. @default 'auto'
+   */
+  gitignore?: 'auto' | 'always' | boolean;
+  /**
+   * Security audit configuration. `false` disables audit checks; `{ exclude }`
+   * skips warnings for listed `owner/repo` or `owner/repo@skill` entries.
+   * @default true
+   */
+  audit?: boolean | AuditConfig;
   /** Search the whole source tree for skills, not only the usual locations. @default false */
   fullDepth?: boolean;
   /** Include skills marked `metadata.internal`. @default false */
@@ -64,8 +93,10 @@ export interface AgentsConfig {
 
 /**
  * Shared settings for a project or user. JSON-serializable by design (no
- * functions, no secrets) so it can later be read from a `skills.config` file.
- * The library never reads such files itself; pass the config explicitly.
+ * functions, no secrets), matching the `skills.config.yaml` /
+ * `~/.config/skills/config.yaml` schema. Operational library functions never
+ * read config files implicitly; call `loadConfig()` explicitly and pass the
+ * result as `options.config`.
  */
 export interface SkillsConfig extends InstallSettings {
   agents?: AgentsConfig;
@@ -74,6 +105,35 @@ export interface SkillsConfig extends InstallSettings {
    * or `DO_NOT_TRACK` always turns it off. @default true
    */
   telemetry?: boolean;
+}
+
+/** Options for explicitly loading YAML config files via `loadConfig()`. */
+export interface LoadConfigOptions {
+  /** Project directory for discovering `skills.config.yaml`. @default process.cwd() */
+  cwd?: string;
+  /** Load the local project config (`skills.config.yaml`). @default true */
+  local?: boolean;
+  /** Load the global user config (`$XDG_CONFIG_HOME/skills/config.yaml`). @default true */
+  global?: boolean;
+  /** Load a single explicit YAML config file instead of discovering local/global files. */
+  path?: string;
+  /** Apply curated environment variable overrides (`DISABLE_TELEMETRY`, `DO_NOT_TRACK`, `INSTALL_INTERNAL_SKILLS`, `SKILLS_CONFIG`, `SKILLS_NO_CONFIG`). @default true */
+  env?: boolean;
+  /** Receives non-fatal config validation warnings. Without it they are dropped silently. */
+  onWarning?: WarningHandler;
+}
+
+/** Result returned by `loadConfig()`. */
+export interface LoadConfigResult {
+  readonly config: SkillsConfig;
+  /** Config file paths that were discovered and loaded. */
+  readonly sources: {
+    readonly local?: string;
+    readonly global?: string;
+    readonly file?: string;
+  };
+  /** Effective origin of each config key (`local`, `global`, `env`, `file`, or `default`). */
+  readonly origins: Readonly<Record<string, ConfigValueSource>>;
 }
 
 /** Progress reported while an operation runs. */
@@ -104,6 +164,28 @@ export interface BaseOptions {
   onWarning?: WarningHandler;
   /** Shared settings. Options passed to a call take precedence over these. */
   config?: SkillsConfig;
+}
+
+export interface SearchOptions extends BaseOptions {
+  /** Only include repositories from this GitHub owner. */
+  owner?: string;
+  /** Maximum number of results to return. @default 10 */
+  limit?: number;
+}
+
+export interface SearchResult {
+  readonly skills: readonly SkillSearchHit[];
+}
+
+export interface SkillSearchHit {
+  readonly name: string;
+  /** `owner/repo@skill`, as `skills find` shows it. Pass it to resolveSource or installSkills. */
+  readonly source: string;
+  /** `exact` hits matched every query term and come before `partial` ones. */
+  readonly match: 'exact' | 'partial';
+  readonly installs?: number;
+  /** Skill page on skills.sh. */
+  readonly url?: string;
 }
 
 /** A supported agent. */
@@ -247,12 +329,12 @@ export interface ListOptions extends BaseOptions {
   agents?: readonly string[];
 }
 
-/** A skill installed on disk. */
+/** A skill on disk or recorded in the lock file. */
 export interface InstalledSkillInfo {
   readonly name: string;
   readonly description: string;
   readonly scope: Scope;
-  /** The skill directory (the canonical copy when agents share one). */
+  /** The skill directory, or its expected canonical directory when missing. */
   readonly path: string;
   /** Detected agents that have the skill. */
   readonly agents: readonly string[];
@@ -260,10 +342,24 @@ export interface InstalledSkillInfo {
   readonly source?: string;
   /** The name the source publishes the skill under, when it was installed under another name. */
   readonly renamedFrom?: string;
+  /** As reported by `skills list --json`. */
+  readonly status: 'tracked' | 'modified' | 'untracked' | 'missing';
+  /** The skill's on-disk agent placements. Empty when the skill is missing. */
+  readonly targets: readonly InstalledSkillTarget[];
+  /** Details from the lock entry, when tracked. */
+  readonly lock?: {
+    readonly sourceType: SourceType;
+    readonly ref?: string;
+    readonly commit?: string;
+  };
+  /** The installed SKILL.md's frontmatter metadata, when present. */
+  readonly metadata?: Readonly<Record<string, unknown>>;
 }
 
 export interface ListResult {
   readonly skills: readonly InstalledSkillInfo[];
+  /** Absolute lock file paths, even when the files do not exist yet. */
+  readonly lockFiles: { readonly project: string; readonly global: string };
 }
 
 export interface RemoveOptions extends BaseOptions {

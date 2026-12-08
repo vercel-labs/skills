@@ -1,10 +1,12 @@
-import { listInstalledSkills } from '../installer.ts';
-import { readLocalLock } from '../local-lock.ts';
-import { readSkillLock } from '../skill-lock.ts';
+import { join, resolve } from 'path';
+import { getCanonicalSkillsDir, listInstalledSkills } from '../agents/installer.ts';
+import { getLocalLockPath, readLocalLock } from '../lock/local.ts';
+import { getSkillLockPath, readSkillLock } from '../lock/global.ts';
+import { getSkillListState, type ListLockEntry } from '../skills/list-state.ts';
+import { sanitizeName } from '../skills/sanitize.ts';
 import { assertKnownAgents, resolveConfig } from './config.ts';
-import { diagnostics } from '../diagnostics.ts';
-import { withWarnings } from '../warnings.ts';
-import type { InstalledSkillInfo, ListOptions, ListResult, Scope } from './types.ts';
+import { diagnostics, withWarnings } from '../diagnostics.ts';
+import type { InstalledSkillInfo, ListOptions, ListResult, Scope, SourceType } from './types.ts';
 
 /** Skills installed in the project (`cwd`), globally, or both. */
 export function listSkills(options: ListOptions = {}): Promise<ListResult> {
@@ -27,46 +29,88 @@ async function list(options: ListOptions): Promise<ListResult> {
     cwd,
     ...(scope !== 'all' && { global: scope === 'global' }),
     ...(options.agents && { agentFilter: [...options.agents] }),
+    includeDetails: true,
   });
   options.signal?.throwIfAborted();
 
-  const locked: Record<Scope, Record<string, LockedSkill>> = {
-    project: scope === 'global' ? {} : await lockedSkills(() => readLocalLock(cwd)),
-    global: scope === 'project' ? {} : await lockedSkills(readSkillLock),
-  };
+  const scopes: Scope[] = scope === 'all' ? ['project', 'global'] : [scope];
+  const skills: InstalledSkillInfo[] = [];
+  for (const currentScope of scopes) {
+    const global = currentScope === 'global';
+    const installed = found.filter((skill) => skill.scope === currentScope);
+    const locked = await lockedSkills(global ? readSkillLock : () => readLocalLock(cwd));
+    const { getLockEntry, missing, statusOf } = await getSkillListState(
+      installed,
+      locked,
+      cwd,
+      options.agents !== undefined
+    );
+    options.signal?.throwIfAborted();
 
-  return Object.freeze({
-    skills: Object.freeze(
-      found.map((skill): InstalledSkillInfo =>
+    for (const skill of installed) {
+      skills.push(
         Object.freeze({
           name: skill.name,
           description: skill.description,
           scope: skill.scope,
           path: skill.canonicalPath || skill.path,
           agents: Object.freeze([...skill.agents]),
-          ...lockInfo(locked[skill.scope][skill.name]),
+          status: statusOf(skill),
+          targets: Object.freeze(
+            (skill.targets ?? []).map((target) =>
+              Object.freeze({ skill: skill.name, scope: skill.scope, ...target })
+            )
+          ),
+          ...(skill.metadata && { metadata: Object.freeze({ ...skill.metadata }) }),
+          ...lockInfo(getLockEntry(skill.name)),
         })
-      )
-    ),
+      );
+    }
+
+    for (const [name, entry] of missing) {
+      skills.push(
+        Object.freeze({
+          name,
+          description: '',
+          scope: currentScope,
+          path: join(getCanonicalSkillsDir(global, cwd), sanitizeName(name)),
+          agents: Object.freeze([]),
+          status: 'missing',
+          targets: Object.freeze([]),
+          ...lockInfo(entry),
+        })
+      );
+    }
+  }
+
+  return Object.freeze({
+    skills: Object.freeze(skills),
+    lockFiles: Object.freeze({
+      project: resolve(getLocalLockPath(cwd)),
+      global: resolve(getSkillLockPath()),
+    }),
   });
 }
 
-interface LockedSkill {
-  source: string;
-  skillName?: string;
-}
-
 function lockInfo(
-  entry: LockedSkill | undefined
-): Pick<InstalledSkillInfo, 'source' | 'renamedFrom'> {
+  entry: ListLockEntry | undefined
+): Pick<InstalledSkillInfo, 'source' | 'renamedFrom' | 'lock'> {
   if (!entry) return {};
-  return { source: entry.source, ...(entry.skillName && { renamedFrom: entry.skillName }) };
+  return {
+    source: entry.source,
+    ...(entry.skillName && { renamedFrom: entry.skillName }),
+    lock: Object.freeze({
+      sourceType: entry.sourceType as SourceType,
+      ...(typeof entry.ref === 'string' && { ref: entry.ref }),
+      ...(typeof entry.commit === 'string' && { commit: entry.commit }),
+    }),
+  };
 }
 
 /** Lock entry per skill name from a lock file; an unreadable lock yields none. */
 async function lockedSkills(
-  read: () => Promise<{ skills: Record<string, LockedSkill> }>
-): Promise<Record<string, LockedSkill>> {
+  read: () => Promise<{ skills: Record<string, ListLockEntry> }>
+): Promise<Record<string, ListLockEntry>> {
   try {
     return (await read()).skills;
   } catch {

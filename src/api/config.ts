@@ -1,7 +1,15 @@
-import { agents as agentConfigs } from '../agents.ts';
+import { agents as agentConfigs } from '../agents/definitions.ts';
 import type { AgentType } from '../types.ts';
 import { diagnostics } from '../diagnostics.ts';
-import type { AgentsConfig, BaseOptions, InstallMode, Scope, SkillsConfig } from './types.ts';
+import type {
+  AgentsConfig,
+  AuditConfig,
+  BaseOptions,
+  GitignoreMode,
+  InstallMode,
+  Scope,
+  SkillsConfig,
+} from './types.ts';
 
 /** Every setting with its default applied. */
 export interface ResolvedConfig {
@@ -9,6 +17,8 @@ export interface ResolvedConfig {
   scope: Scope;
   mode: InstallMode;
   lockfile: boolean;
+  gitignore: GitignoreMode;
+  audit: { enabled: boolean; exclude: readonly string[] };
   fullDepth: boolean;
   includeInternal: boolean;
   duplicates: 'first' | 'error';
@@ -19,10 +29,54 @@ export interface ResolvedConfig {
 
 type Overrides = Omit<SkillsConfig, 'agents'>;
 
+function normalizeGitignoreOption(value: 'auto' | 'always' | boolean | undefined): GitignoreMode {
+  if (value === undefined || value === true || value === 'auto') return 'auto';
+  if (value === 'always') return 'always';
+  if (value === false) return false;
+  throw diagnostics.SKILLS_INVALID_OPTION_VALUE({
+    option: 'gitignore',
+    expected: "'auto', 'always', true, or false",
+  });
+}
+
+function normalizeAuditOption(value: boolean | AuditConfig | undefined): {
+  enabled: boolean;
+  exclude: readonly string[];
+} {
+  if (value === undefined || value === true) return { enabled: true, exclude: [] };
+  if (value === false) return { enabled: false, exclude: [] };
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw diagnostics.SKILLS_INVALID_OPTION_VALUE({
+      option: 'audit',
+      expected: 'a boolean or { enabled?: boolean, exclude?: string[] }',
+    });
+  }
+  if (value.enabled !== undefined && typeof value.enabled !== 'boolean') {
+    throw diagnostics.SKILLS_INVALID_OPTION_VALUE({
+      option: 'audit.enabled',
+      expected: 'a boolean',
+    });
+  }
+  if (
+    value.exclude !== undefined &&
+    (!Array.isArray(value.exclude) ||
+      value.exclude.some((item) => typeof item !== 'string' || item.trim() === ''))
+  ) {
+    throw diagnostics.SKILLS_INVALID_OPTION_VALUE({
+      option: 'audit.exclude',
+      expected: 'an array of non-empty strings',
+    });
+  }
+  return {
+    enabled: value.enabled ?? true,
+    exclude: value.exclude ?? [],
+  };
+}
+
 /**
  * Merge settings for one call. Precedence per key: the call's options, then
- * `options.config`, then defaults. A future config file slots in between
- * `options.config` and the defaults.
+ * `options.config`, then defaults. Config files are never loaded implicitly;
+ * callers can load them with `loadConfig()` and pass `options.config`.
  */
 export function resolveConfig(options: BaseOptions & Overrides = {}): ResolvedConfig {
   const config = options.config ?? {};
@@ -34,6 +88,8 @@ export function resolveConfig(options: BaseOptions & Overrides = {}): ResolvedCo
     scope: pick('scope') ?? 'project',
     mode: pick('mode') ?? 'auto',
     lockfile: pick('lockfile') ?? true,
+    gitignore: normalizeGitignoreOption(pick('gitignore')),
+    audit: normalizeAuditOption(pick('audit')),
     fullDepth: pick('fullDepth') ?? false,
     includeInternal: pick('includeInternal') ?? false,
     duplicates: pick('duplicates') ?? 'first',

@@ -11,27 +11,32 @@ vi.mock('@clack/prompts', () => {
   };
 });
 
-vi.mock('../src/telemetry.ts', () => ({
+vi.mock('../src/utils/telemetry.ts', () => ({
   track: vi.fn(),
   setVersion: vi.fn(),
+  isEnabled: vi.fn(() => false),
+}));
+
+vi.mock('../src/security/audit.ts', async (importActual) => ({
+  ...(await importActual<typeof import('../src/security/audit.ts')>()),
   fetchAuditData: vi.fn().mockResolvedValue(null),
 }));
 
 // Each "clone" hands back a local fixture after a short delay so overlapping
 // clones are observable through the in-flight counter.
-vi.mock('../src/git.ts', () => ({
+vi.mock('../src/sources/git.ts', () => ({
   cloneRepo: vi.fn(),
   cleanupTempDir: vi.fn().mockResolvedValue(undefined),
   getHeadCommit: vi.fn().mockResolvedValue(null),
 }));
 
 // The suite itself runs in CI, where --frozen-lockfile would otherwise default on
-vi.mock('../src/ci.ts', () => ({ isCI: () => false }));
+vi.mock('../src/utils/ci.ts', () => ({ isCI: () => false }));
 
 import * as p from '@clack/prompts';
-import { runInstallFromLock } from '../src/install.ts';
-import { cloneRepo } from '../src/git.ts';
-import { wellKnownProvider, type WellKnownSkill } from '../src/providers/index.ts';
+import { runInstallFromLock } from '../src/commands/install.ts';
+import { cloneRepo } from '../src/sources/git.ts';
+import { wellKnownProvider, type WellKnownSkill } from '../src/sources/wellknown.ts';
 
 const SOURCES = {
   alpha: 'https://git.example.com/acme/alpha.git',

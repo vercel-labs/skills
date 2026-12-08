@@ -30,8 +30,10 @@ describe('dist build', () => {
       'installSkills',
       'isDiagnostic',
       'listSkills',
+      'loadConfig',
       'removeSkills',
       'resolveSource',
+      'searchSkills',
       'version',
     ]);
   });

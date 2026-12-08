@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { stripVTControlCharacters } from 'node:util';
-import { cancelSymbol, searchMultiselect } from '../src/prompts/search-multiselect.ts';
+import { cancelSymbol, searchMultiselect } from '../src/ui/search-multiselect.ts';
 
 describe('searchMultiselect rendering', () => {
   it('redraws the prompt in one terminal write after navigation', async () => {
@@ -22,6 +22,39 @@ describe('searchMultiselect rendering', () => {
     process.stdin.emit('keypress', '', { name: 'escape' });
     await expect(prompt).resolves.toBe(cancelSymbol);
     write.mockRestore();
+  });
+
+  it('reports a matching locked agent as already included', async () => {
+    const write = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    const prompt = searchMultiselect({
+      message: 'Select agents',
+      items: [{ value: 'cursor', label: 'Cursor' }],
+      lockedSection: {
+        title: 'Universal (.agents/skills)',
+        items: [
+          { value: 'codex', label: 'Codex' },
+          { value: 'opencode', label: 'OpenCode' },
+        ],
+      },
+    });
+
+    const type = (query: string) => {
+      for (const sequence of query) {
+        process.stdin.emit('keypress', sequence, { sequence });
+      }
+      return stripVTControlCharacters(String(write.mock.calls.at(-1)?.[0]));
+    };
+
+    try {
+      const match = type('codex');
+      expect(match).toContain('Already included: Codex');
+      expect(match).not.toContain('No matches found');
+      expect(type('zz')).toContain('No matches found');
+    } finally {
+      process.stdin.emit('keypress', '', { name: 'return' });
+      await expect(prompt).resolves.toEqual(['codex', 'opencode']);
+      write.mockRestore();
+    }
   });
 
   it('renders Select All separately and updates it as skill selection changes', async () => {

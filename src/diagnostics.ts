@@ -1,10 +1,45 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { defineDiagnostics, Diagnostic, type InferDiagnosticCodes } from 'nostics';
 import { ansiFormatter } from 'nostics/formatters/ansi';
-import { pc } from './color.ts';
+import { pc } from './ui/color.ts';
 
 // An empty fix is omitted from the output.
 const availableSkills = (names: string[]) =>
   names.length > 0 ? ['Available skills:', ...names.map((name) => `  - ${name}`)].join('\n') : '';
+
+const editDistance = (a: string, b: string) => {
+  let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const row = [i];
+    for (let j = 1; j <= b.length; j++) {
+      row[j] = Math.min(
+        prev[j]! + 1,
+        row[j - 1]! + 1,
+        prev[j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1)
+      );
+    }
+    prev = row;
+  }
+  return prev[b.length]!;
+};
+
+// Agent ids an unknown name most likely stands for: one contains the other once
+// case and separators are ignored (claude -> claude-code, cursor-cli -> cursor),
+// or else a typo of at most two edits (cursr -> cursor).
+// A name that matches more than three ids is too vague to suggest from.
+const closestAgents = (name: string, valid: string[]) => {
+  const key = (id: string) => id.toLowerCase().replace(/[^a-z0-9]/g, '');
+  const wanted = key(name);
+  if (wanted.length <= 2) return [];
+  let matches = valid.filter((id) => {
+    const known = key(id);
+    return known.includes(wanted) || (known.length > 2 && wanted.includes(known));
+  });
+  if (matches.length === 0 && wanted.length > 3) {
+    matches = valid.filter((id) => editDistance(key(id), wanted) <= 2);
+  }
+  return matches.length <= 3 ? matches : [];
+};
 
 /**
  * Codes are `SKILLS_<WHAT_WENT_WRONG>` and permanent: never rename or reuse
@@ -19,7 +54,11 @@ const baseDiagnostics = defineDiagnostics({
   codes: {
     SKILLS_INVALID_AGENTS: {
       why: (p: { invalid: string[]; valid: string[] }) => `Invalid agents: ${p.invalid.join(', ')}`,
-      fix: (p: { valid: string[] }) => `Valid agents: ${p.valid.join(', ')}`,
+      fix: (p: { invalid: string[]; valid: string[] }) => {
+        const closest = [...new Set(p.invalid.flatMap((name) => closestAgents(name, p.valid)))];
+        const hint = closest.length > 0 ? `Did you mean ${closest.join(', ')}?\n` : '';
+        return `${hint}Valid agents: ${p.valid.join(', ')}`;
+      },
     },
     SKILLS_OPTION_REQUIRES_VALUE: {
       why: (p: { option: string; value: string }) => `${p.option} requires ${p.value}`,
@@ -133,6 +172,11 @@ const baseDiagnostics = defineDiagnostics({
         (p.status === undefined ? '.' : ` (HTTP ${p.status}).`) +
         ' The skill cannot be installed without all listed files.',
     },
+    SKILLS_WELLKNOWN_INDEX_RATE_LIMITED: {
+      why: (p: { url: string }) =>
+        `Well-known skills index at ${p.url} was rate limited (HTTP 429).`,
+      fix: 'Wait for the rate limit to reset, then retry.',
+    },
     SKILLS_WELLKNOWN_INDEX_NOT_FOUND: {
       why: 'No skills found at this URL. Make sure the server has a /.well-known/agent-skills/index.json or /.well-known/skills/index.json file.',
     },
@@ -200,6 +244,16 @@ const baseDiagnostics = defineDiagnostics({
       fix: 'Move or rename the category directory, then install again.',
       data: (p: { path: string; skills: string[] }) => ({ path: p.path, skills: p.skills }),
     },
+    SKILLS_AUDIT_FLAGGED: {
+      why: (p: { skill: string; flagged: string[]; url: string }) =>
+        `Security audits on skills.sh flag ${p.skill}: ${p.flagged.join(', ')}`,
+      fix: (p: { url: string }) => `Review the findings before an agent uses it: ${p.url}`,
+      data: (p: { skill: string; flagged: string[]; url: string }) => ({
+        skill: p.skill,
+        flagged: p.flagged,
+        url: p.url,
+      }),
+    },
     SKILLS_CLEANUP_OUTSIDE_TEMP_DIR: {
       why: 'Attempted to clean up directory outside of temp directory',
     },
@@ -223,6 +277,10 @@ const baseDiagnostics = defineDiagnostics({
       why: (p: { path: string }) =>
         `Timed out waiting for ${p.path}: another skills process is updating skills-lock.json. If none is running, delete the file, then retry.`,
     },
+    SKILLS_GLOBAL_LOCK_BUSY: {
+      why: (p: { path: string }) =>
+        `Timed out waiting for ${p.path}: another skills process is updating the global skill lock. If none is running, delete the file, then retry.`,
+    },
     SKILLS_SYMLINK_OUTSIDE_SKILL: {
       why: (p: { path: string }) =>
         `Skipping symlink that points outside the skill directory: ${p.path}`,
@@ -232,6 +290,10 @@ const baseDiagnostics = defineDiagnostics({
     SKILLS_SYMLINK_CYCLE: {
       why: (p: { path: string }) => `Skipping symlink that creates a directory cycle: ${p.path}`,
       data: (p: { path: string }) => ({ path: p.path }),
+    },
+    SKILLS_SKILL_MD_NOT_COPYABLE: {
+      why: (p: { reason: string }) => `${p.reason}, so the installed skill would have no SKILL.md`,
+      fix: 'Install from the folder that SKILL.md links to, or make SKILL.md a real file in the skill folder',
     },
 
     SKILLS_PACKAGE_SKILLS_NOT_ARRAY: {
@@ -337,6 +399,9 @@ const baseDiagnostics = defineDiagnostics({
     },
 
     // Programmatic API (src/api). Thrown, or carried as `code` by per-skill failures.
+    SKILLS_SEARCH_FAILED: {
+      why: (p: { detail: string }) => `Could not search for skills: ${p.detail}`,
+    },
     SKILLS_SOURCE_FETCH_FAILED: {
       why: (p: { source: string; detail: string }) => `Could not fetch ${p.source}: ${p.detail}`,
     },
@@ -452,6 +517,69 @@ export const rejectedArchiveDiagnostics = defineDiagnostics({
   },
 });
 
+export const configDiagnostics = defineDiagnostics({
+  codes: {
+    SKILLS_CONFIG_PARSE_ERROR: {
+      why: (p: { path: string; line?: number; col?: number; detail: string }) => {
+        const loc =
+          p.line !== undefined ? `:${p.line}${p.col !== undefined ? `:${p.col}` : ''}` : '';
+        return `Invalid YAML in ${p.path}${loc}: ${p.detail}`;
+      },
+      fix: 'Fix the YAML syntax error or run `skills config validate` to inspect the file.',
+    },
+    SKILLS_CONFIG_UNKNOWN_KEY: {
+      why: (p: { path: string; key: string; valid?: string[] }) =>
+        `Unknown config key "${p.key}" in ${p.path} (ignored)`,
+      fix: (p: { path: string; key: string; valid?: string[] }) => {
+        if (!p.valid?.length) return '';
+        const closest = closestAgents(p.key, p.valid);
+        return closest.length > 0 ? `Did you mean ${closest.join(', ')}?` : '';
+      },
+    },
+    SKILLS_CONFIG_LOCAL_KEY_IGNORED: {
+      why: (p: { path: string; key: string }) =>
+        `Config key "${p.key}" in ${p.path} is global-only and was ignored`,
+      fix: (p: { path: string; key: string }) =>
+        `Set it in your global config instead: skills config set -g ${p.key} <value>`,
+    },
+    SKILLS_CONFIG_INVALID_VALUE: {
+      why: (p: { path: string; key: string; expected: string }) =>
+        `Invalid value for "${p.key}" in ${p.path}: expected ${p.expected} (ignored)`,
+    },
+    SKILLS_CONFIG_INVALID_AGENTS: {
+      why: (p: { path: string; key: string; invalid: string[]; valid: string[] }) =>
+        `Unknown agent(s) in "${p.key}" (${p.path}): ${p.invalid.join(', ')} (ignored)`,
+      fix: (p: { path: string; key: string; invalid: string[]; valid: string[] }) => {
+        const closest = [...new Set(p.invalid.flatMap((name) => closestAgents(name, p.valid)))];
+        const hint = closest.length > 0 ? `Did you mean ${closest.join(', ')}?\n` : '';
+        return `${hint}Valid agents: ${p.valid.join(', ')}`;
+      },
+    },
+    SKILLS_CONFIG_DUPLICATE_FILE: {
+      why: (p: { path: string; ignoredPath: string }) =>
+        `Found both ${p.path} and ${p.ignoredPath}; using ${p.path}`,
+      fix: (p: { path: string; ignoredPath: string }) =>
+        `Remove ${p.ignoredPath} so only one config file exists in that directory.`,
+    },
+    SKILLS_CONFIG_KEY_GLOBAL_ONLY: {
+      why: (p: { key: string }) => `"${p.key}" can only be set in global config`,
+      fix: (p: { key: string }) => `Run with --global (-g): skills config set -g ${p.key} <value>`,
+    },
+    SKILLS_CONFIG_UNKNOWN_SET_KEY: {
+      why: (p: { key: string; valid: string[] }) => `Unknown config key: ${p.key}`,
+      fix: (p: { key: string; valid: string[] }) => {
+        const closest = closestAgents(p.key, p.valid);
+        const hint = closest.length > 0 ? `Did you mean ${closest.join(', ')}?\n` : '';
+        return `${hint}Valid keys: ${p.valid.join(', ')}`;
+      },
+    },
+    SKILLS_CONFIG_FILE_EXISTS: {
+      why: (p: { path: string }) => `Config file already exists: ${p.path}`,
+      fix: 'Edit it with `skills config edit` or pass `--force` to overwrite.',
+    },
+  },
+});
+
 type Catalog = { is: (error: unknown) => boolean };
 type GuardOf<R> = R extends { is: (error: unknown) => error is infer D } ? D : never;
 type CodesOf<R> = R extends unknown ? Omit<R, 'is'> : never;
@@ -480,7 +608,8 @@ function mergeCatalogs<const R extends readonly Catalog[]>(
 export const diagnostics = mergeCatalogs(
   baseDiagnostics,
   gitCloneDiagnostics,
-  rejectedArchiveDiagnostics
+  rejectedArchiveDiagnostics,
+  configDiagnostics
 );
 
 export type DiagnosticCode = InferDiagnosticCodes<typeof diagnostics>;
@@ -499,4 +628,26 @@ export function formatError(error: unknown): string {
  */
 export function isDiagnostic(error: unknown, ...codes: DiagnosticCode[]): error is Diagnostic {
   return diagnostics.is(error) && codes.includes(error.code);
+}
+
+type WarningHandler = (warning: Diagnostic<unknown>) => void;
+
+const handlers = new AsyncLocalStorage<WarningHandler>();
+
+/**
+ * Report a non-fatal problem. Inside withWarnings() it goes to that handler;
+ * otherwise (the CLI) it is printed with console.warn.
+ */
+export function warn(warning: Diagnostic<unknown>): void {
+  const handler = handlers.getStore();
+  if (handler) handler(warning);
+  else console.warn(formatError(warning));
+}
+
+/** Run `fn` with warnings routed to `handler` (or dropped) instead of the console. */
+export function withWarnings<T>(
+  handler: WarningHandler | undefined,
+  fn: () => Promise<T>
+): Promise<T> {
+  return handlers.run(handler ?? (() => {}), fn);
 }

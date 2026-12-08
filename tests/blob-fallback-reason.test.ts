@@ -13,7 +13,7 @@ vi.mock('node:child_process', async (importActual) => {
   return { ...actual, execFile: vi.fn() };
 });
 
-import { resetRepoTreeAuthState, tryBlobInstall } from '../src/blob.ts';
+import { resetRepoTreeAuthState, tryBlobInstall } from '../src/sources/blob.ts';
 
 function rateLimitResponse(): Response {
   return new Response(JSON.stringify({ message: 'API rate limit exceeded' }), {
