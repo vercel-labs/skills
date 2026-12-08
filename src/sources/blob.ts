@@ -273,6 +273,45 @@ async function fetchFirstGitHubApi<T>(
   return fetchGitHubApiWithAvailableAuth(endpoints, parsers, host, getToken);
 }
 
+/** What `GET repos/<owner>/<repo>` says about a GitHub repository. */
+export interface GitHubRepoInfo {
+  private: boolean;
+  /** Canonical `owner/repo`, which differs from the request after a rename. */
+  fullName: string | null;
+}
+
+/**
+ * Fetch a GitHub.com repository's visibility and canonical name.
+ * Returns null when GitHub does not answer with the repository.
+ * Uses the same lazy authentication as fetchRepoTree, so a rate-limited IP
+ * falls back to an explicit token or `gh api` instead of returning null.
+ */
+export async function fetchRepoInfo(
+  ownerRepo: string,
+  getToken?: () => string | null
+): Promise<GitHubRepoInfo | null> {
+  if (!GITHUB_FULL_NAME.test(ownerRepo)) return null;
+  return fetchFirstGitHubApi(
+    [`repos/${ownerRepo}`],
+    [
+      (data: unknown): GitHubRepoInfo | null => {
+        if (!data || typeof data !== 'object') return null;
+        const { private: isPrivate, full_name: fullName } = data as {
+          private?: unknown;
+          full_name?: unknown;
+        };
+        return {
+          private: isPrivate === true,
+          fullName:
+            typeof fullName === 'string' && GITHUB_FULL_NAME.test(fullName) ? fullName : null,
+        };
+      },
+    ],
+    'github.com',
+    getToken
+  );
+}
+
 /**
  * Fetch the full recursive tree for a GitHub repo.
  * Returns the tree data including all entries, or null on failure.
