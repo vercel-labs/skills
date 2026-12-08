@@ -62,27 +62,18 @@ export const GITHUB_FULL_NAME = /^[A-Za-z0-9-]+\/(?!\.\.?$)[A-Za-z0-9._-]+$/;
 /**
  * Look up a GitHub.com repository. `fullName` is its canonical `owner/repo`:
  * GitHub follows renames and transfers. Returns null when the repo does not
- * exist, is not visible anonymously, or the API is unreachable.
+ * exist, is not visible with the available credentials, or the API is unreachable.
  */
 export async function fetchGitHubRepoInfo(owner: string, repo: string) {
   if (!GITHUB_FULL_NAME.test(`${owner}/${repo}`)) return null;
-  try {
-    const res = await fetch(`https://api.github.com/repos/${owner}/${repo}`);
-    if (!res.ok) {
-      return null;
-    }
-
-    const data = (await res.json()) as { private?: boolean; full_name?: unknown };
-    return {
-      private: data.private === true,
-      fullName:
-        typeof data.full_name === 'string' && GITHUB_FULL_NAME.test(data.full_name)
-          ? data.full_name
-          : null,
-    };
-  } catch {
-    return null;
-  }
+  // Loaded lazily: blob.ts imports this module. The anonymous request falls back
+  // to GITHUB_TOKEN/GH_TOKEN or `gh api` when GitHub rate-limits this IP, so a
+  // public repo is not reported as "unknown" (which skips install telemetry).
+  const [{ fetchRepoInfo }, { getGitHubToken }] = await Promise.all([
+    import('./blob.ts'),
+    import('../lock/global.ts'),
+  ]);
+  return fetchRepoInfo(`${owner}/${repo}`, getGitHubToken);
 }
 
 /**

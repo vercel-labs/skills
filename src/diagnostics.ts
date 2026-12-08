@@ -523,6 +523,69 @@ export const rejectedArchiveDiagnostics = defineDiagnostics({
   },
 });
 
+export const configDiagnostics = defineDiagnostics({
+  codes: {
+    SKILLS_CONFIG_PARSE_ERROR: {
+      why: (p: { path: string; line?: number; col?: number; detail: string }) => {
+        const loc =
+          p.line !== undefined ? `:${p.line}${p.col !== undefined ? `:${p.col}` : ''}` : '';
+        return `Invalid YAML in ${p.path}${loc}: ${p.detail}`;
+      },
+      fix: 'Fix the YAML syntax error or run `skills config validate` to inspect the file.',
+    },
+    SKILLS_CONFIG_UNKNOWN_KEY: {
+      why: (p: { path: string; key: string; valid?: string[] }) =>
+        `Unknown config key "${p.key}" in ${p.path} (ignored)`,
+      fix: (p: { path: string; key: string; valid?: string[] }) => {
+        if (!p.valid?.length) return '';
+        const closest = closestAgents(p.key, p.valid);
+        return closest.length > 0 ? `Did you mean ${closest.join(', ')}?` : '';
+      },
+    },
+    SKILLS_CONFIG_LOCAL_KEY_IGNORED: {
+      why: (p: { path: string; key: string }) =>
+        `Config key "${p.key}" in ${p.path} is global-only and was ignored`,
+      fix: (p: { path: string; key: string }) =>
+        `Set it in your global config instead: skills config set -g ${p.key} <value>`,
+    },
+    SKILLS_CONFIG_INVALID_VALUE: {
+      why: (p: { path: string; key: string; expected: string }) =>
+        `Invalid value for "${p.key}" in ${p.path}: expected ${p.expected} (ignored)`,
+    },
+    SKILLS_CONFIG_INVALID_AGENTS: {
+      why: (p: { path: string; key: string; invalid: string[]; valid: string[] }) =>
+        `Unknown agent(s) in "${p.key}" (${p.path}): ${p.invalid.join(', ')} (ignored)`,
+      fix: (p: { path: string; key: string; invalid: string[]; valid: string[] }) => {
+        const closest = [...new Set(p.invalid.flatMap((name) => closestAgents(name, p.valid)))];
+        const hint = closest.length > 0 ? `Did you mean ${closest.join(', ')}?\n` : '';
+        return `${hint}Valid agents: ${p.valid.join(', ')}`;
+      },
+    },
+    SKILLS_CONFIG_DUPLICATE_FILE: {
+      why: (p: { path: string; ignoredPath: string }) =>
+        `Found both ${p.path} and ${p.ignoredPath}; using ${p.path}`,
+      fix: (p: { path: string; ignoredPath: string }) =>
+        `Remove ${p.ignoredPath} so only one config file exists in that directory.`,
+    },
+    SKILLS_CONFIG_KEY_GLOBAL_ONLY: {
+      why: (p: { key: string }) => `"${p.key}" can only be set in global config`,
+      fix: (p: { key: string }) => `Run with --global (-g): skills config set -g ${p.key} <value>`,
+    },
+    SKILLS_CONFIG_UNKNOWN_SET_KEY: {
+      why: (p: { key: string; valid: string[] }) => `Unknown config key: ${p.key}`,
+      fix: (p: { key: string; valid: string[] }) => {
+        const closest = closestAgents(p.key, p.valid);
+        const hint = closest.length > 0 ? `Did you mean ${closest.join(', ')}?\n` : '';
+        return `${hint}Valid keys: ${p.valid.join(', ')}`;
+      },
+    },
+    SKILLS_CONFIG_FILE_EXISTS: {
+      why: (p: { path: string }) => `Config file already exists: ${p.path}`,
+      fix: 'Edit it with `skills config edit` or pass `--force` to overwrite.',
+    },
+  },
+});
+
 type Catalog = { is: (error: unknown) => boolean };
 type GuardOf<R> = R extends { is: (error: unknown) => error is infer D } ? D : never;
 type CodesOf<R> = R extends unknown ? Omit<R, 'is'> : never;
@@ -551,7 +614,8 @@ function mergeCatalogs<const R extends readonly Catalog[]>(
 export const diagnostics = mergeCatalogs(
   baseDiagnostics,
   gitCloneDiagnostics,
-  rejectedArchiveDiagnostics
+  rejectedArchiveDiagnostics,
+  configDiagnostics
 );
 
 export type DiagnosticCode = InferDiagnosticCodes<typeof diagnostics>;

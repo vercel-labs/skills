@@ -28,6 +28,20 @@ export type InstallMode = 'auto' | 'symlink' | 'copy';
 export type SourceType =
   'github' | 'gitlab' | 'git' | 'local' | 'well-known' | 'download' | 'node_modules';
 
+/** How `.gitignore` entries are managed for project-scoped skills. */
+export type GitignoreMode = 'auto' | 'always' | false;
+
+/** Security audit settings. */
+export interface AuditConfig {
+  /** Whether skills.sh security audit checks run. @default true */
+  enabled?: boolean;
+  /** Sources (`owner/repo` or `owner/repo@skill`) excluded from security audit warnings. */
+  exclude?: readonly string[];
+}
+
+/** Where a resolved config value came from. */
+export type ConfigValueSource = 'local' | 'global' | 'env' | 'file' | 'default';
+
 /** Settings that can come from shared config and be overridden per call. */
 export interface InstallSettings {
   /** @default 'project' */
@@ -36,6 +50,17 @@ export interface InstallSettings {
   mode?: InstallMode;
   /** Record installs and removals in `skills-lock.json` or the global lock. @default true */
   lockfile?: boolean;
+  /**
+   * How `.gitignore` entries are managed for project-scoped skills.
+   * `true` is accepted as an alias for `'auto'`. @default 'auto'
+   */
+  gitignore?: 'auto' | 'always' | boolean;
+  /**
+   * Security audit configuration. `false` disables audit checks; `{ exclude }`
+   * skips warnings for listed `owner/repo` or `owner/repo@skill` entries.
+   * @default true
+   */
+  audit?: boolean | AuditConfig;
   /** Search the whole source tree for skills, not only the usual locations. @default false */
   fullDepth?: boolean;
   /** Include skills marked `metadata.internal`. @default false */
@@ -68,8 +93,10 @@ export interface AgentsConfig {
 
 /**
  * Shared settings for a project or user. JSON-serializable by design (no
- * functions, no secrets) so it can later be read from a `skills.config` file.
- * The library never reads such files itself; pass the config explicitly.
+ * functions, no secrets), matching the `skills.config.yaml` /
+ * `~/.config/skills/config.yaml` schema. Operational library functions never
+ * read config files implicitly; call `loadConfig()` explicitly and pass the
+ * result as `options.config`.
  */
 export interface SkillsConfig extends InstallSettings {
   agents?: AgentsConfig;
@@ -78,6 +105,35 @@ export interface SkillsConfig extends InstallSettings {
    * or `DO_NOT_TRACK` always turns it off. @default true
    */
   telemetry?: boolean;
+}
+
+/** Options for explicitly loading YAML config files via `loadConfig()`. */
+export interface LoadConfigOptions {
+  /** Project directory for discovering `skills.config.yaml`. @default process.cwd() */
+  cwd?: string;
+  /** Load the local project config (`skills.config.yaml`). @default true */
+  local?: boolean;
+  /** Load the global user config (`$XDG_CONFIG_HOME/skills/config.yaml`). @default true */
+  global?: boolean;
+  /** Load a single explicit YAML config file instead of discovering local/global files. */
+  path?: string;
+  /** Apply curated environment variable overrides (`DISABLE_TELEMETRY`, `DO_NOT_TRACK`, `INSTALL_INTERNAL_SKILLS`, `SKILLS_CONFIG`, `SKILLS_NO_CONFIG`). @default true */
+  env?: boolean;
+  /** Receives non-fatal config validation warnings. Without it they are dropped silently. */
+  onWarning?: WarningHandler;
+}
+
+/** Result returned by `loadConfig()`. */
+export interface LoadConfigResult {
+  readonly config: SkillsConfig;
+  /** Config file paths that were discovered and loaded. */
+  readonly sources: {
+    readonly local?: string;
+    readonly global?: string;
+    readonly file?: string;
+  };
+  /** Effective origin of each config key (`local`, `global`, `env`, `file`, or `default`). */
+  readonly origins: Readonly<Record<string, ConfigValueSource>>;
 }
 
 /** Progress reported while an operation runs. */
