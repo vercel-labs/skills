@@ -6,8 +6,23 @@ import { promisify } from 'util';
 import { stripTerminalEscapes } from '../skills/sanitize.ts';
 
 // const PROJECT_ROOT = join(import.meta.dirname, '..');
-const CLI_PATH = join(import.meta.dirname, '..', 'cli.ts');
+const DEFAULT_CLI_PATH = join(import.meta.dirname, '..', 'cli.ts');
 const execFileAsync = promisify(execFile);
+
+function getCliPath(): string {
+  return process.env.SKILLS_TEST_CLI_PATH || DEFAULT_CLI_PATH;
+}
+
+function withTestCompileCache(
+  testEnv: NodeJS.ProcessEnv,
+  overrides?: Record<string, string>
+): NodeJS.ProcessEnv {
+  const compileCache = process.env.SKILLS_TEST_COMPILE_CACHE;
+  if (compileCache && !overrides?.NODE_COMPILE_CACHE && !overrides?.NODE_DISABLE_COMPILE_CACHE) {
+    return { ...testEnv, NODE_COMPILE_CACHE: compileCache };
+  }
+  return testEnv;
+}
 
 // CLI subprocesses only inherit OS/runtime essentials. Everything else (agent markers, CI flags,
 // proxies, tokens, XDG and agent home overrides) is dropped so tests behave the same in any
@@ -151,12 +166,12 @@ export function runCli(
   const { env: testEnv, temporaryHome } = createIsolatedTestEnvironment(env);
 
   try {
-    const result = spawnSync(process.execPath, [CLI_PATH, ...args], {
+    const result = spawnSync(process.execPath, [getCliPath(), ...args], {
       encoding: 'utf-8',
       cwd,
       input,
       stdio: ['pipe', 'pipe', 'pipe'],
-      env: testEnv,
+      env: withTestCompileCache(testEnv, env),
       timeout: timeout ?? 30000,
     });
     return {
@@ -180,10 +195,10 @@ export async function runCliAsync(
 
   try {
     try {
-      const result = await execFileAsync(process.execPath, [CLI_PATH, ...args], {
+      const result = await execFileAsync(process.execPath, [getCliPath(), ...args], {
         encoding: 'utf-8',
         cwd,
-        env: testEnv,
+        env: withTestCompileCache(testEnv, env),
         timeout: timeout ?? 30000,
       });
       return { stdout: stripAnsi(result.stdout), stderr: stripAnsi(result.stderr), exitCode: 0 };
