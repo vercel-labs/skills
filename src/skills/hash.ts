@@ -73,20 +73,22 @@ export async function computeSkillFolderHash(skillDir: string): Promise<string> 
 
 /** The files computeSkillFolderHash() hashes for the skill folder at `skillDir`. */
 export async function collectSkillFolderFiles(skillDir: string): Promise<HashedFile[]> {
-  const root = await linkRoot(skillDir);
+  const cloneRoot = await findCloneRoot(skillDir);
+  const realSkillDir = await realpath(skillDir);
+  const root = cloneRoot ?? realSkillDir;
   const files: HashedFile[] = [];
-  await collectFiles(skillDir, '', root, new Set(), files);
+  await collectFiles(skillDir, realSkillDir, '', root, new Set(), files);
   return files;
 }
 
 async function collectFiles(
   dir: string,
+  realDir: string,
   prefix: string,
   root: string,
   ancestors: ReadonlySet<string>,
   results: HashedFile[]
 ): Promise<void> {
-  const realDir = await realpath(dir);
   if (ancestors.has(realDir)) return;
   const branch = new Set(ancestors).add(realDir);
 
@@ -97,6 +99,7 @@ async function collectFiles(
       const fullPath = join(dir, entry.name);
       const path = prefix + entry.name;
       let isDirectory = entry.isDirectory();
+      let childRealPath: string | undefined;
       if (entry.isSymbolicLink()) {
         const target = await realpath(fullPath).catch(() => null);
         if (!target || !isAllowedLinkTarget(root, target)) {
@@ -104,11 +107,19 @@ async function collectFiles(
         }
         isDirectory = (await stat(target)).isDirectory();
         if (isDirectory && isExcluded(entry.name, true)) return;
+        childRealPath = target;
       } else if (!isDirectory && !entry.isFile()) {
         return;
       }
       if (isDirectory) {
-        await collectFiles(fullPath, `${path}/`, root, branch, results);
+        await collectFiles(
+          fullPath,
+          childRealPath ?? join(realDir, entry.name),
+          `${path}/`,
+          root,
+          branch,
+          results
+        );
       } else {
         results.push({ path, content: await readFile(fullPath) });
       }

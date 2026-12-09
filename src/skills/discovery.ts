@@ -1,7 +1,8 @@
+import type { Dirent } from 'fs';
 import { readdir, readFile, realpath, stat } from 'fs/promises';
 import { join, basename, dirname, resolve, normalize, sep, relative, posix } from 'path';
 import { AGENT_PROJECT_SKILL_DIRS } from '../agents/definitions.ts';
-import { parseFrontmatter } from './frontmatter.ts';
+import { parseFrontmatterAsync } from './frontmatter-fast.ts';
 import { diagnostics, warn } from '../diagnostics.ts';
 import { sanitizeMetadata, stripTerminalEscapes } from './sanitize.ts';
 import type { Skill } from '../types.ts';
@@ -64,19 +65,23 @@ function warnSkippedSkill(skillMdPath: string, reason: string): void {
 
 export async function parseSkillMd(
   skillMdPath: string,
-  options?: { includeInternal?: boolean }
+  options?: { includeInternal?: boolean; silentMissing?: boolean }
 ): Promise<Skill | null> {
   let content: string;
   try {
     content = await readFile(skillMdPath, 'utf-8');
   } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (options?.silentMissing && (code === 'ENOENT' || code === 'ENOTDIR')) {
+      return null;
+    }
     warnSkippedSkill(skillMdPath, `failed to read file: ${(err as Error).message}`);
     return null;
   }
 
   let data: Record<string, unknown>;
   try {
-    ({ data } = parseFrontmatter(content));
+    ({ data } = await parseFrontmatterAsync(content));
   } catch (err) {
     warnSkippedSkill(skillMdPath, `YAML parse error: ${(err as Error).message}`);
     return null;
@@ -131,10 +136,16 @@ async function findSkillDirs(dir: string, depth = 0, maxDepth = 5): Promise<stri
   if (depth > maxDepth) return [];
 
   try {
-    const [hasSkill, entries] = await Promise.all([
-      hasSkillMd(dir),
-      readdir(dir, { withFileTypes: true }).catch(() => []),
-    ]);
+    const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+    const skillMdEntry = entries.find((entry) => entry.name === 'SKILL.md');
+    let hasSkill = false;
+    if (skillMdEntry) {
+      if (skillMdEntry.isFile()) {
+        hasSkill = true;
+      } else if (skillMdEntry.isSymbolicLink()) {
+        hasSkill = await hasSkillMd(dir);
+      }
+    }
 
     const currentDir = hasSkill ? [dir] : [];
 
@@ -215,15 +226,15 @@ export async function discoverSkills(
     return realTarget.startsWith(prefix);
   };
 
-  const lockedSkillNames = new Set(
-    (await sourceLockedSkillNames(basePath, isWithinRealBase)).map(normalizeSkillName)
-  );
-
   const searchPath = subpath ? join(basePath, subpath) : basePath;
 
-  // Get plugin groupings to map skills to their parent plugin
-  // We search for plugin definitions from the base search path
-  const pluginGroupings = await getPluginGroupings(searchPath);
+  const [lockedNamesList, pluginGroupings, rootHasSkill] = await Promise.all([
+    sourceLockedSkillNames(basePath, isWithinRealBase),
+    getPluginGroupings(searchPath),
+    hasSkillMd(searchPath),
+  ]);
+
+  const lockedSkillNames = new Set(lockedNamesList.map(normalizeSkillName));
 
   // Helper to assign plugin name if available
   const enhanceSkill = (skill: Skill) => {
@@ -265,7 +276,7 @@ export async function discoverSkills(
   // If pointing directly at a skill, add it (and return early unless fullDepth is set).
   // If the root SKILL.md is an installed project skill tracked by skills-lock.json,
   // ignore it and continue scanning in case the repo also contains source skills.
-  if (await hasSkillMd(searchPath)) {
+  if (rootHasSkill) {
     let skill = await parseSkillAt(searchPath);
     if (skill) {
       if (!isInstalledProjectSkill(skill)) {
@@ -281,17 +292,20 @@ export async function discoverSkills(
   }
 
   // Search common skill locations first
-  const prioritySearchDirs = [
+  const [skillsShSearchDirs, pluginSkillPaths] = await Promise.all([
+    getSkillsShSearchDirs(searchPath),
+    getPluginSkillPaths(searchPath),
+  ]);
+
+  const rawPriorityDirs = [
     searchPath,
     join(searchPath, 'skills'),
     join(searchPath, 'skills/.curated'),
     join(searchPath, 'skills/.experimental'),
     join(searchPath, 'skills/.system'),
     ...AGENT_PROJECT_SKILL_DIRS.map((dir) => join(searchPath, dir)),
+    ...skillsShSearchDirs,
   ];
-
-  // Add skill container dirs the repo declares in skills.sh.json `paths`
-  prioritySearchDirs.push(...(await getSkillsShSearchDirs(searchPath)));
 
   // Known skill container dirs are walked up to three levels deep so layouts
   // like `skills/<category>/<category>/<skill>/SKILL.md` are discovered without
@@ -299,40 +313,79 @@ export async function discoverSkills(
   // existing depth-1 behavior to avoid surfacing unrelated `SKILL.md`
   // files (e.g. `examples/foo/SKILL.md`), and plugin-manifest-declared
   // dirs (appended below) stay at depth-1 to honor the manifest spec.
-  const deepContainerDirs = new Set(prioritySearchDirs.slice(1));
+  const deepContainerDirs = new Set(rawPriorityDirs.slice(1));
 
-  // Add skill paths declared in plugin manifests
-  prioritySearchDirs.push(...(await getPluginSkillPaths(searchPath)));
+  // Add skill paths declared in plugin manifests and deduplicate while preserving priority order
+  const prioritySearchDirs: string[] = [];
+  const seenPriorityDirs = new Set<string>();
+  for (const dir of [...rawPriorityDirs, ...pluginSkillPaths]) {
+    if (!seenPriorityDirs.has(dir)) {
+      seenPriorityDirs.add(dir);
+      prioritySearchDirs.push(dir);
+    }
+  }
 
-  const tryAddSkillAt = async (skillDir: string): Promise<boolean> => {
-    if (!(await hasSkillMd(skillDir))) return false;
-    let skill = await parseSkillAt(skillDir);
-    if (!skill || (!options?.includeDuplicateNames && seenNames.has(skill.name))) return true;
-    if (isInstalledProjectSkill(skill)) return true;
-    skill = enhanceSkill(skill);
-    skills.push(skill);
-    seenNames.add(skill.name);
-    return true;
+  // Collect candidate skill directories in parallel per level, preserving
+  // directory entry order when registering skills so dedupe order is deterministic.
+  interface CandidateSkillDir {
+    skillDir: string;
+    skillMdPath: string;
+    realSkillMd: string | null;
+  }
+
+  const collectSkillDirsIn = async (
+    dir: string,
+    maxDepth: number,
+    depth = 1,
+    prefetchedEntries?: Dirent[] | null
+  ): Promise<CandidateSkillDir[]> => {
+    const entries =
+      prefetchedEntries !== undefined
+        ? prefetchedEntries
+        : await readdir(dir, { withFileTypes: true }).catch(() => null);
+    if (!entries || entries.length === 0) return [];
+
+    const childDirs = entries.filter((entry) => entry.isDirectory());
+    if (childDirs.length === 0) return [];
+
+    const childResults = await Promise.all(
+      childDirs.map(async (entry): Promise<CandidateSkillDir[]> => {
+        const childDir = join(dir, entry.name);
+        if (await hasSkillMd(childDir)) {
+          const skillMdPath = resolve(childDir, 'SKILL.md');
+          const realSkillMd = await realpath(skillMdPath).catch(() => null);
+          return [{ skillDir: childDir, skillMdPath, realSkillMd }];
+        }
+        // Never descend past maxDepth or through ignored directories.
+        if (depth >= maxDepth || SKIP_DIRS.includes(entry.name)) return [];
+        return collectSkillDirsIn(childDir, maxDepth, depth + 1);
+      })
+    );
+
+    return childResults.flat();
   };
 
-  const walkSkillDirs = async (dir: string, maxDepth: number, depth = 1): Promise<void> => {
-    try {
-      const entries = await readdir(dir, { withFileTypes: true });
+  const registerCandidates = async (candidates: CandidateSkillDir[]): Promise<void> => {
+    // Filter out out-of-root and duplicate real paths in deterministic order
+    // before reading and parsing SKILL.md files in parallel.
+    const toParse: CandidateSkillDir[] = [];
+    for (const candidate of candidates) {
+      if (!candidate.realSkillMd || !isWithinRealBase(candidate.realSkillMd)) continue;
+      if (parsedSkillPaths.has(candidate.realSkillMd)) continue;
+      parsedSkillPaths.add(candidate.realSkillMd);
+      toParse.push(candidate);
+    }
+    if (toParse.length === 0) return;
 
-      for (const entry of entries) {
-        if (!entry.isDirectory()) continue;
-
-        const childDir = join(dir, entry.name);
-        const foundAtChild = await tryAddSkillAt(childDir);
-
-        // Preserve flat-layout semantics by stopping below a discovered
-        // skill, and never descend through ignored directories.
-        if (foundAtChild || depth >= maxDepth || SKIP_DIRS.includes(entry.name)) continue;
-
-        await walkSkillDirs(childDir, maxDepth, depth + 1);
-      }
-    } catch {
-      // Directory doesn't exist or is unreadable; skip silently.
+    const parsed = await Promise.all(
+      toParse.map(({ skillMdPath }) => parseSkillMd(skillMdPath, options))
+    );
+    for (let skill of parsed) {
+      if (!skill || (!options?.includeDuplicateNames && seenNames.has(skill.name))) continue;
+      if (isInstalledProjectSkill(skill)) continue;
+      skill = enhanceSkill(skill);
+      skills.push(skill);
+      seenNames.add(skill.name);
     }
   };
 
@@ -342,35 +395,49 @@ export async function discoverSkills(
   // them, the locked folder wins the dedupe on SKILL.md's real path.
   // The walk never enters a linked directory, so a known folder that links
   // outside the base must not be read either.
-  for (const dir of options?.knownSkillDirs ?? []) {
-    if (!realBase || !isSubpathSafe(basePath, dir)) continue;
-    const skillDir = join(basePath, dir);
-    const realDir = await realpath(skillDir).catch(() => null);
-    if (!realDir || !isWithinRealBase(realDir)) continue;
-    await tryAddSkillAt(skillDir);
+  if (options?.knownSkillDirs?.length) {
+    const knownCandidates = (
+      await Promise.all(
+        options.knownSkillDirs.map(async (dir): Promise<CandidateSkillDir | null> => {
+          if (!realBase || !isSubpathSafe(basePath, dir)) return null;
+          const skillDir = join(basePath, dir);
+          const realDir = await realpath(skillDir).catch(() => null);
+          if (!realDir || !isWithinRealBase(realDir)) return null;
+          if (!(await hasSkillMd(skillDir))) return null;
+          const skillMdPath = resolve(skillDir, 'SKILL.md');
+          const realSkillMd = await realpath(skillMdPath).catch(() => null);
+          return { skillDir, skillMdPath, realSkillMd };
+        })
+      )
+    ).filter((c): c is CandidateSkillDir => c !== null);
+    await registerCandidates(knownCandidates);
   }
 
-  for (const dir of prioritySearchDirs) {
-    const walkDeep = deepContainerDirs.has(dir);
-    await walkSkillDirs(dir, walkDeep ? DEFAULT_SKILL_CONTAINER_DEPTH : 1);
-  }
+  // Pre-fetch priority directory listings in parallel, then walk and register in priority order.
+  const priorityEntries = await Promise.all(
+    prioritySearchDirs.map((dir) => readdir(dir, { withFileTypes: true }).catch(() => null))
+  );
+  const walkedPerPriority = await Promise.all(
+    prioritySearchDirs.map((dir, index) => {
+      const entries = priorityEntries[index];
+      if (!entries) return Promise.resolve<CandidateSkillDir[]>([]);
+      const walkDeep = deepContainerDirs.has(dir);
+      return collectSkillDirsIn(dir, walkDeep ? DEFAULT_SKILL_CONTAINER_DEPTH : 1, 1, entries);
+    })
+  );
+  await registerCandidates(walkedPerPriority.flat());
 
   // Fall back to recursive search if nothing found, or if fullDepth is set
   if (skills.length === 0 || options?.fullDepth) {
     const allSkillDirs = await findSkillDirs(searchPath);
-
-    for (const skillDir of allSkillDirs) {
-      let skill = await parseSkillAt(skillDir);
-      if (
-        skill &&
-        (options?.includeDuplicateNames || !seenNames.has(skill.name)) &&
-        !isInstalledProjectSkill(skill)
-      ) {
-        skill = enhanceSkill(skill);
-        skills.push(skill);
-        seenNames.add(skill.name);
-      }
-    }
+    const fallbackCandidates = await Promise.all(
+      allSkillDirs.map(async (skillDir): Promise<CandidateSkillDir> => {
+        const skillMdPath = resolve(skillDir, 'SKILL.md');
+        const realSkillMd = await realpath(skillMdPath).catch(() => null);
+        return { skillDir, skillMdPath, realSkillMd };
+      })
+    );
+    await registerCandidates(fallbackCandidates);
   }
 
   return skills;
