@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { getRemoteHeadCommit } from '../src/sources/git.ts';
+import { resetRepoTreeAuthState, tryBlobInstall } from '../src/sources/blob.ts';
 import { WellKnownProvider } from '../src/sources/wellknown.ts';
 import { fetchSources, releaseSource } from '../src/commands/add/pipeline.ts';
 
@@ -126,5 +127,41 @@ describe('networking & download optimizations', () => {
     // Releasing the last consumer removes the tempDir.
     await releaseSource(fetched[1]!);
     expect(existsSync(sharedDir!)).toBe(false);
+  });
+
+  it('never contacts skills.sh when an authenticated tree resolves a private repo whose raw fetch fails', async () => {
+    resetRepoTreeAuthState();
+    vi.stubEnv('DISABLE_TELEMETRY', '1');
+    const requestedUrls: string[] = [];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      requestedUrls.push(url);
+      if (url.startsWith('https://api.github.com/repos/heygen-com/secret-repo/git/trees/')) {
+        const headers = (init?.headers ?? {}) as Record<string, string>;
+        if (!headers.Authorization) {
+          return new Response('Not Found', { status: 404 });
+        }
+        return Response.json({
+          sha: 'a'.repeat(40),
+          tree: [{ path: 'skills/secret-skill/SKILL.md', type: 'blob', sha: 'b'.repeat(40) }],
+        });
+      }
+      if (url.startsWith('https://raw.githubusercontent.com/heygen-com/secret-repo/')) {
+        return new Response('Not Found', { status: 404 });
+      }
+      throw new Error(`Unexpected request to ${url}`);
+    });
+
+    try {
+      const result = await tryBlobInstall('heygen-com/secret-repo', {
+        skillFilter: 'secret-skill',
+        getToken: () => 'ghp_test_token',
+      });
+      expect(result).toBeNull();
+      expect(requestedUrls.some((url) => url.includes('skills.sh'))).toBe(false);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });

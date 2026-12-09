@@ -423,11 +423,13 @@ async function trySparseClone(
       timeout: CLONE_TIMEOUT_MS,
       env,
     });
-    // Check if the subpath contains symlinks; if so, disable sparse-checkout so
-    // any symlink pointing at sibling repo files resolves cleanly.
+    // Check if the subpath (or any ancestor segment of it) contains symlinks;
+    // if so, disable sparse-checkout so sibling symlink targets resolve cleanly.
+    const segments = subpath.split('/');
+    const pathSpecs = segments.map((_, i) => segments.slice(0, i + 1).join('/'));
     const { stdout: treeOut } = await execFileAsync(
       'git',
-      ['-C', tempDir, 'ls-tree', '-r', '-z', 'HEAD', '--', subpath],
+      ['-C', tempDir, '--literal-pathspecs', 'ls-tree', '-r', '-z', 'HEAD', '--', ...pathSpecs],
       {
         encoding: 'utf8',
         timeout: CLONE_TIMEOUT_MS,
@@ -610,7 +612,11 @@ export async function getRemoteHeadCommit(url: string, ref?: string): Promise<st
   if (/^ext::/i.test(url)) return null;
   try {
     assertSafeGitArg(url, 'URL', url);
-    if (ref !== undefined) assertSafeGitArg(ref, 'ref', url);
+    if (ref !== undefined) {
+      assertSafeGitArg(ref, 'ref', url);
+      // `git ls-remote` interprets pattern arguments as fnmatch globs; reject glob metacharacters.
+      if (/[*?[\]]/.test(ref)) return null;
+    }
   } catch {
     return null;
   }

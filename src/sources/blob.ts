@@ -714,8 +714,6 @@ export async function tryBlobInstall(
   if (skillMdPaths.length === 0) return null;
 
   // 3. If a skill filter is set (owner/repo@skill-name), try to narrow down
-  const source = ownerRepo.toLowerCase();
-  let speculativeSlug: string | null = null;
   if (options.skillFilter) {
     const filterSlug = toSkillSlug(options.skillFilter);
     const filtered = skillMdPaths.filter((p) => {
@@ -727,25 +725,20 @@ export async function tryBlobInstall(
     });
     if (filtered.length > 0) {
       skillMdPaths = filtered;
-      if (filtered.length === 1 && filterSlug) {
-        speculativeSlug = filterSlug;
-      }
     }
     // If no match by folder name, we'll try matching by frontmatter name below
   }
 
-  // 4. Fetch SKILL.md content from raw.githubusercontent.com in parallel.
-  // When a skillFilter narrowed to one folder, also speculatively start its
-  // snapshot download right after kicking off the raw fetch so both overlap.
-  const mdFetchPromises = skillMdPaths.map(async (mdPath) => {
-    const content = await fetchRawContent(ownerRepo, tree.branch, mdPath);
-    return { mdPath, content };
-  });
-  const speculativeDownloads = new Map<string, Promise<SkillDownloadResponse | null>>();
-  if (speculativeSlug) {
-    speculativeDownloads.set(speculativeSlug, fetchSkillDownload(source, speculativeSlug));
-  }
-  const mdFetches = await Promise.all(mdFetchPromises);
+  // 4. Fetch SKILL.md content anonymously from raw.githubusercontent.com in parallel.
+  // Do not contact skills.sh before this succeeds: an authenticated tree fetch can
+  // resolve a private repo, and the anonymous raw fetch prevents leaking private
+  // repo/skill identifiers to skills.sh.
+  const mdFetches = await Promise.all(
+    skillMdPaths.map(async (mdPath) => {
+      const content = await fetchRawContent(ownerRepo, tree.branch, mdPath);
+      return { mdPath, content };
+    })
+  );
 
   // Parse frontmatter to get skill names
   const parsedSkills: Array<{
@@ -797,9 +790,9 @@ export async function tryBlobInstall(
 
   // 5. Fetch full snapshots from skills.sh download API in parallel,
   // overlapped with resolving the tree's commit SHA.
+  const source = ownerRepo.toLowerCase();
   const downloadPromises = filteredSkills.map(async (skill) => {
-    const download = await (speculativeDownloads.get(skill.slug) ??
-      fetchSkillDownload(source, skill.slug));
+    const download = await fetchSkillDownload(source, skill.slug);
     return { skill, download };
   });
   const commitPromise = fetchTreeCommit(ownerRepo, tree, options.getToken, 'github.com').catch(

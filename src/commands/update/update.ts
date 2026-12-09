@@ -1967,6 +1967,14 @@ export async function updateProjectSkills(
         );
         if (!allReadyOnDisk) return;
 
+        // Also verify installed copies still match their locked computedHash;
+        // if skills-lock.json has a stale/edited hash (or local files differ),
+        // clone and compare against upstream as usual.
+        const states = await Promise.all(
+          skillsForSource.map((skill) => getLockedSkillState(skill.name, skill.entry, cwd))
+        );
+        if (states.some((state) => state !== 'tracked')) return;
+
         const remoteCommit = await getRemoteHeadCommit(cloneSource, skillsForSource[0]!.entry.ref);
         if (remoteCommit && remoteCommit === normalizedPin) {
           unchangedGroups.add(index);

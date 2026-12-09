@@ -408,14 +408,9 @@ export async function resolveSkills(
         }
         tempDir = options.sharedClone
           ? await options.sharedClone()
-          : await cloneRepo(
-              parsed.url,
-              parsed.ref,
-              parsed.subpath ? { subpath: parsed.subpath } : undefined
-            );
-        if (options.sharedClone) {
-          sharedTempDirRefs.set(tempDir, (sharedTempDirRefs.get(tempDir) ?? 0) + 1);
-        }
+          : parsed.subpath
+            ? await cloneRepo(parsed.url, parsed.ref, { subpath: parsed.subpath })
+            : await cloneRepo(parsed.url, parsed.ref);
         commit = (await getHeadCommit(tempDir)) ?? undefined;
         spinner.stop('Repository cloned');
 
@@ -427,14 +422,9 @@ export async function resolveSkills(
       spinner.start('Cloning repository…');
       tempDir = options.sharedClone
         ? await options.sharedClone()
-        : await cloneRepo(
-            parsed.url,
-            parsed.ref,
-            parsed.subpath ? { subpath: parsed.subpath } : undefined
-          );
-      if (options.sharedClone) {
-        sharedTempDirRefs.set(tempDir, (sharedTempDirRefs.get(tempDir) ?? 0) + 1);
-      }
+        : parsed.subpath
+          ? await cloneRepo(parsed.url, parsed.ref, { subpath: parsed.subpath })
+          : await cloneRepo(parsed.url, parsed.ref);
       commit = (await getHeadCommit(tempDir)) ?? undefined;
       spinner.stop('Repository cloned');
 
@@ -442,7 +432,9 @@ export async function resolveSkills(
       skills = await discover(tempDir);
     }
   } catch (error) {
-    await releaseTempDir(tempDir);
+    if (!options.sharedClone) {
+      await cleanup(tempDir);
+    }
     throw error;
   }
 
@@ -804,16 +796,21 @@ export async function fetchSources(requests: SourceRequest[]): Promise<FetchedSo
     if (key) gitRepoCounts.set(key, (gitRepoCounts.get(key) ?? 0) + 1);
   }
   const sharedClones = new Map<string, Promise<string>>();
+  const resolvedSharedDirs = new Set<string>();
 
   spinner.start(`Downloading ${requests.length} ${label}…`);
   const fetched = await mapConcurrent(requests, async (request) => {
     const key = gitRepoKey(request.parsed);
+    const totalForKey = key ? (gitRepoCounts.get(key) ?? 0) : 0;
     const sharedClone =
-      key && (gitRepoCounts.get(key) ?? 0) > 1
+      key && totalForKey > 1
         ? () => {
             let pending = sharedClones.get(key);
             if (!pending) {
-              pending = cloneRepo(request.parsed.url, request.parsed.ref);
+              pending = cloneRepo(request.parsed.url, request.parsed.ref).then((dir) => {
+                resolvedSharedDirs.add(dir);
+                return dir;
+              });
               sharedClones.set(key, pending);
             }
             return pending;
@@ -823,6 +820,14 @@ export async function fetchSources(requests: SourceRequest[]): Promise<FetchedSo
     spinner.message(`Downloaded ${++done} of ${requests.length} ${label}…`);
     return result;
   });
+  for (const dir of resolvedSharedDirs) {
+    const consumers = fetched.filter((item) => item.resolved?.tempDir === dir).length;
+    if (consumers === 0) {
+      await cleanup(dir);
+    } else {
+      sharedTempDirRefs.set(dir, consumers);
+    }
+  }
   spinner.stop(`Downloaded ${requests.length} ${label}`);
   return fetched;
 }
