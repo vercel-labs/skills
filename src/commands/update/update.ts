@@ -16,6 +16,7 @@ import {
   readLocalLock,
   getLockedSkillState,
   addSkillToLocalLock,
+  addSkillsToLocalLock,
   pinLocalSkillCommits,
   readLocalLockForPinning,
   type LocalSkillLockEntry,
@@ -1520,18 +1521,25 @@ export async function updateGlobalSkills(
 
       const deletedSkillSet = new Set(resolution.deletedSkills);
 
-      for (const { name: skillName, entry } of itemsForSource) {
-        if (deletedSkillSet.has(skillName)) continue;
+      const candidateItems = itemsForSource.filter(({ name }) => !deletedSkillSet.has(name));
+      const hashedItems = await Promise.all(
+        candidateItems.map(async ({ name: skillName, entry }) => {
+          const skillPath = resolution.resolvedPaths.get(skillName);
+          if (!skillPath) return null;
 
-        const skillPath = resolution.resolvedPaths.get(skillName);
-        if (!skillPath) continue;
+          const usesGitTreeHash =
+            isGitHubSource &&
+            (!entry.skillFolderHash || /^[0-9a-f]{40}$/i.test(entry.skillFolderHash));
+          const latestHash = usesGitTreeHash
+            ? await getGitTreeHash(tempDir, skillPath)
+            : await computeSkillFolderHash(join(tempDir, dirname(skillPath)));
+          return { skillName, entry, skillPath, latestHash };
+        })
+      );
 
-        const usesGitTreeHash =
-          isGitHubSource &&
-          (!entry.skillFolderHash || /^[0-9a-f]{40}$/i.test(entry.skillFolderHash));
-        const latestHash = usesGitTreeHash
-          ? await getGitTreeHash(tempDir, skillPath)
-          : await computeSkillFolderHash(join(tempDir, dirname(skillPath)));
+      for (const item of hashedItems) {
+        if (!item) continue;
+        const { skillName, entry, skillPath, latestHash } = item;
         const relocated = skillPath !== entry.skillPath;
         if (
           relocated ||
@@ -1699,8 +1707,8 @@ async function readLockedSkills(
   lockSkills: Record<string, { skillPath?: string }>,
   names: string[]
 ): Promise<Skill[] | null> {
-  const skills: Skill[] = [];
   const realRoot = realpathSync(tempDir);
+  const validatedPaths: string[] = [];
   for (const name of names) {
     const skillPath = lockSkills[name]?.skillPath;
     if (!skillPath || !isSubpathSafe(tempDir, skillPath)) return null;
@@ -1709,12 +1717,12 @@ async function readLockedSkills(
     // The lexical check above does not see symlinks; a linked skill directory
     // or SKILL.md could point at host files outside the clone.
     if (!isSkillWithin(realRoot, dirname(skillMdPath))) return null;
-    // An unparseable locked skill may have moved; let full discovery decide.
-    const skill = await parseSkillMd(skillMdPath);
-    if (!skill) return null;
-    skills.push(skill);
+    validatedPaths.push(skillMdPath);
   }
-  return skills;
+  // An unparseable locked skill may have moved; let full discovery decide.
+  const parsed = await Promise.all(validatedPaths.map((p) => parseSkillMd(p)));
+  if (parsed.some((skill) => !skill)) return null;
+  return parsed as Skill[];
 }
 
 /**
@@ -2017,16 +2025,25 @@ export async function updateProjectSkills(
         locked: Skill;
         computedHash: string | null;
       }> = [];
-      for (const skill of skillsForSource) {
-        if (deleted.has(skill.name)) continue;
-        const skillPath = resolution.resolvedPaths.get(skill.name);
-        const current = skillPath && skillAt.get(skillPath);
-        if (!skillPath || !current) continue;
+      const hashedSkills = await Promise.all(
+        skillsForSource.map(async (skill) => {
+          if (deleted.has(skill.name)) return null;
+          const skillPath = resolution.resolvedPaths.get(skill.name);
+          const current = skillPath && skillAt.get(skillPath);
+          if (!skillPath || !current) return null;
 
-        // Hash the clone the same way `add` records computedHash, so an
-        // unchanged skill is not reinstalled.
-        const locked = asLocked(current, { name: skill.name, skillName: skill.entry.skillName });
-        const computedHash = await sourceSkillHash(locked).catch(() => null);
+          // Hash the clone the same way `add` records computedHash, so an
+          // unchanged skill is not reinstalled.
+          const locked = asLocked(current, { name: skill.name, skillName: skill.entry.skillName });
+          const computedHash = await sourceSkillHash(locked).catch(() => null);
+          return { skill, skillPath, locked, computedHash };
+        })
+      );
+
+      const pinsToWrite: Array<{ name: string; entry: LocalSkillLockEntry }> = [];
+      for (const item of hashedSkills) {
+        if (!item) continue;
+        const { skill, skillPath, locked, computedHash } = item;
         const changed =
           skillPath !== skill.entry.skillPath || computedHash !== skill.entry.computedHash;
         if (!changed && onDisk.has(skill.name)) {
@@ -2038,7 +2055,7 @@ export async function updateProjectSkills(
             !options.reportOutdated &&
             (await findRestorableProjectSkill(tempDir, skill.name, skill.entry, commit))
           ) {
-            await addSkillToLocalLock(skill.name, { ...skill.entry, commit });
+            pinsToWrite.push({ name: skill.name, entry: { ...skill.entry, commit } });
           }
           continue;
         }
@@ -2050,6 +2067,9 @@ export async function updateProjectSkills(
           continue;
         }
         pending.push({ skill, skillPath, locked, computedHash });
+      }
+      if (pinsToWrite.length > 0) {
+        await addSkillsToLocalLock(pinsToWrite);
       }
 
       // Check every update against the security audits before installing any.

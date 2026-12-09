@@ -85,18 +85,8 @@ type AuditDetail = Pick<
   slug: string;
 };
 
-export interface AuditPolicy {
-  enabled?: boolean;
-  /** Force audits on even when DISABLE_TELEMETRY/DO_NOT_TRACK is set (CLI `--audit`). */
-  forceEnabled?: boolean;
-  exclude?: readonly string[];
-}
-
-let auditPolicy: AuditPolicy | undefined;
-
-export function setAuditPolicy(policy: AuditPolicy | undefined): void {
-  auditPolicy = policy;
-}
+import { getAuditPolicy, setAuditPolicy, type AuditPolicy } from './audit-policy.ts';
+export { setAuditPolicy, type AuditPolicy };
 
 function isEnvOptOut(value: string | undefined): boolean {
   if (!value) return false;
@@ -105,6 +95,7 @@ function isEnvOptOut(value: string | undefined): boolean {
 }
 
 export function isAuditEnabled(): boolean {
+  const auditPolicy = getAuditPolicy();
   if (auditPolicy?.forceEnabled) return true;
   if (auditPolicy?.enabled === false) return false;
   if (auditPolicy?.enabled === true) {
@@ -248,7 +239,7 @@ export async function fetchAuditData(
 ): Promise<AuditResponse | null> {
   if (!isAuditEnabled()) return null;
   const uniqueSlugs = [...new Set(skillSlugs)].filter(
-    (slug) => !isAuditExcluded(auditPolicy?.exclude, source, slug)
+    (slug) => !isAuditExcluded(getAuditPolicy()?.exclude, source, slug)
   );
   if (uniqueSlugs.length === 0) return null;
 
