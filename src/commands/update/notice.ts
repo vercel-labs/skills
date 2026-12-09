@@ -1,6 +1,6 @@
 import { getSkillFolderHashFromTree, type RepoTree, type TreeEntry } from '../../sources/blob.ts';
 import { isCI } from '../../utils/ci.ts';
-import { mapConcurrent } from '../../utils/concurrency.ts';
+import { httpConcurrency, mapConcurrent } from '../../utils/concurrency.ts';
 import { getGitHubHost } from '../../sources/github-host.ts';
 import { readLocalLock } from '../../lock/local.ts';
 import { readSkillLock } from '../../lock/global.ts';
@@ -32,44 +32,23 @@ export interface UpdateNoticeOptions {
   exclude?: Iterable<string>;
 }
 
-async function lockedSkills(
+async function readLockedGitHubSkills(
   global: boolean,
   { cwd = process.cwd(), exclude = [] }: UpdateNoticeOptions
 ): Promise<LockedGitHubSkill[]> {
   const skip = new Set(exclude);
-  const entries = <T>(skills: Record<string, T>) =>
-    Object.entries(skills)
-      .filter(([name]) => !skip.has(name))
-      .map(([, entry]) => entry);
-  if (global) {
-    const lock = await readSkillLock();
-    return entries(lock.skills).flatMap((entry) =>
-      entry.sourceType === 'github' && entry.skillPath && TREE_SHA.test(entry.skillFolderHash)
-        ? [
-            {
-              repo: entry.source,
-              ref: entry.ref,
-              skillPath: entry.skillPath,
-              pin: { hash: entry.skillFolderHash },
-            },
-          ]
-        : []
-    );
-  }
-  const lock = await readLocalLock(cwd);
+  const lock = global ? await readSkillLock() : await readLocalLock(cwd);
   // Project locks record a content hash, so compare the folder at the locked commit instead.
-  return entries(lock.skills).flatMap((entry) =>
-    entry.sourceType === 'github' && entry.skillPath && entry.commit
-      ? [
-          {
-            repo: entry.source,
-            ref: entry.ref,
-            skillPath: entry.skillPath,
-            pin: { commit: entry.commit },
-          },
-        ]
-      : []
-  );
+  return Object.entries(lock.skills).flatMap(([name, entry]) => {
+    if (skip.has(name) || entry.sourceType !== 'github' || !entry.skillPath) return [];
+    const pin =
+      global && 'skillFolderHash' in entry && TREE_SHA.test(entry.skillFolderHash)
+        ? { hash: entry.skillFolderHash }
+        : !global && 'commit' in entry && entry.commit
+          ? { commit: entry.commit }
+          : null;
+    return pin ? [{ repo: entry.source, ref: entry.ref, skillPath: entry.skillPath, pin }] : [];
+  });
 }
 
 /**
@@ -82,7 +61,7 @@ export async function countOutdatedSkills(
   global: boolean,
   options: UpdateNoticeOptions = {}
 ): Promise<number | null> {
-  const skills = await lockedSkills(global, options).catch(() => null);
+  const skills = await readLockedGitHubSkills(global, options).catch(() => null);
   if (!skills?.length) return skills && 0;
 
   const signal = AbortSignal.timeout(CHECK_BUDGET_MS);
@@ -128,15 +107,19 @@ export async function countOutdatedSkills(
     return tree;
   };
 
-  const outdated = await mapConcurrent(skills, async ({ repo, ref, skillPath, pin }) => {
-    const tip = await treeAt(repo, ref ?? 'HEAD');
-    const latest = tip && getSkillFolderHashFromTree(tip, skillPath);
-    if (!latest) return false;
-    if ('hash' in pin) return latest !== pin.hash;
-    const pinned = await treeAt(repo, pin.commit);
-    const installed = pinned && getSkillFolderHashFromTree(pinned, skillPath);
-    return !!installed && latest !== installed;
-  });
+  const outdated = await mapConcurrent(
+    skills,
+    async ({ repo, ref, skillPath, pin }) => {
+      const tip = await treeAt(repo, ref ?? 'HEAD');
+      const latest = tip && getSkillFolderHashFromTree(tip, skillPath);
+      if (!latest) return false;
+      if ('hash' in pin) return latest !== pin.hash;
+      const pinned = await treeAt(repo, pin.commit);
+      const installed = pinned && getSkillFolderHashFromTree(pinned, skillPath);
+      return !!installed && latest !== installed;
+    },
+    httpConcurrency()
+  );
   if (incomplete || signal.aborted) return null;
   return outdated.filter(Boolean).length;
 }

@@ -459,7 +459,12 @@ export async function searchMultiselect<T>(
 
         const buildItemLines = (visibleLimit: number): string[] => {
           if (filtered.length === 0) {
-            return [`${S_BAR}  ${pc.dim('No matches found')}`];
+            const lockedMatches =
+              query && lockedSection ? filterSearchItems(lockedSection.items, query) : undefined;
+            const emptyMessage = lockedMatches?.length
+              ? `Already included: ${lockedMatches.map((item) => item.label).join(', ')}`
+              : 'No matches found';
+            return [`${S_BAR}  ${pc.dim(emptyMessage)}`];
           }
 
           const itemLines: string[] = [];
