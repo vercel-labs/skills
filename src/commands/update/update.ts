@@ -286,9 +286,19 @@ function tryRealpathSync(targetPath: string): string | null {
   }
 }
 
+function isWithinRoot(realRoot: string, resolvedPath: string): boolean {
+  const prefix = realRoot.endsWith(sep) ? realRoot : realRoot + sep;
+  return resolvedPath === realRoot || resolvedPath.startsWith(prefix);
+}
+
+function isStrictlyWithinRoot(realRoot: string, resolvedPath: string): boolean {
+  const prefix = realRoot.endsWith(sep) ? realRoot : realRoot + sep;
+  return resolvedPath.startsWith(prefix);
+}
+
 function isRealpathWithin(realRoot: string, targetPath: string): boolean {
   const resolved = tryRealpathSync(targetPath);
-  return Boolean(resolved) && (resolved === realRoot || resolved!.startsWith(realRoot + sep));
+  return Boolean(resolved) && isWithinRoot(realRoot, resolved!);
 }
 
 /** Whether a skill directory and its SKILL.md both resolve inside the clone. */
@@ -311,52 +321,116 @@ function isPathOccupied(targetPath: string): boolean {
 function hasProjectParent(targetPath: string, projectRoot: string): boolean {
   for (let parent = dirname(targetPath); ; parent = dirname(parent)) {
     const resolved = tryRealpathSync(parent);
-    if (resolved) return resolved === projectRoot || resolved.startsWith(projectRoot + sep);
+    if (resolved) return isWithinRoot(projectRoot, resolved);
     // A dangling symlink must not be treated as an absent directory.
     if (resolved === null || isPathOccupied(parent) || dirname(parent) === parent) return false;
   }
 }
 
-function isExistingCopy(path: string): boolean {
+/**
+ * Return the resolved path of `targetPath` when it exists and, in project scope
+ * (`projectRoot` given), both `targetPath` and its parent stay strictly inside
+ * `projectRoot`.
+ */
+function resolveContainedPath(targetPath: string, projectRoot?: string): string | null {
+  const realTarget = tryRealpathSync(targetPath);
+  if (!realTarget) return null;
+  if (!projectRoot) return realTarget;
+  const realParent = tryRealpathSync(dirname(targetPath));
+  if (!realParent || !isStrictlyWithinRoot(projectRoot, realParent)) return null;
+  if (!isStrictlyWithinRoot(projectRoot, realTarget)) return null;
+  return realTarget;
+}
+
+/**
+ * Return the real path of an existing copied skill directory: a non-symlink
+ * directory containing a non-symlink `SKILL.md` file, contained inside
+ * `projectRoot` when checking project scope.
+ */
+function resolveExistingCopy(path: string, projectRoot?: string): string | null {
   try {
-    return !lstatSync(path).isSymbolicLink();
+    if (!lstatSync(path).isDirectory()) return null;
   } catch {
-    return false;
+    return null;
+  }
+  const real = resolveContainedPath(path, projectRoot);
+  if (!real) return null;
+  try {
+    return lstatSync(join(real, 'SKILL.md')).isFile() ? real : null;
+  } catch {
+    return null;
   }
 }
 
-function hasEveSkill(name: string, subagent?: string): boolean {
+function isExistingFlatSkillFile(path: string, projectRoot?: string): boolean {
+  try {
+    if (!lstatSync(path).isFile()) return false;
+  } catch {
+    return false;
+  }
+  return resolveContainedPath(path, projectRoot) !== null;
+}
+
+function hasEveSkill(name: string, subagent: string | undefined, projectRoot: string): boolean {
   const path = getInstallPath(name, 'eve', { global: false, eveSubagent: subagent });
-  return isExistingCopy(path) || isExistingCopy(`${path}.md`);
+  return (
+    resolveExistingCopy(path, projectRoot) !== null ||
+    isExistingFlatSkillFile(`${path}.md`, projectRoot)
+  );
+}
+
+function hasCanonicalInstall(name: string, global: boolean, projectRoot?: string): boolean {
+  const canonicalPath = getCanonicalPath(name, { global });
+  const skillMdPath = join(canonicalPath, 'SKILL.md');
+  if (!existsSync(canonicalPath) || !existsSync(skillMdPath)) return false;
+  if (global) return true;
+  return (
+    Boolean(projectRoot) &&
+    resolveContainedPath(canonicalPath, projectRoot) !== null &&
+    resolveContainedPath(skillMdPath, projectRoot) !== null
+  );
 }
 
 /**
  * Agent folders that hold a real copy of `name` (deduplicated by real path),
  * including Eve's root or recorded subagent folders in project scope.
  */
-function existingCopies(name: string, global: boolean, subagents?: string[]): InstallTarget[] {
+function existingCopies(
+  name: string,
+  global: boolean,
+  subagents: string[] | undefined,
+  projectRoot?: string
+): InstallTarget[] {
+  if (!global && !projectRoot) return [];
   const seen = new Set<string>();
   const targets: InstallTarget[] = [];
   for (const agent of Object.keys(agents) as AgentType[]) {
     if (agent === 'eve') continue;
     if (global && agents[agent].globalSkillsDir === undefined) continue;
     const path = getInstallPath(name, agent, { global });
-    if (!isExistingCopy(path)) continue;
-    const real = realpathSync(path);
-    if (seen.has(real)) continue;
+    const real = resolveExistingCopy(path, projectRoot);
+    if (!real || seen.has(real)) continue;
     seen.add(real);
     targets.push({ agent });
   }
-  if (!global) {
+  if (!global && projectRoot) {
     if (subagents?.length) {
       const eveTargets = buildInstallTargets(
         ['eve'],
         subagents.map((s) => (s === '' ? undefined : s))
+      ).filter((t) =>
+        hasProjectParent(
+          getInstallPath(name, 'eve', { global: false, eveSubagent: t.subagent }),
+          projectRoot
+        )
       );
-      if (targets.length > 0 || eveTargets.some((t) => hasEveSkill(name, t.subagent))) {
+      if (
+        targets.length > 0 ||
+        eveTargets.some((t) => hasEveSkill(name, t.subagent, projectRoot))
+      ) {
         targets.push(...eveTargets);
       }
-    } else if (hasEveSkill(name)) {
+    } else if (hasEveSkill(name, undefined, projectRoot)) {
       targets.push({ agent: 'eve' });
     }
   }
@@ -374,6 +448,7 @@ function existingCopies(name: string, global: boolean, subagents?: string[]): In
 function placementResolver(global: boolean): PlacementResolver {
   let agentsPromise: Promise<AgentType[]> | undefined;
   return async (name, subagents, installMode) => {
+    const projectRoot = global ? undefined : (tryRealpathSync(process.cwd()) ?? undefined);
     const hasSubagents = !global && !!subagents?.length;
     const toTargets = (agentTypes: AgentType[]) =>
       buildInstallTargets(
@@ -381,21 +456,45 @@ function placementResolver(global: boolean): PlacementResolver {
         hasSubagents ? subagents.map((s) => (s === '' ? undefined : s)) : [undefined]
       );
     const createMissingAgentRoot = (agent: AgentType) => hasSubagents && agent === 'eve';
+    const filterProjectTargets = (
+      targets: InstallTarget[],
+      mode: 'symlink' | 'copy' | 'link'
+    ): InstallTarget[] => {
+      if (global || name === undefined) return targets;
+      if (!projectRoot) return [];
+      if (
+        mode !== 'copy' &&
+        !hasProjectParent(getCanonicalPath(name, { global: false }), projectRoot)
+      ) {
+        return [];
+      }
+      return targets.filter((t) =>
+        hasProjectParent(
+          getInstallPath(name, t.agent, { global: false, eveSubagent: t.subagent }),
+          projectRoot
+        )
+      );
+    };
 
     if (name !== undefined) {
       if (installMode === 'copy') {
-        const targets = existingCopies(name, global, subagents);
+        const targets = existingCopies(name, global, subagents, projectRoot);
         if (targets.length > 0) {
           return { global, targets, mode: 'copy', createMissingAgentRoot };
         }
-      } else if (existsSync(getCanonicalPath(name, { global }))) {
-        const includeEve = hasSubagents || (!global && hasEveSkill(name));
-        const targets = toTargets(includeEve ? ['universal', 'eve'] : ['universal']);
+      } else if (hasCanonicalInstall(name, global, projectRoot)) {
+        const includeEve =
+          hasSubagents ||
+          (!global && Boolean(projectRoot) && hasEveSkill(name, undefined, projectRoot!));
+        const targets = filterProjectTargets(
+          toTargets(includeEve ? ['universal', 'eve'] : ['universal']),
+          'symlink'
+        );
         return { global, targets, mode: 'symlink', createMissingAgentRoot };
       } else {
         // Default-copy installs (e.g. `add -a claude-code -y` or Eve-only)
         // omit `installMode` and have no canonical `.agents/skills/<name>` dir.
-        const targets = existingCopies(name, global, subagents);
+        const targets = existingCopies(name, global, subagents, projectRoot);
         if (targets.length > 0) {
           return { global, targets, mode: 'copy', createMissingAgentRoot };
         }
@@ -407,11 +506,13 @@ function placementResolver(global: boolean): PlacementResolver {
     );
     let targetAgents = await agentsPromise;
     if (hasSubagents && !targetAgents.includes('eve')) targetAgents = [...targetAgents, 'eve'];
-    const targets = toTargets(targetAgents);
+    const rawTargets = toTargets(targetAgents);
+    const mode = installMode ?? defaultInstallMode(rawTargets, global);
+    const targets = filterProjectTargets(rawTargets, mode);
     return {
       global,
       targets,
-      mode: installMode ?? defaultInstallMode(targets, global),
+      mode,
       createMissingAgentRoot,
     };
   };
