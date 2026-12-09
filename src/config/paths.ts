@@ -1,17 +1,12 @@
 import { existsSync } from 'fs';
 import { homedir } from 'os';
-import { basename, dirname, join } from 'path';
+import { dirname, join, basename } from 'path';
 import type { Diagnostic } from 'nostics';
 import { diagnostics } from '../diagnostics.ts';
 
 export const LOCAL_CONFIG_FILE = 'skills.config.yaml';
 export const GLOBAL_CONFIG_FILE = 'config.yaml';
 export const CONFIG_SCHEMA_URL = 'https://skills.sh/schemas/config.json';
-
-export interface DiscoveredConfigFile {
-  path: string;
-  warning?: Diagnostic<unknown>;
-}
 
 /**
  * Global config directory: `$XDG_CONFIG_HOME/skills` when set, else `~/.config/skills`.
@@ -40,6 +35,11 @@ export function getLocalConfigPath(cwd?: string): string {
 export function getYmlAliasPath(canonicalYamlPath: string): string | null {
   if (!canonicalYamlPath.endsWith('.yaml')) return null;
   return join(dirname(canonicalYamlPath), `${basename(canonicalYamlPath, '.yaml')}.yml`);
+}
+
+export interface DiscoveredConfigFile {
+  path: string;
+  warning?: Diagnostic<unknown>;
 }
 
 /**

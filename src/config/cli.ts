@@ -19,9 +19,14 @@ export async function loadCliConfig(
   } = {}
 ): Promise<LoadedConfigInternal> {
   const noConfig = options.noConfig || args.includes('--no-config');
-  const loaded = await loadConfigLayers(
-    noConfig ? { cwd: options.cwd, local: false, global: false, env: true } : { cwd: options.cwd }
-  );
+  const loaded = noConfig
+    ? await loadConfigLayers({
+        cwd: options.cwd,
+        local: false,
+        global: false,
+        env: true,
+      })
+    : await loadConfigLayers({ cwd: options.cwd });
 
   applyRuntimeConfig(loaded.config, {
     noTelemetry: options.noTelemetry || args.includes('--no-telemetry'),
@@ -35,7 +40,13 @@ export function applyRuntimeConfig(
   config: SkillsConfig,
   overrides: { noTelemetry?: boolean; auditOverride?: boolean } = {}
 ): void {
-  setTelemetryEnabled(overrides.noTelemetry ? false : config.telemetry);
+  if (overrides.noTelemetry) {
+    setTelemetryEnabled(false);
+  } else if (config.telemetry !== undefined) {
+    setTelemetryEnabled(config.telemetry);
+  } else {
+    setTelemetryEnabled(undefined);
+  }
 
   const auditFields = normalizeAuditFields(config.audit);
   if (overrides.auditOverride === true) {

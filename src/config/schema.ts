@@ -1,5 +1,3 @@
-import { realpath } from 'fs/promises';
-import { relative, resolve, sep } from 'path';
 import type { Diagnostic } from 'nostics';
 import { agents as agentConfigs } from '../agents/definitions.ts';
 import type {
@@ -65,11 +63,6 @@ export interface NormalizedAuditConfig {
   exclude: readonly string[];
 }
 
-export interface ValidatedConfig {
-  config: SkillsConfig;
-  warnings: Diagnostic<unknown>[];
-}
-
 export const DEFAULT_CONFIG_VALUES: Readonly<{
   scope: Scope;
   telemetry: boolean;
@@ -96,52 +89,79 @@ export const DEFAULT_CONFIG_VALUES: Readonly<{
   agents: Object.freeze({}),
 });
 
-export const CONFIG_ENUM_SPECS: Record<string, { values: readonly string[]; expected: string }> = {
-  scope: { values: ['project', 'global'], expected: "'project' or 'global'" },
-  mode: { values: ['auto', 'symlink', 'copy'], expected: "'auto', 'symlink', or 'copy'" },
-  duplicates: { values: ['first', 'error'], expected: "'first' or 'error'" },
-  symlinks: { values: ['follow', 'reject'], expected: "'follow' or 'reject'" },
-};
-
-const BOOLEAN_CONFIG_KEYS = new Set(['telemetry', 'lockfile', 'fullDepth', 'includeInternal']);
-const EXPECTED_BOOLEAN = 'a boolean (true or false)';
-
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-/**
- * Resolve `filePath` and verify that a local config symlink stays within `baseDir`,
- * preventing an untrusted repo's `skills.config.yaml` from pointing at files outside the project.
- */
-export async function assertLocalConfigInsideDir(
-  filePath: string,
-  baseDir: string
-): Promise<string> {
-  const [resolvedBase, resolvedTarget] = await Promise.all([
-    realpath(baseDir).catch(() => resolve(baseDir)),
-    realpath(filePath).catch(() => null),
-  ]);
-  const rel = resolvedTarget ? relative(resolvedBase, resolvedTarget) : '..';
-  if (!resolvedTarget || rel === '..' || rel.startsWith('..') || rel.includes(`${sep}..${sep}`)) {
-    throw diagnostics.SKILLS_CONFIG_PARSE_ERROR({
-      path: filePath,
-      detail: 'local config symlink points outside the project directory',
-    });
-  }
-  return resolvedTarget;
+function isKnownAgent(id: string): boolean {
+  return Object.hasOwn(agentConfigs, id);
 }
 
+function validateStringArray(
+  value: unknown,
+  path: string,
+  key: string,
+  warnings: Diagnostic<unknown>[]
+): string[] | undefined {
+  if (!Array.isArray(value) || value.some((item) => typeof item !== 'string' || !item.trim())) {
+    warnings.push(
+      diagnostics.SKILLS_CONFIG_INVALID_VALUE({
+        path,
+        key,
+        expected: 'an array of non-empty strings',
+      })
+    );
+    return undefined;
+  }
+  return value.map((item) => item.trim());
+}
+
+function validateAgentArray(
+  value: unknown,
+  path: string,
+  key: string,
+  warnings: Diagnostic<unknown>[]
+): string[] | undefined {
+  const list = validateStringArray(value, path, key, warnings);
+  if (!list) return undefined;
+  const valid = Object.keys(agentConfigs);
+  const invalid = list.filter((id) => !isKnownAgent(id)).map((id) => sanitizeMetadata(id));
+  if (invalid.length > 0) {
+    warnings.push(
+      diagnostics.SKILLS_CONFIG_INVALID_AGENTS({
+        path,
+        key,
+        invalid,
+        valid,
+      })
+    );
+    return undefined;
+  }
+  return [...new Set(list)];
+}
+
+export interface ValidatedConfig {
+  config: SkillsConfig;
+  warnings: Diagnostic<unknown>[];
+}
+
+/**
+ * Validate a parsed YAML root value against the `SkillsConfig` schema.
+ * Throws `SKILLS_CONFIG_PARSE_ERROR` when the root is not a mapping (or empty).
+ * Emits non-fatal warnings and ignores unknown keys, global-only keys in local
+ * config, and invalid/unsupported field values.
+ */
 export function validateRawConfig(
   raw: unknown,
-  context: { path: string; layer: ConfigLayer }
+  options: { path: string; layer: ConfigLayer }
 ): ValidatedConfig {
-  const { path, layer } = context;
+  const { path, layer } = options;
   const warnings: Diagnostic<unknown>[] = [];
 
-  if (raw == null) {
+  if (raw === null || raw === undefined) {
     return { config: {}, warnings };
   }
+
   if (!isPlainObject(raw)) {
     throw diagnostics.SKILLS_CONFIG_PARSE_ERROR({
       path,
@@ -150,144 +170,259 @@ export function validateRawConfig(
   }
 
   const config: SkillsConfig = {};
-  const validTopLevelKeys = [...TOP_LEVEL_CONFIG_KEYS];
-
-  const recordInvalidValue = (key: string, expected: string) => {
-    warnings.push(diagnostics.SKILLS_CONFIG_INVALID_VALUE({ path, key, expected }));
-  };
-
-  const recordUnknownKey = (key: string, valid: string[]) => {
-    warnings.push(diagnostics.SKILLS_CONFIG_UNKNOWN_KEY({ path, key, valid }));
-  };
-
-  const parseNonEmptyStringArray = (value: unknown, key: string): string[] | undefined => {
-    if (!Array.isArray(value) || value.some((item) => typeof item !== 'string' || !item.trim())) {
-      recordInvalidValue(key, 'an array of non-empty strings');
-      return undefined;
-    }
-    return value.map((item) => item.trim());
-  };
-
-  const validateSubkeys = (
-    parentKey: string,
-    mapping: Record<string, unknown>,
-    allowedSubkeys: readonly string[],
-    handleEntry: (subkey: string, subvalue: unknown) => void
-  ) => {
-    for (const [subkey, subvalue] of Object.entries(mapping)) {
-      if (allowedSubkeys.includes(subkey)) {
-        handleEntry(subkey, subvalue);
-      } else {
-        recordUnknownKey(
-          `${parentKey}.${sanitizeMetadata(subkey)}`,
-          allowedSubkeys.map((key) => `${parentKey}.${key}`)
-        );
-      }
-    }
-  };
+  const validTopLevel = [...TOP_LEVEL_CONFIG_KEYS];
 
   for (const [key, value] of Object.entries(raw)) {
-    if (!validTopLevelKeys.includes(key as (typeof TOP_LEVEL_CONFIG_KEYS)[number])) {
-      recordUnknownKey(sanitizeMetadata(key), validTopLevelKeys);
+    if (!validTopLevel.includes(key as (typeof TOP_LEVEL_CONFIG_KEYS)[number])) {
+      warnings.push(
+        diagnostics.SKILLS_CONFIG_UNKNOWN_KEY({
+          path,
+          key: sanitizeMetadata(key),
+          valid: validTopLevel,
+        })
+      );
       continue;
     }
+
     if (layer === 'local' && GLOBAL_ONLY_KEYS.has(key)) {
       warnings.push(diagnostics.SKILLS_CONFIG_LOCAL_KEY_IGNORED({ path, key }));
       continue;
     }
-    if (value == null) {
-      recordInvalidValue(key, 'a non-null value (omit the key to use the default)');
+
+    if (value === undefined || value === null) {
+      warnings.push(
+        diagnostics.SKILLS_CONFIG_INVALID_VALUE({
+          path,
+          key,
+          expected: 'a non-null value (omit the key to use the default)',
+        })
+      );
       continue;
     }
 
-    const enumSpec = CONFIG_ENUM_SPECS[key];
-    if (enumSpec) {
-      if (typeof value === 'string' && enumSpec.values.includes(value)) {
-        (config as Record<string, unknown>)[key] = value;
-      } else {
-        recordInvalidValue(key, enumSpec.expected);
-      }
-      continue;
-    }
-
-    if (BOOLEAN_CONFIG_KEYS.has(key)) {
-      if (typeof value === 'boolean') {
-        (config as Record<string, unknown>)[key] = value;
-      } else {
-        recordInvalidValue(key, EXPECTED_BOOLEAN);
-      }
-      continue;
-    }
-
-    if (key === 'gitignore') {
-      if (value === 'auto' || value === true) {
-        config.gitignore = 'auto';
-      } else if (value === 'always' || value === false) {
-        config.gitignore = value;
-      } else {
-        recordInvalidValue(key, "'auto', 'always', true, or false");
-      }
-      continue;
-    }
-
-    if (key === 'audit') {
-      if (typeof value === 'boolean') {
-        config.audit = value;
-      } else if (!isPlainObject(value)) {
-        recordInvalidValue(key, 'a boolean or { enabled?: boolean, exclude?: string[] }');
-      } else {
-        const auditConfig: AuditConfig = {};
-        validateSubkeys('audit', value, AUDIT_SUBKEYS, (subkey, subvalue) => {
-          if (subkey === 'enabled') {
-            if (typeof subvalue === 'boolean') {
-              auditConfig.enabled = subvalue;
-            } else {
-              recordInvalidValue('audit.enabled', EXPECTED_BOOLEAN);
-            }
-          } else {
-            const list = parseNonEmptyStringArray(subvalue, 'audit.exclude');
-            if (list) auditConfig.exclude = list;
-          }
-        });
-        if (Object.keys(auditConfig).length > 0) {
-          config.audit = auditConfig;
-        }
-      }
-      continue;
-    }
-
-    if (key === 'agents') {
-      if (!isPlainObject(value)) {
-        recordInvalidValue(key, 'a mapping with include, exclude, and/or default agent lists');
-        continue;
-      }
-      const agentsConfig: AgentsConfig = {};
-      validateSubkeys('agents', value, AGENTS_SUBKEYS, (subkey, subvalue) => {
-        const list = parseNonEmptyStringArray(subvalue, `agents.${subkey}`);
-        if (!list) return;
-        const invalid = list.filter((id) => !Object.hasOwn(agentConfigs, id)).map(sanitizeMetadata);
-        if (invalid.length > 0) {
+    switch (key) {
+      case 'scope':
+        if (value === 'project' || value === 'global') {
+          config.scope = value;
+        } else {
           warnings.push(
-            diagnostics.SKILLS_CONFIG_INVALID_AGENTS({
+            diagnostics.SKILLS_CONFIG_INVALID_VALUE({
               path,
-              key: `agents.${subkey}`,
-              invalid,
-              valid: Object.keys(agentConfigs),
+              key,
+              expected: "'project' or 'global'",
             })
           );
-        } else {
-          agentsConfig[subkey as keyof AgentsConfig] = [...new Set(list)];
         }
-      });
-      if (Object.keys(agentsConfig).length > 0) {
-        config.agents = agentsConfig;
-      }
+        break;
+
+      case 'telemetry':
+        if (typeof value === 'boolean') {
+          config.telemetry = value;
+        } else {
+          warnings.push(
+            diagnostics.SKILLS_CONFIG_INVALID_VALUE({
+              path,
+              key,
+              expected: 'a boolean (true or false)',
+            })
+          );
+        }
+        break;
+
+      case 'mode':
+        if (value === 'auto' || value === 'symlink' || value === 'copy') {
+          config.mode = value;
+        } else {
+          warnings.push(
+            diagnostics.SKILLS_CONFIG_INVALID_VALUE({
+              path,
+              key,
+              expected: "'auto', 'symlink', or 'copy'",
+            })
+          );
+        }
+        break;
+
+      case 'lockfile':
+        if (typeof value === 'boolean') {
+          config.lockfile = value;
+        } else {
+          warnings.push(
+            diagnostics.SKILLS_CONFIG_INVALID_VALUE({
+              path,
+              key,
+              expected: 'a boolean (true or false)',
+            })
+          );
+        }
+        break;
+
+      case 'gitignore':
+        if (value === 'auto' || value === true) {
+          config.gitignore = 'auto';
+        } else if (value === 'always' || value === false) {
+          config.gitignore = value;
+        } else {
+          warnings.push(
+            diagnostics.SKILLS_CONFIG_INVALID_VALUE({
+              path,
+              key,
+              expected: "'auto', 'always', true, or false",
+            })
+          );
+        }
+        break;
+
+      case 'audit':
+        if (typeof value === 'boolean') {
+          config.audit = value;
+        } else if (isPlainObject(value)) {
+          const auditObj: AuditConfig = {};
+          const validAuditKeys = [...AUDIT_SUBKEYS];
+          for (const [subKey, subValue] of Object.entries(value)) {
+            if (!validAuditKeys.includes(subKey as (typeof AUDIT_SUBKEYS)[number])) {
+              warnings.push(
+                diagnostics.SKILLS_CONFIG_UNKNOWN_KEY({
+                  path,
+                  key: `audit.${sanitizeMetadata(subKey)}`,
+                  valid: validAuditKeys.map((k) => `audit.${k}`),
+                })
+              );
+              continue;
+            }
+            if (subKey === 'enabled') {
+              if (typeof subValue === 'boolean') {
+                auditObj.enabled = subValue;
+              } else {
+                warnings.push(
+                  diagnostics.SKILLS_CONFIG_INVALID_VALUE({
+                    path,
+                    key: 'audit.enabled',
+                    expected: 'a boolean (true or false)',
+                  })
+                );
+              }
+            } else if (subKey === 'exclude') {
+              const list = validateStringArray(subValue, path, 'audit.exclude', warnings);
+              if (list !== undefined) auditObj.exclude = list;
+            }
+          }
+          if (auditObj.enabled !== undefined || auditObj.exclude !== undefined) {
+            config.audit = auditObj;
+          }
+        } else {
+          warnings.push(
+            diagnostics.SKILLS_CONFIG_INVALID_VALUE({
+              path,
+              key,
+              expected: 'a boolean or { enabled?: boolean, exclude?: string[] }',
+            })
+          );
+        }
+        break;
+
+      case 'fullDepth':
+        if (typeof value === 'boolean') {
+          config.fullDepth = value;
+        } else {
+          warnings.push(
+            diagnostics.SKILLS_CONFIG_INVALID_VALUE({
+              path,
+              key,
+              expected: 'a boolean (true or false)',
+            })
+          );
+        }
+        break;
+
+      case 'includeInternal':
+        if (typeof value === 'boolean') {
+          config.includeInternal = value;
+        } else {
+          warnings.push(
+            diagnostics.SKILLS_CONFIG_INVALID_VALUE({
+              path,
+              key,
+              expected: 'a boolean (true or false)',
+            })
+          );
+        }
+        break;
+
+      case 'duplicates':
+        if (value === 'first' || value === 'error') {
+          config.duplicates = value;
+        } else {
+          warnings.push(
+            diagnostics.SKILLS_CONFIG_INVALID_VALUE({
+              path,
+              key,
+              expected: "'first' or 'error'",
+            })
+          );
+        }
+        break;
+
+      case 'symlinks':
+        if (value === 'follow' || value === 'reject') {
+          config.symlinks = value;
+        } else {
+          warnings.push(
+            diagnostics.SKILLS_CONFIG_INVALID_VALUE({
+              path,
+              key,
+              expected: "'follow' or 'reject'",
+            })
+          );
+        }
+        break;
+
+      case 'agents':
+        if (isPlainObject(value)) {
+          const agentsObj: AgentsConfig = {};
+          const validAgentKeys = [...AGENTS_SUBKEYS];
+          for (const [subKey, subValue] of Object.entries(value)) {
+            if (!validAgentKeys.includes(subKey as (typeof AGENTS_SUBKEYS)[number])) {
+              warnings.push(
+                diagnostics.SKILLS_CONFIG_UNKNOWN_KEY({
+                  path,
+                  key: `agents.${sanitizeMetadata(subKey)}`,
+                  valid: validAgentKeys.map((k) => `agents.${k}`),
+                })
+              );
+              continue;
+            }
+            const validated = validateAgentArray(subValue, path, `agents.${subKey}`, warnings);
+            if (validated !== undefined) {
+              if (subKey === 'include') agentsObj.include = validated;
+              else if (subKey === 'exclude') agentsObj.exclude = validated;
+              else if (subKey === 'default') agentsObj.default = validated;
+            }
+          }
+          if (
+            agentsObj.include !== undefined ||
+            agentsObj.exclude !== undefined ||
+            agentsObj.default !== undefined
+          ) {
+            config.agents = agentsObj;
+          }
+        } else {
+          warnings.push(
+            diagnostics.SKILLS_CONFIG_INVALID_VALUE({
+              path,
+              key,
+              expected: 'a mapping with include, exclude, and/or default agent lists',
+            })
+          );
+        }
+        break;
     }
   }
 
   return { config, warnings };
 }
 
+/** Normalize `audit` (`boolean | AuditConfig | undefined`) into `{ enabled?, exclude? }`. */
 export function normalizeAuditFields(value: boolean | AuditConfig | undefined): AuditConfig {
   if (value === undefined) return {};
   if (typeof value === 'boolean') return { enabled: value };
@@ -297,23 +432,31 @@ export function normalizeAuditFields(value: boolean | AuditConfig | undefined): 
   };
 }
 
+/**
+ * Whether a source (`owner/repo`) or skill (`owner/repo@skill`) is excluded
+ * from security audit warnings by `audit.exclude`.
+ */
 export function isAuditExcluded(
   exclude: readonly string[] | undefined,
   ownerRepo: string,
   skillSlug?: string
 ): boolean {
   if (!exclude || exclude.length === 0) return false;
-  const repo = ownerRepo.toLowerCase();
-  const skill = skillSlug?.toLowerCase();
-
-  return exclude.some((rawEntry) => {
+  const repoLower = ownerRepo.toLowerCase();
+  const skillLower = skillSlug?.toLowerCase();
+  for (const rawEntry of exclude) {
     const entry = rawEntry.trim().toLowerCase();
-    if (!entry) return false;
+    if (!entry) continue;
     const atIndex = entry.indexOf('@');
-    if (atIndex === -1) return entry === repo;
-    if (skill === undefined) return false;
-    const entryRepo = entry.slice(0, atIndex);
-    const entrySkill = entry.slice(atIndex + 1);
-    return entryRepo === repo && (entrySkill === '*' || entrySkill === skill);
-  });
+    if (atIndex === -1) {
+      if (entry === repoLower) return true;
+    } else if (skillLower !== undefined) {
+      const entryRepo = entry.slice(0, atIndex);
+      const entrySkill = entry.slice(atIndex + 1);
+      if (entryRepo === repoLower && (entrySkill === '*' || entrySkill === skillLower)) {
+        return true;
+      }
+    }
+  }
+  return false;
 }

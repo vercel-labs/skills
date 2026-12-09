@@ -1,22 +1,20 @@
 import { randomBytes } from 'crypto';
 import { existsSync } from 'fs';
 import { mkdir, readFile, realpath, rename, rm, writeFile } from 'fs/promises';
-import { dirname, join } from 'path';
+import { dirname, join, relative, resolve, sep } from 'path';
 import { isMap, parseDocument, type Document } from 'yaml';
 import { agents as agentConfigs } from '../agents/definitions.ts';
 import { diagnostics } from '../diagnostics.ts';
 import { stripTerminalEscapes } from '../skills/sanitize.ts';
 import { CONFIG_SCHEMA_URL } from './paths.ts';
-import {
-  CONFIG_ENUM_SPECS,
-  CONFIG_KEY_PATHS,
-  assertLocalConfigInsideDir,
-  isGlobalOnlyKeyPath,
-  type ConfigKeyPath,
-} from './schema.ts';
+import { CONFIG_KEY_PATHS, isGlobalOnlyKeyPath, type ConfigKeyPath } from './schema.ts';
+
+function isValidKeyPath(key: string): key is ConfigKeyPath {
+  return (CONFIG_KEY_PATHS as readonly string[]).includes(key);
+}
 
 export function assertValidConfigKey(key: string): asserts key is ConfigKeyPath {
-  if (!(CONFIG_KEY_PATHS as readonly string[]).includes(key)) {
+  if (!isValidKeyPath(key)) {
     throw diagnostics.SKILLS_CONFIG_UNKNOWN_SET_KEY({
       key,
       valid: [...CONFIG_KEY_PATHS],
@@ -24,86 +22,128 @@ export function assertValidConfigKey(key: string): asserts key is ConfigKeyPath 
   }
 }
 
+function parseBooleanValue(raw: string, key: string): boolean {
+  const lower = raw.trim().toLowerCase();
+  if (lower === 'true' || lower === '1' || lower === 'yes') return true;
+  if (lower === 'false' || lower === '0' || lower === 'no') return false;
+  throw diagnostics.SKILLS_INVALID_OPTION_VALUE({
+    option: key,
+    expected: "'true' or 'false'",
+  });
+}
+
+function parseListInput(rawValues: readonly string[]): string[] {
+  const items: string[] = [];
+  for (const part of rawValues) {
+    for (const token of part.split(',')) {
+      const trimmed = token.trim();
+      if (trimmed) items.push(trimmed);
+    }
+  }
+  return [...new Set(items)];
+}
+
 /** Parse and validate CLI value arguments for `skills config set <key> <value...>`. */
 export function parseConfigSetValue(key: ConfigKeyPath, rawValues: readonly string[]): unknown {
   if (rawValues.length === 0) {
     throw diagnostics.SKILLS_OPTION_REQUIRES_VALUE({ option: key, value: 'a value' });
   }
-
-  const failInvalidValue = (expected: string): never => {
-    throw diagnostics.SKILLS_INVALID_OPTION_VALUE({ option: key, expected });
-  };
-
-  const requireSingleValue = (): string => {
-    if (rawValues.length > 1) failInvalidValue('a single value');
+  const single = () => {
+    if (rawValues.length > 1) {
+      throw diagnostics.SKILLS_INVALID_OPTION_VALUE({
+        option: key,
+        expected: 'a single value',
+      });
+    }
     return rawValues[0]!;
   };
 
-  const enumSpec = CONFIG_ENUM_SPECS[key];
-  if (enumSpec) {
-    const value = requireSingleValue();
-    return enumSpec.values.includes(value) ? value : failInvalidValue(enumSpec.expected);
-  }
-
-  if (key === 'gitignore') {
-    const value = requireSingleValue().trim().toLowerCase();
-    if (value === 'auto' || value === 'true') return 'auto';
-    if (value === 'always') return 'always';
-    if (value === 'false' || value === 'never') return false;
-    failInvalidValue("'auto', 'always', true, or false");
-  }
-
-  if (key === 'audit.exclude' || key.startsWith('agents.')) {
-    const items = [
-      ...new Set(
-        rawValues
-          .flatMap((part) => part.split(','))
-          .map((token) => token.trim())
-          .filter(Boolean)
-      ),
-    ];
-    if (items.length === 0) {
-      failInvalidValue(
-        key === 'audit.exclude'
-          ? 'one or more owner/repo or owner/repo@skill entries'
-          : 'one or more valid agent IDs'
-      );
-    }
-    if (key.startsWith('agents.')) {
-      const invalid = items.filter((id) => !Object.hasOwn(agentConfigs, id));
-      if (invalid.length > 0) {
-        throw diagnostics.SKILLS_INVALID_AGENTS({
-          invalid,
-          valid: Object.keys(agentConfigs),
+  switch (key) {
+    case 'scope': {
+      const value = single();
+      if (value !== 'project' && value !== 'global') {
+        throw diagnostics.SKILLS_INVALID_OPTION_VALUE({
+          option: key,
+          expected: "'project' or 'global'",
         });
       }
+      return value;
     }
-    return items;
+    case 'mode': {
+      const value = single();
+      if (value !== 'auto' && value !== 'symlink' && value !== 'copy') {
+        throw diagnostics.SKILLS_INVALID_OPTION_VALUE({
+          option: key,
+          expected: "'auto', 'symlink', or 'copy'",
+        });
+      }
+      return value;
+    }
+    case 'gitignore': {
+      const value = single().trim().toLowerCase();
+      if (value === 'auto' || value === 'true') return 'auto';
+      if (value === 'always') return 'always';
+      if (value === 'false' || value === 'never') return false;
+      throw diagnostics.SKILLS_INVALID_OPTION_VALUE({
+        option: key,
+        expected: "'auto', 'always', true, or false",
+      });
+    }
+    case 'duplicates': {
+      const value = single();
+      if (value !== 'first' && value !== 'error') {
+        throw diagnostics.SKILLS_INVALID_OPTION_VALUE({
+          option: key,
+          expected: "'first' or 'error'",
+        });
+      }
+      return value;
+    }
+    case 'symlinks': {
+      const value = single();
+      if (value !== 'follow' && value !== 'reject') {
+        throw diagnostics.SKILLS_INVALID_OPTION_VALUE({
+          option: key,
+          expected: "'follow' or 'reject'",
+        });
+      }
+      return value;
+    }
+    case 'telemetry':
+    case 'lockfile':
+    case 'fullDepth':
+    case 'includeInternal':
+    case 'audit':
+    case 'audit.enabled':
+      return parseBooleanValue(single(), key);
+    case 'audit.exclude': {
+      const items = parseListInput(rawValues);
+      if (items.length === 0) {
+        throw diagnostics.SKILLS_INVALID_OPTION_VALUE({
+          option: key,
+          expected: 'one or more owner/repo or owner/repo@skill entries',
+        });
+      }
+      return items;
+    }
+    case 'agents.include':
+    case 'agents.exclude':
+    case 'agents.default': {
+      const items = parseListInput(rawValues);
+      if (items.length === 0) {
+        throw diagnostics.SKILLS_INVALID_OPTION_VALUE({
+          option: key,
+          expected: 'one or more valid agent IDs',
+        });
+      }
+      const valid = Object.keys(agentConfigs);
+      const invalid = items.filter((id) => !Object.hasOwn(agentConfigs, id));
+      if (invalid.length > 0) {
+        throw diagnostics.SKILLS_INVALID_AGENTS({ invalid, valid });
+      }
+      return items;
+    }
   }
-
-  const normalizedBool = requireSingleValue().trim().toLowerCase();
-  if (normalizedBool === 'true' || normalizedBool === '1' || normalizedBool === 'yes') {
-    return true;
-  }
-  if (normalizedBool === 'false' || normalizedBool === '0' || normalizedBool === 'no') {
-    return false;
-  }
-  failInvalidValue("'true' or 'false'");
-}
-
-function parseYamlDocument(filePath: string, content: string): Document {
-  const doc: Document = parseDocument(content, { prettyErrors: false });
-  if (doc.errors.length > 0) {
-    const firstError = doc.errors[0]!;
-    const pos = firstError.linePos?.[0];
-    throw diagnostics.SKILLS_CONFIG_PARSE_ERROR({
-      path: filePath,
-      line: pos?.line,
-      col: pos?.col,
-      detail: stripTerminalEscapes(firstError.message).replace(/\s+/g, ' ').trim(),
-    });
-  }
-  return doc;
 }
 
 async function resolveSafeWriteTarget(
@@ -111,14 +151,21 @@ async function resolveSafeWriteTarget(
   scope: 'local' | 'global'
 ): Promise<string> {
   if (!existsSync(filePath)) return filePath;
+  const target = await realpath(filePath).catch(() => filePath);
   if (scope === 'local') {
-    return assertLocalConfigInsideDir(filePath, dirname(filePath));
+    const baseDir = await realpath(dirname(filePath)).catch(() => resolve(dirname(filePath)));
+    const rel = relative(baseDir, target);
+    if (rel.startsWith('..') || rel.includes(`${sep}..${sep}`) || rel === '..') {
+      throw diagnostics.SKILLS_CONFIG_PARSE_ERROR({
+        path: filePath,
+        detail: 'local config symlink points outside the project directory',
+      });
+    }
   }
-  // Write through a symlinked global config (e.g. one tracked in dotfiles).
-  return realpath(filePath).catch(() => filePath);
+  return target;
 }
 
-async function atomicWriteConfigFile(
+async function atomicWriteFile(
   filePath: string,
   content: string,
   scope: 'local' | 'global'
@@ -138,21 +185,22 @@ async function atomicWriteConfigFile(
   }
 }
 
-function isScalarAuditSubkey(doc: Document, pathParts: string[]): boolean {
-  return (
-    pathParts[0] === 'audit' && pathParts.length === 2 && typeof doc.get('audit') === 'boolean'
-  );
-}
-
-async function editConfigDocument<R>(
-  filePath: string,
-  scope: 'local' | 'global',
-  mutate: (doc: Document) => R
-): Promise<R> {
-  const doc = existsSync(filePath)
-    ? parseYamlDocument(filePath, await readFile(filePath, 'utf-8'))
-    : parseDocument(`# yaml-language-server: $schema=${CONFIG_SCHEMA_URL}\n{}\n`);
-
+async function loadDocumentForEdit(filePath: string): Promise<Document> {
+  if (!existsSync(filePath)) {
+    return parseDocument(`# yaml-language-server: $schema=${CONFIG_SCHEMA_URL}\n{}\n`);
+  }
+  const content = await readFile(filePath, 'utf-8');
+  const doc: Document = parseDocument(content, { prettyErrors: false });
+  if (doc.errors.length > 0) {
+    const first = doc.errors[0]!;
+    const pos = first.linePos?.[0];
+    throw diagnostics.SKILLS_CONFIG_PARSE_ERROR({
+      path: filePath,
+      line: pos?.line,
+      col: pos?.col,
+      detail: stripTerminalEscapes(first.message).replace(/\s+/g, ' ').trim(),
+    });
+  }
   if (doc.contents === null) {
     doc.contents = doc.createNode({});
   } else if (!isMap(doc.contents)) {
@@ -161,17 +209,12 @@ async function editConfigDocument<R>(
       detail: 'config root must be a YAML mapping (object)',
     });
   }
+  return doc;
+}
 
-  const result = mutate(doc);
-  if (result !== false) {
-    const serialized = doc.toString();
-    await atomicWriteConfigFile(
-      filePath,
-      serialized.endsWith('\n') ? serialized : `${serialized}\n`,
-      scope
-    );
-  }
-  return result;
+function serializeDocument(doc: Document): string {
+  const output = doc.toString();
+  return output.endsWith('\n') ? output : `${output}\n`;
 }
 
 /**
@@ -189,15 +232,20 @@ export async function setConfigValue(
   }
 
   const parsedValue = parseConfigSetValue(key, rawValues);
+  const doc = await loadDocumentForEdit(filePath);
   const pathParts = key.split('.');
-  await editConfigDocument(filePath, options.scope, (doc) => {
+
+  if (pathParts[0] === 'audit' && pathParts.length === 2) {
     // If `audit` is currently stored as a scalar boolean (e.g. `audit: false`),
     // expand it to a map while preserving its enabled state.
-    if (isScalarAuditSubkey(doc, pathParts)) {
-      doc.set('audit', doc.createNode({ enabled: doc.get('audit') }));
+    const existingAudit = doc.get('audit');
+    if (typeof existingAudit === 'boolean') {
+      doc.set('audit', doc.createNode({ enabled: existingAudit }));
     }
-    doc.setIn(pathParts, parsedValue);
-  });
+  }
+
+  doc.setIn(pathParts, parsedValue);
+  await atomicWriteFile(filePath, serializeDocument(doc), options.scope);
   return parsedValue;
 }
 
@@ -213,77 +261,100 @@ export async function unsetConfigValue(
   assertValidConfigKey(key);
   if (!existsSync(filePath)) return false;
 
+  const doc = await loadDocumentForEdit(filePath);
   const pathParts = key.split('.');
-  return editConfigDocument(filePath, scope, (doc) => {
-    if (isScalarAuditSubkey(doc, pathParts)) {
-      if (pathParts[1] !== 'enabled') return false;
-      doc.delete('audit');
-      return true;
+
+  if (pathParts[0] === 'audit' && pathParts.length === 2) {
+    const existingAudit = doc.get('audit');
+    if (typeof existingAudit === 'boolean') {
+      if (pathParts[1] === 'enabled') {
+        doc.delete('audit');
+        await atomicWriteFile(filePath, serializeDocument(doc), scope);
+        return true;
+      }
+      return false;
     }
-    if (!doc.deleteIn(pathParts)) return false;
-    const parent = pathParts.length === 2 ? doc.get(pathParts[0]!, true) : null;
+  }
+
+  const deleted = doc.deleteIn(pathParts);
+  if (!deleted) return false;
+
+  if (pathParts.length === 2) {
+    const parent = doc.get(pathParts[0]!, true);
     if (isMap(parent) && parent.items.length === 0) {
       doc.delete(pathParts[0]!);
     }
-    return true;
-  });
+  }
+
+  await atomicWriteFile(filePath, serializeDocument(doc), scope);
+  return true;
 }
 
 export function buildStarterConfigTemplate(scope: 'local' | 'global'): string {
-  const header = `# yaml-language-server: $schema=${CONFIG_SCHEMA_URL}\n`;
-  const body =
-    scope === 'global'
-      ? `# Global skills CLI configuration (~/.config/skills/config.yaml)
-# Local project settings in ./skills.config.yaml override these per key
-# (except global-only keys: scope, telemetry, audit).
+  if (scope === 'global') {
+    return [
+      `# yaml-language-server: $schema=${CONFIG_SCHEMA_URL}`,
+      '# Global skills CLI configuration (~/.config/skills/config.yaml)',
+      '# Local project settings in ./skills.config.yaml override these per key',
+      '# (except global-only keys: scope, telemetry, audit).',
+      '',
+      '# Default scope for commands: project | global',
+      '# scope: global',
+      '',
+      '# Send anonymous usage telemetry: true | false',
+      '# telemetry: true',
+      '',
+      '# Install method: auto | symlink | copy',
+      '# mode: auto',
+      '',
+      '# Manage .gitignore entries for project skills: auto | always | false',
+      '# gitignore: auto',
+      '',
+      '# Security audit checks: true | false | { enabled, exclude }',
+      '# audit:',
+      '#   enabled: true',
+      '#   exclude:',
+      '#     - owner/repo',
+      '',
+      '# Target agent rules',
+      '# agents:',
+      '#   include: [claude-code, codex]',
+      '#   exclude: []',
+      '#   default: [claude-code]',
+      '',
+    ].join('\n');
+  }
 
-# Default scope for commands: project | global
-# scope: global
-
-# Send anonymous usage telemetry: true | false
-# telemetry: true
-
-# Install method: auto | symlink | copy
-# mode: auto
-
-# Manage .gitignore entries for project skills: auto | always | false
-# gitignore: auto
-
-# Security audit checks: true | false | { enabled, exclude }
-# audit:
-#   enabled: true
-#   exclude:
-#     - owner/repo
-
-`
-      : `# Project skills CLI configuration (./skills.config.yaml)
-# Note: global-only keys (scope, telemetry, audit) belong in ~/.config/skills/config.yaml.
-
-# Install method: auto | symlink | copy
-# mode: auto
-
-# Update skills-lock.json on install/remove: true | false
-# lockfile: true
-
-# Manage .gitignore entries for project skills: auto | always | false
-# gitignore: auto
-
-# Strictness & discovery
-# fullDepth: false
-# includeInternal: false
-# duplicates: first   # first | error
-# symlinks: follow    # follow | reject
-
-`;
-  const agentsSection = `# Target agent rules
-# agents:
-#   include: [claude-code, codex]
-#   exclude: []
-#   default: [claude-code]
-`;
-  return header + body + agentsSection;
+  return [
+    `# yaml-language-server: $schema=${CONFIG_SCHEMA_URL}`,
+    '# Project skills CLI configuration (./skills.config.yaml)',
+    '# Note: global-only keys (scope, telemetry, audit) belong in ~/.config/skills/config.yaml.',
+    '',
+    '# Install method: auto | symlink | copy',
+    '# mode: auto',
+    '',
+    '# Update skills-lock.json on install/remove: true | false',
+    '# lockfile: true',
+    '',
+    '# Manage .gitignore entries for project skills: auto | always | false',
+    '# gitignore: auto',
+    '',
+    '# Strictness & discovery',
+    '# fullDepth: false',
+    '# includeInternal: false',
+    '# duplicates: first   # first | error',
+    '# symlinks: follow    # follow | reject',
+    '',
+    '# Target agent rules',
+    '# agents:',
+    '#   include: [claude-code, codex]',
+    '#   exclude: []',
+    '#   default: [claude-code]',
+    '',
+  ].join('\n');
 }
 
+/** Create a starter YAML config file at `filePath`. */
 export async function initConfigFile(
   filePath: string,
   options: { scope: 'local' | 'global'; force?: boolean }
@@ -291,5 +362,5 @@ export async function initConfigFile(
   if (existsSync(filePath) && !options.force) {
     throw diagnostics.SKILLS_CONFIG_FILE_EXISTS({ path: filePath });
   }
-  await atomicWriteConfigFile(filePath, buildStarterConfigTemplate(options.scope), options.scope);
+  await atomicWriteFile(filePath, buildStarterConfigTemplate(options.scope), options.scope);
 }
