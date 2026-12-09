@@ -71,8 +71,10 @@ export function sanitizeMetadata(str: string): string {
  * @returns Sanitized name safe for use as a directory name
  */
 export function sanitizeName(name: string): string {
-  const sanitized = name
-    .toLowerCase()
+  // Normalize to NFC first so composed and decomposed forms (e.g. macOS NFD paths)
+  // take the same branch and map to one folder.
+  const normalized = name.toLowerCase().normalize('NFC');
+  const sanitized = normalized
     // Replace any sequence of characters that are NOT lowercase letters (a-z),
     // digits (0-9), dots (.), or underscores (_) with a single hyphen.
     // This converts spaces, special chars, and path traversal attempts (../) into hyphens.
@@ -83,6 +85,34 @@ export function sanitizeName(name: string): string {
     // - [.\-]+$ : one or more dots or hyphens at the end
     .replace(/^[.\-]+|[.\-]+$/g, '');
 
+  // Without this, every name written only in another script would share one folder.
+  const nonAscii = /[a-z0-9]/.test(sanitized) ? '' : sanitizeNonAsciiName(normalized);
+
   // Limit to 255 chars (common filesystem limit), fallback to 'unnamed-skill' if empty
-  return sanitized.substring(0, 255) || 'unnamed-skill';
+  return nonAscii || sanitized.substring(0, 255) || 'unnamed-skill';
+}
+
+const GRAPHEME_SEGMENTER = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+
+/**
+ * Folder name for a skill name without ASCII letters or digits, such as "代码审查".
+ * Keeps letters, combining marks and numbers of any script, so path separators, dots and
+ * control characters still cannot reach the path. Returns '' when nothing is left.
+ */
+function sanitizeNonAsciiName(normalized: string): string {
+  const cleaned = normalized
+    .replace(/[^\p{L}\p{M}\p{N}]+/gu, '-')
+    // Drop leading hyphens and combining marks that have no base character to attach to.
+    .replace(/(^|-)[\p{M}-]+/gu, '$1');
+
+  // Filesystems limit names to 255 bytes, and these characters take 2 to 4 each.
+  // Walk by grapheme cluster so truncation does not split a base character from its marks.
+  let result = '';
+  let bytes = 0;
+  for (const { segment } of GRAPHEME_SEGMENTER.segment(cleaned)) {
+    bytes += Buffer.byteLength(segment);
+    if (bytes > 255) break;
+    result += segment;
+  }
+  return result.replace(/-+$/, '');
 }

@@ -407,10 +407,21 @@ function installedBySync(entry: LocalSkillLockEntry | undefined): boolean {
   return entry?.sourceType === 'node_modules' || entry?.via !== undefined;
 }
 
+async function matchesSyncHash(
+  dest: string,
+  lockEntry: LocalSkillLockEntry | undefined
+): Promise<boolean> {
+  if (!lockEntry?.computedHash && !lockEntry?.eveHash) return false;
+  const hash = await computeSkillFolderHash(dest).catch(() => undefined);
+  return hash !== undefined && (hash === lockEntry.computedHash || hash === lockEntry.eveHash);
+}
+
 /**
  * Why `dest` must not be touched, or null when it is free or already ours.
  * Sync owns a symlink whose target is in node_modules or is the canonical dir,
- * and a real directory whose lock entry sync wrote.
+ * and a real directory whose lock entry sync wrote. Non-ASCII folder names
+ * were previously mapped to `unnamed-skill`, so verify the directory hash
+ * before treating an existing non-ASCII directory as sync-owned.
  */
 async function foreignDestination(
   dest: string,
@@ -429,7 +440,11 @@ async function foreignDestination(
     if (isUnderNodeModules(target) || target === canonicalDir) return null;
     return `${shortenPath(dest, cwd)} is a symlink to ${shortenPath(target, cwd)}`;
   }
-  if (installedBySync(lockEntry)) return null;
+  if (installedBySync(lockEntry)) {
+    if (!/[^\x00-\x7f]/.test(basename(dest)) || (await matchesSyncHash(dest, lockEntry))) {
+      return null;
+    }
+  }
   return `${shortenPath(dest, cwd)} already exists and was not installed by sync`;
 }
 
@@ -448,8 +463,7 @@ async function isUnmanagedRepoDir(
   if (firstSegment.startsWith('.')) return false;
   const stats = await lstat(dest).catch(() => null);
   if (!stats || stats.isSymbolicLink()) return false;
-  const hash = await computeSkillFolderHash(dest).catch(() => undefined);
-  return hash === undefined || (hash !== lockEntry?.computedHash && hash !== lockEntry?.eveHash);
+  return !(await matchesSyncHash(dest, lockEntry));
 }
 
 async function linksIntoNodeModules(path: string): Promise<boolean> {
@@ -575,11 +589,15 @@ async function pruneStaleSkills(
     ]);
     for (const dest of destinations) {
       if (!(await lstat(dest).catch(() => null))) continue;
-      if (await foreignDestination(dest, canonicalDir, lockEntry, cwd)) continue;
-      if (dest !== canonicalDir && (await isUnmanagedRepoDir(dest, cwd, lockEntry))) {
+      if (
+        dest !== canonicalDir &&
+        installedBySync(lockEntry) &&
+        (await isUnmanagedRepoDir(dest, cwd, lockEntry))
+      ) {
         warn(diagnostics.SKILLS_REMOVE_UNMANAGED_DIR_KEPT({ path: shortenPath(dest, cwd) }));
         continue;
       }
+      if (await foreignDestination(dest, canonicalDir, lockEntry, cwd)) continue;
       await rm(dest, { recursive: true, force: true });
     }
     if (key) {

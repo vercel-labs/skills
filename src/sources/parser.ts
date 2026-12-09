@@ -74,56 +74,51 @@ export function withGitHubRepoInfoCache<T>(fn: () => Promise<T>): Promise<T> {
   return repoInfoCacheStorage.run(new Map(), fn);
 }
 
+async function loadGitHubRepoInfo(slug: string): Promise<GitHubRepoInfo | null> {
+  // Loaded lazily: blob.ts imports this module. The anonymous request falls back
+  // to GITHUB_TOKEN/GH_TOKEN or `gh api` when GitHub rate-limits this IP, so a
+  // public repo is not reported as "unknown" (which skips install telemetry).
+  const [{ fetchRepoInfo }, { getGitHubToken }] = await Promise.all([
+    import('./blob.ts'),
+    import('../lock/global.ts'),
+  ]);
+  return fetchRepoInfo(slug, getGitHubToken);
+}
+
 /**
  * Look up a GitHub.com repository. `fullName` is its canonical `owner/repo`:
  * GitHub follows renames and transfers. Returns null when the repo does not
- * exist, is not visible anonymously, or the API is unreachable.
+ * exist, is not visible with the available credentials, or the API is unreachable.
  */
-export function fetchGitHubRepoInfo(owner: string, repo: string) {
+export function fetchGitHubRepoInfo(
+  owner: string,
+  repo: string,
+  options?: { bypassCache?: boolean }
+) {
   const slug = `${owner}/${repo}`;
   if (!GITHUB_FULL_NAME.test(slug)) return Promise.resolve(null);
+  if (options?.bypassCache) return loadGitHubRepoInfo(slug);
 
   const key = slug.toLowerCase();
   const scopedCache = repoInfoCacheStorage.getStore();
   const cached = scopedCache?.get(key) ?? inFlightRepoInfo.get(key);
   if (cached) return cached;
 
-  let evict = false;
-  const promise = (async (): Promise<GitHubRepoInfo | null> => {
-    try {
-      const res = await fetch(`https://api.github.com/repos/${slug}`);
-      if (!res.ok) {
-        evict = res.status !== 404;
-        return null;
-      }
-
-      const data = (await res.json()) as { private?: boolean; full_name?: unknown };
-      return {
-        private: data.private === true,
-        fullName:
-          typeof data.full_name === 'string' && GITHUB_FULL_NAME.test(data.full_name)
-            ? data.full_name
-            : null,
-      };
-    } catch {
-      evict = true;
-      return null;
-    }
-  })();
+  const promise = loadGitHubRepoInfo(slug);
 
   if (scopedCache) {
-    if (!evict) {
-      scopedCache.set(key, promise);
-      if (scopedCache.size > REPO_INFO_CACHE_LIMIT) {
-        const oldestKey = scopedCache.keys().next().value;
-        if (oldestKey) scopedCache.delete(oldestKey);
-      }
-      void promise.then(() => {
-        if (evict && scopedCache.get(key) === promise) {
-          scopedCache.delete(key);
-        }
-      });
+    scopedCache.set(key, promise);
+    if (scopedCache.size > REPO_INFO_CACHE_LIMIT) {
+      const oldestKey = scopedCache.keys().next().value;
+      if (oldestKey) scopedCache.delete(oldestKey);
     }
+    void promise.then((info) => {
+      // Do not pin null results in the operation cache so transient HTTP or
+      // network errors can retry.
+      if (info === null && scopedCache.get(key) === promise) {
+        scopedCache.delete(key);
+      }
+    });
   } else {
     inFlightRepoInfo.set(key, promise);
     void promise.finally(() => {
@@ -141,8 +136,12 @@ export function fetchGitHubRepoInfo(owner: string, repo: string) {
  * Returns true if private, false if public, null if unable to determine.
  * Only works for GitHub repositories (GitLab not supported).
  */
-export async function isRepoPrivate(owner: string, repo: string): Promise<boolean | null> {
-  const info = await fetchGitHubRepoInfo(owner, repo);
+export async function isRepoPrivate(
+  owner: string,
+  repo: string,
+  options?: { fresh?: boolean }
+): Promise<boolean | null> {
+  const info = await fetchGitHubRepoInfo(owner, repo, { bypassCache: options?.fresh });
   // If repo doesn't exist or we don't have access, we can't tell
   return info ? info.private : null;
 }

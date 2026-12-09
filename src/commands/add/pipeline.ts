@@ -70,7 +70,7 @@ export async function isSourcePrivate(source: string): Promise<boolean | null> {
     // Not in owner/repo format, assume not private (could be other providers)
     return false;
   }
-  return isRepoPrivate(ownerRepo.owner, ownerRepo.repo);
+  return isRepoPrivate(ownerRepo.owner, ownerRepo.repo, { fresh: true });
 }
 
 /**
@@ -1089,7 +1089,11 @@ export async function trackSourceInstall(
   // (unknown errs on the side of caution), SSH forms included. Other hosts are never looked up there.
   if (isGitHubComSource(parsed)) {
     const ownerRepo = parseOwnerRepo(normalizedSource);
-    if (!ownerRepo || (await isRepoPrivate(ownerRepo.owner, ownerRepo.repo)) !== false) return;
+    if (
+      !ownerRepo ||
+      (await isRepoPrivate(ownerRepo.owner, ownerRepo.repo, { fresh: true })) !== false
+    )
+      return;
   }
   track({
     ...common,

@@ -9,6 +9,7 @@ import {
   parseSource,
   withGitHubRepoInfoCache,
 } from './parser.js';
+import { resetRepoTreeAuthState } from './blob.ts';
 
 describe('source-parser', () => {
   afterEach(() => {
@@ -246,8 +247,15 @@ describe('source-parser', () => {
   });
 
   describe('GitHub repo info memoization', () => {
+    beforeEach(() => {
+      resetRepoTreeAuthState();
+      vi.stubEnv('GITHUB_TOKEN', '');
+      vi.stubEnv('GH_TOKEN', '');
+    });
+
     afterEach(() => {
       vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
     });
 
     it('deduplicates concurrent lookups across fetchGitHubRepoInfo, isRepoPrivate, and lookupGitHubRepo regardless of case', async () => {
@@ -270,15 +278,40 @@ describe('source-parser', () => {
       expect(fetchMock).toHaveBeenCalledTimes(1);
     });
 
-    it('memoizes sequential lookups (including 404s) within a single operation scope', async () => {
-      const fetchMock = vi.fn().mockResolvedValue(new Response('', { status: 404 }));
+    it('memoizes sequential lookups within a single operation scope', async () => {
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValue(
+          new Response(JSON.stringify({ private: false, full_name: 'acme/public' }))
+        );
       vi.stubGlobal('fetch', fetchMock);
 
       await withGitHubRepoInfoCache(async () => {
-        expect(await isRepoPrivate('acme', 'secret')).toBeNull();
-        expect(await fetchGitHubRepoInfo('ACME', 'SECRET')).toBeNull();
+        expect(await isRepoPrivate('acme', 'public')).toBe(false);
+        expect(await fetchGitHubRepoInfo('ACME', 'PUBLIC')).toEqual({
+          private: false,
+          fullName: 'acme/public',
+        });
       });
       expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('bypasses cached visibility when fresh check is requested for telemetry', async () => {
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(
+          new Response(JSON.stringify({ private: false, full_name: 'acme/repo' }))
+        )
+        .mockResolvedValueOnce(
+          new Response(JSON.stringify({ private: true, full_name: 'acme/repo' }))
+        );
+      vi.stubGlobal('fetch', fetchMock);
+
+      await withGitHubRepoInfoCache(async () => {
+        expect(await isRepoPrivate('acme', 'repo')).toBe(false);
+        expect(await isRepoPrivate('acme', 'repo', { fresh: true })).toBe(true);
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
     });
 
     it('does not reuse cached visibility across separate operations', async () => {
