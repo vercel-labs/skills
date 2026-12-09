@@ -1,5 +1,5 @@
 import { createWriteStream, type Stats } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, open, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, normalize, resolve, sep } from 'node:path';
 import { pipeline } from 'node:stream/promises';
@@ -163,15 +163,23 @@ async function extractZip(
     maxEntries: limits.extractMaxFiles,
   });
 
+  const entries: Array<{ path: string; targetPath: string; contents: Uint8Array }> = [];
+  const parentDirs = new Set<string>();
   for (const [path, contents] of files) {
     const targetPath = join(extractDir, path);
     if (!isPathSafe(extractDir, targetPath)) {
       throw diagnostics.SKILLS_ARCHIVE_UNSAFE_PATH({ path });
     }
-
-    await mkdir(dirname(targetPath), { recursive: true });
-    await writeFile(targetPath, contents, { mode: executables.has(path) ? 0o755 : undefined });
+    parentDirs.add(dirname(targetPath));
+    entries.push({ path, targetPath, contents });
   }
+
+  await Promise.all([...parentDirs].map((dir) => mkdir(dir, { recursive: true })));
+  await Promise.all(
+    entries.map(({ path, targetPath, contents }) =>
+      writeFile(targetPath, contents, { mode: executables.has(path) ? 0o755 : undefined })
+    )
+  );
 }
 
 function getTarEntryType(entry: tar.ReadEntry | Stats): string {
@@ -238,12 +246,23 @@ async function extractTar(
   }
 }
 
+async function readHeaderBytes(filePath: string, maxBytes = 512): Promise<Buffer> {
+  const handle = await open(filePath, 'r');
+  try {
+    const buffer = Buffer.allocUnsafe(maxBytes);
+    const { bytesRead } = await handle.read(buffer, 0, maxBytes, 0);
+    return buffer.subarray(0, bytesRead);
+  } finally {
+    await handle.close();
+  }
+}
+
 async function tryExtractArchive(
   filePath: string,
   extractDir: string,
   limits: DownloadLimits
 ): Promise<boolean> {
-  const header = await readFile(filePath).then((buffer) => buffer.subarray(0, 512));
+  const header = await readHeaderBytes(filePath, 512);
   const isZip = header[0] === 0x50 && header[1] === 0x4b;
   const isGzip = header[0] === 0x1f && header[1] === 0x8b;
 
