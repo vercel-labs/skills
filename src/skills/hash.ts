@@ -1,136 +1,66 @@
+import { createHash } from 'crypto';
 import { readdir, readFile, realpath, stat } from 'fs/promises';
 import { join, relative, sep } from 'path';
-import { createHash } from 'crypto';
 import { findCloneRoot } from '../sources/clone-marker.ts';
-
-/**
- * The content hash recorded as `computedHash` in skills-lock.json (v2).
- * The algorithm is documented in README.md ("Lock file content hash"). Change
- * it only with a lock version bump.
- */
 
 const EXCLUDE_FILES = new Set(['metadata.json']);
 const EXCLUDE_DIRS = new Set(['.git', '__pycache__', '__pypackages__']);
-
-/** Whether the installer leaves out an entry named `name`. */
-export function isExcluded(name: string, isDirectory: boolean = false): boolean {
-  if (EXCLUDE_FILES.has(name)) return true;
-  if (isDirectory && EXCLUDE_DIRS.has(name)) return true;
-  return false;
-}
-
-/** isExcluded() for a file path relative to the skill folder. */
-export function isExcludedPath(relativePath: string): boolean {
-  const parts = relativePath.split(/[\\/]/).filter(Boolean);
-  return parts.some((part, index) => isExcluded(part, index < parts.length - 1));
-}
-
-export interface HashedFile {
-  /** Path relative to the skill folder, `/`-separated. */
-  path: string;
-  content: Buffer | string;
-}
-
-/**
- * Hash a skill's files: sorted by the UTF-8 bytes of their paths, each framed
- * as `path NUL length NUL content`, with CRLF turned into LF in text files.
- */
+export type HashedFile = { path: string; content: Buffer | string };
+export const isExcluded = (name: string, isDir = false): boolean =>
+  EXCLUDE_FILES.has(name) || (isDir && EXCLUDE_DIRS.has(name));
+export const isExcludedPath = (relPath: string): boolean => {
+  const parts = relPath.split(/[\\/]/).filter(Boolean);
+  return parts.some((p, i) => isExcluded(p, i < parts.length - 1));
+};
+const normEol = (b: Buffer): Buffer =>
+  b.includes(0) || !b.includes('\r\n')
+    ? b
+    : Buffer.from(b.toString('latin1').replaceAll('\r\n', '\n'), 'latin1');
+export const linkRoot = async (skillDir: string): Promise<string> =>
+  (await findCloneRoot(skillDir)) ?? (await realpath(skillDir));
+export const isAllowedLinkTarget = (root: string, target: string): boolean =>
+  (target === root || target.startsWith(root + sep)) &&
+  !relative(root, target)
+    .split(sep)
+    .some((p) => p.toLowerCase() === '.git');
+export const computeSkillFolderHash = async (skillDir: string): Promise<string> =>
+  hashSkillFiles(await collectSkillFolderFiles(skillDir));
 export function hashSkillFiles(files: HashedFile[]): string {
-  const entries = files.map((file) => ({
-    path: Buffer.from(file.path.split('\\').join('/'), 'utf-8'),
-    content: normalizeLineEndings(
-      typeof file.content === 'string' ? Buffer.from(file.content, 'utf-8') : file.content
-    ),
-  }));
-  entries.sort((a, b) => Buffer.compare(a.path, b.path));
-
+  const entries = files
+    .map((f) => ({
+      path: Buffer.from(f.path.split('\\').join('/'), 'utf-8'),
+      content: normEol(typeof f.content === 'string' ? Buffer.from(f.content, 'utf-8') : f.content),
+    }))
+    .sort((a, b) => Buffer.compare(a.path, b.path));
   const hash = createHash('sha256');
-  for (const { path, content } of entries) {
-    hash.update(path);
-    hash.update('\0');
-    hash.update(String(content.length));
-    hash.update('\0');
-    hash.update(content);
-  }
+  for (const { path, content } of entries)
+    hash.update(path).update('\0').update(String(content.length)).update('\0').update(content);
   return hash.digest('hex');
 }
-
-/** A file is text when it has no NUL byte; text files get CRLF replaced by LF. */
-function normalizeLineEndings(content: Buffer): Buffer {
-  if (content.includes(0) || !content.includes('\r\n')) return content;
-  return Buffer.from(content.toString('latin1').replaceAll('\r\n', '\n'), 'latin1');
-}
-
-/**
- * Hash the files the installer would write for the skill folder at `skillDir`:
- * excluded names are skipped, symlinks count as the content they point to, and
- * links that are broken, cyclic, leave linkRoot(), or enter a `.git` folder are
- * left out.
- */
-export async function computeSkillFolderHash(skillDir: string): Promise<string> {
-  return hashSkillFiles(await collectSkillFolderFiles(skillDir));
-}
-
-/** The files computeSkillFolderHash() hashes for the skill folder at `skillDir`. */
 export async function collectSkillFolderFiles(skillDir: string): Promise<HashedFile[]> {
-  const root = await linkRoot(skillDir);
   const files: HashedFile[] = [];
-  await collectFiles(skillDir, '', root, new Set(), files);
+  const root = await linkRoot(skillDir);
+  const walk = async (dir: string, pfx: string, seen: ReadonlySet<string>): Promise<void> => {
+    const realDir = await realpath(dir);
+    if (seen.has(realDir)) return;
+    const next = new Set(seen).add(realDir);
+    await Promise.all(
+      (await readdir(dir, { withFileTypes: true })).map(async (e) => {
+        if (isExcluded(e.name, e.isDirectory())) return;
+        const full = join(dir, e.name);
+        const path = pfx + e.name;
+        let isDir = e.isDirectory();
+        if (e.isSymbolicLink()) {
+          const target = await realpath(full).catch(() => null);
+          if (!target || !isAllowedLinkTarget(root, target)) return;
+          isDir = (await stat(target)).isDirectory();
+          if (isDir && isExcluded(e.name, true)) return;
+        } else if (!isDir && !e.isFile()) return;
+        if (isDir) await walk(full, `${path}/`, next);
+        else files.push({ path, content: await readFile(full) });
+      })
+    );
+  };
+  await walk(skillDir, '', new Set());
   return files;
-}
-
-async function collectFiles(
-  dir: string,
-  prefix: string,
-  root: string,
-  ancestors: ReadonlySet<string>,
-  results: HashedFile[]
-): Promise<void> {
-  const realDir = await realpath(dir);
-  if (ancestors.has(realDir)) return;
-  const branch = new Set(ancestors).add(realDir);
-
-  const entries = await readdir(dir, { withFileTypes: true });
-  await Promise.all(
-    entries.map(async (entry) => {
-      if (isExcluded(entry.name, entry.isDirectory())) return;
-      const fullPath = join(dir, entry.name);
-      const path = prefix + entry.name;
-      let isDirectory = entry.isDirectory();
-      if (entry.isSymbolicLink()) {
-        const target = await realpath(fullPath).catch(() => null);
-        if (!target || !isAllowedLinkTarget(root, target)) {
-          return;
-        }
-        isDirectory = (await stat(target)).isDirectory();
-        if (isDirectory && isExcluded(entry.name, true)) return;
-      } else if (!isDirectory && !entry.isFile()) {
-        return;
-      }
-      if (isDirectory) {
-        await collectFiles(fullPath, `${path}/`, root, branch, results);
-      } else {
-        results.push({ path, content: await readFile(fullPath) });
-      }
-    })
-  );
-}
-
-export async function linkRoot(skillDir: string): Promise<string> {
-  return (await findCloneRoot(skillDir)) ?? (await realpath(skillDir));
-}
-
-/**
- * Whether `target` (an absolute, symlink-resolved path) is the root itself
- * or lives inside it, outside any `.git` folder. Both arguments must already
- * be realpath-resolved so the prefix comparison is not defeated by `..`
- * segments or intermediate symlinks.
- */
-export function isAllowedLinkTarget(root: string, target: string): boolean {
-  if (target !== root && !target.startsWith(root + sep)) {
-    return false;
-  }
-  return !relative(root, target)
-    .split(sep)
-    .some((part) => part.toLowerCase() === '.git');
 }

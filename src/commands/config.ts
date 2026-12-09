@@ -1,521 +1,34 @@
 import { spawnSync } from 'child_process';
 import { existsSync } from 'fs';
-import {
-  CONFIG_KEY_PATHS,
-  assertValidConfigKey,
-  discoverConfigFile,
-  getEffectiveConfigValue,
-  getGlobalConfigPath,
-  getLocalConfigPath,
-  getRawConfigValue,
-  initConfigFile,
-  loadConfigLayers,
-  readConfigFile,
-  setConfigValue,
-  unsetConfigValue,
-} from '../config/index.ts';
-import { diagnostics, formatError } from '../diagnostics.ts';
+import * as cfg from '../config/index.ts';
+import { diagnostics as d, formatError } from '../diagnostics.ts';
 import { sanitizeMetadata } from '../skills/sanitize.ts';
 import { BOLD, CYAN, DIM, pc, RESET, YELLOW } from '../ui/color.ts';
 import { parseCliArgs, throwFirstError } from './args.ts';
 
-function showConfigHelp(): void {
-  console.log(`
-${BOLD}Usage:${RESET} skills config [subcommand] [options]
-
-${BOLD}Description:${RESET}
-  View, edit, and validate skills CLI YAML configuration.
-  Write commands target local (${CYAN}./skills.config.yaml${RESET}) by default; pass ${CYAN}-g, --global${RESET}
-  to target global config (${CYAN}~/.config/skills/config.yaml${RESET}), mirroring ${CYAN}git config${RESET}.
-
-${BOLD}Subcommands:${RESET}
-  list (default)            Show effective merged config with source origin
-  get <key>                 Print a single config value (dot-notation, e.g. agents.default)
-  set <key> <value...>      Set a config key (preserves YAML comments)
-  unset <key>               Remove a config key (preserves YAML comments)
-  edit                      Open config in $VISUAL / $EDITOR and validate on close
-  path                      Print resolved config file path(s)
-  init                      Create a commented starter config file
-  validate                  Validate config file(s) strictly (exits 1 on any warning or error)
-
-${BOLD}Options:${RESET}
-  -l, --local               Target local project config (./skills.config.yaml)
-  -g, --global              Target global user config (~/.config/skills/config.yaml)
-  --json                    Output as JSON (for list / get / path / validate)
-  --force                   Overwrite existing file (for init)
-  -h, --help                Show this help message
-
-${BOLD}Keys:${RESET}
-  scope                     'project' | 'global' (global only)
-  telemetry                 true | false (global only)
-  mode                      'auto' | 'symlink' | 'copy'
-  lockfile                  true | false
-  gitignore                 'auto' | 'always' | false (true aliases 'auto')
-  audit                     true | false (global only)
-  audit.enabled             true | false (global only)
-  audit.exclude             <owner/repo | owner/repo@skill>... (global only)
-  fullDepth                 true | false
-  includeInternal           true | false
-  duplicates                'first' | 'error'
-  symlinks                  'follow' | 'reject'
-  agents.include            <agent>...
-  agents.exclude            <agent>...
-  agents.default            <agent>...
-
-${BOLD}Examples:${RESET}
-  ${DIM}$${RESET} skills config
-  ${DIM}$${RESET} skills config set mode copy
-  ${DIM}$${RESET} skills config set -g scope global
-  ${DIM}$${RESET} skills config set agents.default claude-code codex
-  ${DIM}$${RESET} skills config set audit.exclude acme-org/internal-skills
-  ${DIM}$${RESET} skills config get agents.default
-  ${DIM}$${RESET} skills config edit
-  ${DIM}$${RESET} skills config validate
-`);
-}
-
-function formatDisplayValue(value: unknown): string {
-  if (value === undefined) return `${DIM}(unset)${RESET}`;
-  if (Array.isArray(value)) {
-    return value.length === 0
-      ? `${DIM}[]${RESET}`
-      : value.map((v) => sanitizeMetadata(String(v))).join(', ');
-  }
-  if (typeof value === 'object' && value !== null) {
-    return sanitizeMetadata(JSON.stringify(value));
-  }
-  return sanitizeMetadata(String(value));
-}
-
-function formatOriginBadge(origin: string): string {
-  switch (origin) {
-    case 'local':
-      return `${CYAN}local${RESET}`;
-    case 'global':
-      return pc.green('global');
-    case 'env':
-      return `${YELLOW}env${RESET}`;
-    case 'file':
-      return `${CYAN}file${RESET}`;
-    default:
-      return `${DIM}default${RESET}`;
-  }
-}
-
-function resolveTargetScope(values: { local?: true; global?: true }): 'local' | 'global' {
-  if (values.local && values.global) {
-    throw diagnostics.SKILLS_INVALID_OPTION_VALUE({
-      option: '--local / --global',
-      expected: 'only one of --local or --global',
-    });
-  }
-  return values.global ? 'global' : 'local';
-}
-
-function resolveTargetWritePath(scope: 'local' | 'global', cwd: string): string {
-  const canonical = scope === 'global' ? getGlobalConfigPath() : getLocalConfigPath(cwd);
-  // If user already has a `.yml` file (and no `.yaml`), edit it in place rather than creating a duplicate.
-  const discovered = discoverConfigFile(canonical);
-  return discovered?.path ?? canonical;
-}
-
-const DISPLAY_KEYS = [
-  'scope',
-  'telemetry',
-  'mode',
-  'lockfile',
-  'gitignore',
-  'audit.enabled',
-  'audit.exclude',
-  'fullDepth',
-  'includeInternal',
-  'duplicates',
-  'symlinks',
-  'agents.include',
-  'agents.exclude',
-  'agents.default',
-] as const;
-
-async function handleList(options: {
-  local?: true;
-  global?: true;
-  json?: true;
-  cwd: string;
-}): Promise<void> {
-  if (options.local && options.global) {
-    throw diagnostics.SKILLS_INVALID_OPTION_VALUE({
-      option: '--local / --global',
-      expected: 'only one of --local or --global',
-    });
-  }
-
-  if (options.local || options.global) {
-    const scope = options.global ? 'global' : 'local';
-    const canonical = scope === 'global' ? getGlobalConfigPath() : getLocalConfigPath(options.cwd);
-    const discovered = discoverConfigFile(canonical);
-    if (!discovered) {
-      if (options.json) {
-        console.log(JSON.stringify({ scope, path: canonical, exists: false, config: {} }, null, 2));
-      } else {
-        console.log(`${DIM}No ${scope} config file found at ${canonical}${RESET}`);
-      }
-      return;
-    }
-    if (discovered.warning && !options.json) {
-      console.warn(formatError(discovered.warning));
-    }
-    const parsed = await readConfigFile(discovered.path, scope, options.cwd);
-    if (!options.json) {
-      for (const warning of parsed.warnings) console.warn(formatError(warning));
-    }
-    if (options.json) {
-      console.log(
-        JSON.stringify({ scope, path: parsed.path, exists: true, config: parsed.config }, null, 2)
-      );
-      return;
-    }
-    console.log(`${BOLD}${scope} config${RESET} ${DIM}(${parsed.path})${RESET}`);
-    let shown = 0;
-    const width = Math.max(...DISPLAY_KEYS.map((k) => k.length));
-    for (const key of DISPLAY_KEYS) {
-      const value = getRawConfigValue(parsed.config, key);
-      if (value === undefined) continue;
-      shown++;
-      console.log(`  ${key.padEnd(width)}  ${formatDisplayValue(value)}`);
-    }
-    if (shown === 0) {
-      console.log(`  ${DIM}(empty)${RESET}`);
-    }
-    return;
-  }
-
-  const loaded = await loadConfigLayers({
-    cwd: options.cwd,
-    ...(options.json ? { onWarning: () => {} } : {}),
-  });
-
-  if (options.json) {
-    const effective = Object.fromEntries(
-      DISPLAY_KEYS.map((key) => [
-        key,
-        {
-          value: getEffectiveConfigValue(loaded.config, key),
-          source: loaded.origins[key] ?? 'default',
-        },
-      ])
-    );
-    console.log(
-      JSON.stringify(
-        {
-          sources: loaded.sources,
-          config: loaded.config,
-          effective,
-        },
-        null,
-        2
-      )
-    );
-    return;
-  }
-
-  const sourceList = [
-    loaded.sources.file ? `file: ${loaded.sources.file}` : null,
-    loaded.sources.local ? `local: ${loaded.sources.local}` : null,
-    loaded.sources.global ? `global: ${loaded.sources.global}` : null,
-  ].filter(Boolean);
-
-  console.log(
-    `${BOLD}Effective config${RESET}` +
-      (sourceList.length > 0
-        ? ` ${DIM}(${sourceList.join(', ')})${RESET}`
-        : ` ${DIM}(defaults)${RESET}`)
-  );
-  const width = Math.max(...DISPLAY_KEYS.map((k) => k.length));
-  for (const key of DISPLAY_KEYS) {
-    const value = getEffectiveConfigValue(loaded.config, key);
-    const origin = loaded.origins[key] ?? 'default';
-    console.log(
-      `  ${key.padEnd(width)}  ${formatDisplayValue(value)}  ${DIM}[${RESET}${formatOriginBadge(origin)}${DIM}]${RESET}`
-    );
-  }
-}
-
-async function handleGet(
-  key: string | undefined,
-  options: { local?: true; global?: true; json?: true; cwd: string }
-): Promise<void> {
-  if (!key) {
-    throw diagnostics.SKILLS_OPTION_REQUIRES_VALUE({ option: 'config get', value: 'a key name' });
-  }
-  assertValidConfigKey(key);
-  if (options.local && options.global) {
-    throw diagnostics.SKILLS_INVALID_OPTION_VALUE({
-      option: '--local / --global',
-      expected: 'only one of --local or --global',
-    });
-  }
-
-  if (options.local || options.global) {
-    const scope = options.global ? 'global' : 'local';
-    const canonical = scope === 'global' ? getGlobalConfigPath() : getLocalConfigPath(options.cwd);
-    const discovered = discoverConfigFile(canonical);
-    const parsed = discovered ? await readConfigFile(discovered.path, scope, options.cwd) : null;
-    const value = parsed ? getRawConfigValue(parsed.config, key) : undefined;
-    if (options.json) {
-      console.log(
-        JSON.stringify({ key, value: value ?? null, source: value !== undefined ? scope : null })
-      );
-    } else if (value !== undefined) {
-      console.log(
-        Array.isArray(value)
-          ? value.join('\n')
-          : typeof value === 'object'
-            ? JSON.stringify(value)
-            : String(value)
-      );
-    } else {
-      process.exitCode = 1;
-    }
-    return;
-  }
-
-  const loaded = await loadConfigLayers({
-    cwd: options.cwd,
-    ...(options.json ? { onWarning: () => {} } : {}),
-  });
-  const value = getEffectiveConfigValue(loaded.config, key);
-  const source = loaded.origins[key] ?? 'default';
-  if (options.json) {
-    console.log(JSON.stringify({ key, value, source }));
-  } else if (Array.isArray(value)) {
-    for (const item of value) console.log(item);
-  } else if (typeof value === 'object' && value !== null) {
-    console.log(JSON.stringify(value, null, 2));
-  } else {
-    console.log(String(value));
-  }
-}
-
-async function handleSet(
-  positionals: string[],
-  options: { local?: true; global?: true; cwd: string }
-): Promise<void> {
-  const [key, ...rawValues] = positionals;
-  if (!key) {
-    throw diagnostics.SKILLS_OPTION_REQUIRES_VALUE({
-      option: 'config set',
-      value: '<key> <value>',
-    });
-  }
-  const scope = resolveTargetScope(options);
-  const targetPath = resolveTargetWritePath(scope, options.cwd);
-  const value = await setConfigValue(targetPath, key, rawValues, { scope });
-  console.log(
-    `${pc.green('Set')} ${BOLD}${key}${RESET} = ${formatDisplayValue(value)} ${DIM}(${targetPath})${RESET}`
-  );
-}
-
-async function handleUnset(
-  key: string | undefined,
-  options: { local?: true; global?: true; cwd: string }
-): Promise<void> {
-  if (!key) {
-    throw diagnostics.SKILLS_OPTION_REQUIRES_VALUE({
-      option: 'config unset',
-      value: 'a key name',
-    });
-  }
-  const scope = resolveTargetScope(options);
-  const targetPath = resolveTargetWritePath(scope, options.cwd);
-  const removed = await unsetConfigValue(targetPath, key, scope);
-  if (removed) {
-    console.log(`${pc.green('Unset')} ${BOLD}${key}${RESET} ${DIM}(${targetPath})${RESET}`);
-  } else {
-    console.log(`${DIM}${key} is not set in ${targetPath}${RESET}`);
-  }
-}
-
-async function handlePath(options: {
-  local?: true;
-  global?: true;
-  json?: true;
-  cwd: string;
-}): Promise<void> {
-  if (options.local && options.global) {
-    throw diagnostics.SKILLS_INVALID_OPTION_VALUE({
-      option: '--local / --global',
-      expected: 'only one of --local or --global',
-    });
-  }
-  const localCanonical = getLocalConfigPath(options.cwd);
-  const globalCanonical = getGlobalConfigPath();
-  const localDiscovered = discoverConfigFile(localCanonical);
-  const globalDiscovered = discoverConfigFile(globalCanonical);
-
-  const localPath = localDiscovered?.path ?? localCanonical;
-  const globalPath = globalDiscovered?.path ?? globalCanonical;
-
-  if (options.local) {
-    if (options.json) {
-      console.log(JSON.stringify({ path: localPath, exists: existsSync(localPath) }));
-    } else {
-      console.log(localPath);
-    }
-    return;
-  }
-  if (options.global) {
-    if (options.json) {
-      console.log(JSON.stringify({ path: globalPath, exists: existsSync(globalPath) }));
-    } else {
-      console.log(globalPath);
-    }
-    return;
-  }
-
-  if (options.json) {
-    console.log(
-      JSON.stringify(
-        {
-          local: { path: localPath, exists: existsSync(localPath) },
-          global: { path: globalPath, exists: existsSync(globalPath) },
-        },
-        null,
-        2
-      )
-    );
-    return;
-  }
-
-  console.log(
-    `local:  ${localPath} ${existsSync(localPath) ? pc.green('(exists)') : `${DIM}(not created)${RESET}`}`
-  );
-  console.log(
-    `global: ${globalPath} ${existsSync(globalPath) ? pc.green('(exists)') : `${DIM}(not created)${RESET}`}`
-  );
-}
-
-async function handleInit(options: {
-  local?: true;
-  global?: true;
-  force?: true;
-  cwd: string;
-}): Promise<void> {
-  const scope = resolveTargetScope(options);
-  const targetPath = scope === 'global' ? getGlobalConfigPath() : getLocalConfigPath(options.cwd);
-  await initConfigFile(targetPath, { scope, force: options.force });
-  console.log(`${pc.green('Created')} ${scope} config at ${CYAN}${targetPath}${RESET}`);
-}
-
-async function handleValidate(options: {
-  local?: true;
-  global?: true;
-  json?: true;
-  cwd: string;
-}): Promise<void> {
-  if (options.local && options.global) {
-    throw diagnostics.SKILLS_INVALID_OPTION_VALUE({
-      option: '--local / --global',
-      expected: 'only one of --local or --global',
-    });
-  }
-
-  const targets: Array<{ scope: 'local' | 'global'; canonical: string }> = [];
-  if (options.local) {
-    targets.push({ scope: 'local', canonical: getLocalConfigPath(options.cwd) });
-  } else if (options.global) {
-    targets.push({ scope: 'global', canonical: getGlobalConfigPath() });
-  } else {
-    targets.push({ scope: 'local', canonical: getLocalConfigPath(options.cwd) });
-    targets.push({ scope: 'global', canonical: getGlobalConfigPath() });
-  }
-
-  const issues: Array<{ scope: string; path: string; code: string; message: string }> = [];
-  const checked: string[] = [];
-
-  for (const target of targets) {
-    const discovered = discoverConfigFile(target.canonical);
-    if (!discovered) continue;
-    checked.push(discovered.path);
-    if (discovered.warning) {
-      issues.push({
-        scope: target.scope,
-        path: discovered.path,
-        code: discovered.warning.code,
-        message: discovered.warning.message,
-      });
-    }
-    try {
-      const parsed = await readConfigFile(discovered.path, target.scope, options.cwd);
-      for (const warning of parsed.warnings) {
-        issues.push({
-          scope: target.scope,
-          path: parsed.path,
-          code: warning.code,
-          message: warning.message,
-        });
-      }
-    } catch (error) {
-      if (diagnostics.is(error)) {
-        issues.push({
-          scope: target.scope,
-          path: discovered.path,
-          code: error.code,
-          message: error.message,
-        });
-      } else {
-        throw error;
-      }
-    }
-  }
-
-  if (options.json) {
-    console.log(JSON.stringify({ valid: issues.length === 0, checked, issues }, null, 2));
-  } else if (checked.length === 0) {
-    console.log(`${DIM}No config files found to validate.${RESET}`);
-  } else if (issues.length === 0) {
-    console.log(`${pc.green('Valid')} (${checked.join(', ')})`);
-  } else {
-    for (const issue of issues) {
-      console.error(`${YELLOW}${issue.code}${RESET}: ${issue.message}`);
-    }
-  }
-
-  if (issues.length > 0) {
-    process.exitCode = 1;
-  }
-}
-
-async function handleEdit(options: { local?: true; global?: true; cwd: string }): Promise<void> {
-  const scope = resolveTargetScope(options);
-  const targetPath = resolveTargetWritePath(scope, options.cwd);
-
-  if (!existsSync(targetPath)) {
-    await initConfigFile(targetPath, { scope });
-  }
-
-  const editor =
-    process.env.VISUAL?.trim() ||
-    process.env.EDITOR?.trim() ||
-    (process.platform === 'win32' ? 'notepad' : 'vi');
-
-  const [cmd, ...editorArgs] = editor.split(/\s+/);
-  const result = spawnSync(cmd!, [...editorArgs, targetPath], { stdio: 'inherit' });
-  if (result.error) {
-    throw result.error;
-  }
-  if (result.status && result.status !== 0) {
-    process.exitCode = result.status;
-    return;
-  }
-
-  // Validate immediately on editor close so mistakes surface right away.
-  await handleValidate({
-    cwd: options.cwd,
-    ...(scope === 'global' ? { global: true } : { local: true }),
-  });
-}
-
-const CONFIG_OPTIONS = {
+const log = console.log;
+const KEYS = cfg.CONFIG_KEY_PATHS.filter((k) => k !== 'audit');
+const KEY_W = Math.max(...KEYS.map((k) => k.length));
+const BADGES: Record<string, string> = {
+  local: `${CYAN}local${RESET}`,
+  global: pc.green('global'),
+  env: `${YELLOW}env${RESET}`,
+  file: `${CYAN}file${RESET}`,
+};
+const fmt = (v: unknown): string =>
+  v === undefined
+    ? `${DIM}(unset)${RESET}`
+    : Array.isArray(v)
+      ? v.length
+        ? v.map((x) => sanitizeMetadata(String(x))).join(', ')
+        : `${DIM}[]${RESET}`
+      : sanitizeMetadata(typeof v === 'object' && v !== null ? JSON.stringify(v) : String(v));
+const canon = (s: 'local' | 'global', cwd: string) =>
+  s === 'global' ? cfg.getGlobalConfigPath() : cfg.getLocalConfigPath(cwd);
+const writePath = (s: 'local' | 'global', cwd: string) =>
+  cfg.discoverConfigFile(canon(s, cwd))?.path ?? canon(s, cwd);
+const j = (v: unknown, pretty = true) => log(JSON.stringify(v, null, pretty ? 2 : undefined));
+const OPTS = {
   local: { type: 'boolean', short: 'l' },
   global: { type: 'boolean', short: 'g' },
   json: { type: 'boolean' },
@@ -523,62 +36,189 @@ const CONFIG_OPTIONS = {
   help: { type: 'boolean', short: 'h' },
 } as const;
 
+const validateScopes = async (scopes: Array<'local' | 'global'>, cwd: string, json?: true) => {
+  const issues: Array<{ scope: string; path: string; code: string; message: string }> = [];
+  const checked: string[] = [];
+  for (const scope of scopes) {
+    const disc = cfg.discoverConfigFile(canon(scope, cwd));
+    if (!disc) continue;
+    checked.push(disc.path);
+    const push = (path: string, x: { code: string; message: string }) =>
+      issues.push({ scope, path, code: x.code, message: x.message });
+    if (disc.warning) push(disc.path, disc.warning);
+    try {
+      (await cfg.readConfigFile(disc.path, scope, cwd)).warnings.forEach((w) => push(disc.path, w));
+    } catch (err) {
+      if (d.is(err)) push(disc.path, err);
+      else throw err;
+    }
+  }
+  if (json) j({ valid: !issues.length, checked, issues });
+  else if (!checked.length) log(`${DIM}No config files found to validate.${RESET}`);
+  else if (!issues.length) log(`${pc.green('Valid')} (${checked.join(', ')})`);
+  else issues.forEach((i) => console.error(`${YELLOW}${i.code}${RESET}: ${i.message}`));
+  if (issues.length) process.exitCode = 1;
+};
+
 export async function runConfig(args: string[], cwd: string = process.cwd()): Promise<void> {
-  const { values, positionals, errors } = parseCliArgs(args, CONFIG_OPTIONS);
-  if (values.help) {
-    showConfigHelp();
-    return;
+  const { values: v, positionals, errors } = parseCliArgs(args, OPTS);
+  if (v.help) {
+    const b = (s: string) => `${BOLD}${s}${RESET}`;
+    const c = (s: string) => `${CYAN}${s}${RESET}`;
+    const $ = `${DIM}$${RESET}`;
+    return log(
+      `\n${b('Usage:')} skills config [subcommand] [options]\n\n${b('Description:')}\n  View, edit, and validate skills CLI YAML configuration.\n  Write commands target local (${c('./skills.config.yaml')}) by default; pass ${c('-g, --global')}\n  to target global config (${c('~/.config/skills/config.yaml')}), mirroring ${c('git config')}.\n\n${b('Subcommands:')}\n  list (default)            Show effective merged config with source origin\n  get <key>                 Print a single config value (dot-notation, e.g. agents.default)\n  set <key> <value...>      Set a config key (preserves YAML comments)\n  unset <key>               Remove a config key (preserves YAML comments)\n  edit                      Open config in $VISUAL / $EDITOR and validate on close\n  path                      Print resolved config file path(s)\n  init                      Create a commented starter config file\n  validate                  Validate config file(s) strictly (exits 1 on any warning or error)\n\n${b('Options:')}\n  -l, --local               Target local project config (./skills.config.yaml)\n  -g, --global              Target global user config (~/.config/skills/config.yaml)\n  --json                    Output as JSON (for list / get / path / validate)\n  --force                   Overwrite existing file (for init)\n  -h, --help                Show this help message\n\n${b('Keys:')}\n  scope                     'project' | 'global' (global only)\n  telemetry                 true | false (global only)\n  mode                      'auto' | 'symlink' | 'copy'\n  lockfile                  true | false\n  gitignore                 'auto' | 'always' | false (true aliases 'auto')\n  audit                     true | false (global only)\n  audit.enabled             true | false (global only)\n  audit.exclude             <owner/repo | owner/repo@skill>... (global only)\n  fullDepth                 true | false\n  includeInternal           true | false\n  duplicates                'first' | 'error'\n  symlinks                  'follow' | 'reject'\n  agents.include            <agent>...\n  agents.exclude            <agent>...\n  agents.default            <agent>...\n\n${b('Examples:')}\n  ${$} skills config\n  ${$} skills config set mode copy\n  ${$} skills config set -g scope global\n  ${$} skills config set agents.default claude-code codex\n  ${$} skills config set audit.exclude acme-org/internal-skills\n  ${$} skills config get agents.default\n  ${$} skills config edit\n  ${$} skills config validate\n`
+    );
   }
   throwFirstError(errors);
+  const [sub, ...rest] = positionals;
+  if (
+    sub &&
+    ![
+      'list',
+      'ls',
+      'get',
+      'set',
+      'unset',
+      'rm',
+      'delete',
+      'edit',
+      'path',
+      'init',
+      'validate',
+      'check',
+    ].includes(sub)
+  )
+    throw d.SKILLS_INVALID_OPTION_VALUE({
+      option: `config ${sub}`,
+      expected: `one of: list, get, set, unset, edit, path, init, validate (or a valid key with get/set: ${cfg.CONFIG_KEY_PATHS.join(', ')})`,
+    });
+  if ((sub === 'get' || sub === 'unset' || sub === 'rm' || sub === 'delete') && !rest[0])
+    throw d.SKILLS_OPTION_REQUIRES_VALUE({
+      option: `config ${sub === 'get' ? 'get' : 'unset'}`,
+      value: 'a key name',
+    });
+  if (sub === 'set' && !rest[0])
+    throw d.SKILLS_OPTION_REQUIRES_VALUE({ option: 'config set', value: '<key> <value>' });
+  if (sub === 'get') cfg.assertValidConfigKey(rest[0]!);
+  if (v.local && v.global)
+    throw d.SKILLS_INVALID_OPTION_VALUE({
+      option: '--local / --global',
+      expected: 'only one of --local or --global',
+    });
 
-  const [subcommand, ...rest] = positionals;
-
-  switch (subcommand) {
-    case undefined:
-    case 'list':
-    case 'ls':
-      await handleList({ local: values.local, global: values.global, json: values.json, cwd });
-      return;
-    case 'get':
-      await handleGet(rest[0], {
-        local: values.local,
-        global: values.global,
-        json: values.json,
-        cwd,
+  const scope: 'local' | 'global' = v.global ? 'global' : 'local';
+  const scoped = Boolean(v.local || v.global);
+  const cPath = canon(scope, cwd);
+  const wPath = writePath(scope, cwd);
+  const loadAll = () => cfg.loadConfigLayers({ cwd, ...(v.json && { onWarning: () => {} }) });
+  const disc = scoped ? cfg.discoverConfigFile(cPath) : null;
+  if (sub === 'validate' || sub === 'check')
+    return validateScopes(scoped ? [scope] : ['local', 'global'], cwd, v.json);
+  if (!sub || sub === 'list' || sub === 'ls') {
+    if (scoped) {
+      if (!disc)
+        return v.json
+          ? j({ scope, path: cPath, exists: false, config: {} })
+          : log(`${DIM}No ${scope} config file found at ${cPath}${RESET}`);
+      if (disc.warning && !v.json) console.warn(formatError(disc.warning));
+      const parsed = await cfg.readConfigFile(disc.path, scope, cwd);
+      if (v.json) return j({ scope, path: parsed.path, exists: true, config: parsed.config });
+      parsed.warnings.forEach((w) => console.warn(formatError(w)));
+      log(`${BOLD}${scope} config${RESET} ${DIM}(${parsed.path})${RESET}`);
+      const rows = KEYS.map((k) => [k, cfg.getRawConfigValue(parsed.config, k)] as const).filter(
+        ([, x]) => x !== undefined
+      );
+      return rows.length
+        ? rows.forEach(([k, x]) => log(`  ${k.padEnd(KEY_W)}  ${fmt(x)}`))
+        : log(`  ${DIM}(empty)${RESET}`);
+    }
+    const { sources, config, origins } = await loadAll();
+    if (v.json)
+      return j({
+        sources,
+        config,
+        effective: Object.fromEntries(
+          KEYS.map((k) => [
+            k,
+            { value: cfg.getEffectiveConfigValue(config, k), source: origins[k] ?? 'default' },
+          ])
+        ),
       });
-      return;
-    case 'set':
-      await handleSet(rest, { local: values.local, global: values.global, cwd });
-      return;
-    case 'unset':
-    case 'rm':
-    case 'delete':
-      await handleUnset(rest[0], { local: values.local, global: values.global, cwd });
-      return;
-    case 'edit':
-      await handleEdit({ local: values.local, global: values.global, cwd });
-      return;
-    case 'path':
-      await handlePath({ local: values.local, global: values.global, json: values.json, cwd });
-      return;
-    case 'init':
-      await handleInit({ local: values.local, global: values.global, force: values.force, cwd });
-      return;
-    case 'validate':
-    case 'check':
-      await handleValidate({
-        local: values.local,
-        global: values.global,
-        json: values.json,
-        cwd,
-      });
-      return;
-    default:
-      throw diagnostics.SKILLS_INVALID_OPTION_VALUE({
-        option: `config ${subcommand}`,
-        expected:
-          'one of: list, get, set, unset, edit, path, init, validate' +
-          ` (or a valid key with get/set: ${CONFIG_KEY_PATHS.join(', ')})`,
-      });
+    const srcs = (['file', 'local', 'global'] as const)
+      .filter((k) => sources[k])
+      .map((k) => `${k}: ${sources[k]}`);
+    log(
+      `${BOLD}Effective config${RESET} ${DIM}(${srcs.length ? srcs.join(', ') : 'defaults'})${RESET}`
+    );
+    return KEYS.forEach((k) =>
+      log(
+        `  ${k.padEnd(KEY_W)}  ${fmt(cfg.getEffectiveConfigValue(config, k))}  ${DIM}[${RESET}${BADGES[origins[k] ?? 'default'] ?? `${DIM}default${RESET}`}${DIM}]${RESET}`
+      )
+    );
   }
+  if (sub === 'get') {
+    const key = rest[0]!;
+    if (scoped) {
+      const val = disc
+        ? cfg.getRawConfigValue((await cfg.readConfigFile(disc.path, scope, cwd)).config, key)
+        : undefined;
+      if (v.json)
+        return j({ key, value: val ?? null, source: val !== undefined ? scope : null }, false);
+      return val === undefined
+        ? void (process.exitCode = 1)
+        : log(
+            Array.isArray(val)
+              ? val.join('\n')
+              : typeof val === 'object'
+                ? JSON.stringify(val)
+                : String(val)
+          );
+    }
+    const { config, origins } = await loadAll();
+    const val = cfg.getEffectiveConfigValue(config, key);
+    if (v.json) return j({ key, value: val, source: origins[key] ?? 'default' }, false);
+    return Array.isArray(val)
+      ? val.forEach((x) => log(x))
+      : log(typeof val === 'object' && val !== null ? JSON.stringify(val, null, 2) : String(val));
+  }
+  if (sub === 'path') {
+    if (scoped) return v.json ? j({ path: wPath, exists: existsSync(wPath) }, false) : log(wPath);
+    const [lo, gl] = [writePath('local', cwd), writePath('global', cwd)];
+    if (v.json)
+      return j({
+        local: { path: lo, exists: existsSync(lo) },
+        global: { path: gl, exists: existsSync(gl) },
+      });
+    return [
+      ['local: ', lo],
+      ['global:', gl],
+    ].forEach(([l, p]) =>
+      log(`${l} ${p} ${existsSync(p!) ? pc.green('(exists)') : `${DIM}(not created)${RESET}`}`)
+    );
+  }
+  if (sub === 'set')
+    return log(
+      `${pc.green('Set')} ${BOLD}${rest[0]}${RESET} = ${fmt(await cfg.setConfigValue(wPath, rest[0]!, rest.slice(1), { scope }))} ${DIM}(${wPath})${RESET}`
+    );
+  if (sub === 'unset' || sub === 'rm' || sub === 'delete')
+    return log(
+      (await cfg.unsetConfigValue(wPath, rest[0]!, scope))
+        ? `${pc.green('Unset')} ${BOLD}${rest[0]}${RESET} ${DIM}(${wPath})${RESET}`
+        : `${DIM}${rest[0]} is not set in ${wPath}${RESET}`
+    );
+  if (sub === 'init')
+    return (
+      await cfg.initConfigFile(cPath, { scope, force: v.force }),
+      log(`${pc.green('Created')} ${scope} config at ${CYAN}${cPath}${RESET}`)
+    );
+  if (!existsSync(wPath)) await cfg.initConfigFile(wPath, { scope });
+  const [cmd, ...eArgs] = (
+    process.env.VISUAL?.trim() ||
+    process.env.EDITOR?.trim() ||
+    (process.platform === 'win32' ? 'notepad' : 'vi')
+  ).split(/\s+/);
+  const res = spawnSync(cmd!, [...eArgs, wPath], { stdio: 'inherit' });
+  if (res.error) throw res.error;
+  return res.status ? void (process.exitCode = res.status) : validateScopes([scope], cwd);
 }

@@ -1,45 +1,23 @@
 import { parse as parseYaml, stringify } from 'yaml';
 
-/**
- * Minimal frontmatter parser. Only supports YAML (the `---` delimiter).
- * Does NOT support `---js` / `---javascript` to avoid eval()-based RCE
- * that exists in gray-matter's built-in JS engine.
- */
-export function parseFrontmatter(raw: string): {
-  data: Record<string, unknown>;
-  content: string;
-} {
-  const match = raw.match(/^\uFEFF?---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
-  if (!match) return { data: {}, content: raw };
-  const data = (parseYaml(match[1]!) as Record<string, unknown>) ?? {};
-  return { data, content: match[2] ?? '' };
+export function parseFrontmatter(raw: string): { data: Record<string, unknown>; content: string } {
+  const m = raw.match(/^\uFEFF?---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
+  return m
+    ? { data: (parseYaml(m[1]!) as Record<string, unknown>) ?? {}, content: m[2] ?? '' }
+    : { data: {}, content: raw };
 }
-
-/**
- * `raw` with its frontmatter `name` set to `name`, replacing the existing
- * value (including the continuation lines of a multi-line one) or adding it
- * first. Everything else is kept byte for byte. Without frontmatter, `raw` is
- * returned unchanged.
- */
 export function setFrontmatterName(raw: string, name: string): string {
-  const match = raw.match(/^(\uFEFF?---(\r?\n))([\s\S]*?)(\r?\n---(?:\r?\n|$))/);
-  if (!match) return raw;
-  const [whole, open, eol, body, close] = match as unknown as [
-    string,
-    string,
-    string,
-    string,
-    string,
-  ];
-  const nameLine = stringify({ name }).trimEnd();
-  const lines = body.split(/\r?\n/);
-  const index = lines.findIndex((line) => /^name\s*:/.test(line));
-  if (index === -1) {
-    lines.unshift(nameLine);
-  } else {
-    let end = index + 1;
+  const m = raw.match(/^(\uFEFF?---(\r?\n))([\s\S]*?)(\r?\n---(?:\r?\n|$))/);
+  if (!m) return raw;
+  const [whole, open, eol, body, close] = m as unknown as [string, string, string, string, string];
+  const nameLine = stringify({ name }).trimEnd(),
+    lines = body.split(/\r?\n/),
+    i = lines.findIndex((l) => /^name\s*:/.test(l));
+  if (i === -1) lines.unshift(nameLine);
+  else {
+    let end = i + 1;
     while (end < lines.length && /^[ \t]/.test(lines[end]!)) end++;
-    lines.splice(index, end - index, nameLine);
+    lines.splice(i, end - i, nameLine);
   }
   return open + lines.join(eol) + close + raw.slice(whole.length);
 }

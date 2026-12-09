@@ -1,149 +1,76 @@
 import { agents as agentConfigs } from '../agents/definitions.ts';
+import { diagnostics as d } from '../diagnostics.ts';
 import type { AgentType } from '../types.ts';
-import { diagnostics } from '../diagnostics.ts';
-import type {
-  AgentsConfig,
-  AuditConfig,
-  BaseOptions,
-  GitignoreMode,
-  InstallMode,
-  Scope,
-  SkillsConfig,
-} from './types.ts';
+import type * as T from './types.ts';
 
-/** Every setting with its default applied. */
-export interface ResolvedConfig {
+type K<S extends string> = S extends `${infer A} ${infer B}` ? A | K<B> : S;
+export type ResolvedConfig = Record<K<'lockfile fullDepth includeInternal telemetry'>, boolean> & {
   cwd: string;
-  scope: Scope;
-  mode: InstallMode;
-  lockfile: boolean;
-  gitignore: GitignoreMode;
+  scope: T.Scope;
+  mode: T.InstallMode;
+  gitignore: T.GitignoreMode;
   audit: { enabled: boolean; exclude: readonly string[] };
-  fullDepth: boolean;
-  includeInternal: boolean;
   duplicates: 'first' | 'error';
   symlinks: 'follow' | 'reject';
-  telemetry: boolean;
-  agents: AgentsConfig;
-}
-
-type Overrides = Omit<SkillsConfig, 'agents'>;
-
-function normalizeGitignoreOption(value: 'auto' | 'always' | boolean | undefined): GitignoreMode {
-  if (value === undefined || value === true || value === 'auto') return 'auto';
-  if (value === 'always') return 'always';
-  if (value === false) return false;
-  throw diagnostics.SKILLS_INVALID_OPTION_VALUE({
-    option: 'gitignore',
-    expected: "'auto', 'always', true, or false",
-  });
-}
-
-function normalizeAuditOption(value: boolean | AuditConfig | undefined): {
-  enabled: boolean;
-  exclude: readonly string[];
-} {
-  if (value === undefined || value === true) return { enabled: true, exclude: [] };
-  if (value === false) return { enabled: false, exclude: [] };
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    throw diagnostics.SKILLS_INVALID_OPTION_VALUE({
-      option: 'audit',
-      expected: 'a boolean or { enabled?: boolean, exclude?: string[] }',
-    });
-  }
-  if (value.enabled !== undefined && typeof value.enabled !== 'boolean') {
-    throw diagnostics.SKILLS_INVALID_OPTION_VALUE({
-      option: 'audit.enabled',
-      expected: 'a boolean',
-    });
-  }
+  agents: T.AgentsConfig;
+};
+type Overrides = Omit<T.SkillsConfig, 'agents'>;
+const badOpt = (option: string, expected: string) =>
+  d.SKILLS_INVALID_OPTION_VALUE({ option, expected });
+const ENUMS: ReadonlyArray<[keyof ResolvedConfig, readonly string[], string]> = [
+  ['scope', ['project', 'global'], "'project' or 'global'"],
+  ['mode', ['auto', 'symlink', 'copy'], "'auto', 'symlink' or 'copy'"],
+  ['duplicates', ['first', 'error'], "'first' or 'error'"],
+  ['symlinks', ['follow', 'reject'], "'follow' or 'reject'"],
+];
+const normAudit = (
+  v: boolean | T.AuditConfig | undefined
+): { enabled: boolean; exclude: readonly string[] } => {
+  if (v === undefined || typeof v === 'boolean') return { enabled: v ?? true, exclude: [] };
+  if (typeof v !== 'object' || v === null || Array.isArray(v))
+    throw badOpt('audit', 'a boolean or { enabled?: boolean, exclude?: string[] }');
+  if (v.enabled !== undefined && typeof v.enabled !== 'boolean')
+    throw badOpt('audit.enabled', 'a boolean');
   if (
-    value.exclude !== undefined &&
-    (!Array.isArray(value.exclude) ||
-      value.exclude.some((item) => typeof item !== 'string' || item.trim() === ''))
-  ) {
-    throw diagnostics.SKILLS_INVALID_OPTION_VALUE({
-      option: 'audit.exclude',
-      expected: 'an array of non-empty strings',
-    });
-  }
-  return {
-    enabled: value.enabled ?? true,
-    exclude: value.exclude ?? [],
-  };
-}
-
-/**
- * Merge settings for one call. Precedence per key: the call's options, then
- * `options.config`, then defaults. Config files are never loaded implicitly;
- * callers can load them with `loadConfig()` and pass `options.config`.
- */
-export function resolveConfig(options: BaseOptions & Overrides = {}): ResolvedConfig {
-  const config = options.config ?? {};
-  const pick = <K extends keyof Overrides>(key: K): Overrides[K] =>
-    options[key] !== undefined ? options[key] : config[key];
-
-  const resolved: ResolvedConfig = {
+    v.exclude !== undefined &&
+    (!Array.isArray(v.exclude) || v.exclude.some((i) => typeof i !== 'string' || !i.trim()))
+  )
+    throw badOpt('audit.exclude', 'an array of non-empty strings');
+  return { enabled: v.enabled ?? true, exclude: v.exclude ?? [] };
+};
+export function resolveConfig(options: T.BaseOptions & Overrides = {}): ResolvedConfig {
+  const cfg = options.config ?? {};
+  const pick = <K0 extends keyof Overrides>(k: K0): Overrides[K0] => options[k] ?? cfg[k];
+  const gi = pick('gitignore');
+  if (gi !== undefined && gi !== true && gi !== false && gi !== 'auto' && gi !== 'always')
+    throw badOpt('gitignore', "'auto', 'always', true, or false");
+  const res: ResolvedConfig = {
     cwd: options.cwd ?? process.cwd(),
     scope: pick('scope') ?? 'project',
     mode: pick('mode') ?? 'auto',
     lockfile: pick('lockfile') ?? true,
-    gitignore: normalizeGitignoreOption(pick('gitignore')),
-    audit: normalizeAuditOption(pick('audit')),
+    gitignore: gi === undefined || gi === true ? 'auto' : gi,
+    audit: normAudit(pick('audit')),
     fullDepth: pick('fullDepth') ?? false,
     includeInternal: pick('includeInternal') ?? false,
     duplicates: pick('duplicates') ?? 'first',
     symlinks: pick('symlinks') ?? 'follow',
     telemetry: pick('telemetry') ?? true,
-    agents: config.agents ?? {},
+    agents: cfg.agents ?? {},
   };
-
-  if (resolved.scope !== 'project' && resolved.scope !== 'global') {
-    throw diagnostics.SKILLS_INVALID_OPTION_VALUE({
-      option: 'scope',
-      expected: "'project' or 'global'",
-    });
-  }
-  if (!['auto', 'symlink', 'copy'].includes(resolved.mode)) {
-    throw diagnostics.SKILLS_INVALID_OPTION_VALUE({
-      option: 'mode',
-      expected: "'auto', 'symlink' or 'copy'",
-    });
-  }
-  if (resolved.duplicates !== 'first' && resolved.duplicates !== 'error') {
-    throw diagnostics.SKILLS_INVALID_OPTION_VALUE({
-      option: 'duplicates',
-      expected: "'first' or 'error'",
-    });
-  }
-  if (resolved.symlinks !== 'follow' && resolved.symlinks !== 'reject') {
-    throw diagnostics.SKILLS_INVALID_OPTION_VALUE({
-      option: 'symlinks',
-      expected: "'follow' or 'reject'",
-    });
-  }
-  assertKnownAgents(resolved.agents.include);
-  assertKnownAgents(resolved.agents.exclude);
-  assertKnownAgents(resolved.agents.default);
-  return resolved;
+  for (const [opt, valid, expected] of ENUMS)
+    if (!valid.includes(res[opt] as string)) throw badOpt(opt, expected);
+  assertKnownAgents(res.agents.include);
+  assertKnownAgents(res.agents.exclude);
+  assertKnownAgents(res.agents.default);
+  return res;
 }
-
-function isKnownAgent(id: string): id is AgentType {
-  return Object.hasOwn(agentConfigs, id);
-}
-
-/** Throw UNKNOWN_AGENT for any id that is not a supported agent. */
 export function assertKnownAgents(
   ids: readonly string[] | undefined
 ): asserts ids is readonly AgentType[] | undefined {
-  const unknown = ids?.filter((id) => !isKnownAgent(id)) ?? [];
-  if (unknown.length > 0) {
-    throw diagnostics.SKILLS_INVALID_AGENTS({ invalid: unknown, valid: Object.keys(agentConfigs) });
-  }
+  const unknown = ids?.filter((id) => !Object.hasOwn(agentConfigs, id)) ?? [];
+  if (unknown.length)
+    throw d.SKILLS_INVALID_AGENTS({ invalid: unknown, valid: Object.keys(agentConfigs) });
 }
-
-/** Whether `config.agents` allows targeting `agent`. */
-export function isAgentAllowed(agent: string, config: AgentsConfig): boolean {
-  if (config.include && !config.include.includes(agent)) return false;
-  return !config.exclude?.includes(agent);
-}
+export const isAgentAllowed = (agent: string, config: T.AgentsConfig): boolean =>
+  (!config.include || config.include.includes(agent)) && !config.exclude?.includes(agent);
