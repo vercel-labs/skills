@@ -1,314 +1,165 @@
 import { createWriteStream, type Stats } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, normalize, resolve, sep } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import * as tar from 'tar';
 import type { Diagnostic } from 'nostics';
 import { readZipArchive } from './archive.ts';
-import { diagnostics, rejectedArchiveDiagnostics } from '../diagnostics.ts';
+import { diagnostics as D, rejectedArchiveDiagnostics } from '../diagnostics.ts';
 import { parseFrontmatter } from '../skills/frontmatter.ts';
-
-const DEFAULT_DOWNLOAD_MAX_BYTES = 10 * 1024 * 1024;
-const DEFAULT_EXTRACT_MAX_BYTES = 25 * 1024 * 1024;
-const DEFAULT_EXTRACT_MAX_FILES = 1000;
-const FETCH_TIMEOUT_MS = 30_000;
-
-interface DownloadLimits {
-  downloadMaxBytes: number;
-  extractMaxBytes: number;
-  extractMaxFiles: number;
-}
-
-interface ExtractState {
-  bytes: number;
-  entries: number;
-}
 
 export interface DownloadedSource {
   rootDir: string;
   tempDir: string;
   kind: 'skill-md' | 'archive';
 }
-
 export interface DownloadSourceOptions {
   downloadMaxBytes?: number;
   extractMaxBytes?: number;
   extractMaxFiles?: number;
 }
+type Limits = { dl: number; maxBytes: number; maxFiles: number };
 
-function positiveIntegerOr(value: number | undefined, fallback: number): number {
-  return typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : fallback;
-}
+const limit = (env: string, opt: number | undefined, fallback: number): number => {
+  const base = typeof opt === 'number' && Number.isInteger(opt) && opt > 0 ? opt : fallback;
+  const n = Number.parseInt(process.env[env] ?? '', 10);
+  return Number.isFinite(n) && n > 0 ? n : base;
+};
+const isPathSafe = (base: string, target: string): boolean => {
+  const [b, t] = [normalize(resolve(base)), normalize(resolve(target))];
+  return t.startsWith(b + sep) || t === b;
+};
+const safeTarPath = (p: string): string | null => {
+  const n = p.replace(/\\/g, '/').replace(/^\.\//, '');
+  if (!n || n.endsWith('/')) return n;
+  return n.startsWith('/') || /^[a-zA-Z]:\//.test(n) || n.split('/').includes('..') ? null : n;
+};
 
-function getPositiveIntegerEnv(name: string, fallback: number): number {
-  const raw = process.env[name];
-  if (!raw) return fallback;
-  const parsed = Number.parseInt(raw, 10);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
-}
-
-function getDownloadLimits(options: DownloadSourceOptions): DownloadLimits {
-  return {
-    downloadMaxBytes: getPositiveIntegerEnv(
-      'SKILLS_DOWNLOAD_MAX_BYTES',
-      positiveIntegerOr(options.downloadMaxBytes, DEFAULT_DOWNLOAD_MAX_BYTES)
-    ),
-    extractMaxBytes: getPositiveIntegerEnv(
-      'SKILLS_EXTRACT_MAX_BYTES',
-      positiveIntegerOr(options.extractMaxBytes, DEFAULT_EXTRACT_MAX_BYTES)
-    ),
-    extractMaxFiles: getPositiveIntegerEnv(
-      'SKILLS_EXTRACT_MAX_FILES',
-      positiveIntegerOr(options.extractMaxFiles, DEFAULT_EXTRACT_MAX_FILES)
-    ),
-  };
-}
-
-function isPathSafe(basePath: string, targetPath: string): boolean {
-  const normalizedBase = normalize(resolve(basePath));
-  const normalizedTarget = normalize(resolve(targetPath));
-  return normalizedTarget.startsWith(normalizedBase + sep) || normalizedTarget === normalizedBase;
-}
-
-function validateArchivePath(path: string): string | null {
-  const normalized = path.replace(/\\/g, '/').replace(/^\.\//, '');
-  if (!normalized || normalized.endsWith('/')) return normalized;
-  if (normalized.startsWith('/') || /^[a-zA-Z]:\//.test(normalized)) return null;
-  if (normalized.split('/').includes('..')) return null;
-  return normalized;
-}
-
-/** A readable archive whose contents are refused, as opposed to one that is not an archive at all. */
-function isRejectedArchive(error: unknown): error is Diagnostic {
-  return rejectedArchiveDiagnostics.is(error);
-}
-
-function incrementEntry(state: ExtractState, size: number, limits: DownloadLimits): void {
-  state.entries += 1;
-  if (state.entries > limits.extractMaxFiles) {
-    throw diagnostics.SKILLS_ARCHIVE_TOO_MANY_FILES({
-      count: state.entries,
-      max: limits.extractMaxFiles,
-      overrideEnv: 'SKILLS_EXTRACT_MAX_FILES',
-    });
-  }
-
-  state.bytes += size;
-  if (state.bytes > limits.extractMaxBytes) {
-    throw diagnostics.SKILLS_ARCHIVE_TOO_LARGE({
-      maxBytes: limits.extractMaxBytes,
-      overrideEnv: 'SKILLS_EXTRACT_MAX_BYTES',
-    });
-  }
-}
-
-async function downloadToFile(
-  url: string,
-  targetFile: string,
-  limits: DownloadLimits
-): Promise<void> {
-  const response = await fetch(url, {
-    signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-    redirect: 'follow',
-  });
-
-  if (!response.ok) {
-    throw diagnostics.SKILLS_DOWNLOAD_HTTP_ERROR({ status: response.status });
-  }
-
-  const contentLength = response.headers.get('content-length');
-  if (contentLength) {
-    const parsed = Number.parseInt(contentLength, 10);
-    if (Number.isFinite(parsed) && parsed > limits.downloadMaxBytes) {
-      throw diagnostics.SKILLS_DOWNLOAD_TOO_LARGE({ maxBytes: limits.downloadMaxBytes });
-    }
-  }
-
-  if (!response.body) {
-    throw diagnostics.SKILLS_DOWNLOAD_NO_BODY();
-  }
-
-  let downloaded = 0;
-  const limitStream = new TransformStream<Uint8Array, Uint8Array>({
-    transform(chunk, controller) {
-      downloaded += chunk.byteLength;
-      if (downloaded > limits.downloadMaxBytes) {
-        throw diagnostics.SKILLS_DOWNLOAD_TOO_LARGE({ maxBytes: limits.downloadMaxBytes });
-      }
-      controller.enqueue(chunk);
+async function downloadToFile(url: string, targetFile: string, maxBytes: number) {
+  const res = await fetch(url, { signal: AbortSignal.timeout(30_000), redirect: 'follow' });
+  if (!res.ok) throw D.SKILLS_DOWNLOAD_HTTP_ERROR({ status: res.status });
+  const len = Number.parseInt(res.headers.get('content-length') ?? '', 10);
+  if (Number.isFinite(len) && len > maxBytes) throw D.SKILLS_DOWNLOAD_TOO_LARGE({ maxBytes });
+  if (!res.body) throw D.SKILLS_DOWNLOAD_NO_BODY();
+  let got = 0;
+  const limiter = new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, ctrl) {
+      if ((got += chunk.byteLength) > maxBytes) throw D.SKILLS_DOWNLOAD_TOO_LARGE({ maxBytes });
+      ctrl.enqueue(chunk);
     },
   });
-
-  await pipeline(response.body.pipeThrough(limitStream), createWriteStream(targetFile));
+  await pipeline(res.body.pipeThrough(limiter), createWriteStream(targetFile));
 }
 
-async function isValidSkillMarkdown(filePath: string): Promise<boolean> {
-  try {
-    const content = await readFile(filePath, 'utf-8');
-    const { data } = parseFrontmatter(content);
-    return typeof data.name === 'string' && typeof data.description === 'string';
-  } catch {
-    return false;
-  }
-}
-
-async function extractZip(
-  filePath: string,
-  extractDir: string,
-  limits: DownloadLimits
-): Promise<void> {
-  const { files, executables } = readZipArchive(await readFile(filePath), {
-    maxExtractedBytes: limits.extractMaxBytes,
-    maxEntries: limits.extractMaxFiles,
-  });
-
-  for (const [path, contents] of files) {
-    const targetPath = join(extractDir, path);
-    if (!isPathSafe(extractDir, targetPath)) {
-      throw diagnostics.SKILLS_ARCHIVE_UNSAFE_PATH({ path });
-    }
-
-    await mkdir(dirname(targetPath), { recursive: true });
-    await writeFile(targetPath, contents, { mode: executables.has(path) ? 0o755 : undefined });
-  }
-}
-
-function getTarEntryType(entry: tar.ReadEntry | Stats): string {
-  if (entry instanceof tar.ReadEntry) {
-    return entry.type;
-  }
-  if (entry.isFile()) return 'File';
-  if (entry.isDirectory()) return 'Directory';
-  return '';
-}
-
-function isTarEntryFile(entry: tar.ReadEntry | Stats): boolean {
-  const type = getTarEntryType(entry);
-  return type === 'File' || type === 'OldFile' || type === 'ContiguousFile';
-}
-
-async function extractTar(
-  filePath: string,
-  extractDir: string,
-  limits: DownloadLimits
-): Promise<void> {
-  const state: ExtractState = { bytes: 0, entries: 0 };
-  let validationError: Diagnostic | undefined;
-
+async function extractTar(file: string, cwd: string, lim: Limits) {
+  let [bytes, entries] = [0, 0];
+  let err: Diagnostic | undefined;
   await tar.x({
     strict: true,
-    filter(entryPath, entry) {
-      if (validationError) return false;
-
-      try {
-        const safePath = validateArchivePath(entryPath);
-        if (safePath === null) {
-          throw diagnostics.SKILLS_ARCHIVE_UNSAFE_PATH({ path: entryPath });
-        }
-
-        const targetPath = join(extractDir, safePath);
-        if (!isPathSafe(extractDir, targetPath)) {
-          throw diagnostics.SKILLS_ARCHIVE_UNSAFE_PATH({ path: entryPath });
-        }
-
-        incrementEntry(state, entry.size, limits);
-
-        if (isTarEntryFile(entry)) {
-          return true;
-        }
-
-        return getTarEntryType(entry) === 'Directory';
-      } catch (error) {
-        if (isRejectedArchive(error)) {
-          validationError = error;
-          return false;
-        }
-        throw error;
-      }
-    },
-    cwd: extractDir,
+    cwd,
     preservePaths: false,
     noChmod: true,
-    file: filePath,
+    file,
+    filter(p, e: tar.ReadEntry | Stats) {
+      if (err) return false;
+      try {
+        const sp = safeTarPath(p);
+        if (sp === null || !isPathSafe(cwd, join(cwd, sp)))
+          throw D.SKILLS_ARCHIVE_UNSAFE_PATH({ path: p });
+        if (++entries > lim.maxFiles)
+          throw D.SKILLS_ARCHIVE_TOO_MANY_FILES({
+            count: entries,
+            max: lim.maxFiles,
+            overrideEnv: 'SKILLS_EXTRACT_MAX_FILES',
+          });
+        if ((bytes += e.size) > lim.maxBytes)
+          throw D.SKILLS_ARCHIVE_TOO_LARGE({
+            maxBytes: lim.maxBytes,
+            overrideEnv: 'SKILLS_EXTRACT_MAX_BYTES',
+          });
+        const t =
+          e instanceof tar.ReadEntry
+            ? e.type
+            : e.isFile()
+              ? 'File'
+              : e.isDirectory()
+                ? 'Directory'
+                : '';
+        return t === 'File' || t === 'OldFile' || t === 'ContiguousFile' || t === 'Directory';
+      } catch (ex) {
+        if (rejectedArchiveDiagnostics.is(ex)) {
+          err = ex;
+          return false;
+        }
+        throw ex;
+      }
+    },
   });
-
-  if (validationError) {
-    throw validationError;
-  }
+  if (err) throw err;
 }
 
-async function tryExtractArchive(
-  filePath: string,
-  extractDir: string,
-  limits: DownloadLimits
-): Promise<boolean> {
-  const header = await readFile(filePath).then((buffer) => buffer.subarray(0, 512));
-  const isZip = header[0] === 0x50 && header[1] === 0x4b;
-  const isGzip = header[0] === 0x1f && header[1] === 0x8b;
-
+async function tryExtract(file: string, dir: string, lim: Limits): Promise<boolean> {
+  const buf = await readFile(file);
   try {
-    if (isZip) {
-      await extractZip(filePath, extractDir, limits);
-      return true;
-    }
-
-    if (isGzip) {
-      await extractTar(filePath, extractDir, limits);
-      return true;
-    }
-
-    await extractTar(filePath, extractDir, limits);
+    if (buf[0] === 0x50 && buf[1] === 0x4b) {
+      const { files, executables } = readZipArchive(buf, {
+        maxExtractedBytes: lim.maxBytes,
+        maxEntries: lim.maxFiles,
+      });
+      for (const [p, data] of files) {
+        const target = join(dir, p);
+        if (!isPathSafe(dir, target)) throw D.SKILLS_ARCHIVE_UNSAFE_PATH({ path: p });
+        await mkdir(dirname(target), { recursive: true });
+        await writeFile(target, data, { mode: executables.has(p) ? 0o755 : undefined });
+      }
+    } else await extractTar(file, dir, lim);
     return true;
   } catch (error) {
-    await rm(extractDir, { recursive: true, force: true }).catch(() => {});
-    await mkdir(extractDir, { recursive: true });
-    if (isRejectedArchive(error)) {
-      throw error;
-    }
+    await rm(dir, { recursive: true, force: true }).catch(() => {});
+    await mkdir(dir, { recursive: true });
+    if (rejectedArchiveDiagnostics.is(error)) throw error;
     return false;
   }
-}
-
-async function getSingleTopLevelDirectory(dir: string): Promise<string | null> {
-  const { readdir } = await import('node:fs/promises');
-  const entries = await readdir(dir, { withFileTypes: true });
-  const visibleEntries = entries.filter((entry) => entry.name !== '__MACOSX');
-  if (visibleEntries.length !== 1 || !visibleEntries[0]!.isDirectory()) return null;
-  return join(dir, visibleEntries[0]!.name);
 }
 
 export async function downloadSource(
   url: string,
   options: DownloadSourceOptions = {}
 ): Promise<DownloadedSource> {
-  const limits = getDownloadLimits(options);
+  const lim: Limits = {
+    dl: limit('SKILLS_DOWNLOAD_MAX_BYTES', options.downloadMaxBytes, 10 * 1024 * 1024),
+    maxBytes: limit('SKILLS_EXTRACT_MAX_BYTES', options.extractMaxBytes, 25 * 1024 * 1024),
+    maxFiles: limit('SKILLS_EXTRACT_MAX_FILES', options.extractMaxFiles, 1000),
+  };
   const tempDir = await mkdtemp(join(tmpdir(), 'skills-download-'));
-  const downloadedFile = join(tempDir, 'source.download');
+  const file = join(tempDir, 'source.download');
   const extractDir = join(tempDir, 'extract');
-
   try {
-    await downloadToFile(url, downloadedFile, limits);
-
-    const downloadedStats = await stat(downloadedFile);
-    if (downloadedStats.size === 0) {
-      throw diagnostics.SKILLS_DOWNLOAD_EMPTY();
+    await downloadToFile(url, file, lim.dl);
+    if ((await stat(file)).size === 0) throw D.SKILLS_DOWNLOAD_EMPTY();
+    const isSkillMd = await readFile(file, 'utf-8')
+      .then((c) => {
+        const { data } = parseFrontmatter(c);
+        return typeof data.name === 'string' && typeof data.description === 'string';
+      })
+      .catch(() => false);
+    if (isSkillMd) {
+      const rootDir = join(tempDir, 'skill');
+      await mkdir(rootDir, { recursive: true });
+      await writeFile(join(rootDir, 'SKILL.md'), await readFile(file));
+      return { rootDir, tempDir, kind: 'skill-md' };
     }
-
-    if (await isValidSkillMarkdown(downloadedFile)) {
-      const skillDir = join(tempDir, 'skill');
-      await mkdir(skillDir, { recursive: true });
-      await writeFile(join(skillDir, 'SKILL.md'), await readFile(downloadedFile));
-      return { rootDir: skillDir, tempDir, kind: 'skill-md' };
-    }
-
     await mkdir(extractDir, { recursive: true });
-    if (await tryExtractArchive(downloadedFile, extractDir, limits)) {
-      const rootDir = (await getSingleTopLevelDirectory(extractDir)) ?? extractDir;
+    if (await tryExtract(file, extractDir, lim)) {
+      const vis = (await readdir(extractDir, { withFileTypes: true })).filter(
+        (e) => e.name !== '__MACOSX'
+      );
+      const rootDir =
+        vis.length === 1 && vis[0]!.isDirectory() ? join(extractDir, vis[0]!.name) : extractDir;
       return { rootDir, tempDir, kind: 'archive' };
     }
-
-    throw diagnostics.SKILLS_DOWNLOAD_NOT_A_SKILL();
+    throw D.SKILLS_DOWNLOAD_NOT_A_SKILL();
   } catch (error) {
     await rm(tempDir, { recursive: true, force: true }).catch(() => {});
     throw error;
