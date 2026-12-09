@@ -1,6 +1,4 @@
 import { agents as agentConfigs } from '../agents/definitions.ts';
-import { diagnostics, warn, withWarnings } from '../diagnostics.ts';
-import { readLocalLock } from '../lock/local.ts';
 import {
   findGloballyTrackedSkills,
   findUntrackedSkills,
@@ -9,112 +7,106 @@ import {
   scanInstalledSkillNames,
   trackRemovals,
 } from '../commands/remove.ts';
+import { diagnostics, warn, withWarnings } from '../diagnostics.ts';
 import { readSkillLock } from '../lock/global.ts';
-import { flushTelemetry, setVersion } from '../utils/telemetry.ts';
+import { readLocalLock } from '../lock/local.ts';
 import type { AgentType } from '../types.ts';
-import { version } from './version.ts';
+import { flushTelemetry, setVersion } from '../utils/telemetry.ts';
 import { assertKnownAgents, isAgentAllowed, resolveConfig } from './config.ts';
-import type { RemoveFailure, RemoveOptions, RemoveResult } from './types.ts';
+import type { DiagnosticCode, RemoveFailure, RemoveOptions, RemoveResult } from './types.ts';
+import { version } from './version.ts';
 
-/**
- * Remove installed skills by name (or by the source recorded in the lock
- * file; `*` removes every skill the scope's lock file tracks, skipping
- * untracked dirs with a SKILLS_REMOVE_UNTRACKED_SKIPPED warning). Without `agents`, skills are
- * removed from every agent `config.agents` allows. A skill's shared copy and
- * lock entry are kept while another installed agent still uses it.
- */
 export function removeSkills(
   names: readonly string[],
   options: RemoveOptions = {}
 ): Promise<RemoveResult> {
-  return withWarnings(options.onWarning, () => remove(names, options));
-}
+  return withWarnings(options.onWarning, async () => {
+    const config = resolveConfig(options);
+    if (!Array.isArray(names) || names.some((name) => typeof name !== 'string' || !name)) {
+      throw diagnostics.SKILLS_INVALID_OPTION_VALUE({
+        option: 'names',
+        expected: 'an array of non-empty strings',
+      });
+    }
 
-async function remove(names: readonly string[], options: RemoveOptions): Promise<RemoveResult> {
-  const config = resolveConfig(options);
-  if (!Array.isArray(names) || names.some((name) => typeof name !== 'string' || name === '')) {
-    throw diagnostics.SKILLS_INVALID_OPTION_VALUE({
-      option: 'names',
-      expected: 'an array of non-empty strings',
+    assertKnownAgents(options.agents);
+    const disallowed = options.agents?.filter((agent) => !isAgentAllowed(agent, config.agents));
+    if (disallowed?.length) {
+      throw diagnostics.SKILLS_AGENT_NOT_ALLOWED({ agents: disallowed });
+    }
+
+    const targetAgents = ((options.agents ?? Object.keys(agentConfigs)) as AgentType[]).filter(
+      (agent) => isAgentAllowed(agent, config.agents)
+    );
+    if (targetAgents.length === 0) {
+      throw diagnostics.SKILLS_NO_TARGET_AGENTS();
+    }
+    options.signal?.throwIfAborted();
+
+    const isGlobal = config.scope === 'global';
+    const { cwd } = config;
+    const installed = await scanInstalledSkillNames(isGlobal, cwd);
+    const lockEntries = (isGlobal ? await readSkillLock() : await readLocalLock(cwd)).skills;
+    const lockKeys = Object.keys(lockEntries);
+    const sourceByKey = Object.fromEntries(lockKeys.map((key) => [key, lockEntries[key]?.source]));
+    const resolveTargets = (requested: string[]) =>
+      resolveSkillsToRemove(requested, installed, lockKeys, sourceByKey);
+
+    const removeAll = names.includes('*');
+    const notFound = removeAll ? [] : names.filter((name) => resolveTargets([name]).length === 0);
+    let selected = removeAll ? resolveTargets(lockKeys) : resolveTargets([...names]);
+
+    if (removeAll) {
+      const untracked = findUntrackedSkills(installed, lockKeys);
+      if (untracked.length > 0) {
+        warn(diagnostics.SKILLS_REMOVE_UNTRACKED_SKIPPED({ skills: untracked }));
+      }
+    }
+
+    const failed: RemoveFailure[] = [];
+    const recordFailure = (skill: string, diag: { code: DiagnosticCode; message: string }) => {
+      failed.push({ skill, code: diag.code, message: diag.message });
+    };
+
+    if (!isGlobal) {
+      const globallyTracked = new Set(await findGloballyTrackedSkills(selected, cwd));
+      for (const skill of globallyTracked) {
+        recordFailure(skill, diagnostics.SKILLS_REMOVE_GLOBALLY_TRACKED({ skills: [skill] }));
+      }
+      selected = selected.filter((skill) => !globallyTracked.has(skill));
+    }
+    options.signal?.throwIfAborted();
+
+    const results = await removeInstalledSkills(selected, {
+      global: isGlobal,
+      cwd,
+      targetAgents,
+      lockfile: config.lockfile,
     });
-  }
-  assertKnownAgents(options.agents);
-  const disallowed = options.agents?.filter((agent) => !isAgentAllowed(agent, config.agents));
-  if (disallowed && disallowed.length > 0) {
-    throw diagnostics.SKILLS_AGENT_NOT_ALLOWED({ agents: disallowed });
-  }
-  const targetAgents = ((options.agents ?? Object.keys(agentConfigs)) as AgentType[]).filter(
-    (agent) => isAgentAllowed(agent, config.agents)
-  );
-  if (targetAgents.length === 0) {
-    throw diagnostics.SKILLS_NO_TARGET_AGENTS();
-  }
-  options.signal?.throwIfAborted();
-
-  const global = config.scope === 'global';
-  const { cwd } = config;
-  const installed = await scanInstalledSkillNames(global, cwd);
-  const lockEntries = global ? (await readSkillLock()).skills : (await readProjectLock(cwd)).skills;
-  const lockKeys = Object.keys(lockEntries);
-  const sourceByKey = Object.fromEntries(lockKeys.map((key) => [key, lockEntries[key]?.source]));
-  const resolve = (requested: string[]) =>
-    resolveSkillsToRemove(requested, installed, lockKeys, sourceByKey);
-
-  const all = names.includes('*');
-  const notFound = all ? [] : names.filter((name) => resolve([name]).length === 0);
-  // `*` only removes skills the lock tracks; user-authored dirs are skipped (#604).
-  let selected = all ? resolve(lockKeys) : resolve([...names]);
-  if (all) {
-    const untracked = findUntrackedSkills(installed, lockKeys);
-    if (untracked.length > 0)
-      warn(diagnostics.SKILLS_REMOVE_UNTRACKED_SKIPPED({ skills: untracked }));
-  }
-
-  const failed: RemoveFailure[] = [];
-  if (!global) {
-    const tracked = new Set(await findGloballyTrackedSkills(selected, cwd));
-    for (const skill of tracked) {
-      const diagnostic = diagnostics.SKILLS_REMOVE_GLOBALLY_TRACKED({ skills: [skill] });
-      failed.push({ skill, code: diagnostic.code, message: diagnostic.message });
+    for (const result of results) {
+      if (!result.success) {
+        recordFailure(
+          result.skill,
+          diagnostics.SKILLS_REMOVE_FAILED({
+            skill: result.skill,
+            detail: result.error ?? 'unknown error',
+          })
+        );
+      }
     }
-    selected = selected.filter((skill) => !tracked.has(skill));
-  }
-  options.signal?.throwIfAborted();
 
-  const results = await removeInstalledSkills(selected, {
-    global,
-    cwd,
-    targetAgents,
-    lockfile: config.lockfile,
-  });
-  for (const r of results) {
-    if (!r.success) {
-      const diagnostic = diagnostics.SKILLS_REMOVE_FAILED({
-        skill: r.skill,
-        detail: r.error ?? 'unknown error',
-      });
-      failed.push({
-        skill: r.skill,
-        code: diagnostic.code,
-        message: diagnostic.message,
-      });
+    if (config.telemetry) {
+      setVersion(version);
+      await trackRemovals(results, targetAgents, isGlobal);
+      await flushTelemetry(3000);
     }
-  }
 
-  if (config.telemetry) {
-    setVersion(version);
-    await trackRemovals(results, targetAgents, global);
-    await flushTelemetry(3000);
-  }
-
-  return Object.freeze({
-    removed: Object.freeze(results.filter((r) => r.success).map((r) => r.skill)),
-    notFound: Object.freeze(notFound),
-    failed: Object.freeze(failed),
+    return Object.freeze({
+      removed: Object.freeze(
+        results.filter((result) => result.success).map((result) => result.skill)
+      ),
+      notFound: Object.freeze(notFound),
+      failed: Object.freeze(failed),
+    });
   });
-}
-
-/** Throws SKILLS_INVALID_LOCAL_LOCK when the project lock is unusable. */
-function readProjectLock(cwd: string) {
-  return readLocalLock(cwd);
 }

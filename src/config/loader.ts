@@ -1,7 +1,6 @@
 import { readFile, realpath, stat } from 'fs/promises';
 import { existsSync } from 'fs';
 import { relative, resolve, sep } from 'path';
-import { parseDocument } from 'yaml';
 import type { Diagnostic } from 'nostics';
 import type {
   AgentsConfig,
@@ -77,6 +76,7 @@ export async function readConfigFile(
   }
 
   const content = await readFile(filePath, 'utf-8');
+  const { parseDocument } = await import('yaml');
   const doc = parseDocument(content, { prettyErrors: false });
 
   if (doc.errors.length > 0) {
