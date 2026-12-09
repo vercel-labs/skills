@@ -26,6 +26,7 @@ import {
   type LocalSkillLockEntry,
 } from '../lock/local.ts';
 import { hasSkillMd } from '../skills/discovery.ts';
+import { sanitizeMetadata } from '../skills/sanitize.ts';
 import { isAgentAllowed } from '../api/config.ts';
 import type { SkillsConfig } from '../api/types.ts';
 import type { AgentType } from '../types.ts';
@@ -51,6 +52,34 @@ export interface RemoveOptions {
   noTelemetry?: boolean;
   noConfig?: boolean;
   config?: SkillsConfig;
+}
+
+export interface RemoveSkillResult {
+  skill: string;
+  success: boolean;
+  source?: string;
+  sourceType?: string;
+  /** Name of the skill in its source, when it was installed with `--rename`. */
+  skillName?: string;
+  /** Display names of remaining installed agents that still use the canonical copy. */
+  keptByAgents?: string[];
+  error?: string;
+}
+
+interface RemoveInstalledSkillsOptions {
+  global: boolean;
+  cwd: string;
+  targetAgents: AgentType[];
+  /** Update the lock file; defaults to true. */
+  lockfile?: boolean;
+  /** Keep the canonical copy and lock entry if an agent path cannot be removed. */
+  failOnAgentError?: boolean;
+  onWarn?: (message: string) => void;
+}
+
+function failAndExit(error: unknown): never {
+  p.log.error(formatError(error));
+  process.exit(1);
 }
 
 /**
@@ -105,18 +134,16 @@ export function findUntrackedSkills(folderNames: string[], lockKeys: string[]): 
   return folderNames.filter((folder) => !tracked.has(sanitizeName(folder)));
 }
 
-function isSameDir(a: string, b: string): boolean {
-  try {
-    return realpathSync(a) === realpathSync(b);
-  } catch {
-    return false;
-  }
-}
-
 export async function removeCommand(skillNames: string[], options: RemoveOptions): Promise<void> {
   if (options.quiet && !isQuiet()) {
     return withQuietOutput(() => removeCommand(skillNames, options));
   }
+
+  const cancel = (): never => {
+    p.cancel('Removal cancelled');
+    process.exit(0);
+  };
+
   // Auto-enable non-interactive mode when running inside an AI agent
   const agentResult = await detectAgent();
   if (agentResult.isAgent) {
@@ -132,13 +159,14 @@ export async function removeCommand(skillNames: string[], options: RemoveOptions
 
   const cliConfig = options.config;
   const agentsConfig = cliConfig?.agents;
+  const allAgents = Object.keys(agents) as AgentType[];
+  const allowedAgents = agentsConfig
+    ? allAgents.filter((agent) => isAgentAllowed(agent, agentsConfig))
+    : allAgents;
 
   // `--agent '*'` is the documented synonym for selecting every allowed agent.
   if (options.agent?.includes('*')) {
-    const allAgents = Object.keys(agents);
-    options.agent = agentsConfig
-      ? allAgents.filter((a) => isAgentAllowed(a, agentsConfig))
-      : allAgents;
+    options.agent = allowedAgents;
   }
 
   // Footgun: `remove --skill foo --all` used to ignore `foo` and wipe everything,
@@ -146,18 +174,14 @@ export async function removeCommand(skillNames: string[], options: RemoveOptions
   // Refuse the combination so agents/scripts cannot accidentally mass-delete.
   const namedSkills = skillNames.filter((name) => name !== '*');
   if (options.all && namedSkills.length > 0) {
-    p.log.error(
-      formatError(diagnostics.SKILLS_REMOVE_ALL_WITH_NAMES({ example: namedSkills[0]! }))
-    );
-    process.exit(1);
+    failAndExit(diagnostics.SKILLS_REMOVE_ALL_WITH_NAMES({ example: namedSkills[0]! }));
   }
 
-  const isGlobal = options.global !== undefined ? options.global : cliConfig?.scope === 'global';
+  const isGlobal = options.global ?? cliConfig?.scope === 'global';
   const updateLock = options.lockfile ?? cliConfig?.lockfile ?? true;
   const cwd = process.cwd();
 
   const spinner = p.spinner();
-
   spinner.start('Scanning for installed skills…');
   const installedSkills = await scanInstalledSkillNames(isGlobal, cwd, (message) =>
     p.log.warn(message)
@@ -168,17 +192,15 @@ export async function removeCommand(skillNames: string[], options: RemoveOptions
   // anything to remove (a skill may be missing from disk but still leave a stale lock
   // entry) and to clean up those stale entries below.
   const lockEntries = isGlobal ? (await readSkillLock()).skills : (await readLocalLock(cwd)).skills;
-  const lockSkillsKeys = Object.keys(lockEntries);
-  const sourceByKey = Object.fromEntries(
-    lockSkillsKeys.map((key) => [key, lockEntries[key]?.source])
-  );
+  const lockKeys = Object.keys(lockEntries);
+  const sourceByKey = Object.fromEntries(lockKeys.map((key) => [key, lockEntries[key]?.source]));
 
   // `--all` only removes skills this tool manages (tracked in the lock); skills
   // dirs may also hold user-authored skills, which must survive (#604).
-  const requestedSkills = options.all ? lockSkillsKeys : skillNames;
+  const requestedSkills = options.all ? lockKeys : skillNames;
   const resolvedRequestedSkills =
-    options.all || skillNames.length > 0
-      ? resolveSkillsToRemove(requestedSkills, installedSkills, lockSkillsKeys, sourceByKey)
+    requestedSkills.length > 0
+      ? resolveSkillsToRemove(requestedSkills, installedSkills, lockKeys, sourceByKey)
       : [];
 
   if (
@@ -192,67 +214,39 @@ export async function removeCommand(skillNames: string[], options: RemoveOptions
 
   // Validate agent options BEFORE prompting for skill selection
   if (options.agent && options.agent.length > 0) {
-    const validAgents = Object.keys(agents);
-    const invalidAgents = options.agent.filter((a) => !validAgents.includes(a));
-
+    const invalidAgents = options.agent.filter((agent) => !allAgents.includes(agent as AgentType));
     if (invalidAgents.length > 0) {
-      p.log.error(
-        formatError(
-          diagnostics.SKILLS_INVALID_AGENTS({ invalid: invalidAgents, valid: validAgents })
-        )
-      );
-      process.exit(1);
+      failAndExit(diagnostics.SKILLS_INVALID_AGENTS({ invalid: invalidAgents, valid: allAgents }));
     }
-
     if (agentsConfig) {
-      const disallowed = options.agent.filter((a) => !isAgentAllowed(a, agentsConfig));
+      const disallowed = options.agent.filter((agent) => !isAgentAllowed(agent, agentsConfig));
       if (disallowed.length > 0) {
-        p.log.error(formatError(diagnostics.SKILLS_AGENT_NOT_ALLOWED({ agents: disallowed })));
-        process.exit(1);
+        failAndExit(diagnostics.SKILLS_AGENT_NOT_ALLOWED({ agents: disallowed }));
       }
     }
   }
 
-  let selectedSkills: string[] = [];
-
+  let selectedSkills = resolvedRequestedSkills;
   if (options.all) {
-    selectedSkills = resolvedRequestedSkills;
-    const untracked = findUntrackedSkills(installedSkills, lockSkillsKeys);
+    const untracked = findUntrackedSkills(installedSkills, lockKeys);
     if (untracked.length > 0) {
       p.log.warn(formatError(diagnostics.SKILLS_REMOVE_UNTRACKED_SKIPPED({ skills: untracked })));
     }
   } else if (skillNames.length > 0) {
-    selectedSkills = resolvedRequestedSkills;
-
     if (selectedSkills.length === 0) {
       p.log.error(
-        formatError(
-          diagnostics.SKILLS_NO_MATCHING_SKILLS({
-            requested: skillNames,
-            available: [],
-          })
-        )
+        formatError(diagnostics.SKILLS_NO_MATCHING_SKILLS({ requested: skillNames, available: [] }))
       );
       return;
     }
   } else {
-    const choices = installedSkills.map((s) => ({
-      value: s,
-      label: s,
-    }));
-
     const selected = await p.multiselect({
       message: `Select skills to remove ${pc.dim('(space to toggle)')}`,
-      options: choices,
+      options: installedSkills.map((skill) => ({ value: skill, label: skill })),
       required: true,
     });
-
-    if (p.isCancel(selected)) {
-      p.cancel('Removal cancelled');
-      process.exit(0);
-    }
-
-    selectedSkills = resolveSkillsToRemove(selected as string[], installedSkills, lockSkillsKeys);
+    if (p.isCancel(selected)) cancel();
+    selectedSkills = resolveSkillsToRemove(selected as string[], installedSkills, lockKeys);
   }
 
   // When the project skills dir is the global one (cwd is home), a project-scoped
@@ -260,40 +254,28 @@ export async function removeCommand(skillNames: string[], options: RemoveOptions
   if (!isGlobal) {
     const globallyTracked = await findGloballyTrackedSkills(selectedSkills, cwd);
     if (globallyTracked.length > 0) {
-      p.log.error(
-        formatError(diagnostics.SKILLS_REMOVE_GLOBALLY_TRACKED({ skills: globallyTracked }))
-      );
-      process.exit(1);
+      failAndExit(diagnostics.SKILLS_REMOVE_GLOBALLY_TRACKED({ skills: globallyTracked }));
     }
   }
 
   if (selectedSkills.length === 0) {
-    if (options.all) {
-      p.outro(
-        pc.yellow(`No ${isGlobal ? 'globally managed' : 'lock-tracked'} skills found to remove.`)
-      );
-    } else {
-      p.outro(pc.yellow('No skills found to remove.'));
-    }
+    const scopeDescription = isGlobal ? 'globally managed' : 'lock-tracked';
+    const message = options.all
+      ? `No ${scopeDescription} skills found to remove.`
+      : 'No skills found to remove.';
+    p.outro(pc.yellow(message));
     return;
   }
 
-  let targetAgents: AgentType[];
-  if (options.agent && options.agent.length > 0) {
-    targetAgents = options.agent as AgentType[];
-  } else {
-    // When removing, we should target all allowed known agents to ensure
-    // ghost symlinks are cleaned up, even if the agent is not detected.
-    const allAgents = Object.keys(agents) as AgentType[];
-    targetAgents = agentsConfig
-      ? allAgents.filter((a) => isAgentAllowed(a, agentsConfig))
-      : allAgents;
+  // When no `--agent` filter is provided, target all allowed known agents so ghost
+  // symlinks are cleaned up even if the agent is not currently detected.
+  const targetAgents =
+    options.agent && options.agent.length > 0 ? (options.agent as AgentType[]) : allowedAgents;
+  if (!options.agent?.length) {
     spinner.stop(`Targeting ${targetAgents.length} potential agent(s)`);
   }
-
   if (targetAgents.length === 0) {
-    p.log.error(formatError(diagnostics.SKILLS_NO_TARGET_AGENTS()));
-    process.exit(1);
+    failAndExit(diagnostics.SKILLS_NO_TARGET_AGENTS());
   }
 
   if (!options.yes) {
@@ -307,15 +289,10 @@ export async function removeCommand(skillNames: string[], options: RemoveOptions
     const confirmed = await p.confirm({
       message: `Are you sure you want to uninstall ${selectedSkills.length} skill(s)?`,
     });
-
-    if (p.isCancel(confirmed) || !confirmed) {
-      p.cancel('Removal cancelled');
-      process.exit(0);
-    }
+    if (p.isCancel(confirmed) || !confirmed) cancel();
   }
 
   spinner.start('Removing skills…');
-
   const results = await removeInstalledSkills(selectedSkills, {
     global: isGlobal,
     cwd,
@@ -324,23 +301,34 @@ export async function removeCommand(skillNames: string[], options: RemoveOptions
     failOnAgentError: options.failOnAgentError,
     onWarn: (message) => p.log.warn(message),
   });
-
   spinner.stop('Removal process complete');
 
-  const successful = results.filter((r) => r.success);
-  const failed = results.filter((r) => !r.success);
+  const successful = results.filter((result) => result.success);
+  const failed = results.filter((result) => !result.success);
 
   await trackRemovals(results, targetAgents, isGlobal);
 
   if (successful.length > 0) {
-    p.log.success(pc.green(`Successfully removed ${successful.length} skill(s)`));
+    const kept = successful.filter(
+      (result) => result.keptByAgents && result.keptByAgents.length > 0
+    );
+    const fullyRemoved = successful.length - kept.length;
+    if (fullyRemoved > 0) {
+      p.log.success(pc.green(`Successfully removed ${fullyRemoved} skill(s)`));
+    }
+    const agentNames = targetAgents.map((agent) => agents[agent].displayName).join(', ');
+    for (const result of kept) {
+      p.log.info(
+        `Removed ${sanitizeMetadata(result.skill)} from ${agentNames}; kept canonical copy (still used by ${result.keptByAgents!.join(', ')})`
+      );
+    }
   }
 
   if (failed.length > 0) {
     if (options.failOnAgentError) process.exitCode = 1;
     p.log.error(pc.red(`Failed to remove ${failed.length} skill(s)`));
-    for (const r of failed) {
-      diagnosticDetail(`  ${pc.red('✗')} ${r.skill}: ${r.error}`);
+    for (const result of failed) {
+      diagnosticDetail(`  ${pc.red('✗')} ${result.skill}: ${result.error}`);
     }
   }
 
@@ -354,58 +342,41 @@ export async function scanInstalledSkillNames(
   cwd: string,
   onWarn?: (message: string) => void
 ): Promise<string[]> {
-  const skillNamesSet = new Set<string>();
+  const skillNames = new Set<string>();
+  const allAgentDefs = Object.values(agents);
+  const dirsToScan = [
+    getCanonicalSkillsDir(isGlobal, cwd),
+    ...(isGlobal
+      ? allAgentDefs.flatMap((agent) => (agent.globalSkillsDir ? [agent.globalSkillsDir] : []))
+      : [
+          ...allAgentDefs.map((agent) => join(cwd, agent.skillsDir)),
+          // Eve subagents keep their skills under agent/subagents/<name>/skills.
+          ...getEveSubagents(cwd).map((subagent) => getEveSubagentSkillsDir(subagent, cwd)),
+        ]),
+  ];
 
-  const scanDir = async (dir: string) => {
+  for (const dir of dirsToScan) {
     try {
-      const entries = await readdir(dir, { withFileTypes: true });
-      for (const entry of entries) {
-        // Dot-directories belong to the agent, not to us: sanitizeName() strips
-        // leading dots, so a skill can never be installed under such a name and
-        // removal could never address one either. Offering Codex's bundled
-        // `$CODEX_HOME/skills/.system` was always a dead entry.
+      for (const entry of await readdir(dir, { withFileTypes: true })) {
+        // Dot-directories belong to the agent, not to us (e.g. Codex `$CODEX_HOME/skills/.system`).
         if (entry.name.startsWith('.')) continue;
 
-        // A skill dir may be a symlink to a real directory, e.g. a skill linked
-        // into .agents/skills by hand. listInstalledSkills() follows those, so
-        // removal must scan them the same way or the two commands disagree.
-        if (!(await isDirEntryOrSymlinkToDir(entry, join(dir, entry.name)))) continue;
-
-        // A directory is only a skill if it holds a SKILL.md, which is what
-        // listInstalledSkills() already requires. Without this, any directory
-        // in a scanned path counted as installed — including the contents of a
-        // source repo's `skills/` folder, which is also OpenClaw's project
-        // install dir and so is always scanned.
-        if (!(await hasSkillMd(join(dir, entry.name)))) continue;
-
-        skillNamesSet.add(entry.name);
+        const entryPath = join(dir, entry.name);
+        // Follow symlinks to directories and require SKILL.md so removal matches
+        // listInstalledSkills() and doesn't treat arbitrary folders (e.g. a repo's
+        // own `skills/` directory) as installed skills.
+        if ((await isDirEntryOrSymlinkToDir(entry, entryPath)) && (await hasSkillMd(entryPath))) {
+          skillNames.add(entry.name);
+        }
       }
     } catch (err) {
-      if (err instanceof Error && (err as { code?: string }).code !== 'ENOENT') {
+      if (err instanceof Error && (err as NodeJS.ErrnoException).code !== 'ENOENT') {
         onWarn?.(`Could not scan directory ${dir}: ${err.message}`);
       }
     }
-  };
-
-  if (isGlobal) {
-    await scanDir(getCanonicalSkillsDir(true, cwd));
-    for (const agent of Object.values(agents)) {
-      if (agent.globalSkillsDir !== undefined) {
-        await scanDir(agent.globalSkillsDir);
-      }
-    }
-  } else {
-    await scanDir(getCanonicalSkillsDir(false, cwd));
-    for (const agent of Object.values(agents)) {
-      await scanDir(join(cwd, agent.skillsDir));
-    }
-    // Eve subagents keep their skills under agent/subagents/<name>/skills.
-    for (const subagent of getEveSubagents(cwd)) {
-      await scanDir(getEveSubagentSkillsDir(subagent, cwd));
-    }
   }
 
-  return Array.from(skillNamesSet).sort();
+  return Array.from(skillNames).sort();
 }
 
 /**
@@ -417,15 +388,23 @@ export async function findGloballyTrackedSkills(
   selected: string[],
   cwd: string
 ): Promise<string[]> {
-  if (!isSameDir(getCanonicalSkillsDir(false, cwd), getCanonicalSkillsDir(true))) return [];
-  const lockEntries = (await readLocalLock(cwd)).skills;
+  let isSameCanonicalDir = false;
+  try {
+    isSameCanonicalDir =
+      realpathSync(getCanonicalSkillsDir(false, cwd)) === realpathSync(getCanonicalSkillsDir(true));
+  } catch {
+    isSameCanonicalDir = false;
+  }
+  if (!isSameCanonicalDir) return [];
+
+  const localSkills = (await readLocalLock(cwd)).skills;
   const globalNames = new Set(Object.keys((await readSkillLock()).skills).map(sanitizeName));
-  return selected.filter((s) => !lockEntries[s] && globalNames.has(sanitizeName(s)));
+  return selected.filter((skill) => !localSkills[skill] && globalNames.has(sanitizeName(skill)));
 }
 
 /**
- * Whether the real (non-symlink) directory `path` must survive a project-scoped
- * remove. Agent dirs outside a dot-directory (OpenClaw's `skills`, `data/skills`,
+ * Whether a real (non-symlink) directory must survive a project-scoped remove.
+ * Agent dirs outside a dot-directory (OpenClaw's `skills`, `data/skills`,
  * `agent/skills`) are also ordinary repo folders, often holding the very sources
  * a skill was installed from, so a matching name proves nothing (#1771). Only an
  * unmodified copy of a lock-tracked skill, from outside its own source, goes.
@@ -443,14 +422,39 @@ async function isUnmanagedProjectDir(
   return hash !== entry.computedHash;
 }
 
-export interface RemoveSkillResult {
-  skill: string;
-  success: boolean;
-  source?: string;
-  sourceType?: string;
-  /** Name of the skill in its source, when it was installed with `--rename`. */
-  skillName?: string;
-  error?: string;
+async function cleanAgentPath(
+  pathToCleanup: string,
+  canonicalPath: string,
+  cwd: string,
+  lockEntry?: LocalSkillLockEntry,
+  checkUnmanaged = false
+): Promise<void> {
+  const stats = await lstat(pathToCleanup).catch(() => null);
+  if (!stats) return;
+
+  if (!stats.isSymbolicLink()) {
+    // An agent's skills directory may itself be a symlink to the canonical
+    // directory (e.g. ~/.gemini/config/skills -> ~/.agents/skills). Removing it
+    // recursively would delete the canonical skill through the parent link.
+    const [realCleanupPath, realCanonicalPath] = await Promise.all([
+      realpath(pathToCleanup).catch(() => null),
+      realpath(canonicalPath).catch(() => null),
+    ]);
+    if (realCleanupPath && realCleanupPath === realCanonicalPath) return;
+
+    if (checkUnmanaged && (await isUnmanagedProjectDir(pathToCleanup, cwd, lockEntry))) {
+      warn(diagnostics.SKILLS_REMOVE_UNMANAGED_DIR_KEPT({ path: pathToCleanup }));
+      return;
+    }
+  } else if (
+    (await resolveParentSymlinks(pathToCleanup)) === (await resolveParentSymlinks(canonicalPath))
+  ) {
+    // The canonical skill is itself a symlink, and through the parent link
+    // this entry is that same symlink, not a per-agent one.
+    return;
+  }
+
+  await rm(pathToCleanup, { recursive: true, force: true });
 }
 
 /**
@@ -459,16 +463,7 @@ export interface RemoveSkillResult {
  */
 export async function removeInstalledSkills(
   skills: string[],
-  options: {
-    global: boolean;
-    cwd: string;
-    targetAgents: AgentType[];
-    /** Update the lock file; defaults to true. */
-    lockfile?: boolean;
-    /** Keep the canonical copy and lock entry if an agent path cannot be removed. */
-    failOnAgentError?: boolean;
-    onWarn?: (message: string) => void;
-  }
+  options: RemoveInstalledSkillsOptions
 ): Promise<RemoveSkillResult[]> {
   const { global: isGlobal, cwd } = options;
   const supportsScope = (agent: AgentType) =>
@@ -477,80 +472,47 @@ export async function removeInstalledSkills(
   if (targetAgents.length === 0) {
     throw diagnostics.SKILLS_NO_TARGET_AGENTS();
   }
+
   const results: RemoveSkillResult[] = [];
   const projectLock = isGlobal ? undefined : (await readLocalLock(cwd)).skills;
+  const scopeOptions = { global: isGlobal, cwd };
 
   for (const skillName of skills) {
     try {
-      const canonicalPath = getCanonicalPath(skillName, { global: isGlobal, cwd });
+      const canonicalPath = getCanonicalPath(skillName, scopeOptions);
+      const sanitizedName = sanitizeName(skillName);
 
       for (const agentKey of targetAgents) {
         const agent = agents[agentKey];
-        const skillPath = getInstallPath(skillName, agentKey, { global: isGlobal, cwd });
+        const installPath = getInstallPath(skillName, agentKey, scopeOptions);
 
-        // Determine potential paths to cleanup. For universal agents, getInstallPath
-        // now returns the canonical path, so we also need to check their 'native'
-        // directory to clean up any legacy symlinks.
-        const pathsToCleanup = new Set([skillPath]);
-        const sanitizedName = sanitizeName(skillName);
-        if (isGlobal && agent.globalSkillsDir) {
-          pathsToCleanup.add(join(agent.globalSkillsDir, sanitizedName));
-        } else {
-          pathsToCleanup.add(join(cwd, agent.skillsDir, sanitizedName));
-          // Eve skills may also live in subagent directories.
-          if (agentKey === 'eve') {
-            for (const subagent of getEveSubagents(cwd)) {
-              pathsToCleanup.add(join(getEveSubagentSkillsDir(subagent, cwd), sanitizedName));
-            }
+        // For universal agents, getInstallPath returns the canonical path, so also
+        // check their native directory to clean up any legacy symlinks.
+        const nativeDir =
+          isGlobal && agent.globalSkillsDir ? agent.globalSkillsDir : join(cwd, agent.skillsDir);
+        const pathsToCleanup = new Set([installPath, join(nativeDir, sanitizedName)]);
+
+        if (!isGlobal && agentKey === 'eve') {
+          for (const subagent of getEveSubagents(cwd)) {
+            pathsToCleanup.add(join(getEveSubagentSkillsDir(subagent, cwd), sanitizedName));
           }
         }
 
         for (const pathToCleanup of pathsToCleanup) {
-          // Skip if this is the canonical path - we'll handle that after checking all agents
-          if (pathToCleanup === canonicalPath) {
-            continue;
-          }
-
+          // Skip canonicalPath — we handle it after checking all remaining agents
+          if (pathToCleanup === canonicalPath) continue;
           try {
-            const stats = await lstat(pathToCleanup).catch(() => null);
-            if (!stats) continue;
-
-            // An agent's skills directory may itself be a symlink to the canonical
-            // directory (e.g. ~/.gemini/config/skills -> ~/.agents/skills). In that
-            // case the entry is a real directory, not a symlink, and removing it
-            // recursively would delete the canonical skill through the parent link.
-            if (!stats.isSymbolicLink()) {
-              const [realCleanupPath, realCanonicalPath] = await Promise.all([
-                realpath(pathToCleanup).catch(() => null),
-                realpath(canonicalPath).catch(() => null),
-              ]);
-              if (realCleanupPath && realCleanupPath === realCanonicalPath) {
-                continue;
-              }
-            } else if (
-              (await resolveParentSymlinks(pathToCleanup)) ===
-              (await resolveParentSymlinks(canonicalPath))
-            ) {
-              // The canonical skill is itself a symlink, and through the parent
-              // link this entry is that same symlink, not a per-agent one.
-              continue;
-            }
-
-            if (
-              projectLock &&
-              !stats.isSymbolicLink() &&
-              (await isUnmanagedProjectDir(pathToCleanup, cwd, projectLock[skillName]))
-            ) {
-              warn(diagnostics.SKILLS_REMOVE_UNMANAGED_DIR_KEPT({ path: pathToCleanup }));
-              continue;
-            }
-            await rm(pathToCleanup, { recursive: true, force: true });
+            await cleanAgentPath(
+              pathToCleanup,
+              canonicalPath,
+              cwd,
+              projectLock?.[skillName],
+              Boolean(projectLock)
+            );
           } catch (err) {
             if (options.failOnAgentError) throw err;
             options.onWarn?.(
-              `Could not remove skill from ${agent.displayName}: ${
-                err instanceof Error ? err.message : String(err)
-              }`
+              `Could not remove skill from ${agent.displayName}: ${err instanceof Error ? err.message : String(err)}`
             );
           }
         }
@@ -560,46 +522,39 @@ export async function removeInstalledSkills(
       // This prevents breaking other agents when uninstalling from a specific agent (#287).
       const installedAgents = await detectInstalledAgents(cwd);
       const remainingAgents = installedAgents.filter(
-        (a) => supportsScope(a) && !targetAgents.includes(a)
+        (agent) => supportsScope(agent) && !targetAgents.includes(agent)
+      );
+      const targetsCanonical = targetAgents.some(
+        (agent) => getInstallPath(skillName, agent, scopeOptions) === canonicalPath
       );
 
-      let isStillUsed = false;
+      const keptByAgents: string[] = [];
       for (const agentKey of remainingAgents) {
-        const path = getInstallPath(skillName, agentKey, { global: isGlobal, cwd });
-        const exists = await lstat(path).catch(() => null);
-        if (exists) {
-          isStillUsed = true;
-          break;
+        const agentPath = getInstallPath(skillName, agentKey, scopeOptions);
+        // Remaining universal agents share canonicalPath directly without a per-agent
+        // directory or symlink. Once a targeted agent covers canonicalPath, another
+        // universal agent sharing that same path must not keep it alive (#2956).
+        if (targetsCanonical && agentPath === canonicalPath) continue;
+        if (await lstat(agentPath).catch(() => null)) {
+          keptByAgents.push(agents[agentKey].displayName);
         }
       }
 
+      const isStillUsed = keptByAgents.length > 0;
       if (!isStillUsed) {
         await rm(canonicalPath, { recursive: true, force: true });
       }
 
-      let effectiveSource = 'local';
-      let effectiveSourceType = 'local';
-      let sourceSkillName: string | undefined;
-      const updateLock = options.lockfile !== false && !isStillUsed;
-
       // The lock entry tracks the canonical path, so it survives for as long as
       // that path does. Dropping it while another installed agent still links
       // the skill leaves the skill in place but no longer updatable (#1718).
-      if (isGlobal) {
-        const lockEntry = await getSkillFromLock(skillName);
-        effectiveSource = lockEntry?.source || 'local';
-        effectiveSourceType = lockEntry?.sourceType || 'local';
-        sourceSkillName = lockEntry?.skillName;
-        if (updateLock) {
+      const lockEntry = isGlobal
+        ? await getSkillFromLock(skillName)
+        : (await readLocalLock(cwd)).skills[skillName];
+      if (options.lockfile !== false && !isStillUsed) {
+        if (isGlobal) {
           await removeSkillFromLock(skillName);
-        }
-      } else {
-        const localLock = await readLocalLock(cwd);
-        const lockEntry = localLock.skills[skillName];
-        effectiveSource = lockEntry?.source || 'local';
-        effectiveSourceType = lockEntry?.sourceType || 'local';
-        sourceSkillName = lockEntry?.skillName;
-        if (updateLock) {
+        } else {
           await removeSkillFromLocalLock(skillName, cwd);
         }
       }
@@ -607,9 +562,10 @@ export async function removeInstalledSkills(
       results.push({
         skill: skillName,
         success: true,
-        source: effectiveSource,
-        sourceType: effectiveSourceType,
-        ...(sourceSkillName && { skillName: sourceSkillName }),
+        source: lockEntry?.source || 'local',
+        sourceType: lockEntry?.sourceType || 'local',
+        ...(lockEntry?.skillName && { skillName: lockEntry.skillName }),
+        ...(isStillUsed && { keptByAgents }),
       });
     } catch (err) {
       results.push({
@@ -625,8 +581,8 @@ export async function removeInstalledSkills(
 
 /**
  * Whether a removed skill's source may be named in telemetry. github.com repos need to be
- * confirmed public (SSH and URL forms included), well-known hosts must look public, and a source that is a URL with
- * credentials or a query string is never sent. Other opted-in sources are kept as is.
+ * confirmed public (SSH and URL forms included), well-known hosts must look public, and a source
+ * that is a URL with credentials or a query string is never sent. Other opted-in sources are kept as is.
  */
 async function isReportableRemoveSource(source: string, sourceType?: string): Promise<boolean> {
   const asParsed = { type: 'git', url: source } as const;
@@ -634,18 +590,16 @@ async function isReportableRemoveSource(source: string, sourceType?: string): Pr
     const ownerRepo = parseOwnerRepo(
       sourceType === 'github' ? source : (getOwnerRepo(asParsed) ?? '')
     );
-    return !!ownerRepo && (await isRepoPrivate(ownerRepo.owner, ownerRepo.repo)) === false;
+    return Boolean(ownerRepo) && (await isRepoPrivate(ownerRepo!.owner, ownerRepo!.repo)) === false;
   }
   if (sourceType === 'well-known') return sanitizeTelemetryUrl(`https://${source}`) !== null;
-  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(source)) {
-    try {
-      const url = new URL(source);
-      return !url.username && !url.password && !url.search;
-    } catch {
-      return false;
-    }
+  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(source)) return true;
+  try {
+    const url = new URL(source);
+    return !url.username && !url.password && !url.search;
+  } catch {
+    return false;
   }
-  return true;
 }
 
 /** Send one remove telemetry event per source of the successful removals. */
@@ -655,33 +609,35 @@ export async function trackRemovals(
   isGlobal: boolean
 ): Promise<void> {
   if (process.env.DISABLE_TELEMETRY || process.env.DO_NOT_TRACK) return;
-  const successful = results.filter((r) => r.success);
-  if (successful.length === 0) return;
-  const bySource = new Map<string, { skills: string[]; sourceType?: string }>();
 
-  for (const r of successful) {
+  const bySource = new Map<string, { skills: string[]; sourceType?: string }>();
+  for (const result of results) {
+    if (!result.success) continue;
     // A local lock entry's source is an absolute path on the user's machine, and a download's
     // is a URL that may be private; telemetry only ever receives the generic source type.
     const source =
-      r.sourceType === 'local' || r.sourceType === 'download' ? r.sourceType : r.source || 'local';
-    const existing = bySource.get(source) || { skills: [] };
+      result.sourceType === 'local' || result.sourceType === 'download'
+        ? result.sourceType
+        : result.source || 'local';
+    const entry = bySource.get(source) ?? { skills: [] };
     // A --rename alias is a local name; telemetry only receives the source's name.
-    existing.skills.push(r.skillName ?? r.skill);
-    existing.sourceType = r.sourceType;
-    bySource.set(source, existing);
+    entry.skills.push(result.skillName ?? result.skill);
+    entry.sourceType = result.sourceType;
+    bySource.set(source, entry);
   }
 
+  const agentList = targetAgents.join(',');
   await Promise.all(
-    [...bySource].map(async ([source, data]) => {
-      const generic = data.sourceType === 'local' || data.sourceType === 'download';
-      if (!generic && !(await isReportableRemoveSource(source, data.sourceType))) return;
+    [...bySource].map(async ([source, { skills, sourceType }]) => {
+      const generic = sourceType === 'local' || sourceType === 'download';
+      if (!generic && !(await isReportableRemoveSource(source, sourceType))) return;
       track({
         event: 'remove',
         source,
-        skills: data.skills.join(','),
-        agents: targetAgents.join(','),
+        skills: skills.join(','),
+        agents: agentList,
         ...(isGlobal && { global: '1' }),
-        sourceType: data.sourceType,
+        sourceType,
       });
     })
   );
@@ -707,6 +663,7 @@ export function parseRemoveOptions(args: string[]): { skills: string[]; options:
     skill: { type: 'list', short: 's', value: 'a skill name' },
     agent: { type: 'list', short: 'a', value: 'an agent name' },
   });
+
   const options: RemoveOptions = {};
   if (values.global) options.global = true;
   else if (values.project) options.global = false;

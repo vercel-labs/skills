@@ -120,6 +120,53 @@ describe('sanitizeName', () => {
     });
   });
 
+  describe('names without ASCII letters or digits', () => {
+    it('keeps the letters, so different names get different folders', () => {
+      expect(sanitizeName('代码审查')).toBe('代码审查');
+      expect(sanitizeName('数据分析')).toBe('数据分析');
+      expect(sanitizeName('مراجعة الكود')).toBe('مراجعة-الكود');
+      expect(sanitizeName('Проверка Кода')).toBe('проверка-кода');
+      expect(sanitizeName('कोड समीक्षा')).toBe('कोड-समीक्षा');
+    });
+
+    it('replaces separators and strips them from the ends', () => {
+      expect(sanitizeName('代码_审查')).toBe('代码-审查');
+      expect(sanitizeName('../代码/审查')).toBe('代码-审查');
+      expect(sanitizeName('..\\代码\u0000审查..')).toBe('代码-审查');
+      expect(sanitizeName('\u202e代码\u200b')).toBe('代码');
+    });
+
+    it('maps composed and decomposed forms to the same folder', () => {
+      expect(sanitizeName('й'.normalize('NFD'))).toBe(sanitizeName('й'.normalize('NFC')));
+      expect(sanitizeName('Й'.normalize('NFD'))).toBe(sanitizeName('Й'.normalize('NFC')));
+      expect(sanitizeName('äöü'.normalize('NFD'))).toBe('äöü');
+      expect(sanitizeName('é'.normalize('NFD'))).toBe('é');
+    });
+
+    it('drops unattached combining marks and falls back when nothing else remains', () => {
+      expect(sanitizeName('\u0301')).toBe('unnamed-skill');
+      expect(sanitizeName('\u0301-\u0302')).toBe('unnamed-skill');
+      expect(sanitizeName('\u0301代码')).toBe('代码');
+      expect(sanitizeName('代码 \u0301审查')).toBe('代码-审查');
+    });
+
+    it('limits the name to 255 bytes without splitting a character or grapheme cluster', () => {
+      const result = sanitizeName('码'.repeat(300));
+      expect(result).toBe('码'.repeat(85));
+      expect(Buffer.byteLength(result)).toBe(255);
+
+      const conjunct = sanitizeName('क'.repeat(83) + 'क्ष');
+      expect(conjunct).toBe('क'.repeat(83));
+      expect(Buffer.byteLength(conjunct)).toBe(249);
+    });
+
+    it('returns the same name when it is sanitized again', () => {
+      for (const name of ['代码 审查', 'Проверка Кода', '码'.repeat(300)]) {
+        expect(sanitizeName(sanitizeName(name))).toBe(sanitizeName(name));
+      }
+    });
+  });
+
   describe('real-world examples', () => {
     it('handles GitHub repo style names', () => {
       expect(sanitizeName('vercel/next.js')).toBe('vercel-next.js');

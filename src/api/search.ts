@@ -2,7 +2,10 @@ import { diagnostics } from '../diagnostics.ts';
 import { fetchSearchMatches, normalizeSearchOwner, searchRankedSkills } from '../sources/search.ts';
 import type { SearchOptions, SearchResult } from './types.ts';
 
-/** Search skills.sh in the same order as skills find. */
+function invalidOptionError(option: string, expected: string) {
+  return diagnostics.SKILLS_INVALID_OPTION_VALUE({ option, expected });
+}
+
 export async function searchSkills(
   query: string,
   options: SearchOptions = {}
@@ -11,23 +14,14 @@ export async function searchSkills(
   signal?.throwIfAborted();
 
   if (typeof query !== 'string' || !query.trim()) {
-    throw diagnostics.SKILLS_INVALID_OPTION_VALUE({
-      option: 'query',
-      expected: 'a non-empty string',
-    });
+    throw invalidOptionError('query', 'a non-empty string');
   }
   const owner = typeof options.owner === 'string' ? normalizeSearchOwner(options.owner) : undefined;
   if (options.owner !== undefined && !owner) {
-    throw diagnostics.SKILLS_INVALID_OPTION_VALUE({
-      option: 'owner',
-      expected: 'a valid GitHub owner',
-    });
+    throw invalidOptionError('owner', 'a valid GitHub owner');
   }
   if (!Number.isSafeInteger(limit) || limit < 1) {
-    throw diagnostics.SKILLS_INVALID_OPTION_VALUE({
-      option: 'limit',
-      expected: 'a positive integer',
-    });
+    throw invalidOptionError('limit', 'a positive integer');
   }
 
   try {
@@ -35,17 +29,20 @@ export async function searchSkills(
       fetchSearchMatches(term, owner, signal)
     );
     signal?.throwIfAborted();
-    const hits = skills.slice(0, limit).map((skill, index) => {
-      const repo = skill.source || skill.slug.split('/').slice(0, -1).join('/');
-      return Object.freeze({
-        name: skill.name,
-        source: `${repo}@${skill.name}`,
-        match: index < exactCount ? ('exact' as const) : ('partial' as const),
-        ...(typeof skill.installs === 'number' && { installs: skill.installs }),
-        ...(skill.slug && { url: `https://skills.sh/${skill.slug}` }),
-      });
+
+    return Object.freeze({
+      skills: Object.freeze(
+        skills.slice(0, limit).map((skill, index) =>
+          Object.freeze({
+            name: skill.name,
+            source: `${skill.source || skill.slug.split('/').slice(0, -1).join('/')}@${skill.name}`,
+            match: index < exactCount ? ('exact' as const) : ('partial' as const),
+            ...(typeof skill.installs === 'number' && { installs: skill.installs }),
+            ...(skill.slug && { url: `https://skills.sh/${skill.slug}` }),
+          })
+        )
+      ),
     });
-    return Object.freeze({ skills: Object.freeze(hits) });
   } catch (error) {
     signal?.throwIfAborted();
     if (diagnostics.SKILLS_SEARCH_FAILED.is(error)) throw error;
