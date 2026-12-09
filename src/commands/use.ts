@@ -9,9 +9,8 @@ import type { Diagnostic } from 'nostics';
 import { diagnostics, formatError } from '../diagnostics.ts';
 import { parseCliArgs } from './args.ts';
 import { cloneRepo, cleanupTempDir } from '../sources/git.ts';
-import { warnHiddenContent } from '../skills/hidden-content.ts';
+import { warnHiddenContentInDir } from '../skills/hidden-content.ts';
 import { copyDirectory, sanitizeName } from '../agents/installer.ts';
-import { collectSkillFolderFiles } from '../skills/hash.ts';
 import { getGitHubToken } from '../lock/global.ts';
 import { discoverSkills, filterSkills, getSkillDisplayName } from '../skills/discovery.ts';
 import { getOwnerRepo, parseSource } from '../sources/parser.ts';
@@ -436,7 +435,7 @@ export async function runUse(
 
     const materialized = await materializeUseSkill(selectedSkill);
     await cleanupClone();
-    warnHiddenContent(selectedSkill.name, await collectSkillFolderFiles(materialized.skillDir));
+    await warnHiddenContentInDir(selectedSkill.name, materialized.skillDir);
 
     const prompt = buildUsePrompt({
       skillMd: materialized.skillMd,

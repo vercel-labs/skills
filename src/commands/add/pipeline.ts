@@ -47,7 +47,7 @@ import {
   type HashedFile,
 } from '../../skills/hash.ts';
 import { setFrontmatterName } from '../../skills/frontmatter.ts';
-import { warnHiddenContent } from '../../skills/hidden-content.ts';
+import { warnHiddenContent, warnHiddenContentInDir } from '../../skills/hidden-content.ts';
 import type { Skill, AgentType, ParsedSource, Spinner } from '../../types.ts';
 import {
   tryBlobInstall,
@@ -522,8 +522,19 @@ export interface InstallPlacement {
 export function wellKnownFiles(files: WellKnownSkill['files']): HashedFile[] {
   return [...files].map(([path, content]) => ({
     path,
-    content: typeof content === 'string' ? content : Buffer.from(content),
+    content:
+      typeof content === 'string'
+        ? content
+        : Buffer.isBuffer(content)
+          ? content
+          : Buffer.from(content.buffer, content.byteOffset, content.byteLength),
   }));
+}
+
+function blobSkillFiles(blobSkill: BlobSkill): HashedFile[] {
+  return blobSkill.files
+    .filter((file) => !isExcludedPath(file.path))
+    .map((file) => ({ path: file.path, content: file.contents }));
 }
 
 // runAdd checks skills before asking to install them, then installs the same objects.
@@ -537,11 +548,19 @@ export async function checkHiddenContent(skills: Skill[]): Promise<void> {
   for (const skill of skills) {
     if (checkedSkills.has(skill)) continue;
     checkedSkills.add(skill);
-    const files = isWellKnownSourceSkill(skill)
-      ? wellKnownFiles(skill.wellKnown.files)
-      : // A folder that cannot be read fails the install itself, with its own error.
-        await sourceSkillFiles(skill).catch(() => []);
-    warnHiddenContent(getSkillDisplayName(skill), files);
+    const displayName = getSkillDisplayName(skill);
+    if (isWellKnownSourceSkill(skill)) {
+      warnHiddenContent(displayName, wellKnownFiles(skill.wellKnown.files));
+      continue;
+    }
+    // snapshotHash and files are only present on BlobSkill
+    const blobSkill = 'snapshotHash' in skill ? (skill as BlobSkill) : null;
+    if (blobSkill) {
+      warnHiddenContent(displayName, blobSkillFiles(blobSkill));
+      continue;
+    }
+    // A folder that cannot be read fails the install itself, with its own error.
+    await warnHiddenContentInDir(displayName, skill.path).catch(() => {});
   }
 }
 
@@ -1408,11 +1427,7 @@ export async function sourceSkillHash(skill: Skill): Promise<string> {
 async function sourceSkillFiles(skill: Skill): Promise<HashedFile[]> {
   // snapshotHash and files are only present on BlobSkill
   const blobSkill = 'snapshotHash' in skill ? (skill as BlobSkill) : null;
-  return blobSkill
-    ? blobSkill.files
-        .filter((file) => !isExcludedPath(file.path))
-        .map((file) => ({ path: file.path, content: file.contents }))
-    : collectSkillFolderFiles(skill.path);
+  return blobSkill ? blobSkillFiles(blobSkill) : collectSkillFolderFiles(skill.path);
 }
 
 export async function cleanup(tempDir: string | null): Promise<void> {
