@@ -1,717 +1,341 @@
-import * as readline from 'readline';
+import { createInterface, emitKeypressEvents, type Key } from 'readline';
 import { stripVTControlCharacters } from 'node:util';
 import { Writable } from 'stream';
 import { pc } from './color.ts';
 
-// Silent writable stream to prevent readline from echoing input
-const silentOutput = new Writable({
-  write(_chunk, _encoding, callback) {
-    callback();
-  },
-});
+const silentOutput = new Writable({ write: (_c, _e, cb) => cb() });
+const { dim: D, bold: B, underline: UL } = pc;
 
 export interface SearchItem<T> {
   value: T;
   label: string;
   hint?: string;
-  /** Optional group heading shown before this item. */
   group?: string;
-  /** Optional detail rendered in a fixed pane for the highlighted item. */
   detail?: string;
 }
-
 export interface LockedSection<T> {
   title: string;
   items: SearchItem<T>[];
   hiddenCount?: number;
 }
-
 export interface SearchMultiselectOptions<T> {
   message: string;
   items: SearchItem<T>[];
   maxVisible?: number;
   initialSelected?: T[];
-  /** If true, require at least one item to be selected before submitting */
   required?: boolean;
-  /** Locked section shown above the searchable list - items are always selected and can't be toggled */
   lockedSection?: LockedSection<T>;
-  /** Whether to render a search input and accept text input. Defaults to true. */
   searchable?: boolean;
-  /** Whether to render a fixed-height detail pane for the highlighted item. */
   showDetail?: boolean;
-  /** Number of rows reserved for the detail pane. Defaults to two. */
   detailLines?: number;
-  /** Whether to display the selected-item summary. Defaults to true. */
   showSelectedSummary?: boolean;
-  /** Whether group headings are selectable and toggle every item in the group. */
   selectGroups?: boolean;
-  /** Whether to show a distinct Select All row above the selectable items. */
   selectAll?: boolean;
 }
-
 export type SearchEntry<T> =
   | { type: 'item'; item: SearchItem<T> }
   | { type: 'group'; group: string; items: SearchItem<T>[]; collapsed: boolean };
+export type SelectAllState = 'none' | 'partial' | 'all';
 
-const S_STEP_ACTIVE = pc.green('◆');
-const S_STEP_CANCEL = pc.red('■');
-const S_STEP_SUBMIT = pc.green('◇');
-const S_RADIO_ACTIVE = pc.green('●');
-const S_RADIO_INACTIVE = pc.dim('○');
-const S_BULLET = pc.green('•');
-const S_BAR = pc.dim('│');
-const S_BAR_H = pc.dim('─');
-
+const S = {
+  a: pc.green('◆'),
+  x: pc.red('■'),
+  s: pc.green('◇'),
+  on: pc.green('●'),
+  off: D('○'),
+  b: pc.green('•'),
+  bar: D('│'),
+  h: D('─'),
+};
 export const cancelSymbol = Symbol('cancel');
+const WIDE =
+  '1100-115f,231a-231b,2329-232a,23e9-23ec,23f0,23f3,25fd-25fe,2614-2615,2648-2653,267f,2693,26a1,26aa-26ab,26bd-26be,26c4-26c5,26ce,26d4,26ea,26f2-26f3,26f5,26fa,26fd,2705,270a-270b,2728,274c,274e,2753-2755,2757,2795-2797,27b0,27bf,2b1b-2b1c,2b50,2b55,2e80-303e,3040-a4cf,a960-a97c,ac00-d7a3,f900-faff,fe10-fe19,fe30-fe6f,ff00-ff60,ffe0-ffe6,1f000-1f9ff'
+    .split(',')
+    .map((r) => r.split('-').map((x) => parseInt(x, 16)));
 
-/**
- * Approximate terminal display width (cells) for a string with no ANSI sequences.
- * Matches common East Asian / emoji double-width behavior used by modern terminals.
- */
 export function approxStringWidth(plain: string): number {
-  let width = 0;
+  let w = 0;
   for (const ch of plain) {
-    const code = ch.codePointAt(0)!;
-    if (code === 0) continue;
-    const wide =
-      (code >= 0x1100 && code <= 0x115f) ||
-      (code >= 0x231a && code <= 0x231b) ||
-      (code >= 0x2329 && code <= 0x232a) ||
-      (code >= 0x23e9 && code <= 0x23ec) ||
-      code === 0x23f0 ||
-      code === 0x23f3 ||
-      (code >= 0x25fd && code <= 0x25fe) ||
-      (code >= 0x2614 && code <= 0x2615) ||
-      (code >= 0x2648 && code <= 0x2653) ||
-      (code >= 0x267f && code <= 0x267f) ||
-      (code >= 0x2693 && code <= 0x2693) ||
-      (code >= 0x26a1 && code <= 0x26a1) ||
-      (code >= 0x26aa && code <= 0x26ab) ||
-      (code >= 0x26bd && code <= 0x26be) ||
-      (code >= 0x26c4 && code <= 0x26c5) ||
-      (code >= 0x26ce && code <= 0x26ce) ||
-      (code >= 0x26d4 && code <= 0x26d4) ||
-      (code >= 0x26ea && code <= 0x26ea) ||
-      (code >= 0x26f2 && code <= 0x26f3) ||
-      (code >= 0x26f5 && code <= 0x26f5) ||
-      (code >= 0x26fa && code <= 0x26fa) ||
-      (code >= 0x26fd && code <= 0x26fd) ||
-      (code >= 0x2705 && code <= 0x2705) ||
-      (code >= 0x270a && code <= 0x270b) ||
-      (code >= 0x2728 && code <= 0x2728) ||
-      (code >= 0x274c && code <= 0x274c) ||
-      (code >= 0x274e && code <= 0x274e) ||
-      (code >= 0x2753 && code <= 0x2755) ||
-      (code >= 0x2757 && code <= 0x2757) ||
-      (code >= 0x2795 && code <= 0x2797) ||
-      (code >= 0x27b0 && code <= 0x27b0) ||
-      (code >= 0x27bf && code <= 0x27bf) ||
-      (code >= 0x2b1b && code <= 0x2b1c) ||
-      (code >= 0x2b50 && code <= 0x2b50) ||
-      (code >= 0x2b55 && code <= 0x2b55) ||
-      (code >= 0x2e80 && code <= 0xa4cf && code !== 0x303f) ||
-      (code >= 0xa960 && code <= 0xa97c) ||
-      (code >= 0xac00 && code <= 0xd7a3) ||
-      (code >= 0xf900 && code <= 0xfaff) ||
-      (code >= 0xfe10 && code <= 0xfe19) ||
-      (code >= 0xfe30 && code <= 0xfe6f) ||
-      (code >= 0xff00 && code <= 0xff60) ||
-      (code >= 0xffe0 && code <= 0xffe6) ||
-      (code >= 0x1f000 && code <= 0x1f9ff);
-    width += wide ? 2 : 1;
+    const c = ch.codePointAt(0)!;
+    if (c) w += WIDE.some(([lo, hi]) => c >= lo! && c <= (hi ?? lo!)) ? 2 : 1;
   }
-  return width;
+  return w;
 }
-
-/**
- * How many physical terminal rows one logical line occupies after soft-wrapping.
- */
-export function visualRowsForLine(line: string, columns: number): number {
-  const plain = stripVTControlCharacters(line);
-  const cols = Math.max(1, columns);
-  const w = approxStringWidth(plain);
-  return Math.max(1, Math.ceil(w / cols));
-}
-
-/**
- * Total physical rows for a block of logical lines (used to erase/redraw TUI output).
- */
-export function countVisualRowsForLines(lines: string[], columns: number | undefined): number {
-  const cols =
-    columns !== undefined && columns > 0
-      ? columns
-      : process.stdout.columns && process.stdout.columns > 0
-        ? process.stdout.columns
-        : 80;
-  return lines.reduce((sum, line) => sum + visualRowsForLine(line, cols), 0);
-}
-
-function truncateToWidth(text: string, width: number): string {
-  let truncated = '';
-  for (const char of text) {
-    if (approxStringWidth(truncated + char) > width) break;
-    truncated += char;
+export const visualRowsForLine = (line: string, cols: number): number =>
+  Math.max(1, Math.ceil(approxStringWidth(stripVTControlCharacters(line)) / Math.max(1, cols)));
+const colsOr = (c?: number) => (c && c > 0 ? c : process.stdout.columns || 80);
+export const countVisualRowsForLines = (lines: string[], cols: number | undefined): number =>
+  lines.reduce((sum, l) => sum + visualRowsForLine(l, colsOr(cols)), 0);
+const trunc = (text: string, w: number) => {
+  let out = '';
+  for (const ch of text) {
+    if (approxStringWidth(out + ch) > w) break;
+    out += ch;
   }
-  return truncated;
-}
-
-/**
- * Wrap description text into a fixed number of terminal-width-safe lines.
- * Empty lines are appended so changing the highlighted item never changes the
- * prompt's logical height.
- */
+  return out;
+};
 export function formatDetailLines(
   detail: string | undefined,
   width: number,
   maxLines: number
 ): string[] {
-  const safeWidth = Math.max(1, width);
-  const normalized = detail?.replace(/\s+/g, ' ').trim() ?? '';
-  const lines: string[] = [];
-  let remaining = normalized;
-
-  while (remaining && lines.length < maxLines) {
-    if (approxStringWidth(remaining) <= safeWidth) {
-      lines.push(remaining);
-      remaining = '';
-      break;
-    }
-
-    const candidate = truncateToWidth(remaining, safeWidth);
-    const breakAt = candidate.lastIndexOf(' ');
-    if (breakAt > 0) {
-      lines.push(candidate.slice(0, breakAt).trimEnd());
-      remaining = remaining.slice(breakAt).trimStart();
-    } else {
-      lines.push(candidate);
-      remaining = remaining.slice(candidate.length).trimStart();
+  const w = Math.max(1, width),
+    lines: string[] = [];
+  let rem = detail?.replace(/\s+/g, ' ').trim() ?? '';
+  while (rem && lines.length < maxLines) {
+    if (approxStringWidth(rem) <= w) (lines.push(rem), (rem = ''));
+    else {
+      const cand = trunc(rem, w),
+        brk = cand.lastIndexOf(' ');
+      lines.push(brk > 0 ? cand.slice(0, brk).trimEnd() : cand);
+      rem = rem.slice(brk > 0 ? brk : cand.length).trimStart();
     }
   }
-
-  if (remaining && lines.length > 0) {
-    const last = lines.length - 1;
-    lines[last] = `${truncateToWidth(lines[last]!, Math.max(0, safeWidth - 1)).trimEnd()}…`;
-  }
-
+  if (rem && lines.length)
+    lines[lines.length - 1] = `${trunc(lines.at(-1)!, Math.max(0, w - 1)).trimEnd()}…`;
   while (lines.length < maxLines) lines.push('');
   return lines;
 }
-
-/** Build the navigable rows for a prompt, including selectable group headings. */
 export function buildSearchEntries<T>(
   items: SearchItem<T>[],
   selectGroups: boolean,
-  collapsedGroups: ReadonlySet<string> = new Set()
+  collapsed: ReadonlySet<string> = new Set()
 ): SearchEntry<T>[] {
   if (!selectGroups) return items.map((item) => ({ type: 'item', item }));
-
-  const entries: SearchEntry<T>[] = [];
-  let index = 0;
-
-  while (index < items.length) {
-    const item = items[index]!;
-    if (!item.group) {
-      entries.push({ type: 'item', item });
-      index += 1;
-      continue;
-    }
-
-    const groupItems: SearchItem<T>[] = [];
-    while (index < items.length && items[index]!.group === item.group) {
-      groupItems.push(items[index]!);
-      index += 1;
-    }
-
-    const collapsed = collapsedGroups.has(item.group);
-    entries.push({ type: 'group', group: item.group, items: groupItems, collapsed });
-    if (!collapsed) {
-      entries.push(...groupItems.map((groupItem) => ({ type: 'item' as const, item: groupItem })));
+  const out: SearchEntry<T>[] = [];
+  for (let i = 0; i < items.length;) {
+    const item = items[i]!;
+    if (!item.group) (out.push({ type: 'item', item }), i++);
+    else {
+      const g: SearchItem<T>[] = [];
+      while (i < items.length && items[i]!.group === item.group) g.push(items[i++]!);
+      const c = collapsed.has(item.group);
+      out.push({ type: 'group', group: item.group, items: g, collapsed: c });
+      if (!c) out.push(...g.map((x) => ({ type: 'item' as const, item: x })));
     }
   }
-
-  return entries;
+  return out;
 }
-
-/** Toggle one item, or every item represented by a selectable group heading. */
-export function toggleSearchEntry<T>(selected: Set<T>, entry: SearchEntry<T> | undefined): void {
-  if (entry?.type === 'group') {
-    const allSelected = entry.items.every((item) => selected.has(item.value));
-    for (const item of entry.items) {
-      if (allSelected) {
-        selected.delete(item.value);
-      } else {
-        selected.add(item.value);
-      }
-    }
-  } else if (entry?.type === 'item') {
-    if (selected.has(entry.item.value)) {
-      selected.delete(entry.item.value);
-    } else {
-      selected.add(entry.item.value);
-    }
-  }
-}
-export type SelectAllState = 'none' | 'partial' | 'all';
-
-/** Return the aggregate selection state represented by a Select All row. */
-export function getSelectAllState<T>(
-  selected: ReadonlySet<T>,
+export const getSelectAllState = <T>(
+  sel: ReadonlySet<T>,
   items: SearchItem<T>[]
-): SelectAllState {
-  const selectedCount = items.filter((item) => selected.has(item.value)).length;
-  if (selectedCount === 0) return 'none';
-  if (selectedCount === items.length) return 'all';
-  return 'partial';
+): SelectAllState => {
+  const n = items.filter((i) => sel.has(i.value)).length;
+  return n === 0 ? 'none' : n === items.length ? 'all' : 'partial';
+};
+export function toggleAllItems<T>(sel: Set<T>, items: SearchItem<T>[]): void {
+  const clr = getSelectAllState(sel, items) === 'all';
+  for (const i of items) clr ? sel.delete(i.value) : sel.add(i.value);
+}
+export function toggleSearchEntry<T>(sel: Set<T>, e: SearchEntry<T> | undefined): void {
+  if (e?.type === 'group') toggleAllItems(sel, e.items);
+  else if (e?.type === 'item')
+    sel.has(e.item.value) ? sel.delete(e.item.value) : sel.add(e.item.value);
 }
 
-/** Select every item unless they are all selected, in which case clear them all. */
-export function toggleAllItems<T>(selected: Set<T>, items: SearchItem<T>[]): void {
-  const shouldClear = getSelectAllState(selected, items) === 'all';
-  for (const item of items) {
-    if (shouldClear) {
-      selected.delete(item.value);
-    } else {
-      selected.add(item.value);
-    }
-  }
-}
+const radio = (s: SelectAllState) =>
+  s === 'all' ? S.on : s === 'partial' ? pc.yellow('◐') : S.off;
+const bar = (t = '') => (t ? `${S.bar}  ${t}` : S.bar);
+const dbar = (t: string) => bar(D(t));
 
-/**
- * Interactive search multiselect prompt.
- * Allows users to filter a long list by typing and select multiple items.
- * Optionally supports a "locked" section that displays always-selected items.
- */
-export async function searchMultiselect<T>(
-  options: SearchMultiselectOptions<T>
-): Promise<T[] | symbol> {
-  const {
-    message,
-    items,
-    maxVisible = 8,
-    initialSelected = [],
-    required = false,
-    lockedSection,
-    searchable = true,
-    showDetail = false,
-    detailLines = 2,
-    showSelectedSummary = true,
-    selectGroups = false,
-    selectAll = false,
-  } = options;
+export async function searchMultiselect<T>(o: SearchMultiselectOptions<T>): Promise<T[] | symbol> {
+  const { message, items, lockedSection: lk } = o;
+  const srch = o.searchable ?? true,
+    sg = o.selectGroups ?? false,
+    sa = o.selectAll ?? false;
 
   return new Promise((resolve) => {
-    const rl = readline.createInterface({
-      input: process.stdin,
-      output: silentOutput,
-      terminal: false,
-    });
+    const rl = createInterface({ input: process.stdin, output: silentOutput, terminal: false });
+    if (process.stdin.isTTY) process.stdin.setRawMode(true);
+    emitKeypressEvents(process.stdin, rl);
 
-    // Enable raw mode for keypress detection
-    if (process.stdin.isTTY) {
-      process.stdin.setRawMode(true);
-    }
-    readline.emitKeypressEvents(process.stdin, rl);
+    let q = '',
+      cur = 0,
+      lastH = 0,
+      done = false;
+    const sel = new Set<T>(o.initialSelected ?? []),
+      col = new Set<string>();
+    const lkVals = lk?.items.map((i) => i.value) ?? [];
+    const hit = (i: SearchItem<T>, s: string) =>
+      !s ||
+      i.label.toLowerCase().includes(s.toLowerCase()) ||
+      String(i.value).toLowerCase().includes(s.toLowerCase());
+    const getFilt = () => items.filter((i) => hit(i, q));
+    const selLabels = () => [
+      ...(lk?.items.map((i) => i.label) ?? []),
+      ...items.filter((i) => sel.has(i.value)).map((i) => i.label),
+    ];
 
-    let query = '';
-    let cursor = 0;
-    const selected = new Set<T>(initialSelected);
-    const collapsedGroups = new Set<string>();
-    let lastRenderHeight = 0;
-
-    // Locked items are always included in the result
-    const lockedValues = lockedSection ? lockedSection.items.map((i) => i.value) : [];
-
-    const filter = (item: SearchItem<T>, q: string): boolean => {
-      if (!q) return true;
-      const lowerQ = q.toLowerCase();
-      return (
-        item.label.toLowerCase().includes(lowerQ) ||
-        String(item.value).toLowerCase().includes(lowerQ)
-      );
-    };
-
-    const getFiltered = (): SearchItem<T>[] => {
-      return items.filter((item) => filter(item, query));
-    };
-
-    const render = (state: 'active' | 'submit' | 'cancel' = 'active'): void => {
-      const lines: string[] = [];
-      const filtered = getFiltered();
-      const entries = buildSearchEntries(filtered, selectGroups, collapsedGroups);
-      const hasSelectAll = selectAll && items.length > 0;
-      const entryCursor = cursor - (hasSelectAll ? 1 : 0);
-
-      // Header
-      const icon =
-        state === 'active' ? S_STEP_ACTIVE : state === 'cancel' ? S_STEP_CANCEL : S_STEP_SUBMIT;
-      lines.push(`${icon}  ${pc.bold(message)}`);
-
-      if (state === 'active') {
-        // Locked section (universal agents)
-        if (lockedSection && lockedSection.items.length > 0) {
-          lines.push(`${S_BAR}`);
-          const lockedTitle = `${pc.bold(lockedSection.title)} ${pc.dim('── always included')}`;
-          lines.push(`${S_BAR}  ${S_BAR_H}${S_BAR_H} ${lockedTitle} ${S_BAR_H.repeat(12)}`);
-          for (const item of lockedSection.items) {
-            lines.push(`${S_BAR}    ${S_BULLET} ${pc.bold(item.label)}`);
-          }
-          if (lockedSection.hiddenCount && lockedSection.hiddenCount > 0) {
-            lines.push(`${S_BAR}    ${pc.dim(`…and ${lockedSection.hiddenCount} more`)}`);
-          }
-          lines.push(`${S_BAR}`);
+    const render = (st: 'active' | 'submit' | 'cancel' = 'active'): void => {
+      const lines = [`${st === 'active' ? S.a : st === 'cancel' ? S.x : S.s}  ${B(message)}`];
+      if (st === 'active') {
+        const filt = getFilt(),
+          ents = buildSearchEntries(filt, sg, col);
+        const hasAll = sa && items.length > 0,
+          ec = cur - (hasAll ? 1 : 0);
+        if (lk?.items.length) {
+          const h2 = S.h + S.h;
           lines.push(
-            `${S_BAR}  ${S_BAR_H}${S_BAR_H} ${pc.bold('Additional agents')} ${S_BAR_H.repeat(29)}`
+            bar(),
+            bar(`${h2} ${B(lk.title)} ${D('── always included')} ${S.h.repeat(12)}`),
+            ...lk.items.map((i) => bar(`  ${S.b} ${B(i.label)}`)),
+            ...(lk.hiddenCount ? [bar(`  ${D(`…and ${lk.hiddenCount} more`)}`)] : []),
+            bar(),
+            bar(`${h2} ${B('Additional agents')} ${S.h.repeat(29)}`)
+          );
+        }
+        if (srch)
+          lines.push(
+            bar(`${D('Search:')} ${q}${pc.inverse(' ')}`),
+            dbar('↑↓ move, space select, ctrl+a select all, enter confirm'),
+            bar()
+          );
+        if (hasAll) {
+          const n = items.filter((i) => sel.has(i.value)).length;
+          const lbl = cur === 0 ? UL(B('Select All')) : B('Select All');
+          lines.push(
+            `${S.bar} ${cur === 0 ? pc.cyan('❯') : ' '} ${radio(getSelectAllState(sel, items))} ${lbl} ${D(`(${n}/${items.length})`)}`,
+            `${S.bar}   ${S.h.repeat(36)}`
           );
         }
 
-        if (searchable) {
-          const searchLine = `${S_BAR}  ${pc.dim('Search:')} ${query}${pc.inverse(' ')}`;
-          lines.push(searchLine);
-          lines.push(
-            `${S_BAR}  ${pc.dim('↑↓ move, space select, ctrl+a select all, enter confirm')}`
-          );
-          lines.push(`${S_BAR}`);
-        }
-
-        if (hasSelectAll) {
-          const selectedCount = items.filter((item) => selected.has(item.value)).length;
-          const selectAllState = getSelectAllState(selected, items);
-          const radio =
-            selectAllState === 'all'
-              ? S_RADIO_ACTIVE
-              : selectAllState === 'partial'
-                ? pc.yellow('◐')
-                : S_RADIO_INACTIVE;
-          const isCursor = cursor === 0;
-          const prefix = isCursor ? pc.cyan('❯') : ' ';
-          const label = isCursor ? pc.underline(pc.bold('Select All')) : pc.bold('Select All');
-          lines.push(
-            `${S_BAR} ${prefix} ${radio} ${label} ${pc.dim(`(${selectedCount}/${items.length})`)}`
-          );
-          lines.push(`${S_BAR}   ${S_BAR_H.repeat(36)}`);
-        }
-
-        const columns =
-          process.stdout.columns && process.stdout.columns > 0 ? process.stdout.columns : 80;
-
-        const buildFooterLines = (
-          includeDetail: boolean,
-          includeSelectedSummary: boolean
-        ): string[] => {
-          const footerLines: string[] = [];
-
-          if (includeDetail) {
-            const entry = entries[entryCursor];
-            const detail =
-              hasSelectAll && cursor === 0
+        const cols = colsOr(),
+          dLines = o.detailLines ?? 2;
+        const buildFooter = (incD: boolean, incS: boolean): string[] => {
+          const out: string[] = [];
+          if (incD) {
+            const e = ents[ec];
+            const d =
+              hasAll && cur === 0
                 ? `Select or clear all ${items.length} skills.`
-                : entry?.type === 'group'
-                  ? `Select all ${entry.items.length} skills in ${entry.group}.`
-                  : entry?.item.detail;
-            // Keep a small margin for the left rail and terminal wrapping behavior.
-            const detailWidth = Math.max(1, columns - 5);
-            footerLines.push(`${S_BAR}`);
-            footerLines.push(`${S_BAR}  ${pc.dim('Description')}`);
-            for (const line of formatDetailLines(detail, detailWidth, detailLines)) {
-              footerLines.push(`${S_BAR}  ${pc.dim(line)}`);
-            }
-          }
-
-          if (includeSelectedSummary) {
-            // Selected summary (include locked items)
-            footerLines.push(`${S_BAR}`);
-            const allSelectedLabels = [
-              ...(lockedSection ? lockedSection.items.map((i) => i.label) : []),
-              ...items.filter((item) => selected.has(item.value)).map((item) => item.label),
-            ];
-            if (allSelectedLabels.length === 0) {
-              footerLines.push(`${S_BAR}  ${pc.dim('Selected: (none)')}`);
-            } else {
-              const summary =
-                allSelectedLabels.length <= 3
-                  ? allSelectedLabels.join(', ')
-                  : `${allSelectedLabels.slice(0, 3).join(', ')} +${allSelectedLabels.length - 3} more`;
-              footerLines.push(`${S_BAR}  ${pc.green('Selected:')} ${summary}`);
-            }
-          }
-
-          if (!searchable) {
-            footerLines.push(`${S_BAR}`);
-            footerLines.push(
-              `${S_BAR}  ${pc.dim('↑↓ move, ←→ collapse/expand, space select, enter confirm')}`
+                : e?.type === 'group'
+                  ? `Select all ${e.items.length} skills in ${e.group}.`
+                  : e?.item.detail;
+            out.push(
+              bar(),
+              dbar('Description'),
+              ...formatDetailLines(d, Math.max(1, cols - 5), dLines).map(dbar)
             );
           }
-          footerLines.push(`${pc.dim('└')}`);
-          return footerLines;
-        };
-
-        const buildItemLines = (visibleLimit: number): string[] => {
-          if (filtered.length === 0) {
-            const lockedMatches = query
-              ? lockedSection?.items.filter((item) => filter(item, query))
-              : undefined;
-            const emptyMessage = lockedMatches?.length
-              ? `Already included: ${lockedMatches.map((item) => item.label).join(', ')}`
-              : 'No matches found';
-            return [`${S_BAR}  ${pc.dim(emptyMessage)}`];
+          if (incS) {
+            const ls = selLabels();
+            const sum =
+              ls.length <= 3
+                ? ls.join(', ')
+                : `${ls.slice(0, 3).join(', ')} +${ls.length - 3} more`;
+            out.push(
+              bar(),
+              ls.length ? bar(`${pc.green('Selected:')} ${sum}`) : dbar('Selected: (none)')
+            );
           }
-
-          const itemLines: string[] = [];
-          const visibleStart = Math.max(
-            0,
-            Math.min(entryCursor - Math.floor(visibleLimit / 2), entries.length - visibleLimit)
-          );
-          const visibleEnd = Math.min(entries.length, visibleStart + visibleLimit);
-          const visibleEntries = entries.slice(visibleStart, visibleEnd);
-
-          for (let i = 0; i < visibleEntries.length; i++) {
-            const entry = visibleEntries[i]!;
-            const actualIndex = visibleStart + i;
-            const isCursor = actualIndex === entryCursor;
-
-            if (entry.type === 'group') {
-              const selectedCount = entry.items.filter((item) => selected.has(item.value)).length;
-              const radio =
-                selectedCount === entry.items.length
-                  ? S_RADIO_ACTIVE
-                  : selectedCount > 0
-                    ? pc.yellow('◐')
-                    : S_RADIO_INACTIVE;
-              const label = isCursor ? pc.underline(pc.bold(entry.group)) : pc.bold(entry.group);
-              const prefix = isCursor ? pc.cyan('❯') : ' ';
-              const disclosure = pc.dim(entry.collapsed ? '▸' : '▾');
-              itemLines.push(`${S_BAR} ${prefix} ${disclosure} ${radio} ${label}`);
-              continue;
+          if (!srch)
+            out.push(bar(), dbar('↑↓ move, ←→ collapse/expand, space select, enter confirm'));
+          return [...out, D('└')];
+        };
+        const buildItems = (lim: number): string[] => {
+          if (!filt.length) {
+            const lm = q ? lk?.items.filter((i) => hit(i, q)) : undefined;
+            return [
+              dbar(
+                lm?.length
+                  ? `Already included: ${lm.map((i) => i.label).join(', ')}`
+                  : 'No matches found'
+              ),
+            ];
+          }
+          const st0 = Math.max(0, Math.min(ec - Math.floor(lim / 2), ents.length - lim));
+          const end = Math.min(ents.length, st0 + lim);
+          const rows = ents.slice(st0, end).map((e, idx) => {
+            const isC = st0 + idx === ec,
+              pfx = isC ? pc.cyan('❯') : ' ';
+            if (e.type === 'group') {
+              const lbl = isC ? UL(B(e.group)) : B(e.group);
+              return `${S.bar} ${pfx} ${D(e.collapsed ? '▸' : '▾')} ${radio(getSelectAllState(sel, e.items))} ${lbl}`;
             }
-
-            const item = entry.item;
-            const isSelected = selected.has(item.value);
-            const radio = isSelected ? S_RADIO_ACTIVE : S_RADIO_INACTIVE;
-            const label = isCursor ? pc.underline(item.label) : item.label;
-            const hint = item.hint ? pc.dim(` (${item.hint})`) : '';
-
-            const prefix = isCursor ? pc.cyan('❯') : ' ';
-            const groupItems =
-              selectGroups && item.group ? filtered.filter((i) => i.group === item.group) : [];
-            const isLastInGroup = groupItems.at(-1) === item;
-            const tree = groupItems.length > 0 ? `${pc.dim(isLastInGroup ? '└─' : '├─')} ` : '';
-            itemLines.push(`${S_BAR} ${prefix} ${tree}${radio} ${label}${hint}`);
-          }
-
-          const hiddenBefore = visibleStart;
-          const hiddenAfter = entries.length - visibleEnd;
-          if (hiddenBefore > 0 || hiddenAfter > 0) {
-            const parts: string[] = [];
-            if (hiddenBefore > 0) parts.push(`↑ ${hiddenBefore} more`);
-            if (hiddenAfter > 0) parts.push(`↓ ${hiddenAfter} more`);
-            itemLines.push(`${S_BAR}  ${pc.dim(parts.join('  '))}`);
-          }
-
-          return itemLines;
+            const { item } = e,
+              grp = sg && item.group ? filt.filter((i) => i.group === item.group) : [];
+            const tree = grp.length ? `${D(grp.at(-1) === item ? '└─' : '├─')} ` : '';
+            const hint = item.hint ? D(` (${item.hint})`) : '';
+            return `${S.bar} ${pfx} ${tree}${sel.has(item.value) ? S.on : S.off} ${isC ? UL(item.label) : item.label}${hint}`;
+          });
+          const after = ents.length - end;
+          const more = [...(st0 ? [`↑ ${st0} more`] : []), ...(after ? [`↓ ${after} more`] : [])];
+          return more.length ? [...rows, dbar(more.join('  '))] : rows;
         };
 
-        const terminalRows =
-          process.stdout.rows && process.stdout.rows > 0 ? process.stdout.rows : undefined;
-        const maxFrameRows = terminalRows ? Math.max(1, terminalRows - 1) : undefined;
-
-        const fitFrame = (
-          includeDetail: boolean,
-          includeSelectedSummary: boolean
-        ): { itemLines: string[]; footerLines: string[]; frameRows: number } => {
-          const footerLines = buildFooterLines(includeDetail, includeSelectedSummary);
-          let visibleLimit = Math.max(1, maxVisible);
-          let itemLines = buildItemLines(visibleLimit);
-          let frameRows = countVisualRowsForLines(
-            [...lines, ...itemLines, ...footerLines],
-            columns
-          );
-
-          while (maxFrameRows && frameRows > maxFrameRows && visibleLimit > 1) {
-            visibleLimit -= 1;
-            itemLines = buildItemLines(visibleLimit);
-            frameRows = countVisualRowsForLines([...lines, ...itemLines, ...footerLines], columns);
+        const maxRows = process.stdout.rows > 0 ? Math.max(1, process.stdout.rows - 1) : undefined;
+        const fit = (incD: boolean, incS: boolean) => {
+          const footer = buildFooter(incD, incS);
+          for (let lim = Math.max(1, o.maxVisible ?? 8); ; lim--) {
+            const itemLines = buildItems(lim);
+            const rows = countVisualRowsForLines([...lines, ...itemLines, ...footer], cols);
+            if (!maxRows || rows <= maxRows || lim <= 1) return { itemLines, footer, rows };
           }
-
-          return { itemLines, footerLines, frameRows };
         };
-
-        let includeDetail = showDetail;
-        let includeSelectedSummary = showSelectedSummary;
-        let fitted = fitFrame(includeDetail, includeSelectedSummary);
-
-        // On very short terminals, preserve controls and selectable rows before
-        // optional context panes. The detail returns automatically when space grows.
-        if (maxFrameRows && fitted.frameRows > maxFrameRows && includeDetail) {
-          includeDetail = false;
-          fitted = fitFrame(includeDetail, includeSelectedSummary);
-        }
-        if (maxFrameRows && fitted.frameRows > maxFrameRows && includeSelectedSummary) {
-          includeSelectedSummary = false;
-          fitted = fitFrame(includeDetail, includeSelectedSummary);
-        }
-
-        lines.push(...fitted.itemLines, ...fitted.footerLines);
-      } else if (state === 'submit') {
-        // Final state - show what was selected (including locked)
-        const allSelectedLabels = [
-          ...(lockedSection ? lockedSection.items.map((i) => i.label) : []),
-          ...items.filter((item) => selected.has(item.value)).map((item) => item.label),
-        ];
-        lines.push(`${S_BAR}  ${pc.dim(allSelectedLabels.join(', '))}`);
-      } else if (state === 'cancel') {
-        lines.push(`${S_BAR}  ${pc.strikethrough(pc.dim('Cancelled'))}`);
+        let incD = o.showDetail ?? false,
+          incS = o.showSelectedSummary ?? true;
+        let f = fit(incD, incS);
+        if (maxRows && f.rows > maxRows && incD) f = fit((incD = false), incS);
+        if (maxRows && f.rows > maxRows && incS) f = fit(incD, (incS = false));
+        lines.push(...f.itemLines, ...f.footer);
+      } else {
+        lines.push(
+          st === 'submit' ? dbar(selLabels().join(', ')) : bar(pc.strikethrough(D('Cancelled')))
+        );
       }
-
-      // Write the clear sequence and next frame together. Clearing individual rows first
-      // makes larger prompts visibly flash between redraws in some terminals.
-      const clearPreviousFrame = lastRenderHeight > 0 ? `\x1b[${lastRenderHeight}A\x1b[J` : '';
-      process.stdout.write(clearPreviousFrame + lines.join('\n') + '\n');
-      // Use wrapped row count: logical lines can span multiple terminal rows when hints
-      // or labels exceed column width. Using lines.length alone under-counts and fails to
-      // clear the full previous frame, causing the prompt to re-print stale rows on redraw.
-      lastRenderHeight = countVisualRowsForLines(lines, process.stdout.columns);
+      process.stdout.write((lastH > 0 ? `\x1b[${lastH}A\x1b[J` : '') + lines.join('\n') + '\n');
+      lastH = countVisualRowsForLines(lines, process.stdout.columns);
     };
 
-    const cleanup = (): void => {
-      rl.removeListener('close', closeHandler);
-      process.stdin.removeListener('keypress', keypressHandler);
-      if (process.stdin.isTTY) {
-        process.stdin.setRawMode(false);
-      }
+    const finish = (st: 'submit' | 'cancel', val: T[] | symbol): void => {
+      if (done) return;
+      done = true;
+      render(st);
+      rl.removeListener('close', cancel);
+      process.stdin.removeListener('keypress', onKey);
+      if (process.stdin.isTTY) process.stdin.setRawMode(false);
       rl.close();
+      resolve(val);
     };
+    const cancel = () => finish('cancel', cancelSymbol);
 
-    let settled = false;
-
-    const submit = (): void => {
-      if (settled) return;
-      // If required and no locked items, don't allow submitting with no selection
-      if (required && selected.size === 0 && lockedValues.length === 0) {
-        return;
-      }
-      settled = true;
-      render('submit');
-      cleanup();
-      // Include locked values in the result
-      resolve([...lockedValues, ...Array.from(selected)]);
-    };
-
-    const cancel = (): void => {
-      if (settled) return;
-      settled = true;
-      render('cancel');
-      cleanup();
-      resolve(cancelSymbol);
-    };
-
-    // Treat end of input as a cancel. Without this, a non-TTY stdin (CI,
-    // piped input) that reaches EOF leaves the promise pending forever and
-    // the process exits 0 as if the prompt had succeeded.
-    const closeHandler = (): void => {
-      cancel();
-    };
-
-    // Handle keypresses
-    const keypressHandler = (_str: string, key: readline.Key): void => {
+    const onKey = (_str: string, key: Key): void => {
       if (!key) return;
-
-      const entries = buildSearchEntries(getFiltered(), selectGroups, collapsedGroups);
-      const hasSelectAll = selectAll && items.length > 0;
-      const cursorOffset = hasSelectAll ? 1 : 0;
-      const entry = entries[cursor - cursorOffset];
-
-      if (key.name === 'return') {
-        submit();
-        return;
-      }
-
-      if (key.name === 'escape' || (key.ctrl && key.name === 'c')) {
-        cancel();
-        return;
-      }
-
-      if (key.name === 'up') {
-        cursor = Math.max(0, cursor - 1);
-        render();
-        return;
-      }
-
-      if (key.name === 'down') {
-        cursor = Math.min(entries.length + cursorOffset - 1, cursor + 1);
-        render();
-        return;
-      }
-
-      if (selectGroups && key.name === 'right') {
-        if (entry?.type === 'group' && entry.collapsed) {
-          collapsedGroups.delete(entry.group);
-          render();
-        }
-        return;
-      }
-
-      if (selectGroups && key.name === 'left') {
-        const group = entry?.type === 'group' ? entry.group : entry?.item.group;
-        if (group) {
-          collapsedGroups.add(group);
-          const collapsedEntries = buildSearchEntries(getFiltered(), selectGroups, collapsedGroups);
-          cursor =
-            collapsedEntries.findIndex(
-              (collapsedEntry) => collapsedEntry.type === 'group' && collapsedEntry.group === group
-            ) + cursorOffset;
-          render();
-        }
-        return;
-      }
-
-      if (key.name === 'space') {
-        if (hasSelectAll && cursor === 0) {
-          toggleAllItems(selected, items);
-        } else {
-          toggleSearchEntry(selected, entry);
-        }
-        render();
-        return;
-      }
-      if (key.ctrl && key.name === 'a') {
-        const filtered = getFiltered();
-        const allSelected = filtered.every((item) => selected.has(item.value));
-        for (const item of filtered) {
-          if (allSelected) selected.delete(item.value);
-          else selected.add(item.value);
-        }
-        render();
-        return;
-      }
-
-      if (key.name === 'backspace') {
-        query = query.slice(0, -1);
-        cursor = 0;
-        render();
-        return;
-      }
-
-      // Regular character input
-      if (searchable && key.sequence && !key.ctrl && !key.meta && key.sequence.length === 1) {
-        query += key.sequence;
-        cursor = 0;
-        render();
-        return;
-      }
+      const ents = buildSearchEntries(getFilt(), sg, col),
+        off = sa && items.length > 0 ? 1 : 0;
+      const entry = ents[cur - off],
+        k = key.name;
+      if (k === 'return')
+        return !o.required || sel.size > 0 || lkVals.length > 0
+          ? finish('submit', [...lkVals, ...sel])
+          : undefined;
+      if (k === 'escape' || (key.ctrl && k === 'c')) return cancel();
+      if (k === 'up' || k === 'down')
+        cur = k === 'up' ? Math.max(0, cur - 1) : Math.min(ents.length + off - 1, cur + 1);
+      else if (sg && k === 'right') {
+        if (entry?.type !== 'group' || !entry.collapsed) return;
+        col.delete(entry.group);
+      } else if (sg && k === 'left') {
+        const g = entry?.type === 'group' ? entry.group : entry?.item.group;
+        if (!g) return;
+        col.add(g);
+        cur =
+          buildSearchEntries(getFilt(), sg, col).findIndex(
+            (e) => e.type === 'group' && e.group === g
+          ) + off;
+      } else if (k === 'space')
+        off && cur === 0 ? toggleAllItems(sel, items) : toggleSearchEntry(sel, entry);
+      else if (key.ctrl && k === 'a') toggleAllItems(sel, getFilt());
+      else if (k === 'backspace') ((q = q.slice(0, -1)), (cur = 0));
+      else if (srch && key.sequence && !key.ctrl && !key.meta && key.sequence.length === 1)
+        ((q += key.sequence), (cur = 0));
+      else return;
+      render();
     };
 
-    process.stdin.on('keypress', keypressHandler);
-    rl.on('close', closeHandler);
-
-    // stdin may have already reached EOF before this prompt attached (an
-    // earlier readline consumer, such as a spinner, reads the stream), in
-    // which case the interface above never emits 'close'.
-    if (process.stdin.readableEnded || process.stdin.destroyed) {
-      cancel();
-      return;
-    }
-
-    // Initial render
+    process.stdin.on('keypress', onKey);
+    rl.on('close', cancel);
+    if (process.stdin.readableEnded || process.stdin.destroyed) return cancel();
     render();
   });
 }
