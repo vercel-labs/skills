@@ -8,21 +8,16 @@ const ZIP64_END_OF_CENTRAL_DIRECTORY = 0x06064b50;
 const ZIP64_END_OF_CENTRAL_DIRECTORY_LOCATOR = 0x07064b50;
 const ZIP_END_MIN_SIZE = 22;
 const ZIP_MAX_COMMENT_SIZE = 0xffff;
-const CP437_HIGH_BYTES = [
-  'ÇüéâäàåçêëèïîìÄÅ',
-  'ÉæÆôöòûùÿÖÜ¢£¥₧ƒ',
-  'áíóúñÑªº¿⌐¬½¼¡«»',
-  '░▒▓│┤╡╢╖╕╣║╗╝╜╛┐',
-  '└┴┬├─┼╞╟╚╔╩╦╠═╬╧',
-  '╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀',
-  'αßΓπΣσµτΦΘΩδ∞φε∩',
-  '≡±≥≤⌠⌡÷≈°∙·√ⁿ²■\u00a0',
-].join('');
+
+const CP437_HIGH_BYTES =
+  'ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■\u00a0';
 
 export interface ArchiveLimits {
   maxExtractedBytes: number;
   maxEntries: number;
 }
+
+const invalidArchive = (reason: string) => diagnostics.SKILLS_ARCHIVE_INVALID({ reason });
 
 function ensureRange(buffer: Buffer, offset: number, length: number, label: string): void {
   if (
@@ -32,45 +27,33 @@ function ensureRange(buffer: Buffer, offset: number, length: number, label: stri
     length < 0 ||
     offset + length > buffer.length
   ) {
-    throw diagnostics.SKILLS_ARCHIVE_INVALID({
-      reason: `Invalid zip archive: ${label} is out of bounds`,
-    });
+    throw invalidArchive(`Invalid zip archive: ${label} is out of bounds`);
   }
-}
-
-function findEndOfCentralDirectory(buffer: Buffer): number {
-  const minOffset = Math.max(0, buffer.length - ZIP_MAX_COMMENT_SIZE - ZIP_END_MIN_SIZE);
-  for (let offset = buffer.length - ZIP_END_MIN_SIZE; offset >= minOffset; offset--) {
-    if (buffer.readUInt32LE(offset) !== ZIP_END_OF_CENTRAL_DIRECTORY) continue;
-
-    const commentLength = buffer.readUInt16LE(offset + 20);
-    if (offset + ZIP_END_MIN_SIZE + commentLength === buffer.length) {
-      return offset;
-    }
-  }
-  return -1;
 }
 
 function readUInt64AsNumber(buffer: Buffer, offset: number, label: string): number {
   ensureRange(buffer, offset, 8, label);
   const value = buffer.readBigUInt64LE(offset);
   if (value > BigInt(Number.MAX_SAFE_INTEGER)) {
-    throw diagnostics.SKILLS_ARCHIVE_INVALID({
-      reason: `Invalid zip archive: ${label} exceeds the safe integer range`,
-    });
+    throw invalidArchive(`Invalid zip archive: ${label} exceeds the safe integer range`);
   }
   return Number(value);
+}
+
+function findEndOfCentralDirectory(buffer: Buffer): number {
+  const minOffset = Math.max(0, buffer.length - ZIP_MAX_COMMENT_SIZE - ZIP_END_MIN_SIZE);
+  for (let offset = buffer.length - ZIP_END_MIN_SIZE; offset >= minOffset; offset--) {
+    if (buffer.readUInt32LE(offset) !== ZIP_END_OF_CENTRAL_DIRECTORY) continue;
+    const commentLength = buffer.readUInt16LE(offset + 20);
+    if (offset + ZIP_END_MIN_SIZE + commentLength === buffer.length) return offset;
+  }
+  return -1;
 }
 
 function readCentralDirectory(
   buffer: Buffer,
   endOffset: number
-): {
-  entries: number;
-  offset: number;
-  size: number;
-  trailerOffset: number;
-} {
+): { entries: number; offset: number; size: number; trailerOffset: number } {
   const diskNumber = buffer.readUInt16LE(endOffset + 4);
   const centralDirectoryDisk = buffer.readUInt16LE(endOffset + 6);
   const entriesOnDisk = buffer.readUInt16LE(endOffset + 8);
@@ -83,21 +66,21 @@ function readCentralDirectory(
     size === 0xffffffff ||
     offset === 0xffffffff;
 
-  if (!usesZip64) {
-    if (diskNumber !== 0 || centralDirectoryDisk !== 0 || entriesOnDisk !== totalEntries) {
-      throw diagnostics.SKILLS_ARCHIVE_MULTI_DISK_ZIP();
-    }
-    return { entries: totalEntries, offset, size, trailerOffset: endOffset };
-  }
-
-  if (diskNumber !== 0 || centralDirectoryDisk !== 0) {
+  if (
+    diskNumber !== 0 ||
+    centralDirectoryDisk !== 0 ||
+    (!usesZip64 && entriesOnDisk !== totalEntries)
+  ) {
     throw diagnostics.SKILLS_ARCHIVE_MULTI_DISK_ZIP();
+  }
+  if (!usesZip64) {
+    return { entries: totalEntries, offset, size, trailerOffset: endOffset };
   }
 
   const locatorOffset = endOffset - 20;
   ensureRange(buffer, locatorOffset, 20, 'zip64 locator');
   if (buffer.readUInt32LE(locatorOffset) !== ZIP64_END_OF_CENTRAL_DIRECTORY_LOCATOR) {
-    throw diagnostics.SKILLS_ARCHIVE_INVALID({ reason: 'Invalid zip64 locator' });
+    throw invalidArchive('Invalid zip64 locator');
   }
   if (
     buffer.readUInt32LE(locatorOffset + 4) !== 0 ||
@@ -107,19 +90,16 @@ function readCentralDirectory(
   }
 
   const zip64EndOffset = readUInt64AsNumber(buffer, locatorOffset + 8, 'zip64 end offset');
+  const invalidZip64End = 'Invalid zip64 end of central directory';
   ensureRange(buffer, zip64EndOffset, 56, 'zip64 end of central directory');
   if (buffer.readUInt32LE(zip64EndOffset) !== ZIP64_END_OF_CENTRAL_DIRECTORY) {
-    throw diagnostics.SKILLS_ARCHIVE_INVALID({ reason: 'Invalid zip64 end of central directory' });
+    throw invalidArchive(invalidZip64End);
   }
 
   const recordSize = readUInt64AsNumber(buffer, zip64EndOffset + 4, 'zip64 end size');
-  if (recordSize < 44) {
-    throw diagnostics.SKILLS_ARCHIVE_INVALID({ reason: 'Invalid zip64 end of central directory' });
-  }
+  if (recordSize < 44) throw invalidArchive(invalidZip64End);
   ensureRange(buffer, zip64EndOffset, recordSize + 12, 'zip64 end of central directory');
-  if (zip64EndOffset + recordSize + 12 !== locatorOffset) {
-    throw diagnostics.SKILLS_ARCHIVE_INVALID({ reason: 'Invalid zip64 end of central directory' });
-  }
+  if (zip64EndOffset + recordSize + 12 !== locatorOffset) throw invalidArchive(invalidZip64End);
   if (
     buffer.readUInt32LE(zip64EndOffset + 16) !== 0 ||
     buffer.readUInt32LE(zip64EndOffset + 20) !== 0
@@ -147,13 +127,10 @@ function readCentralDirectory(
 
 function normalizeArchivePath(rawPath: string): string | null {
   if (!rawPath || rawPath.includes('\0')) return null;
-
   const path = rawPath.replace(/\\/g, '/');
   if (path.startsWith('/') || /^[A-Za-z]:/.test(path)) return null;
-
   const parts = path.split('/');
-  if (parts.some((part) => part === '..')) return null;
-
+  if (parts.includes('..')) return null;
   const normalized = parts.filter((part) => part && part !== '.').join('/');
   if (!normalized && !path.endsWith('/')) return null;
   return path.endsWith('/') && normalized ? `${normalized}/` : normalized;
@@ -166,19 +143,14 @@ function findExtraField(
   targetId: number
 ): Buffer | null {
   const extraEnd = extraOffset + extraLength;
-  let offset = extraOffset;
-  while (offset < extraEnd) {
-    if (offset + 4 > extraEnd)
-      throw diagnostics.SKILLS_ARCHIVE_INVALID({ reason: 'Invalid zip extra field' });
-
+  for (let offset = extraOffset; offset < extraEnd;) {
+    if (offset + 4 > extraEnd) throw invalidArchive('Invalid zip extra field');
     const id = buffer.readUInt16LE(offset);
     const size = buffer.readUInt16LE(offset + 2);
     const dataOffset = offset + 4;
     ensureRange(buffer, dataOffset, size, 'zip extra field');
-    if (dataOffset + size > extraEnd)
-      throw diagnostics.SKILLS_ARCHIVE_INVALID({ reason: 'Invalid zip extra field' });
+    if (dataOffset + size > extraEnd) throw invalidArchive('Invalid zip extra field');
     if (id === targetId) return buffer.subarray(dataOffset, dataOffset + size);
-
     offset = dataOffset + size;
   }
   return null;
@@ -188,7 +160,7 @@ function decodeFileName(bytes: Buffer, isUtf8: boolean, unicodePathExtra: Buffer
   if (isUtf8) {
     return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
   }
-
+  // Info-ZIP Unicode Path extra field (0x7075): version 1 + CRC32 of raw name + UTF-8 bytes.
   if (
     unicodePathExtra &&
     unicodePathExtra.length >= 5 &&
@@ -197,12 +169,11 @@ function decodeFileName(bytes: Buffer, isUtf8: boolean, unicodePathExtra: Buffer
   ) {
     return new TextDecoder('utf-8', { fatal: true }).decode(unicodePathExtra.subarray(5));
   }
-
-  let result = '';
+  let decoded = '';
   for (const byte of bytes) {
-    result += byte < 0x80 ? String.fromCharCode(byte) : CP437_HIGH_BYTES[byte - 0x80]!;
+    decoded += byte < 0x80 ? String.fromCharCode(byte) : CP437_HIGH_BYTES[byte - 0x80]!;
   }
-  return result;
+  return decoded;
 }
 
 function readZip64EntryValues(
@@ -211,84 +182,72 @@ function readZip64EntryValues(
   extraLength: number,
   values: {
     compressedSize: number;
-    diskStart: number;
-    localHeaderOffset: number;
     uncompressedSize: number;
+    localHeaderOffset: number;
+    diskStart: number;
   }
-): typeof values {
+) {
+  let { compressedSize, uncompressedSize, localHeaderOffset, diskStart } = values;
   const needsZip64 =
-    values.uncompressedSize === 0xffffffff ||
-    values.compressedSize === 0xffffffff ||
-    values.localHeaderOffset === 0xffffffff ||
-    values.diskStart === 0xffff;
+    uncompressedSize === 0xffffffff ||
+    compressedSize === 0xffffffff ||
+    localHeaderOffset === 0xffffffff ||
+    diskStart === 0xffff;
 
   if (!needsZip64) {
-    if (values.diskStart !== 0) throw diagnostics.SKILLS_ARCHIVE_MULTI_DISK_ZIP();
-    return values;
+    if (diskStart !== 0) throw diagnostics.SKILLS_ARCHIVE_MULTI_DISK_ZIP();
+    return { compressedSize, uncompressedSize, localHeaderOffset };
   }
 
   const zip64Extra = findExtraField(buffer, extraOffset, extraLength, 0x0001);
-  if (!zip64Extra)
-    throw diagnostics.SKILLS_ARCHIVE_INVALID({ reason: 'Invalid zip64 extra field' });
+  if (!zip64Extra) throw invalidArchive('Invalid zip64 extra field');
 
   let valueOffset = 0;
   const readNextUInt64 = (label: string): number => {
     if (valueOffset + 8 > zip64Extra.length) {
-      throw diagnostics.SKILLS_ARCHIVE_INVALID({
-        reason: `Invalid zip64 extra field: missing ${label}`,
-      });
+      throw invalidArchive(`Invalid zip64 extra field: missing ${label}`);
     }
     const value = readUInt64AsNumber(zip64Extra, valueOffset, `zip64 ${label}`);
     valueOffset += 8;
     return value;
   };
 
-  const resolved = { ...values };
-  if (resolved.uncompressedSize === 0xffffffff) {
-    resolved.uncompressedSize = readNextUInt64('uncompressed size');
-  }
-  if (resolved.compressedSize === 0xffffffff) {
-    resolved.compressedSize = readNextUInt64('compressed size');
-  }
-  if (resolved.localHeaderOffset === 0xffffffff) {
-    resolved.localHeaderOffset = readNextUInt64('local header offset');
-  }
-  if (resolved.diskStart === 0xffff) {
+  if (uncompressedSize === 0xffffffff) uncompressedSize = readNextUInt64('uncompressed size');
+  if (compressedSize === 0xffffffff) compressedSize = readNextUInt64('compressed size');
+  if (localHeaderOffset === 0xffffffff) localHeaderOffset = readNextUInt64('local header offset');
+  if (diskStart === 0xffff) {
     if (valueOffset + 4 > zip64Extra.length) {
-      throw diagnostics.SKILLS_ARCHIVE_INVALID({
-        reason: 'Invalid zip64 extra field: missing disk start',
-      });
+      throw invalidArchive('Invalid zip64 extra field: missing disk start');
     }
-    resolved.diskStart = zip64Extra.readUInt32LE(valueOffset);
+    diskStart = zip64Extra.readUInt32LE(valueOffset);
   }
-  if (resolved.diskStart !== 0) {
-    throw diagnostics.SKILLS_ARCHIVE_MULTI_DISK_ZIP();
-  }
-  return resolved;
+  if (diskStart !== 0) throw diagnostics.SKILLS_ARCHIVE_MULTI_DISK_ZIP();
+  return { compressedSize, uncompressedSize, localHeaderOffset };
 }
 
+/**
+ * Parse and validate a ZIP archive in memory, enforcing entry count,
+ * unpacked size, path safety, link rejection, header consistency, and CRC32.
+ */
 export function readZipArchive(
   bytes: Uint8Array,
   limits: ArchiveLimits
 ): { files: Map<string, Uint8Array>; executables: Set<string> } {
   const buffer = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const endOffset = findEndOfCentralDirectory(buffer);
-  if (endOffset < 0) throw diagnostics.SKILLS_ARCHIVE_INVALID({ reason: 'Invalid zip archive' });
+  if (endOffset < 0) throw invalidArchive('Invalid zip archive');
 
   const centralDirectory = readCentralDirectory(buffer, endOffset);
-  const totalEntries = centralDirectory.entries;
-  if (totalEntries > limits.maxEntries) {
+  if (centralDirectory.entries > limits.maxEntries) {
     throw diagnostics.SKILLS_ARCHIVE_TOO_MANY_FILES({
-      count: totalEntries,
+      count: centralDirectory.entries,
       max: limits.maxEntries,
     });
   }
 
   ensureRange(buffer, centralDirectory.offset, centralDirectory.size, 'central directory');
   if (centralDirectory.offset + centralDirectory.size > centralDirectory.trailerOffset) {
-    throw diagnostics.SKILLS_ARCHIVE_INVALID({
-      reason: 'Invalid zip archive: central directory overlaps archive trailer',
-    });
+    throw invalidArchive('Invalid zip archive: central directory overlaps archive trailer');
   }
 
   const files = new Map<string, Uint8Array>();
@@ -296,68 +255,64 @@ export function readZipArchive(
   let extractedBytes = 0;
   let offset = centralDirectory.offset;
 
-  for (let index = 0; index < totalEntries; index++) {
+  for (let index = 0; index < centralDirectory.entries; index++) {
     ensureRange(buffer, offset, 46, 'central directory entry');
     if (buffer.readUInt32LE(offset) !== ZIP_CENTRAL_DIRECTORY_HEADER) {
-      throw diagnostics.SKILLS_ARCHIVE_INVALID({ reason: 'Invalid zip central directory entry' });
+      throw invalidArchive('Invalid zip central directory entry');
     }
 
     const flags = buffer.readUInt16LE(offset + 8);
     const method = buffer.readUInt16LE(offset + 10);
     const expectedChecksum = buffer.readUInt32LE(offset + 16);
-    let compressedSize = buffer.readUInt32LE(offset + 20);
-    let uncompressedSize = buffer.readUInt32LE(offset + 24);
     const fileNameLength = buffer.readUInt16LE(offset + 28);
     const extraLength = buffer.readUInt16LE(offset + 30);
     const commentLength = buffer.readUInt16LE(offset + 32);
-    let diskStart = buffer.readUInt16LE(offset + 34);
     const externalAttributes = buffer.readUInt32LE(offset + 38);
-    let localHeaderOffset = buffer.readUInt32LE(offset + 42);
     const variableSize = fileNameLength + extraLength + commentLength;
     ensureRange(buffer, offset + 46, variableSize, 'central directory entry data');
 
     const nameStart = offset + 46;
     const extraOffset = nameStart + fileNameLength;
-    ({ compressedSize, diskStart, localHeaderOffset, uncompressedSize } = readZip64EntryValues(
+    const { compressedSize, uncompressedSize, localHeaderOffset } = readZip64EntryValues(
       buffer,
       extraOffset,
       extraLength,
       {
-        compressedSize,
-        diskStart,
-        localHeaderOffset,
-        uncompressedSize,
+        compressedSize: buffer.readUInt32LE(offset + 20),
+        uncompressedSize: buffer.readUInt32LE(offset + 24),
+        diskStart: buffer.readUInt16LE(offset + 34),
+        localHeaderOffset: buffer.readUInt32LE(offset + 42),
       }
-    ));
-    const centralFileName = buffer.subarray(nameStart, nameStart + fileNameLength);
+    );
+
+    const centralFileName = buffer.subarray(nameStart, extraOffset);
     const rawFileName = decodeFileName(
       centralFileName,
       Boolean(flags & 0x800),
       findExtraField(buffer, extraOffset, extraLength, 0x7075)
     );
     const fileName = normalizeArchivePath(rawFileName);
-    if (fileName === null) {
-      throw diagnostics.SKILLS_ARCHIVE_UNSAFE_PATH({ path: rawFileName });
-    }
-    if (flags & 0x1) {
-      throw diagnostics.SKILLS_ARCHIVE_ENCRYPTED_ENTRY();
-    }
+    if (fileName === null) throw diagnostics.SKILLS_ARCHIVE_UNSAFE_PATH({ path: rawFileName });
+    if (flags & 0x1) throw diagnostics.SKILLS_ARCHIVE_ENCRYPTED_ENTRY();
+
+    // Reject symlinks and other non-regular/non-directory Unix file types.
     const fileType = (externalAttributes >>> 16) & 0o170000;
     if (fileType !== 0 && fileType !== 0o100000 && fileType !== 0o040000) {
       throw diagnostics.SKILLS_ARCHIVE_LINK_ENTRY();
     }
-    const isDirectory = rawFileName.replace(/\\/g, '/').endsWith('/') || fileType === 0o040000;
-    offset += 46 + variableSize;
 
+    offset += 46 + variableSize;
     extractedBytes += uncompressedSize;
     if (extractedBytes > limits.maxExtractedBytes) {
       throw diagnostics.SKILLS_ARCHIVE_TOO_LARGE({ maxBytes: limits.maxExtractedBytes });
     }
+
+    const isDirectory = rawFileName.replace(/\\/g, '/').endsWith('/') || fileType === 0o040000;
     if (isDirectory) continue;
 
     ensureRange(buffer, localHeaderOffset, 30, 'local file header');
     if (buffer.readUInt32LE(localHeaderOffset) !== ZIP_LOCAL_FILE_HEADER) {
-      throw diagnostics.SKILLS_ARCHIVE_INVALID({ reason: 'Invalid zip local file header' });
+      throw invalidArchive('Invalid zip local file header');
     }
 
     const localFlags = buffer.readUInt16LE(localHeaderOffset + 6);
@@ -373,17 +328,13 @@ export function readZipArchive(
     );
     const localFileName = buffer.subarray(localNameOffset, localNameOffset + localFileNameLength);
     if (localFlags !== flags || localMethod !== method || !localFileName.equals(centralFileName)) {
-      throw diagnostics.SKILLS_ARCHIVE_INVALID({
-        reason: 'Zip local header does not match central directory',
-      });
+      throw invalidArchive('Zip local header does not match central directory');
     }
 
-    const dataOffset = localHeaderOffset + 30 + localFileNameLength + localExtraLength;
+    const dataOffset = localNameOffset + localFileNameLength + localExtraLength;
     ensureRange(buffer, dataOffset, compressedSize, 'file data');
     if (dataOffset + compressedSize > centralDirectory.offset) {
-      throw diagnostics.SKILLS_ARCHIVE_INVALID({
-        reason: 'Invalid zip archive: file data overlaps central directory',
-      });
+      throw invalidArchive('Invalid zip archive: file data overlaps central directory');
     }
 
     const compressed = buffer.subarray(dataOffset, dataOffset + compressedSize);
@@ -391,27 +342,22 @@ export function readZipArchive(
     if (method === 0) {
       contents = compressed;
     } else if (method === 8) {
-      contents = inflateRawSync(compressed, {
-        maxOutputLength: uncompressedSize + 1,
-      });
+      // Bound decompression output so zip bombs fail before exhausting memory.
+      contents = inflateRawSync(compressed, { maxOutputLength: uncompressedSize + 1 });
     } else {
       throw diagnostics.SKILLS_ARCHIVE_UNSUPPORTED_COMPRESSION({ method });
     }
 
-    if (contents.byteLength !== uncompressedSize) {
-      throw diagnostics.SKILLS_ARCHIVE_INVALID({ reason: 'Zip entry size mismatch' });
-    }
-    if (crc32(contents) !== expectedChecksum) {
-      throw diagnostics.SKILLS_ARCHIVE_INVALID({ reason: 'Zip entry checksum mismatch' });
-    }
+    if (contents.byteLength !== uncompressedSize) throw invalidArchive('Zip entry size mismatch');
+    if (crc32(contents) !== expectedChecksum) throw invalidArchive('Zip entry checksum mismatch');
+
     files.set(fileName, new Uint8Array(contents));
     if ((externalAttributes >>> 16) & 0o111) executables.add(fileName);
     else executables.delete(fileName);
   }
 
   if (offset !== centralDirectory.offset + centralDirectory.size) {
-    throw diagnostics.SKILLS_ARCHIVE_INVALID({ reason: 'Invalid zip central directory size' });
+    throw invalidArchive('Invalid zip central directory size');
   }
-
   return { files, executables };
 }
