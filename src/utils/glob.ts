@@ -8,6 +8,87 @@ interface Extglob {
   end: number;
 }
 
+interface NumericBraceRange {
+  kind: 'numeric';
+  start: bigint;
+  end: bigint;
+  step: bigint;
+  min: bigint;
+  max: bigint;
+  padWidth: number;
+  maxLen: number;
+  endIndex: number;
+}
+
+interface AlphaBraceRange {
+  kind: 'alpha';
+  start: number;
+  end: number;
+  step: number;
+  min: number;
+  max: number;
+  endIndex: number;
+}
+
+type BraceRange = NumericBraceRange | AlphaBraceRange;
+
+const NUMERIC_RANGE_RE = /^(-?\d+)\.\.(-?\d+)(?:\.\.(-?\d+))?$/;
+const ALPHA_RANGE_RE = /^([a-zA-Z])\.\.([a-zA-Z])(?:\.\.(-?\d+))?$/;
+const PADDED_NUMBER_RE = /^-?0\d/;
+
+function parseBraceRange(body: string, endIndex: number): BraceRange | null {
+  const num = NUMERIC_RANGE_RE.exec(body);
+  if (num) {
+    const startRaw = num[1]!;
+    const endRaw = num[2]!;
+    const stepRaw = num[3];
+    const start = BigInt(startRaw);
+    const end = BigInt(endRaw);
+    let step = stepRaw !== undefined ? BigInt(stepRaw) : 1n;
+    if (step < 0n) step = -step;
+    if (step === 0n) step = 1n;
+    const min = start <= end ? start : end;
+    const max = start <= end ? end : start;
+    const padWidth =
+      PADDED_NUMBER_RE.test(startRaw) || PADDED_NUMBER_RE.test(endRaw)
+        ? Math.max(startRaw.length, endRaw.length)
+        : 0;
+    const maxLen = Math.max(padWidth, start.toString().length, end.toString().length);
+    return { kind: 'numeric', start, end, step, min, max, padWidth, maxLen, endIndex };
+  }
+
+  const alpha = ALPHA_RANGE_RE.exec(body);
+  if (alpha) {
+    const start = alpha[1]!.charCodeAt(0);
+    const end = alpha[2]!.charCodeAt(0);
+    const stepRaw = alpha[3];
+    let stepBig = stepRaw !== undefined ? BigInt(stepRaw) : 1n;
+    if (stepBig < 0n) stepBig = -stepBig;
+    if (stepBig === 0n) stepBig = 1n;
+    // Max ASCII distance between 'A' (65) and 'z' (122) is 57; any step >= 128 only matches `start`.
+    const step = stepBig >= 128n ? 128 : Number(stepBig);
+    const min = start <= end ? start : end;
+    const max = start <= end ? end : start;
+    return { kind: 'alpha', start, end, step, min, max, endIndex };
+  }
+
+  return null;
+}
+
+function formatNumericRangeValue(value: bigint, padWidth: number): string {
+  if (padWidth === 0) return value.toString();
+  if (value < 0n) return `-${(-value).toString().padStart(padWidth - 1, '0')}`;
+  return value.toString().padStart(padWidth, '0');
+}
+
+function matchesNumericRange(token: string, range: NumericBraceRange): boolean {
+  const value = BigInt(token);
+  if (value < range.min || value > range.max) return false;
+  const diff = range.start <= range.end ? value - range.start : range.start - value;
+  if (diff % range.step !== 0n) return false;
+  return token === formatNumericRangeValue(value, range.padWidth);
+}
+
 function findCharClassEnd(pattern: string, start: number): number {
   let i = start + 1;
   if (pattern[i] === '!' || pattern[i] === '^') i++;
@@ -72,11 +153,19 @@ function parseStructure(pattern: string): {
   alts: Map<number, number[]>;
   exits: Map<number, number>;
   extglobs: Map<number, Extglob>;
+  ranges: Map<number, BraceRange>;
 } {
   const alts = new Map<number, number[]>();
   const exits = new Map<number, number>();
   const extglobs = new Map<number, Extglob>();
-  const stack: { open: number; starts: number[]; commas: number[] }[] = [];
+  const ranges = new Map<number, BraceRange>();
+  const stack: {
+    open: number;
+    starts: number[];
+    commas: number[];
+    hasInnerComma: boolean;
+    rangeKeys: number[];
+  }[] = [];
 
   for (let i = 0; i < pattern.length; i++) {
     const c = pattern[i];
@@ -92,7 +181,7 @@ function parseStructure(pattern: string): {
       continue;
     }
     if (c === '{') {
-      stack.push({ open: i, starts: [i + 1], commas: [] });
+      stack.push({ open: i, starts: [i + 1], commas: [], hasInnerComma: false, rangeKeys: [] });
     } else if (c === ',' && stack.length > 0) {
       const top = stack[stack.length - 1]!;
       top.commas.push(i);
@@ -103,15 +192,28 @@ function parseStructure(pattern: string): {
         alts.set(top.open, top.starts);
         for (const comma of top.commas) exits.set(comma, i + 1);
         exits.set(i, i + 1);
+        if (stack.length > 0) stack[stack.length - 1]!.hasInnerComma = true;
+      } else if (top.hasInnerComma) {
+        if (stack.length > 0) stack[stack.length - 1]!.hasInnerComma = true;
+      } else {
+        const range = parseBraceRange(pattern.slice(top.open + 1, i), i + 1);
+        if (range) {
+          ranges.set(top.open, range);
+          if (stack.length > 0) stack[stack.length - 1]!.rangeKeys.push(top.open);
+        } else {
+          // A `{...}` with no commas anywhere inside and not itself a valid range
+          // stays literal (matching brace-expansion), so drop any inner ranges.
+          for (const key of top.rangeKeys) ranges.delete(key);
+        }
       }
     }
   }
 
-  return { alts, exits, extglobs };
+  return { alts, exits, extglobs, ranges };
 }
 
 function matchGlobInternal(path: string, pattern: string, subMemo: Map<string, boolean>): boolean {
-  const { alts, exits, extglobs } = parseStructure(pattern);
+  const { alts, exits, extglobs, ranges } = parseStructure(pattern);
   const pLen = pattern.length;
   const sLen = path.length;
   const stride = sLen + 1;
@@ -148,6 +250,52 @@ function matchGlobInternal(path: string, pattern: string, subMemo: Map<string, b
       res = si === sLen;
     } else if (alts.has(p)) {
       res = alts.get(p)!.some((start) => match(start, si));
+    } else if (ranges.has(p)) {
+      const range = ranges.get(p)!;
+      if (range.kind === 'alpha') {
+        if (si < sLen) {
+          const code = path.charCodeAt(si);
+          if (code >= range.min && code <= range.max) {
+            const diff = range.start <= range.end ? code - range.start : range.start - code;
+            res = diff % range.step === 0 && match(range.endIndex, si + 1);
+          }
+        }
+      } else if (si < sLen) {
+        const hasMinus = path[si] === '-';
+        if (!hasMinus || range.min < 0n) {
+          const digitStart = hasMinus ? si + 1 : si;
+          const limit = Math.min(sLen, si + range.maxLen);
+          let digitEnd = digitStart;
+          while (digitEnd < limit) {
+            const code = path.charCodeAt(digitEnd);
+            if (code < 48 || code > 57) break;
+            digitEnd++;
+          }
+          if (digitEnd > digitStart) {
+            if (range.padWidth > 0) {
+              const ej = si + range.padWidth;
+              if (
+                digitEnd === ej &&
+                matchesNumericRange(path.slice(si, ej), range) &&
+                match(range.endIndex, ej)
+              ) {
+                res = true;
+              }
+            } else if (path[digitStart] === '0') {
+              // Unpadded integers never start with `0` unless the value is literally `0`.
+              if (!hasMinus && matchesNumericRange('0', range) && match(range.endIndex, si + 1)) {
+                res = true;
+              }
+            } else {
+              for (let ej = digitStart + 1; !res && ej <= digitEnd; ej++) {
+                if (matchesNumericRange(path.slice(si, ej), range) && match(range.endIndex, ej)) {
+                  res = true;
+                }
+              }
+            }
+          }
+        }
+      }
     } else if (extglobs.has(p)) {
       const ext = extglobs.get(p)!;
       const slash = path.indexOf('/', si);
@@ -223,9 +371,10 @@ function matchGlobInternal(path: string, pattern: string, subMemo: Map<string, b
 
 /**
  * Memoized glob matcher supporting `*`, `**`, `?`, `[...]` (with `!` or `^`
- * negation and ranges), `{a,b}` alternation, and extglobs (`!(...)`, `@(...)`,
- * `?(...)`, `+(...)`, `*(...)`). Runs in polynomial time with no RegExp
- * backtracking.
+ * negation and ranges), `{a,b}` alternation, `{start..end[..step]}` numeric
+ * and alphabetic brace sequences, and extglobs (`!(...)`, `@(...)`, `?(...)`,
+ * `+(...)`, `*(...)`). Runs in polynomial time with no RegExp backtracking or
+ * range expansion.
  */
 export function fallbackMatchesGlob(path: string, pattern: string): boolean {
   return matchGlobInternal(path, pattern, new Map());
