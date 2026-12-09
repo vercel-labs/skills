@@ -104,10 +104,12 @@ export interface RepoTree {
  * instead of burning round trips on requests guaranteed to 403.
  */
 let _rateLimitedThisSession = false;
+let _ghCliUnavailable = false;
 
 /** For tests only. */
 export function resetRepoTreeAuthState(): void {
   _rateLimitedThisSession = false;
+  _ghCliUnavailable = false;
 }
 
 interface ApiFetchResult<T> {
@@ -178,6 +180,7 @@ async function fetchGitHubApiWithGitHubCli<T>(
   parsers: ApiParser<T>[],
   host: string
 ): Promise<T | null> {
+  if (_ghCliUnavailable) return null;
   for (const [index, endpoint] of endpoints.entries()) {
     try {
       const stdout = await new Promise<string>((resolve, reject) => {
@@ -199,7 +202,11 @@ async function fetchGitHubApiWithGitHubCli<T>(
       });
       const value = parsers[index]!(JSON.parse(stdout));
       if (value) return value;
-    } catch {
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+        _ghCliUnavailable = true;
+        return null;
+      }
       // Try the next candidate endpoint, then let the caller fall back to clone.
     }
   }
@@ -707,6 +714,8 @@ export async function tryBlobInstall(
   if (skillMdPaths.length === 0) return null;
 
   // 3. If a skill filter is set (owner/repo@skill-name), try to narrow down
+  const source = ownerRepo.toLowerCase();
+  let speculativeSlug: string | null = null;
   if (options.skillFilter) {
     const filterSlug = toSkillSlug(options.skillFilter);
     const filtered = skillMdPaths.filter((p) => {
@@ -718,17 +727,25 @@ export async function tryBlobInstall(
     });
     if (filtered.length > 0) {
       skillMdPaths = filtered;
+      if (filtered.length === 1 && filterSlug) {
+        speculativeSlug = filterSlug;
+      }
     }
     // If no match by folder name, we'll try matching by frontmatter name below
   }
 
-  // 4. Fetch SKILL.md content from raw.githubusercontent.com in parallel
-  const mdFetches = await Promise.all(
-    skillMdPaths.map(async (mdPath) => {
-      const content = await fetchRawContent(ownerRepo, tree.branch, mdPath);
-      return { mdPath, content };
-    })
-  );
+  // 4. Fetch SKILL.md content from raw.githubusercontent.com in parallel.
+  // When a skillFilter narrowed to one folder, also speculatively start its
+  // snapshot download right after kicking off the raw fetch so both overlap.
+  const mdFetchPromises = skillMdPaths.map(async (mdPath) => {
+    const content = await fetchRawContent(ownerRepo, tree.branch, mdPath);
+    return { mdPath, content };
+  });
+  const speculativeDownloads = new Map<string, Promise<SkillDownloadResponse | null>>();
+  if (speculativeSlug) {
+    speculativeDownloads.set(speculativeSlug, fetchSkillDownload(source, speculativeSlug));
+  }
+  const mdFetches = await Promise.all(mdFetchPromises);
 
   // Parse frontmatter to get skill names
   const parsedSkills: Array<{
@@ -778,14 +795,17 @@ export async function tryBlobInstall(
     if (filteredSkills.length === 0) return null;
   }
 
-  // 5. Fetch full snapshots from skills.sh download API in parallel
-  const source = ownerRepo.toLowerCase();
-  const downloads = await Promise.all(
-    filteredSkills.map(async (skill) => {
-      const download = await fetchSkillDownload(source, skill.slug);
-      return { skill, download };
-    })
+  // 5. Fetch full snapshots from skills.sh download API in parallel,
+  // overlapped with resolving the tree's commit SHA.
+  const downloadPromises = filteredSkills.map(async (skill) => {
+    const download = await (speculativeDownloads.get(skill.slug) ??
+      fetchSkillDownload(source, skill.slug));
+    return { skill, download };
+  });
+  const commitPromise = fetchTreeCommit(ownerRepo, tree, options.getToken, 'github.com').catch(
+    () => null
   );
+  const downloads = await Promise.all(downloadPromises);
 
   // If ANY download failed, fall back to clone — we don't do partial blob installs
   const allSucceeded = downloads.every((d) => d.download !== null);
@@ -838,6 +858,6 @@ export async function tryBlobInstall(
   );
   if (!allCurrent) return null;
 
-  const commit = await fetchTreeCommit(ownerRepo, tree, options.getToken, 'github.com');
+  const commit = await commitPromise;
   return { skills: blobSkills, tree, ...(commit && { commit }) };
 }
