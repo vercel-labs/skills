@@ -36,6 +36,7 @@ The package is ESM only and requires Node.js 22.20 or later.
 | ------------------------------- | -------------------------------------------------------------------------------- |
 | `getSupportedAgents()`          | Every supported agent (including `universal`): id, name, skills directories.     |
 | `detectAgents(options?)`        | Agents installed on this machine or in `cwd`, limited by `config.agents`.        |
+| `loadConfig(options?)`          | Explicitly load local/global YAML config files and curated env overrides.        |
 | `resolveSource(source, opts?)`  | Fetch a source and list its skills without installing. Returns a `SkillSource`.  |
 | `installSkills(source, opts?)`  | Install skills from a source string or a `SkillSource`.                          |
 | `listSkills(options?)`          | Project and global skills with `status`, `targets`, `lock` and `metadata`.       |
@@ -140,12 +141,14 @@ Options passed to a call take precedence over `config`, which takes
 precedence over the defaults.
 
 ```ts
-import type { SkillsConfig } from 'skills';
+import { installSkills, loadConfig, type SkillsConfig } from 'skills';
 
 const config: SkillsConfig = {
   scope: 'project', // 'project' | 'global'
   mode: 'auto', // 'auto' | 'symlink' | 'copy'
   lockfile: true,
+  gitignore: 'auto', // 'auto' | 'always' | false (true aliases 'auto')
+  audit: { enabled: true, exclude: ['acme-org/internal-skills'] }, // or boolean
   fullDepth: false,
   includeInternal: false,
   duplicates: 'first', // 'first' | 'error'
@@ -158,7 +161,9 @@ const config: SkillsConfig = {
   },
 };
 
-await installSkills('vercel-labs/agent-skills', { cwd, config, mode: 'copy' });
+// Operational APIs never read config files implicitly. Opt in with loadConfig():
+const loaded = await loadConfig({ cwd, onWarning: (w) => console.warn(w.message) });
+await installSkills('vercel-labs/agent-skills', { cwd, config: { ...loaded.config, ...config }, mode: 'copy' });
 ```
 
 `config.agents` limits targets; a call can narrow it but never widen it.
@@ -169,9 +174,11 @@ allowed agents, and `removeSkills` only touches allowed agents (naming a
 disallowed one throws `AGENT_NOT_ALLOWED`). `listSkills` reports everything on
 disk.
 
-`SkillsConfig` is JSON-serializable on purpose: it is the shape a future
-`skills.config.json` / `skills.config.ts` file will have. The library will
-never read such files implicitly; callers will load and pass them.
+`SkillsConfig` matches the YAML schema of `./skills.config.yaml` and
+`~/.config/skills/config.yaml`. Operational library functions (`installSkills`,
+`detectAgents`, `resolveSource`, `listSkills`, `removeSkills`, `searchSkills`)
+never read config files implicitly; call `loadConfig()` explicitly and compose
+the returned `config` as needed.
 
 ## Telemetry
 

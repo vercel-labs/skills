@@ -37,6 +37,7 @@ export function resolveSkillLocations(
 
   for (const skill of discovered) {
     const normalizedPath = normalizeSkillPath(skill.skillPath);
+    const nameKey = normalizeSkillName(skill.name);
     discoveredPaths.add(normalizedPath);
 
     const lowerPath = normalizedPath.toLowerCase();
@@ -44,10 +45,9 @@ export function resolveSkillLocations(
     casePaths.add(normalizedPath);
     pathsByLowerPath.set(lowerPath, casePaths);
 
-    const key = normalizeSkillName(skill.name);
-    const paths = pathsByName.get(key) ?? new Set<string>();
+    const paths = pathsByName.get(nameKey) ?? new Set<string>();
     paths.add(normalizedPath);
-    pathsByName.set(key, paths);
+    pathsByName.set(nameKey, paths);
   }
 
   const deletedSkills: string[] = [];
@@ -55,12 +55,12 @@ export function resolveSkillLocations(
   const resolvedPaths = new Map<string, string>();
 
   for (const name of lockedSkillNames) {
-    const lockedPath = lockSkills[name]?.skillPath;
-    if (!lockedPath) continue;
+    const entry = lockSkills[name];
+    if (!entry?.skillPath) continue;
 
     // A renamed skill is found by the name its source uses.
-    const sourceName = lockSkills[name]?.skillName ?? name;
-    const normalizedLockedPath = normalizeSkillPath(lockedPath);
+    const sourceName = entry.skillName ?? name;
+    const normalizedLockedPath = normalizeSkillPath(entry.skillPath);
     if (discoveredPaths.has(normalizedLockedPath)) {
       resolvedPaths.set(name, normalizedLockedPath);
       continue;
