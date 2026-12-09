@@ -226,6 +226,7 @@ function createGitClient(extraEnv?: NodeJS.ProcessEnv) {
       'filter.lfs.clean=',
       'filter.lfs.process=',
       'core.longpaths=true',
+      'submodule.recurse=false',
     ],
     // simple-git rejects Git options and environment variables that can run
     // commands. Only the flags below are enabled, and each is needed for a
@@ -316,26 +317,48 @@ const AMBIGUOUS_URL_CHARS = /[\\\s\u0000-\u001f\u007f]/;
 
 /**
  * The host a Git remote URL connects to, lowercased: `''` for a local path or
- * `file:` URL, `null` when the URL cannot be read unambiguously. Handles URL
- * forms (`https://`, `ssh://`, `git://`, ...) and scp-like `user@host:path`.
+ * local `file:` URL, `null` when the URL cannot be read unambiguously. Handles
+ * URL forms (`https://`, `ssh://`, `git://`, ...) and scp-like `user@host:path`.
  */
 export function gitRemoteHost(url: string): string | null {
-  const value = url.trim();
-  if (!value) return null;
-  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(value)) {
-    if (AMBIGUOUS_URL_CHARS.test(value)) return null;
+  if (!url.trim()) return null;
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(url)) {
+    if (AMBIGUOUS_URL_CHARS.test(url)) return null;
     try {
-      return new URL(value).hostname.toLowerCase().replace(/\.$/, '');
+      const parsed = new URL(url);
+      if (parsed.protocol === 'file:') {
+        return parsed.hostname === '' ? '' : null;
+      }
+      const host = parsed.hostname.toLowerCase().replace(/\.$/, '');
+      return host || null;
     } catch {
       return null;
     }
   }
   // Local paths: absolute, relative, or a Windows drive path.
-  if (/^(?:\/|\.{1,2}(?:[\\/]|$)|[a-z]:[\\/])/i.test(value)) return '';
+  if (/^(?:\/|\.{1,2}(?:[\\/]|$)|[a-z]:[\\/])/i.test(url)) return '';
+  // Remote helper syntax (`helper::address`) does not identify a host directly.
+  if (/^[a-z0-9._+-]+::/i.test(url)) return null;
   // scp-like syntax: a colon before the first slash.
-  const scp = value.match(/^(?:[^@/]+@)?(\[[^\]/]+\]|[^:/]+):/);
+  const scp = url.match(/^(?:[^@/]+@)?(\[[^\]/]+\]|[^:/]+):/);
   if (scp) {
-    return AMBIGUOUS_URL_CHARS.test(scp[0]) ? null : scp[1]!.toLowerCase().replace(/\.$/, '');
+    const rawHost = scp[1]!;
+    if (
+      url.startsWith('-') ||
+      AMBIGUOUS_URL_CHARS.test(scp[0]) ||
+      rawHost.includes('@') ||
+      /[\u0000-\u001f\u007f]/.test(url)
+    ) {
+      return null;
+    }
+    if (rawHost.startsWith('[')) {
+      try {
+        return new URL(`http://${rawHost}`).hostname;
+      } catch {
+        return null;
+      }
+    }
+    return rawHost.toLowerCase().replace(/\.$/, '');
   }
   return '';
 }
@@ -365,6 +388,22 @@ function parseSubmoduleConfig(output: string, suffix: '.url' | '.path'): Map<str
 type GitClient = ReturnType<typeof createGitClient>;
 
 /**
+ * Run `git config --get-regexp` and parse the result. Git exits 1 when no keys
+ * match (for example an empty or stale `.gitmodules`), which maps to an empty map.
+ */
+async function readSubmoduleConfig(
+  git: GitClient,
+  args: string[],
+  suffix: '.url' | '.path'
+): Promise<Map<string, string>> {
+  try {
+    return parseSubmoduleConfig(await git.raw(args), suffix);
+  } catch {
+    return new Map();
+  }
+}
+
+/**
  * Initialize the submodules of `repoDir` whose URL is on `repoHost`, then
  * theirs, recursively. A submodule on another host is deregistered before the
  * update and reported, so an untrusted `.gitmodules` cannot make Git connect
@@ -382,12 +421,16 @@ async function updateSameHostSubmodules(
   // `init` copies each URL into .git/config, resolving relative URLs against
   // the remote. It does not touch the network.
   await git.raw(['submodule', 'init']);
-  const urls = parseSubmoduleConfig(
-    await git.raw(['config', '--local', '-z', '--get-regexp', '^submodule\\..*\\.url$']),
+  const urls = await readSubmoduleConfig(
+    git,
+    ['config', '--local', '-z', '--get-regexp', '^submodule\\..*\\.url$'],
     '.url'
   );
-  const paths = parseSubmoduleConfig(
-    await git.raw(['config', '-f', '.gitmodules', '-z', '--get-regexp', '^submodule\\..*\\.path$']),
+  if (urls.size === 0) return;
+
+  const paths = await readSubmoduleConfig(
+    git,
+    ['config', '-f', '.gitmodules', '-z', '--get-regexp', '^submodule\\..*\\.path$'],
     '.path'
   );
 
@@ -399,6 +442,7 @@ async function updateSameHostSubmodules(
       continue;
     }
     await git.raw(['config', '--local', '--remove-section', `submodule.${name}`]);
+    await git.raw(['config', '--local', `submodule.${name}.active`, 'false']);
     if (path) warn(diagnostics.SKILLS_SUBMODULE_OTHER_HOST({ url: sanitizeMetadata(url) }));
   }
   if (allowedPaths.length === 0) return;
@@ -425,6 +469,7 @@ async function initializeSubmodules(
     const git = createGitClient({
       ...extraEnv,
       GIT_ALLOW_PROTOCOL: allowFile ? TOP_LEVEL_GIT_PROTOCOLS : NETWORK_GIT_PROTOCOLS,
+      GIT_LITERAL_PATHSPECS: '1',
     });
     await git.cwd(repoDir);
     if (allowsCrossHostSubmodules()) {
