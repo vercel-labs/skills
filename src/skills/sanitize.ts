@@ -3,26 +3,105 @@
  * and sanitize skill names into safe filesystem directory names.
  */
 
-// OSC sequences: ESC] ... terminated by BEL (\x07) or ST (ESC\) — stripped first (longest match)
-const OSC_RE = /\x1b\][\s\S]*?(?:\x07|\x1b\\)/g;
-// DCS, PM, APC sequences: ESC P|^|_ ... terminated by ST (ESC\)
-const DCS_PM_APC_RE = /\x1b[P^_][\s\S]*?(?:\x1b\\)/g;
-// CSI sequences: ESC[ followed by parameter, intermediate, and final bytes
-const CSI_RE = /\x1b\[[\x30-\x3f]*[\x20-\x2f]*[\x40-\x7e]/g;
-// Simple two-byte escape sequences (e.g. DECSC/DECRC/RIS)
-const SIMPLE_ESC_RE = /\x1b[\x20-\x7e]/g;
-// C1 control codes (8-bit equivalents of ESC sequences)
-const C1_RE = /[\x80-\x9f]/g;
-// Raw control characters except tab (\x09) and newline (\x0a)
-const CONTROL_RE = /[\x00-\x08\x0b-\x1f\x7f]/g;
+/**
+ * Return the index immediately after an ESC sequence starting at `start`
+ * (where `str.charCodeAt(start) === 0x1b`).
+ *
+ * Advances strictly forward so scanning an entire string is O(n) even on
+ * repeated unterminated OSC/DCS/PM/APC/CSI openers.
+ */
+function skipEscapeSequence(str: string, start: number): number {
+  const len = str.length;
+  const next = start + 1;
+  if (next >= len) return len;
 
-const TERMINAL_ESCAPE_PATTERNS = [OSC_RE, DCS_PM_APC_RE, CSI_RE, SIMPLE_ESC_RE, C1_RE, CONTROL_RE];
+  const code = str.charCodeAt(next);
+
+  // OSC: ESC ] ... terminated by BEL (\x07), ST (ESC \), or C1 ST (\x9c).
+  // An unterminated OSC consumes to the end of the string.
+  if (code === 0x5d) {
+    for (let j = next + 1; j < len; j++) {
+      const c = str.charCodeAt(j);
+      if (c === 0x07 || c === 0x9c) return j + 1;
+      if (c === 0x1b && j + 1 < len && str.charCodeAt(j + 1) === 0x5c) return j + 2;
+    }
+    return len;
+  }
+
+  // DCS (ESC P), PM (ESC ^), APC (ESC _): terminated by ST (ESC \) or C1 ST (\x9c).
+  // An unterminated sequence consumes to the end of the string.
+  if (code === 0x50 || code === 0x5e || code === 0x5f) {
+    for (let j = next + 1; j < len; j++) {
+      const c = str.charCodeAt(j);
+      if (c === 0x9c) return j + 1;
+      if (c === 0x1b && j + 1 < len && str.charCodeAt(j + 1) === 0x5c) return j + 2;
+    }
+    return len;
+  }
+
+  // CSI: ESC [ followed by parameter (0x30-0x3f), intermediate (0x20-0x2f),
+  // and optional final byte (0x40-0x7e).
+  if (code === 0x5b) {
+    let j = next + 1;
+    while (j < len && str.charCodeAt(j) >= 0x30 && str.charCodeAt(j) <= 0x3f) j++;
+    while (j < len && str.charCodeAt(j) >= 0x20 && str.charCodeAt(j) <= 0x2f) j++;
+    if (j < len && str.charCodeAt(j) >= 0x40 && str.charCodeAt(j) <= 0x7e) j++;
+    return j;
+  }
+
+  // nF escape sequences: ESC + intermediate byte(s) (0x20-0x2f) + optional final byte (0x30-0x7e).
+  if (code >= 0x20 && code <= 0x2f) {
+    let j = next + 1;
+    while (j < len && str.charCodeAt(j) >= 0x20 && str.charCodeAt(j) <= 0x2f) j++;
+    if (j < len && str.charCodeAt(j) >= 0x30 && str.charCodeAt(j) <= 0x7e) j++;
+    return j;
+  }
+
+  // Simple two-byte escape sequences (e.g. DECSC/DECRC/RIS): ESC + 0x30-0x7e.
+  if (code >= 0x30 && code <= 0x7e) {
+    return next + 1;
+  }
+
+  // Lone ESC followed by control/non-ASCII byte: drop only ESC so the next
+  // byte is scanned independently and cannot rebuild an escape sequence.
+  return next;
+}
 
 const GRAPHEME_SEGMENTER = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
 
 /** Strip all terminal escape sequences and dangerous control characters from untrusted input. */
 export function stripTerminalEscapes(str: string): string {
-  return TERMINAL_ESCAPE_PATTERNS.reduce((result, pattern) => result.replace(pattern, ''), str);
+  const len = str.length;
+  let result = '';
+  let chunkStart = 0;
+  let i = 0;
+
+  while (i < len) {
+    const code = str.charCodeAt(i);
+    let nextIndex = -1;
+
+    if (code === 0x1b) {
+      nextIndex = skipEscapeSequence(str, i);
+    } else if (
+      (code <= 0x1f && code !== 0x09 && code !== 0x0a) ||
+      code === 0x7f ||
+      (code >= 0x80 && code <= 0x9f)
+    ) {
+      nextIndex = i + 1;
+    }
+
+    if (nextIndex !== -1) {
+      if (i > chunkStart) result += str.slice(chunkStart, i);
+      i = nextIndex;
+      chunkStart = i;
+    } else {
+      i++;
+    }
+  }
+
+  if (chunkStart === 0) return str;
+  if (chunkStart < len) result += str.slice(chunkStart);
+  return result;
 }
 
 /** Sanitize skill metadata (name, description, etc.) for single-line terminal display. */

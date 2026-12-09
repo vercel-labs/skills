@@ -28,6 +28,7 @@ import {
   isSameHostSubmoduleUrl,
   parseGitHubRepoUrl,
 } from './git.ts';
+import { diagnostics, withWarnings } from '../diagnostics.ts';
 
 function createGitClientMock(clone: ReturnType<typeof vi.fn>) {
   const client = {
@@ -287,6 +288,78 @@ describe('git clone fallbacks', () => {
     );
     expect(warning.mock.calls.flat().join('\n')).not.toContain('\x1b[');
   });
+
+  it('bounds overly long cross-host submodule URLs in warnings', async () => {
+    const longUrl = `https://attacker.example/${'a'.repeat(1000)}`;
+    const submoduleClient = createGitClientMock(vi.fn());
+    mockSubmoduleConfig(submoduleClient, [{ name: 'evil', url: longUrl, path: 'vendor/evil' }]);
+    simpleGitMock
+      .mockReturnValueOnce(createGitClientMock(cloneWithGitmodules()))
+      .mockReturnValueOnce(submoduleClient);
+    const warnings: Array<{ code: string; data: unknown }> = [];
+
+    const tempDir = await withWarnings(
+      (warning) => warnings.push({ code: warning.code, data: warning.data }),
+      () => cloneRepo('https://github.com/acme/skills.git')
+    );
+    createdDirs.push(tempDir);
+
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]!.code).toBe('SKILLS_SUBMODULE_OTHER_HOST');
+    const reportedUrl = (warnings[0]!.data as { url: string }).url;
+    expect(reportedUrl.endsWith('...')).toBe(true);
+    expect(reportedUrl.length).toBeLessThanOrEqual(515);
+    expect(reportedUrl.startsWith('https://attacker.example/')).toBe(true);
+  });
+
+  it.each([
+    { label: 'warnings enabled', enabled: true },
+    { label: 'warnings disabled', enabled: false },
+  ])(
+    'handles long cross-host submodule URLs with repeated unterminated OSC/DCS openers quickly ($label)',
+    async ({ enabled }) => {
+      const oscUrl = `https://attacker.example/${'\x1b]'.repeat(25_000)}`;
+      const dcsUrl = `https://attacker.example/${'\x1bP'.repeat(25_000)}`;
+      const submoduleClient = createGitClientMock(vi.fn());
+      mockSubmoduleConfig(submoduleClient, [
+        { name: 'osc', url: oscUrl, path: 'vendor/osc' },
+        { name: 'dcs', url: dcsUrl, path: 'vendor/dcs' },
+      ]);
+      simpleGitMock
+        .mockReturnValueOnce(createGitClientMock(cloneWithGitmodules()))
+        .mockReturnValueOnce(submoduleClient);
+      const consoleWarn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const captured: Array<{ code: string; data: unknown }> = [];
+
+      const start = performance.now();
+      const tempDir = await withWarnings(
+        enabled
+          ? (warning) => {
+              if (diagnostics.SKILLS_SUBMODULE_OTHER_HOST.is(warning)) {
+                captured.push({ code: warning.code, data: warning.data });
+              }
+            }
+          : undefined,
+        () => cloneRepo('https://github.com/acme/skills.git')
+      );
+      const elapsed = performance.now() - start;
+      createdDirs.push(tempDir);
+
+      expect(elapsed).toBeLessThan(1000);
+      expect(submoduleClient.submoduleUpdate).not.toHaveBeenCalled();
+      expect(consoleWarn).not.toHaveBeenCalled();
+      if (enabled) {
+        expect(captured).toHaveLength(2);
+        for (const warning of captured) {
+          const reportedUrl = (warning.data as { url: string }).url;
+          expect(reportedUrl).toBe('https://attacker.example/...');
+          expect(reportedUrl).not.toContain('\x1b');
+        }
+      } else {
+        expect(captured).toHaveLength(0);
+      }
+    }
+  );
 
   it('does not warn when .gitmodules has no initialized submodules', async () => {
     const submoduleClient = createGitClientMock(vi.fn());

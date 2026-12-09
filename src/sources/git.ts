@@ -262,6 +262,25 @@ function hasExplicitFileProtocolOptIn(env: NodeJS.ProcessEnv): boolean {
 /** Nested submodules deeper than this are left uninitialized. */
 const MAX_SUBMODULE_DEPTH = 8;
 
+/** Maximum length of an untrusted submodule URL sanitized for warning output. */
+const MAX_SUBMODULE_WARNING_URL_LENGTH = 512;
+
+/**
+ * Bound and sanitize a repository-controlled submodule URL before embedding it
+ * in a warning diagnostic, avoiding unbounded work or oversized warning output.
+ */
+function formatSubmoduleWarningUrl(url: string): string {
+  if (url.length <= MAX_SUBMODULE_WARNING_URL_LENGTH) {
+    return sanitizeMetadata(url);
+  }
+  const end =
+    url.charCodeAt(MAX_SUBMODULE_WARNING_URL_LENGTH - 1) >= 0xd800 &&
+    url.charCodeAt(MAX_SUBMODULE_WARNING_URL_LENGTH - 1) <= 0xdbff
+      ? MAX_SUBMODULE_WARNING_URL_LENGTH - 1
+      : MAX_SUBMODULE_WARNING_URL_LENGTH;
+  return `${sanitizeMetadata(url.slice(0, end))}...`;
+}
+
 /** Whether the caller opted in to submodules on hosts other than the cloned repository's. */
 function allowsCrossHostSubmodules(): boolean {
   const value = process.env.SKILLS_ALLOW_CROSS_HOST_SUBMODULES?.trim().toLowerCase();
@@ -403,7 +422,9 @@ async function updateSameHostSubmodules(
     }
     await git.raw(['config', '--local', '--remove-section', `submodule.${name}`]);
     await git.raw(['config', '--local', `submodule.${name}.active`, 'false']);
-    if (path) warn(diagnostics.SKILLS_SUBMODULE_OTHER_HOST({ url: sanitizeMetadata(url) }));
+    if (path) {
+      warn(diagnostics.SKILLS_SUBMODULE_OTHER_HOST({ url: formatSubmoduleWarningUrl(url) }));
+    }
   }
   if (allowedPaths.length === 0) return;
 

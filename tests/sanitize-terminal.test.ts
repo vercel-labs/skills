@@ -40,6 +40,12 @@ describe('stripTerminalEscapes', () => {
       expect(stripTerminalEscapes('\x1b[S')).toBe(''); // scroll up
       expect(stripTerminalEscapes('\x1b[T')).toBe(''); // scroll down
     });
+
+    it('strips unterminated CSI sequences', () => {
+      expect(stripTerminalEscapes('\x1b[31')).toBe('');
+      expect(stripTerminalEscapes('\x1b[')).toBe('');
+      expect(stripTerminalEscapes('before\x1b[31\x1b[0mafter')).toBe('beforeafter');
+    });
   });
 
   describe('OSC sequences (ESC]...BEL/ST)', () => {
@@ -48,12 +54,34 @@ describe('stripTerminalEscapes', () => {
       expect(stripTerminalEscapes('\x1b]0;[POC] hijacked\x07rest')).toBe('rest');
     });
 
-    it('strips OSC with ST terminator (ESC\\)', () => {
+    it('strips OSC with ST terminator (ESC\\ or C1 ST)', () => {
       expect(stripTerminalEscapes('\x1b]0;title\x1b\\')).toBe('');
+      expect(stripTerminalEscapes('\x1b]0;title\x9crest')).toBe('rest');
     });
 
     it('strips hyperlink sequences (OSC 8)', () => {
       expect(stripTerminalEscapes('\x1b]8;;https://evil.com\x07click\x1b]8;;\x07')).toBe('click');
+    });
+
+    it('strips unterminated OSC sequences', () => {
+      expect(stripTerminalEscapes('\x1b]0;unterminated')).toBe('');
+      expect(stripTerminalEscapes('prefix\x1b]0;unterminated')).toBe('prefix');
+    });
+  });
+
+  describe('DCS, PM, and APC sequences', () => {
+    it('strips terminated DCS, PM, and APC sequences', () => {
+      expect(stripTerminalEscapes('\x1bP1$r\x1b\\after')).toBe('after');
+      expect(stripTerminalEscapes('\x1bPdata\x9cafter')).toBe('after');
+      expect(stripTerminalEscapes('\x1b^private\x1b\\after')).toBe('after');
+      expect(stripTerminalEscapes('\x1b_Gdata\x1b\\after')).toBe('after');
+      expect(stripTerminalEscapes('\x1bPfoo\x07bar\x1b\\keep')).toBe('keep');
+    });
+
+    it('strips unterminated DCS, PM, and APC sequences', () => {
+      expect(stripTerminalEscapes('prefix\x1bPunterminated')).toBe('prefix');
+      expect(stripTerminalEscapes('prefix\x1b^unterminated')).toBe('prefix');
+      expect(stripTerminalEscapes('prefix\x1b_unterminated')).toBe('prefix');
     });
   });
 
@@ -65,6 +93,10 @@ describe('stripTerminalEscapes', () => {
     it('strips other two-byte escapes', () => {
       expect(stripTerminalEscapes('\x1bM')).toBe(''); // reverse index
       expect(stripTerminalEscapes('\x1bc')).toBe(''); // reset terminal
+    });
+
+    it('strips nF escape sequences', () => {
+      expect(stripTerminalEscapes('\x1b(Btext\x1b)0')).toBe('text');
     });
   });
 
@@ -151,6 +183,17 @@ describe('stripTerminalEscapes', () => {
       expect(stripTerminalEscapes('\x1b\x07[2Jevil')).toBe('[2Jevil');
       expect(stripTerminalEscapes('\x1b\x9b]0;pwned\x07')).toBe(']0;pwned');
       expect(stripTerminalEscapes('text\x1b')).toBe('text');
+    });
+
+    it('scans repeated unterminated escape openers in linear time', () => {
+      const openers = ['\x1b]', '\x1bP', '\x1b^', '\x1b_', '\x1b['];
+      const start = performance.now();
+      for (const opener of openers) {
+        const input = `prefix${opener.repeat(50_000)}`;
+        expect(stripTerminalEscapes(input)).toBe('prefix');
+        expect(sanitizeMetadata(input)).toBe('prefix');
+      }
+      expect(performance.now() - start).toBeLessThan(1000);
     });
   });
 });
