@@ -7,6 +7,7 @@
  */
 
 export { getSupportedAgents, detectAgents } from './api/agents.ts';
+export { loadConfig } from './api/load-config.ts';
 export { resolveSource } from './api/resolve.ts';
 export { installSkills } from './api/install.ts';
 export { listSkills } from './api/list.ts';
@@ -18,10 +19,13 @@ export { version } from './api/version.ts';
 export type {
   AgentInfo,
   AgentsConfig,
+  AuditConfig,
   BaseOptions,
+  ConfigValueSource,
   DetectAgentsResult,
   Diagnostic,
   DiagnosticCode,
+  GitignoreMode,
   InstalledSkillInfo,
   InstalledSkillTarget,
   InstallFailure,
@@ -31,6 +35,8 @@ export type {
   InstallSettings,
   ListOptions,
   ListResult,
+  LoadConfigOptions,
+  LoadConfigResult,
   ProgressEvent,
   ProgressHandler,
   RemoveFailure,
