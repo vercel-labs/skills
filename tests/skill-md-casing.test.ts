@@ -9,7 +9,7 @@ import {
   listInstalledSkills,
   setInstalledSkillName,
 } from '../src/agents/installer.ts';
-import { getLockedSkillState } from '../src/lock/local.ts';
+import { getLockedSkillState, lockChangeReason } from '../src/lock/local.ts';
 
 const LOWERCASE_SKILL = '---\nname: logs-support\ndescription: Support logs skill\n---\n# Logs\n';
 
@@ -107,5 +107,45 @@ describe('lowercase skill.md discovery and path preservation (#1220)', () => {
       result.canonicalPath ?? result.path
     );
     expect(state).toBe('tracked');
+  });
+
+  it('detects changes to a secondary skill.md in a renamed skill during frozen verification', async () => {
+    const repo = join(root, 'repo');
+    const skillDir = join(repo, 'logs-support');
+    mkdirSync(skillDir, { recursive: true });
+    writeFileSync(join(skillDir, 'SKILL.md'), LOWERCASE_SKILL);
+    writeFileSync(join(skillDir, 'skill.md'), LOWERCASE_SKILL);
+
+    // Skip on case-insensitive filesystems where SKILL.md and skill.md alias the same inode.
+    const { readdirSync } = await import('fs');
+    const entries = readdirSync(skillDir);
+    if (!entries.includes('SKILL.md') || !entries.includes('skill.md')) return;
+
+    const [discovered] = await discoverSkills(repo);
+    const renamed = { ...discovered!, name: 'renamed-logs', renamedFrom: 'logs-support' };
+    const lockedHash = await sourceSkillHash(renamed);
+
+    // Alter only the secondary skill.md frontmatter name and multiline continuation.
+    writeFileSync(
+      join(skillDir, 'skill.md'),
+      '---\nname: >-\n  injected-name\n  extra-line\ndescription: Support logs skill\n---\n# Logs\n'
+    );
+
+    const updatedHash = await sourceSkillHash(renamed);
+    expect(updatedHash).not.toBe(lockedHash);
+
+    const frozenLock = {
+      version: 2,
+      skills: {
+        'renamed-logs': {
+          source: 'owner/repo',
+          sourceType: 'github',
+          computedHash: lockedHash,
+        },
+      },
+    };
+    expect(
+      lockChangeReason(frozenLock, renamed.name, { computedHash: updatedHash })
+    ).not.toBeNull();
   });
 });

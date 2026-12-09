@@ -1123,9 +1123,18 @@ export async function sourceSkillHash(skill: Skill): Promise<string> {
         .filter((file) => !isExcludedPath(file.path))
         .map((file) => ({ path: file.path, content: file.contents }))
     : await collectSkillFolderFiles(skill.path);
+  // Mirror findSkillMdFile(): setInstalledSkillName() only rewrites one
+  // entrypoint (preferring exact SKILL.md, then deterministic case-variant order).
+  // Any secondary case-variant file is copied verbatim and must be hashed verbatim.
+  const entrypoint =
+    files.find((file) => file.path === 'SKILL.md')?.path ??
+    files
+      .map((file) => file.path)
+      .filter((path) => path.toLowerCase() === 'skill.md')
+      .sort()[0];
   return hashSkillFiles(
     files.map((file) =>
-      file.path.toLowerCase() === 'skill.md'
+      entrypoint && file.path === entrypoint
         ? { ...file, content: setFrontmatterName(file.content.toString(), skill.name) }
         : file
     )

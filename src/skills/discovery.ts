@@ -51,6 +51,7 @@ export async function findSkillMdFile(dir: string): Promise<string | null> {
   try {
     const entries = await readdir(dir, { withFileTypes: true });
     let fallback: string | null = null;
+    let fallbackName: string | null = null;
     for (const entry of entries) {
       if (entry.name.toLowerCase() !== 'skill.md') continue;
       const fullPath = join(dir, entry.name);
@@ -63,7 +64,10 @@ export async function findSkillMdFile(dir: string): Promise<string | null> {
           )));
       if (!isFile) continue;
       if (entry.name === 'SKILL.md') return fullPath;
-      fallback ??= fullPath;
+      if (fallbackName === null || entry.name < fallbackName) {
+        fallback = fullPath;
+        fallbackName = entry.name;
+      }
     }
     return fallback;
   } catch {
