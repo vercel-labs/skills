@@ -3,11 +3,11 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os';
 import { dirname, join, normalize, resolve, sep } from 'node:path';
 import { pipeline } from 'node:stream/promises';
-import * as tar from 'tar';
+import type * as Tar from 'tar';
 import type { Diagnostic } from 'nostics';
 import { readZipArchive } from './archive.ts';
 import { diagnostics, rejectedArchiveDiagnostics } from '../diagnostics.ts';
-import { parseFrontmatter } from '../skills/frontmatter.ts';
+import { parseFrontmatterAsync } from '../skills/frontmatter-fast.ts';
 
 const DEFAULT_DOWNLOAD_MAX_BYTES = 10 * 1024 * 1024;
 const DEFAULT_EXTRACT_MAX_BYTES = 25 * 1024 * 1024;
@@ -146,7 +146,7 @@ async function downloadToFile(
 async function isValidSkillMarkdown(filePath: string): Promise<boolean> {
   try {
     const content = await readFile(filePath, 'utf-8');
-    const { data } = parseFrontmatter(content);
+    const { data } = await parseFrontmatterAsync(content);
     return typeof data.name === 'string' && typeof data.description === 'string';
   } catch {
     return false;
@@ -174,8 +174,8 @@ async function extractZip(
   }
 }
 
-function getTarEntryType(entry: tar.ReadEntry | Stats): string {
-  if (entry instanceof tar.ReadEntry) {
+function getTarEntryType(entry: Tar.ReadEntry | Stats, ReadEntry: typeof Tar.ReadEntry): string {
+  if (entry instanceof ReadEntry) {
     return entry.type;
   }
   if (entry.isFile()) return 'File';
@@ -183,8 +183,8 @@ function getTarEntryType(entry: tar.ReadEntry | Stats): string {
   return '';
 }
 
-function isTarEntryFile(entry: tar.ReadEntry | Stats): boolean {
-  const type = getTarEntryType(entry);
+function isTarEntryFile(entry: Tar.ReadEntry | Stats, ReadEntry: typeof Tar.ReadEntry): boolean {
+  const type = getTarEntryType(entry, ReadEntry);
   return type === 'File' || type === 'OldFile' || type === 'ContiguousFile';
 }
 
@@ -193,6 +193,7 @@ async function extractTar(
   extractDir: string,
   limits: DownloadLimits
 ): Promise<void> {
+  const tar = await import('tar');
   const state: ExtractState = { bytes: 0, entries: 0 };
   let validationError: Diagnostic | undefined;
 
@@ -214,11 +215,11 @@ async function extractTar(
 
         incrementEntry(state, entry.size, limits);
 
-        if (isTarEntryFile(entry)) {
+        if (isTarEntryFile(entry, tar.ReadEntry)) {
           return true;
         }
 
-        return getTarEntryType(entry) === 'Directory';
+        return getTarEntryType(entry, tar.ReadEntry) === 'Directory';
       } catch (error) {
         if (isRejectedArchive(error)) {
           validationError = error;

@@ -1,4 +1,5 @@
 import { parse as parseYaml, stringify } from 'yaml';
+import { matchFrontmatter, tryFastParseSimpleYaml } from './frontmatter-fast.ts';
 
 /**
  * Minimal frontmatter parser. Only supports YAML (the `---` delimiter).
@@ -9,10 +10,12 @@ export function parseFrontmatter(raw: string): {
   data: Record<string, unknown>;
   content: string;
 } {
-  const match = raw.match(/^\uFEFF?---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
-  if (!match) return { data: {}, content: raw };
-  const data = (parseYaml(match[1]!) as Record<string, unknown>) ?? {};
-  return { data, content: match[2] ?? '' };
+  const matched = matchFrontmatter(raw);
+  if (!matched) return { data: {}, content: raw };
+  const fast = tryFastParseSimpleYaml(matched.yamlBody);
+  if (fast !== null) return { data: fast, content: matched.content };
+  const data = (parseYaml(matched.yamlBody) as Record<string, unknown>) ?? {};
+  return { data, content: matched.content };
 }
 
 /**
