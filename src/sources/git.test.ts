@@ -271,22 +271,31 @@ describe('git clone fallbacks', () => {
     mockSubmoduleConfig(submoduleClient, [
       {
         name: 'evil',
-        url: 'https://attacker.example/\x1b[31mevil\x1b[0m.git',
+        url: 'https://attacker.example/\x1b[31mevil\x1b[0m\x1b]0;title\x07\x1bPdata\x1b\\.git',
         path: 'vendor/evil',
       },
     ]);
     simpleGitMock
       .mockReturnValueOnce(createGitClientMock(cloneWithGitmodules()))
       .mockReturnValueOnce(submoduleClient);
-    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const warnings: unknown[] = [];
 
-    const tempDir = await cloneRepo('https://github.com/acme/skills.git');
+    const tempDir = await withWarnings(
+      (warning) => warnings.push(warning),
+      () => cloneRepo('https://github.com/acme/skills.git')
+    );
     createdDirs.push(tempDir);
 
-    expect(warning).toHaveBeenCalledWith(
-      expect.stringContaining('https://attacker.example/evil.git')
-    );
-    expect(warning.mock.calls.flat().join('\n')).not.toContain('\x1b[');
+    expect(warnings).toHaveLength(1);
+    const warning = warnings[0];
+    expect(diagnostics.SKILLS_SUBMODULE_OTHER_HOST.is(warning)).toBe(true);
+    if (!diagnostics.SKILLS_SUBMODULE_OTHER_HOST.is(warning)) return;
+
+    expect(warning.data.url).toBe('https://attacker.example/evil.git');
+    expect(warning.message).toContain('https://attacker.example/evil.git');
+    expect(warning.message).not.toContain('\x1b');
+    expect(warning.message).not.toContain('\x07');
+    expect(warning.fix ?? '').not.toContain('\x1b');
   });
 
   it('bounds overly long cross-host submodule URLs in warnings', async () => {
