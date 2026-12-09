@@ -5,9 +5,30 @@ import { join } from 'path';
 import { promisify } from 'util';
 import { stripTerminalEscapes } from '../skills/sanitize.ts';
 
-// const PROJECT_ROOT = join(import.meta.dirname, '..');
-const CLI_PATH = join(import.meta.dirname, '..', 'cli.ts');
+const DEFAULT_CLI_PATH = join(import.meta.dirname, '..', 'cli.ts');
 const execFileAsync = promisify(execFile);
+const LOGO_PATTERN = /███|╔|╚/;
+
+interface CliResult {
+  stdout: string;
+  stderr: string;
+  exitCode: number;
+}
+
+function getCliPath(): string {
+  return process.env.SKILLS_TEST_CLI_PATH || DEFAULT_CLI_PATH;
+}
+
+function withTestCompileCache(
+  testEnv: NodeJS.ProcessEnv,
+  overrides?: Record<string, string>
+): NodeJS.ProcessEnv {
+  const compileCache = process.env.SKILLS_TEST_COMPILE_CACHE;
+  if (compileCache && !overrides?.NODE_COMPILE_CACHE && !overrides?.NODE_DISABLE_COMPILE_CACHE) {
+    return { ...testEnv, NODE_COMPILE_CACHE: compileCache };
+  }
+  return testEnv;
+}
 
 // CLI subprocesses only inherit OS/runtime essentials. Everything else (agent markers, CI flags,
 // proxies, tokens, XDG and agent home overrides) is dropped so tests behave the same in any
@@ -93,13 +114,13 @@ export function stripAnsi(str: string): string {
 export function stripLogo(str: string): string {
   return str
     .split('\n')
-    .filter((line) => !line.includes('███') && !line.includes('╔') && !line.includes('╚'))
+    .filter((line) => !LOGO_PATTERN.test(line))
     .join('\n')
     .replace(/^\n+/, '');
 }
 
 export function hasLogo(str: string): boolean {
-  return str.includes('███') || str.includes('╔') || str.includes('╚');
+  return LOGO_PATTERN.test(str);
 }
 
 export function createTestHomeEnvironment(home: string): Record<string, string> {
@@ -149,16 +170,16 @@ export function runCli(
   env?: Record<string, string>,
   timeout?: number,
   input?: string
-): { stdout: string; stderr: string; exitCode: number } {
+): CliResult {
   const { env: testEnv, temporaryHome } = createIsolatedTestEnvironment(env);
 
   try {
-    const result = spawnSync(process.execPath, [CLI_PATH, ...args], {
+    const result = spawnSync(process.execPath, [getCliPath(), ...args], {
       encoding: 'utf-8',
       cwd,
       input,
       stdio: ['pipe', 'pipe', 'pipe'],
-      env: testEnv,
+      env: withTestCompileCache(testEnv, env),
       timeout: timeout ?? 30000,
     });
     return {
@@ -177,15 +198,15 @@ export async function runCliAsync(
   cwd?: string,
   env?: Record<string, string>,
   timeout?: number
-): Promise<{ stdout: string; stderr: string; exitCode: number }> {
+): Promise<CliResult> {
   const { env: testEnv, temporaryHome } = createIsolatedTestEnvironment(env);
 
   try {
     try {
-      const result = await execFileAsync(process.execPath, [CLI_PATH, ...args], {
+      const result = await execFileAsync(process.execPath, [getCliPath(), ...args], {
         encoding: 'utf-8',
         cwd,
-        env: testEnv,
+        env: withTestCompileCache(testEnv, env),
         timeout: timeout ?? 30000,
       });
       return { stdout: stripAnsi(result.stdout), stderr: stripAnsi(result.stderr), exitCode: 0 };
@@ -212,6 +233,6 @@ export function runCliWithInput(
   input: string,
   cwd?: string,
   env?: Record<string, string>
-): { stdout: string; stderr: string; exitCode: number } {
+): CliResult {
   return runCli(args, cwd, env, undefined, input + '\n');
 }
