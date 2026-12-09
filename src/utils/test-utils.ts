@@ -5,9 +5,15 @@ import { join } from 'path';
 import { promisify } from 'util';
 import { stripTerminalEscapes } from '../skills/sanitize.ts';
 
-// const PROJECT_ROOT = join(import.meta.dirname, '..');
 const DEFAULT_CLI_PATH = join(import.meta.dirname, '..', 'cli.ts');
 const execFileAsync = promisify(execFile);
+const LOGO_PATTERN = /███|╔|╚/;
+
+interface CliResult {
+  stdout: string;
+  stderr: string;
+  exitCode: number;
+}
 
 function getCliPath(): string {
   return process.env.SKILLS_TEST_CLI_PATH || DEFAULT_CLI_PATH;
@@ -108,13 +114,13 @@ export function stripAnsi(str: string): string {
 export function stripLogo(str: string): string {
   return str
     .split('\n')
-    .filter((line) => !line.includes('███') && !line.includes('╔') && !line.includes('╚'))
+    .filter((line) => !LOGO_PATTERN.test(line))
     .join('\n')
     .replace(/^\n+/, '');
 }
 
 export function hasLogo(str: string): boolean {
-  return str.includes('███') || str.includes('╔') || str.includes('╚');
+  return LOGO_PATTERN.test(str);
 }
 
 export function createTestHomeEnvironment(home: string): Record<string, string> {
@@ -162,7 +168,7 @@ export function runCli(
   env?: Record<string, string>,
   timeout?: number,
   input?: string
-): { stdout: string; stderr: string; exitCode: number } {
+): CliResult {
   const { env: testEnv, temporaryHome } = createIsolatedTestEnvironment(env);
 
   try {
@@ -190,7 +196,7 @@ export async function runCliAsync(
   cwd?: string,
   env?: Record<string, string>,
   timeout?: number
-): Promise<{ stdout: string; stderr: string; exitCode: number }> {
+): Promise<CliResult> {
   const { env: testEnv, temporaryHome } = createIsolatedTestEnvironment(env);
 
   try {
@@ -225,6 +231,6 @@ export function runCliWithInput(
   input: string,
   cwd?: string,
   env?: Record<string, string>
-): { stdout: string; stderr: string; exitCode: number } {
+): CliResult {
   return runCli(args, cwd, env, undefined, input + '\n');
 }

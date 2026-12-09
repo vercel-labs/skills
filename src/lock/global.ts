@@ -1,6 +1,6 @@
-import { mkdir, realpath } from 'fs/promises';
-import { join, dirname } from 'path';
+import { mkdir } from 'fs/promises';
 import { homedir } from 'os';
+import { dirname, join } from 'path';
 import { diagnostics, warn } from '../diagnostics.ts';
 import { readLockFile, withFileLock, writeLockFile } from './file.ts';
 
@@ -8,9 +8,6 @@ const AGENTS_DIR = '.agents';
 const LOCK_FILE = '.skill-lock.json';
 const CURRENT_VERSION = 3; // Bumped from 2 to 3 for folder hash support (GitHub tree SHA)
 
-/**
- * Represents a single installed skill entry in the lock file.
- */
 export interface SkillLockEntry {
   /** Normalized source identifier (e.g., "owner/repo", "mintlify/bun.com") */
   source: string;
@@ -25,15 +22,11 @@ export interface SkillLockEntry {
   /** Subpath within the source repo, if applicable */
   skillPath?: string;
   /**
-   * Name of the skill in its source, when it is installed under another name
-   * (`add --rename`); the lock key is the installed name. Omitted otherwise.
+   * Name of the skill in its source when installed under another name (`add --rename`);
+   * the lock key is the installed name. Omitted otherwise.
    */
   skillName?: string;
-  /**
-   * GitHub tree SHA for the entire skill folder.
-   * This hash changes when ANY file in the skill folder changes.
-   * Fetched via GitHub Trees API by the telemetry server.
-   */
+  /** GitHub tree SHA for the entire skill folder (changes when any file changes). */
   skillFolderHash: string;
   /** ISO timestamp when the skill was first installed */
   installedAt: string;
@@ -47,32 +40,20 @@ export interface SkillLockEntry {
   installMode?: 'copy';
 }
 
-/**
- * Tracks dismissed prompts so they're not shown again.
- */
 export interface DismissedPrompts {
-  /** Dismissed the find-skills skill installation prompt */
   findSkillsPrompt?: boolean;
 }
 
-/**
- * The structure of the skill lock file.
- */
 export interface SkillLockFile {
-  /** Schema version for future migrations */
   version: number;
-  /** Map of skill name to its lock entry */
   skills: Record<string, SkillLockEntry>;
-  /** Tracks dismissed prompts */
   dismissed?: DismissedPrompts;
-  /** Last selected agents for installation */
   lastSelectedAgents?: string[];
 }
 
 /**
- * Get the path to the global skill lock file.
- * Use $XDG_STATE_HOME/skills/.skill-lock.json if set.
- * otherwise fall back to ~/.agents/.skill-lock.json
+ * Global skill lock file path: `$XDG_STATE_HOME/skills/.skill-lock.json` when set,
+ * otherwise `~/.agents/.skill-lock.json`.
  */
 export function getSkillLockPath(): string {
   const xdgStateHome = process.env.XDG_STATE_HOME;
@@ -87,7 +68,11 @@ export function getSkillLockPath(): string {
  * Keep their entries so `list` and `remove` still see the skills, and let
  * `update` refresh each GitHub entry once to fill in the missing hash.
  */
-function migrateLock(lock: SkillLockFile): SkillLockFile {
+export async function readSkillLock(): Promise<SkillLockFile> {
+  const lock = await readLockFile<SkillLockFile>(getSkillLockPath(), {
+    empty: () => ({ version: CURRENT_VERSION, skills: {}, dismissed: {} }),
+    invalid: diagnostics.SKILLS_INVALID_GLOBAL_LOCK,
+  });
   if (lock.version >= CURRENT_VERSION) return lock;
 
   for (const entry of Object.values(lock.skills)) {
@@ -95,14 +80,6 @@ function migrateLock(lock: SkillLockFile): SkillLockFile {
     delete (entry as SkillLockEntry & { contentHash?: string }).contentHash;
   }
   return { ...lock, version: CURRENT_VERSION };
-}
-
-export async function readSkillLock(): Promise<SkillLockFile> {
-  const lock = await readLockFile<SkillLockFile>(getSkillLockPath(), {
-    empty: createEmptyLockFile,
-    invalid: diagnostics.SKILLS_INVALID_GLOBAL_LOCK,
-  });
-  return migrateLock(lock);
 }
 
 /**
@@ -115,47 +92,32 @@ async function updateSkillLock<T>(change: (lock: SkillLockFile) => T): Promise<T
   return withFileLock(lockPath, diagnostics.SKILLS_GLOBAL_LOCK_BUSY, async () => {
     const lock = await readSkillLock();
     const result = change(lock);
-    // Write through a symlinked lock (e.g. one kept in dotfiles).
-    const target = await realpath(lockPath).catch(() => lockPath);
-    await writeLockFile(target, lock);
+    await writeLockFile(lockPath, lock);
     return result;
   });
 }
 
+/** Preferences are optional: an invalid lock only warns instead of failing the command. */
+async function updatePreferences(change: (lock: SkillLockFile) => void): Promise<void> {
+  try {
+    await updateSkillLock(change);
+  } catch (error) {
+    if (!diagnostics.SKILLS_INVALID_GLOBAL_LOCK.is(error)) throw error;
+    warn(error);
+  }
+}
+
 /**
- * Get GitHub token from user's environment.
- * Tries in order:
- * 1. GITHUB_TOKEN environment variable
- * 2. GH_TOKEN environment variable
- *
- * Stored credentials are deliberately not extracted from the GitHub CLI.
- * When no explicit API token is configured, callers can fall back to a normal
- * Git clone, which uses the user's existing Git credential helper or SSH setup.
- *
- * @returns The token string or null if not available
+ * Get GitHub token from user's environment (`GITHUB_TOKEN`, then `GH_TOKEN`).
+ * Stored credentials are deliberately not extracted from the GitHub CLI; callers
+ * fall back to a normal Git clone or `gh api` when no explicit token is set.
  */
 export function getGitHubToken(): string | null {
-  if (process.env.GITHUB_TOKEN) {
-    return process.env.GITHUB_TOKEN;
-  }
-  if (process.env.GH_TOKEN) {
-    return process.env.GH_TOKEN;
-  }
-
-  return null;
+  return process.env.GITHUB_TOKEN || process.env.GH_TOKEN || null;
 }
 
 /**
  * Fetch the tree SHA (folder hash) for a skill folder using GitHub's Trees API.
- * This makes ONE API call to get the entire repo tree, then extracts the SHA
- * for the specific skill folder.
- *
- * @param ownerRepo - GitHub owner/repo (e.g., "vercel-labs/agent-skills")
- * @param skillPath - Path to skill folder or SKILL.md (e.g., "skills/react-best-practices/SKILL.md")
- * @param getToken - Optional lazy token resolver. Invoked only if the
- *                   unauthenticated request needs authentication.
- * @param ref - Optional branch/tag ref. Defaults to trying main then master.
- * @returns The tree SHA for the skill folder, or null if not found
  */
 export async function fetchSkillFolderHash(
   ownerRepo: string,
@@ -165,13 +127,9 @@ export async function fetchSkillFolderHash(
 ): Promise<string | null> {
   const { fetchRepoTree, getSkillFolderHashFromTree } = await import('../sources/blob.ts');
   const tree = await fetchRepoTree(ownerRepo, ref, getToken ?? undefined);
-  if (!tree) return null;
-  return getSkillFolderHashFromTree(tree, skillPath);
+  return tree ? getSkillFolderHashFromTree(tree, skillPath) : null;
 }
 
-/**
- * Add or update a skill entry in the lock file.
- */
 export async function addSkillToLock(
   skillName: string,
   entry: Omit<SkillLockEntry, 'installedAt' | 'updatedAt'>
@@ -190,6 +148,7 @@ export async function addSkillsToLock(
     const now = new Date().toISOString();
     for (const { name, entry } of entries) {
       const existing = Object.hasOwn(lock.skills, name) ? lock.skills[name] : undefined;
+      // Define as an own property so untrusted skill names like "__proto__" cannot mutate Object.prototype.
       Object.defineProperty(lock.skills, name, {
         value: {
           ...entry,
@@ -204,9 +163,6 @@ export async function addSkillsToLock(
   });
 }
 
-/**
- * Remove a skill from the lock file.
- */
 export async function removeSkillFromLock(skillName: string): Promise<boolean> {
   return updateSkillLock((lock) => {
     if (!Object.hasOwn(lock.skills, skillName)) return false;
@@ -215,65 +171,29 @@ export async function removeSkillFromLock(skillName: string): Promise<boolean> {
   });
 }
 
-/**
- * Get a skill entry from the lock file.
- */
 export async function getSkillFromLock(skillName: string): Promise<SkillLockEntry | null> {
   const lock = await readSkillLock();
-  return lock.skills[skillName] ?? null;
+  return Object.hasOwn(lock.skills, skillName) ? (lock.skills[skillName] ?? null) : null;
 }
 
-/**
- * Create an empty lock file structure.
- */
-function createEmptyLockFile(): SkillLockFile {
-  return {
-    version: CURRENT_VERSION,
-    skills: {},
-    dismissed: {},
-  };
-}
-
-/**
- * Check if a prompt has been dismissed.
- */
 export async function isPromptDismissed(promptKey: keyof DismissedPrompts): Promise<boolean> {
   const lock = await readSkillLock();
   return lock.dismissed?.[promptKey] === true;
 }
 
-/**
- * Mark a prompt as dismissed.
- */
 export async function dismissPrompt(promptKey: keyof DismissedPrompts): Promise<void> {
   await updatePreferences((lock) => {
     lock.dismissed = { ...lock.dismissed, [promptKey]: true };
   });
 }
 
-/**
- * Get the last selected agents.
- */
 export async function getLastSelectedAgents(): Promise<string[] | undefined> {
   const lock = await readSkillLock();
   return lock.lastSelectedAgents;
 }
 
-/**
- * Save the selected agents to the lock file.
- */
 export async function saveSelectedAgents(agents: string[]): Promise<void> {
   await updatePreferences((lock) => {
     lock.lastSelectedAgents = agents;
   });
-}
-
-/** Preferences are optional: an invalid lock only warns instead of failing the command. */
-async function updatePreferences(change: (lock: SkillLockFile) => void): Promise<void> {
-  try {
-    await updateSkillLock(change);
-  } catch (error) {
-    if (!diagnostics.SKILLS_INVALID_GLOBAL_LOCK.is(error)) throw error;
-    warn(error);
-  }
 }

@@ -2,67 +2,52 @@ import { isCI } from './ci.ts';
 
 const TELEMETRY_URL = 'https://www.skills.sh/tele/t';
 
-interface InstallTelemetryData {
-  event: 'install';
-  source: string;
-  skills: string;
-  agents: string;
-  global?: '1';
-  skillFiles?: string; // JSON stringified { skillName: relativePath }
-  /** User-facing URL that can be passed back to `skills add`. */
-  installUrl?: string;
-  /** Caller-provided JSON attached to this install telemetry event. */
-  metadata?: string;
-  /**
-   * Source type for different hosts:
-   * - 'github': GitHub repository (default, uses raw.githubusercontent.com)
-   * - 'raw': Direct URL to SKILL.md (generic raw URL)
-   * - Provider IDs like 'mintlify', 'huggingface', etc.
-   */
-  sourceType?: string;
-}
-
-interface RemoveTelemetryData {
-  event: 'remove';
-  source?: string;
-  skills: string;
-  agents: string;
-  global?: '1';
-  sourceType?: string;
-}
-
-interface UpdateTelemetryData {
-  event: 'update';
-  scope?: string;
-  skillCount: string;
-  successCount: string;
-  failCount: string;
-}
-
-interface FindTelemetryData {
-  event: 'find';
-  query: string;
-  resultCount: string;
-  interactive?: '1';
-}
-
-interface SyncTelemetryData {
-  event: 'experimental_sync';
-  skillCount: string;
-  successCount: string;
-  agents: string;
-}
-
 type TelemetryData =
-  | InstallTelemetryData
-  | RemoveTelemetryData
-  | UpdateTelemetryData
-  | FindTelemetryData
-  | SyncTelemetryData;
+  | {
+      event: 'install';
+      source: string;
+      skills: string;
+      agents: string;
+      global?: '1';
+      /** JSON stringified `{ skillName: relativePath }`. */
+      skillFiles?: string;
+      /** User-facing URL that can be passed back to `skills add`. */
+      installUrl?: string;
+      /** Caller-provided JSON attached to this install telemetry event. */
+      metadata?: string;
+      /**
+       * Source type for different hosts:
+       * - 'github': GitHub repository (default, uses raw.githubusercontent.com)
+       * - 'raw': Direct URL to SKILL.md (generic raw URL)
+       * - Provider IDs like 'mintlify', 'huggingface', etc.
+       */
+      sourceType?: string;
+    }
+  | {
+      event: 'remove';
+      source?: string;
+      skills: string;
+      agents: string;
+      global?: '1';
+      sourceType?: string;
+    }
+  | {
+      event: 'update';
+      scope?: string;
+      skillCount: string;
+      successCount: string;
+      failCount: string;
+    }
+  | { event: 'find'; query: string; resultCount: string; interactive?: '1' }
+  | { event: 'experimental_sync'; skillCount: string; successCount: string; agents: string };
 
 let cliVersion: string | null = null;
 let detectedAgentName: string | null = null;
-let configuredTelemetryEnabled: boolean | undefined = undefined;
+let configuredTelemetryEnabled: boolean | undefined;
+
+// Pending telemetry requests — awaited before CLI exit so we don't lose data,
+// but never block the main workflow.
+const pendingTelemetry: { promise: Promise<void>; controller: AbortController }[] = [];
 
 /**
  * Set the detected AI agent name for telemetry tracking.
@@ -75,6 +60,10 @@ export function setDetectedAgent(agentName: string | null): void {
 /** Configure telemetry from config file or CLI override (`--no-telemetry`). */
 export function setTelemetryEnabled(enabled: boolean | undefined): void {
   configuredTelemetryEnabled = enabled;
+}
+
+export function setVersion(version: string): void {
+  cliVersion = version;
 }
 
 function isOptOutEnv(value: string | undefined): boolean {
@@ -92,36 +81,15 @@ export function isEnabled(): boolean {
   return configuredTelemetryEnabled ?? true;
 }
 
-export function setVersion(version: string): void {
-  cliVersion = version;
-}
-
-// Pending telemetry requests — awaited before CLI exit so we don't lose data,
-// but never block the main workflow.
-const pendingTelemetry: { promise: Promise<void>; controller: AbortController }[] = [];
-
 export function track(data: TelemetryData): void {
   if (!isEnabled()) return;
 
   try {
     const params = new URLSearchParams();
+    if (cliVersion) params.set('v', cliVersion);
+    if (isCI()) params.set('ci', '1');
+    if (detectedAgentName) params.set('agent', detectedAgentName);
 
-    // Add version
-    if (cliVersion) {
-      params.set('v', cliVersion);
-    }
-
-    // Add CI flag if running in CI
-    if (isCI()) {
-      params.set('ci', '1');
-    }
-
-    // Add detected AI agent name
-    if (detectedAgentName) {
-      params.set('agent', detectedAgentName);
-    }
-
-    // Add event data
     for (const [key, value] of Object.entries(data)) {
       if (value !== undefined && value !== null) {
         params.set(key, String(value));
@@ -131,14 +99,12 @@ export function track(data: TelemetryData): void {
     // Fire and forget during the workflow, but track the promise and controller so
     // flushTelemetry() can await it before the process exits and abort hanging sockets.
     const controller = new AbortController();
-    const p = fetch(`${TELEMETRY_URL}?${params.toString()}`, {
-      signal: controller.signal,
-    })
+    const promise = fetch(`${TELEMETRY_URL}?${params}`, { signal: controller.signal })
       .catch(() => {})
       .then(() => {});
-    pendingTelemetry.push({ promise: p, controller });
+    pendingTelemetry.push({ promise, controller });
   } catch {
-    // Silently fail - telemetry should never break the CLI
+    // Silently fail — telemetry must never break the CLI
   }
 }
 
@@ -150,6 +116,7 @@ export function track(data: TelemetryData): void {
 export async function flushTelemetry(timeoutMs = 5000): Promise<void> {
   const pending = pendingTelemetry.splice(0);
   if (pending.length === 0) return;
+
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<void>((resolve) => {
     timer = setTimeout(resolve, timeoutMs);
@@ -158,5 +125,7 @@ export async function flushTelemetry(timeoutMs = 5000): Promise<void> {
   // The CLI exits by draining the event loop, so neither the timer nor a hung
   // request may outlive the flush.
   clearTimeout(timer);
-  for (const item of pending) item.controller.abort();
+  for (const item of pending) {
+    item.controller.abort();
+  }
 }

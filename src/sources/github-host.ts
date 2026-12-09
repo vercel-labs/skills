@@ -13,9 +13,7 @@ const VALID_HOSTNAME =
  */
 export function getGitHubHost(): string {
   const configuredHost = process.env.GH_HOST?.trim();
-  if (!configuredHost) {
-    return DEFAULT_GITHUB_HOST;
-  }
+  if (!configuredHost) return DEFAULT_GITHUB_HOST;
 
   try {
     const parsed = new URL(`https://${configuredHost}`);
@@ -30,7 +28,7 @@ export function getGitHubHost(): string {
       return DEFAULT_GITHUB_HOST;
     }
     // A single trailing dot is the valid fully qualified form of a hostname.
-    const hostname = parsed.hostname.endsWith('.') ? parsed.hostname.slice(0, -1) : parsed.hostname;
+    const hostname = parsed.hostname.replace(/\.$/, '');
     return VALID_HOSTNAME.test(hostname) ? hostname : DEFAULT_GITHUB_HOST;
   } catch {
     return DEFAULT_GITHUB_HOST;

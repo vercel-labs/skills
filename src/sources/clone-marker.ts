@@ -9,8 +9,8 @@ const cloneRoots = new Set<string>();
  * forge clone provenance by shipping a marker file.
  */
 export async function markClone(dir: string): Promise<void> {
-  const real = await realpath(dir).catch(() => null);
-  if (real) cloneRoots.add(real);
+  const realPath = await realpath(dir).catch(() => null);
+  if (realPath) cloneRoots.add(realPath);
 }
 
 export async function unmarkClone(dir: string): Promise<void> {
@@ -18,22 +18,15 @@ export async function unmarkClone(dir: string): Promise<void> {
 }
 
 export async function findCloneRoot(path: string): Promise<string | null> {
-  if (cloneRoots.size === 0) {
-    return null;
-  }
+  if (cloneRoots.size === 0) return null;
+
   let dir = await realpath(path);
   while (true) {
-    if (cloneRoots.has(dir)) {
-      return dir;
-    }
+    if (cloneRoots.has(dir)) return dir;
     const gitEntry = await lstat(join(dir, '.git')).catch(() => null);
-    if (gitEntry?.isDirectory()) {
-      return null;
-    }
+    if (gitEntry?.isDirectory()) return null;
     const parent = dirname(dir);
-    if (parent === dir) {
-      return null;
-    }
+    if (parent === dir) return null;
     dir = parent;
   }
 }

@@ -18,16 +18,11 @@ export function parseFrontmatter(raw: string): {
   return { data, content: matched.content };
 }
 
-/**
- * `raw` with its frontmatter `name` set to `name`, replacing the existing
- * value (including the continuation lines of a multi-line one) or adding it
- * first. Everything else is kept byte for byte. Without frontmatter, `raw` is
- * returned unchanged.
- */
 export function setFrontmatterName(raw: string, name: string): string {
   const match = raw.match(/^(\uFEFF?---(\r?\n))([\s\S]*?)(\r?\n---(?:\r?\n|$))/);
   if (!match) return raw;
-  const [whole, open, eol, body, close] = match as unknown as [
+
+  const [fullMatch, openDelimiter, eol, yamlBody, closeDelimiter] = match as unknown as [
     string,
     string,
     string,
@@ -35,14 +30,18 @@ export function setFrontmatterName(raw: string, name: string): string {
     string,
   ];
   const nameLine = stringify({ name }).trimEnd();
-  const lines = body.split(/\r?\n/);
-  const index = lines.findIndex((line) => /^name\s*:/.test(line));
-  if (index === -1) {
+  const lines = yamlBody.split(/\r?\n/);
+  const nameIndex = lines.findIndex((line) => /^name\s*:/.test(line));
+
+  if (nameIndex === -1) {
     lines.unshift(nameLine);
   } else {
-    let end = index + 1;
-    while (end < lines.length && /^[ \t]/.test(lines[end]!)) end++;
-    lines.splice(index, end - index, nameLine);
+    let endIndex = nameIndex + 1;
+    while (endIndex < lines.length && /^[ \t]/.test(lines[endIndex]!)) {
+      endIndex++;
+    }
+    lines.splice(nameIndex, endIndex - nameIndex, nameLine);
   }
-  return open + lines.join(eol) + close + raw.slice(whole.length);
+
+  return openDelimiter + lines.join(eol) + closeDelimiter + raw.slice(fullMatch.length);
 }
