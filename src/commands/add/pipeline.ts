@@ -278,6 +278,22 @@ function redactUrl(url: string): string {
   }
 }
 
+// Ref-counted temp directories shared across requests in a single fetchSources() batch.
+const sharedTempDirRefs = new Map<string, number>();
+
+async function releaseTempDir(tempDir: string | null): Promise<void> {
+  if (!tempDir) return;
+  const remaining = sharedTempDirRefs.get(tempDir);
+  if (remaining !== undefined) {
+    if (remaining > 1) {
+      sharedTempDirRefs.set(tempDir, remaining - 1);
+      return;
+    }
+    sharedTempDirRefs.delete(tempDir);
+  }
+  await cleanup(tempDir);
+}
+
 /**
  * Fetch `parsed` (blob snapshot, clone, or download) and discover its skills.
  * Throws instead of exiting; removes its own temp dir when it throws.
@@ -291,6 +307,8 @@ export async function resolveSkills(
     /** `add` accepts glob selectors; internal and API callers keep exact matching. */
     cliSkillPatterns?: boolean;
     includeDuplicateNames?: boolean;
+    /** Shared clone promise when a fetchSources() batch needs several skills from one repo. */
+    sharedClone?: () => Promise<string>;
   },
   spinner: Spinner
 ): Promise<ResolvedSkills> {
@@ -390,7 +408,11 @@ export async function resolveSkills(
         } else {
           spinner.start('Cloning repository…');
         }
-        tempDir = await cloneRepo(parsed.url, parsed.ref);
+        tempDir = options.sharedClone
+          ? await options.sharedClone()
+          : parsed.subpath
+            ? await cloneRepo(parsed.url, parsed.ref, { subpath: parsed.subpath })
+            : await cloneRepo(parsed.url, parsed.ref);
         commit = (await getHeadCommit(tempDir)) ?? undefined;
         spinner.stop('Repository cloned');
 
@@ -400,7 +422,11 @@ export async function resolveSkills(
     } else {
       // GitLab, git URL, or --full-depth: always clone
       spinner.start('Cloning repository…');
-      tempDir = await cloneRepo(parsed.url, parsed.ref);
+      tempDir = options.sharedClone
+        ? await options.sharedClone()
+        : parsed.subpath
+          ? await cloneRepo(parsed.url, parsed.ref, { subpath: parsed.subpath })
+          : await cloneRepo(parsed.url, parsed.ref);
       commit = (await getHeadCommit(tempDir)) ?? undefined;
       spinner.stop('Repository cloned');
 
@@ -408,7 +434,9 @@ export async function resolveSkills(
       skills = await discover(tempDir);
     }
   } catch (error) {
-    await cleanup(tempDir);
+    if (!options.sharedClone) {
+      await cleanup(tempDir);
+    }
     throw error;
   }
 
@@ -830,13 +858,16 @@ interface SourceInstallResult {
  * Download one source and discover its skills without any terminal output.
  * A failure is reported in `error` and never throws.
  */
-export async function fetchSource({
-  parsed,
-  skills,
-  fullDepth,
-  includeInternal = skills.length > 0,
-  includeDuplicateNames,
-}: SourceRequest): Promise<FetchedSource> {
+export async function fetchSource(
+  {
+    parsed,
+    skills,
+    fullDepth,
+    includeInternal = skills.length > 0,
+    includeDuplicateNames,
+  }: SourceRequest,
+  sharedClone?: () => Promise<string>
+): Promise<FetchedSource> {
   try {
     // Arbitrary URLs: prefer the well-known endpoint, else a direct download.
     const resolved =
@@ -844,7 +875,13 @@ export async function fetchSource({
         (await resolveWellKnownSkills(parsed.url, includeInternal))) ||
       (await resolveSkills(
         parsed,
-        { includeInternal, fullDepth, requestedSkills: skills, includeDuplicateNames },
+        {
+          includeInternal,
+          fullDepth,
+          requestedSkills: skills,
+          includeDuplicateNames,
+          sharedClone,
+        },
         silentSpinner
       ));
     return { parsed, resolved };
@@ -861,18 +898,57 @@ export async function fetchSource({
 /**
  * Download every request at once under a single spinner. Results keep input
  * order; a failed source is reported in its `error` and never throws.
+ * When multiple Git requests share the same `(url, ref)`, they share one clone.
  */
 export async function fetchSources(requests: SourceRequest[]): Promise<FetchedSource[]> {
   if (requests.length === 0) return [];
   const label = `source${requests.length === 1 ? '' : 's'}`;
   const spinner = p.spinner();
   let done = 0;
+
+  // Count Git requests per (url, ref) so duplicate repos in one batch clone once.
+  const gitRepoCounts = new Map<string, number>();
+  const gitRepoKey = (parsed: ParsedSource): string | null =>
+    parsed.type === 'github' || parsed.type === 'gitlab' || parsed.type === 'git'
+      ? `${parsed.url}\n${parsed.ref ?? ''}`
+      : null;
+  for (const request of requests) {
+    const key = gitRepoKey(request.parsed);
+    if (key) gitRepoCounts.set(key, (gitRepoCounts.get(key) ?? 0) + 1);
+  }
+  const sharedClones = new Map<string, Promise<string>>();
+  const resolvedSharedDirs = new Set<string>();
+
   spinner.start(`Downloading ${requests.length} ${label}…`);
   const fetched = await mapConcurrent(requests, async (request) => {
-    const result = await fetchSource(request);
+    const key = gitRepoKey(request.parsed);
+    const totalForKey = key ? (gitRepoCounts.get(key) ?? 0) : 0;
+    const sharedClone =
+      key && totalForKey > 1
+        ? () => {
+            let pending = sharedClones.get(key);
+            if (!pending) {
+              pending = cloneRepo(request.parsed.url, request.parsed.ref).then((dir) => {
+                resolvedSharedDirs.add(dir);
+                return dir;
+              });
+              sharedClones.set(key, pending);
+            }
+            return pending;
+          }
+        : undefined;
+    const result = await fetchSource(request, sharedClone);
     spinner.message(`Downloaded ${++done} of ${requests.length} ${label}…`);
     return result;
   });
+  for (const dir of resolvedSharedDirs) {
+    const consumers = fetched.filter((item) => item.resolved?.tempDir === dir).length;
+    if (consumers === 0) {
+      await cleanup(dir);
+    } else {
+      sharedTempDirRefs.set(dir, consumers);
+    }
+  }
   spinner.stop(`Downloaded ${requests.length} ${label}`);
   return fetched;
 }
@@ -913,7 +989,7 @@ export async function collectInstalled(
 
 /** Remove a fetched source's clone or download, if it has one. */
 export function releaseSource({ resolved }: FetchedSource): Promise<void> {
-  return cleanup(resolved?.tempDir ?? null);
+  return releaseTempDir(resolved?.tempDir ?? null);
 }
 
 /**

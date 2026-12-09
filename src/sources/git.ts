@@ -358,13 +358,139 @@ function authError(url: string, repo: GitHubRepoInfo | null, message: string, ca
   return diagnostics.SKILLS_GIT_AUTH_FAILED({ url, sshUrl: repo?.sshUrl, host, cause });
 }
 
-export async function cloneRepo(url: string, ref?: string): Promise<string> {
-  const tempDir = await cloneIntoTempDir(url, ref);
+const REMOTE_GIT_URL_RE = /^(?:https?:\/\/|ssh:\/\/|git@)/i;
+
+function normalizeSparseSubpath(subpath: string | undefined): string | null {
+  if (!subpath) return null;
+  const trimmed = subpath.replace(/^\/+|\/+$/g, '');
+  if (
+    !trimmed ||
+    trimmed.includes('\\') ||
+    trimmed.startsWith('-') ||
+    /[\u0000-\u001f\u007f]/.test(trimmed) ||
+    trimmed.split('/').some((seg) => seg === '' || seg === '.' || seg === '..')
+  ) {
+    return null;
+  }
+  return trimmed;
+}
+
+const SAFE_GIT_CONFIG_ARGS = [
+  '-c',
+  'filter.lfs.required=false',
+  '-c',
+  'filter.lfs.smudge=',
+  '-c',
+  'filter.lfs.clean=',
+  '-c',
+  'filter.lfs.process=',
+  '-c',
+  'core.longpaths=true',
+] as const;
+
+/**
+ * Attempt a partial sparse clone for a remote repo when only `subpath` is needed,
+ * downloading blobs for root metadata + `subpath` instead of the entire repo.
+ * Falls back to `false` (after cleaning `tempDir`) on any server/auth/ref failure
+ * so `cloneIntoTempDir` can run its full clone + SHA + gh + SSH fallback chain.
+ */
+async function trySparseClone(
+  url: string,
+  tempDir: string,
+  subpath: string,
+  ref?: string,
+  extraEnv?: NodeJS.ProcessEnv
+): Promise<boolean> {
+  if (!REMOTE_GIT_URL_RE.test(url)) return false;
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    GIT_TERMINAL_PROMPT: '0',
+    GIT_ALLOW_PROTOCOL: TOP_LEVEL_GIT_PROTOCOLS,
+    GIT_LFS_SKIP_SMUDGE: '1',
+    LC_ALL: 'C',
+    ...extraEnv,
+  };
+  const cloneArgs = [
+    ...SAFE_GIT_CONFIG_ARGS,
+    'clone',
+    '--depth',
+    '1',
+    '--filter=blob:none',
+    '--sparse',
+    '--no-checkout',
+    ...(ref ? ['--branch', ref] : []),
+    '--',
+    url,
+    tempDir,
+  ];
+  try {
+    await execFileAsync('git', cloneArgs, {
+      encoding: 'utf8',
+      timeout: CLONE_TIMEOUT_MS,
+      env,
+    });
+    // Check if the subpath (or any ancestor segment of it) contains symlinks;
+    // if so, disable sparse-checkout so sibling symlink targets resolve cleanly.
+    const segments = subpath.split('/');
+    const pathSpecs = segments.map((_, i) => segments.slice(0, i + 1).join('/'));
+    const { stdout: treeOut } = await execFileAsync(
+      'git',
+      ['-C', tempDir, '--literal-pathspecs', 'ls-tree', '-r', '-z', 'HEAD', '--', ...pathSpecs],
+      {
+        encoding: 'utf8',
+        timeout: CLONE_TIMEOUT_MS,
+        env: { ...env, GIT_OPTIONAL_LOCKS: '0' },
+      }
+    );
+    const hasSymlink = treeOut.split('\0').some((entry) => entry.startsWith('120000 '));
+    if (hasSymlink) {
+      await execFileAsync(
+        'git',
+        [...SAFE_GIT_CONFIG_ARGS, '-C', tempDir, 'sparse-checkout', 'disable'],
+        {
+          encoding: 'utf8',
+          timeout: CLONE_TIMEOUT_MS,
+          env,
+        }
+      );
+    } else {
+      await execFileAsync(
+        'git',
+        [...SAFE_GIT_CONFIG_ARGS, '-C', tempDir, 'sparse-checkout', 'set', '--cone', '--', subpath],
+        {
+          encoding: 'utf8',
+          timeout: CLONE_TIMEOUT_MS,
+          env,
+        }
+      );
+      await execFileAsync('git', [...SAFE_GIT_CONFIG_ARGS, '-C', tempDir, 'checkout'], {
+        encoding: 'utf8',
+        timeout: CLONE_TIMEOUT_MS,
+        env,
+      });
+    }
+    return true;
+  } catch {
+    await resetTempDir(tempDir);
+    return false;
+  }
+}
+
+export async function cloneRepo(
+  url: string,
+  ref?: string,
+  options?: { subpath?: string }
+): Promise<string> {
+  const tempDir = await cloneIntoTempDir(url, ref, options);
   await markClone(tempDir);
   return tempDir;
 }
 
-async function cloneIntoTempDir(url: string, ref?: string): Promise<string> {
+async function cloneIntoTempDir(
+  url: string,
+  ref?: string,
+  options?: { subpath?: string }
+): Promise<string> {
   if (/^ext::/i.test(url)) {
     throw diagnostics.SKILLS_UNSUPPORTED_GIT_TRANSPORT({ transport: 'ext' });
   }
@@ -373,6 +499,11 @@ async function cloneIntoTempDir(url: string, ref?: string): Promise<string> {
   if (ref !== undefined) assertSafeGitArg(ref, 'ref', url);
 
   const tempDir = await mkdtemp(join(tmpdir(), 'skills-'));
+  const sparseSubpath = normalizeSparseSubpath(options?.subpath);
+  if (sparseSubpath && (await trySparseClone(url, tempDir, sparseSubpath, ref))) {
+    await initializeSubmodules(tempDir);
+    return tempDir;
+  }
   // The trailing `--` ends options so the URL is never parsed as one.
   const cloneOptions = ref ? ['--depth', '1', '--branch', ref, '--'] : ['--depth', '1', '--'];
   const refCanBeSha = !!ref && isCommitSha(ref);
@@ -475,6 +606,67 @@ export async function getGitTreeHash(repoDir: string, skillPath: string): Promis
 /** The commit checked out in a cloned repository, or null when it cannot be read. */
 export function getHeadCommit(repoDir: string): Promise<string | null> {
   return revParse(repoDir, 'HEAD^{commit}');
+}
+
+/**
+ * Resolve the commit SHA at the tip of `ref` (or `HEAD` when omitted) via
+ * `git ls-remote` without cloning the repository. Returns `null` when the
+ * remote cannot be reached, requires interactive auth, or the ref is ambiguous,
+ * so callers can fall back cleanly to `cloneRepo()`.
+ */
+export async function getRemoteHeadCommit(url: string, ref?: string): Promise<string | null> {
+  if (/^ext::/i.test(url)) return null;
+  try {
+    assertSafeGitArg(url, 'URL', url);
+    if (ref !== undefined) {
+      assertSafeGitArg(ref, 'ref', url);
+      // `git ls-remote` interprets pattern arguments as fnmatch globs; reject glob metacharacters.
+      if (/[*?[\]]/.test(ref)) return null;
+    }
+  } catch {
+    return null;
+  }
+
+  const patterns = ref
+    ? [`refs/heads/${ref}`, `refs/tags/${ref}`, `refs/tags/${ref}^{}`]
+    : ['HEAD'];
+  try {
+    const { stdout } = await execFileAsync('git', ['ls-remote', '--', url, ...patterns], {
+      encoding: 'utf8',
+      timeout: Math.min(CLONE_TIMEOUT_MS, 15_000),
+      env: {
+        ...process.env,
+        GIT_TERMINAL_PROMPT: '0',
+        GIT_ALLOW_PROTOCOL: TOP_LEVEL_GIT_PROTOCOLS,
+        LC_ALL: 'C',
+      },
+    });
+
+    const entries = stdout
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .map((line) => {
+        const [sha, name] = line.split(/\s+/);
+        return sha && name && /^[0-9a-f]{40}$/i.test(sha) ? { sha: sha.toLowerCase(), name } : null;
+      })
+      .filter((entry): entry is { sha: string; name: string } => entry !== null);
+
+    if (entries.length === 0) return null;
+    if (!ref) {
+      return entries.find((entry) => entry.name === 'HEAD')?.sha ?? null;
+    }
+
+    const branch = entries.find((entry) => entry.name === `refs/heads/${ref}`);
+    const peeledTag = entries.find((entry) => entry.name === `refs/tags/${ref}^{}`);
+    const tag = entries.find((entry) => entry.name === `refs/tags/${ref}`);
+    const tagSha = peeledTag?.sha ?? tag?.sha;
+    // If a branch and a tag share the same name with different commits, let git clone decide.
+    if (branch && tagSha && branch.sha !== tagSha) return null;
+    return branch?.sha ?? tagSha ?? null;
+  } catch {
+    return null;
+  }
 }
 
 /** A worktree can be incomplete, so verify absence against its Git tree. */

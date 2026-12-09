@@ -341,37 +341,49 @@ export class WellKnownProvider implements HostProvider {
         }
       }
 
+      const probeResults = await Promise.all(
+        urlsToTry.map(async ({ indexUrl, baseUrl: resolvedBase, wellKnownPath }) => {
+          try {
+            const response = await fetch(indexUrl, {
+              signal,
+              ...(options?.updateCheck ? { headers: { 'X-Skills-Update-Check': '1' } } : {}),
+            });
+            if (!response.ok) {
+              return {
+                candidate: null,
+                rateLimitedUrl:
+                  response.status === 429 && isPackPage && resolvedBase === sourceBaseUrl
+                    ? indexUrl
+                    : undefined,
+              };
+            }
+
+            const rawIndex = JSON.parse(
+              new TextDecoder().decode(await readResponseBytes(response, MAX_INDEX_BYTES))
+            ) as unknown;
+            const normalized = this.normalizeIndex(rawIndex, indexUrl, wellKnownPath);
+            if (!normalized) return { candidate: null, rateLimitedUrl: undefined };
+
+            return {
+              candidate: {
+                ...normalized,
+                resolvedBaseUrl: resolvedBase,
+                resolvedWellKnownPath: wellKnownPath,
+                indexUrl,
+              } satisfies ResolvedWellKnownIndex,
+              rateLimitedUrl: undefined,
+            };
+          } catch {
+            return { candidate: null, rateLimitedUrl: undefined };
+          }
+        })
+      );
+
       const candidates: ResolvedWellKnownIndex[] = [];
       let rateLimitedIndexUrl: string | undefined;
-
-      for (const { indexUrl, baseUrl: resolvedBase, wellKnownPath } of urlsToTry) {
-        try {
-          const response = await fetch(indexUrl, {
-            signal,
-            ...(options?.updateCheck ? { headers: { 'X-Skills-Update-Check': '1' } } : {}),
-          });
-          if (!response.ok) {
-            if (response.status === 429 && isPackPage && resolvedBase === sourceBaseUrl) {
-              rateLimitedIndexUrl ??= indexUrl;
-            }
-            continue;
-          }
-
-          const rawIndex = JSON.parse(
-            new TextDecoder().decode(await readResponseBytes(response, MAX_INDEX_BYTES))
-          ) as unknown;
-          const normalized = this.normalizeIndex(rawIndex, indexUrl, wellKnownPath);
-          if (!normalized) continue;
-
-          candidates.push({
-            ...normalized,
-            resolvedBaseUrl: resolvedBase,
-            resolvedWellKnownPath: wellKnownPath,
-            indexUrl,
-          });
-        } catch {
-          continue;
-        }
+      for (const { candidate, rateLimitedUrl } of probeResults) {
+        if (rateLimitedUrl) rateLimitedIndexUrl ??= rateLimitedUrl;
+        if (candidate) candidates.push(candidate);
       }
 
       if (
