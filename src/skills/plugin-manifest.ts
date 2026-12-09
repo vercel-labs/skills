@@ -1,5 +1,5 @@
 import { readFile, realpath } from 'fs/promises';
-import { join, dirname, resolve, normalize, sep } from 'path';
+import { dirname, join, normalize, resolve, sep } from 'path';
 
 /**
  * Check if a path is contained within a base directory.
@@ -9,133 +9,109 @@ function isContainedIn(targetPath: string, basePath: string): boolean {
   const normalizedBase = normalize(resolve(basePath));
   const normalizedTarget = normalize(resolve(targetPath));
   const prefix = normalizedBase.endsWith(sep) ? normalizedBase : normalizedBase + sep;
-  return normalizedTarget.startsWith(prefix) || normalizedTarget === normalizedBase;
+  return normalizedTarget === normalizedBase || normalizedTarget.startsWith(prefix);
 }
 
-async function readContainedFile(basePath: string, relativePath: string): Promise<string | null> {
-  const realBase = await realpath(basePath).catch(() => null);
-  if (!realBase) return null;
-  const targetPath = join(basePath, relativePath);
-  const realTarget = await realpath(targetPath).catch(() => null);
-  if (!realTarget || !isContainedIn(realTarget, realBase)) return null;
-  return readFile(realTarget, 'utf-8');
+async function readContainedJson<T>(basePath: string, relativePath: string): Promise<T | null> {
+  try {
+    const [realBase, realTarget] = await Promise.all([
+      realpath(basePath),
+      realpath(join(basePath, relativePath)),
+    ]);
+    if (!isContainedIn(realTarget, realBase)) return null;
+    return JSON.parse(await readFile(realTarget, 'utf-8')) as T;
+  } catch {
+    return null;
+  }
 }
 
-/**
- * Validate that a relative path follows Claude Code conventions.
- * Paths must start with './' per the plugin manifest spec.
- */
+/** Per the Claude Code plugin manifest spec, local relative paths must start with `./`. */
 function isValidRelativePath(path: string): boolean {
   return path.startsWith('./');
 }
 
-/**
- * Plugin manifest types
- */
 interface PluginManifest {
   skills?: string[];
   /** Optional name for grouping skills (e.g., "document-skills") */
   name?: string;
 }
 
-interface PluginManifestEntry extends PluginManifest {
-  source?: string | { source: string; repo?: string };
-}
-
 interface MarketplaceManifest {
   metadata?: { pluginRoot?: string };
-  plugins?: PluginManifestEntry[];
+  plugins?: Array<PluginManifest & { source?: string | { source: string; repo?: string } }>;
 }
 
 /**
- * Visit every local plugin declared in marketplace.json (multi-plugin catalog)
- * and then plugin.json (single plugin at root). Remote sources and plugin
- * directories outside `basePath` are skipped; a missing or invalid manifest
- * stops that manifest only.
+ * Visit every local plugin declared in `marketplace.json` (multi-plugin catalog)
+ * and `plugin.json` (single plugin at root). Remote sources and plugin directories
+ * escaping `basePath` are skipped.
  */
 async function forEachLocalPlugin(
   basePath: string,
   visit: (pluginBase: string, plugin: PluginManifest) => void
 ): Promise<void> {
-  try {
-    const content = await readContainedFile(basePath, '.claude-plugin/marketplace.json');
-    if (content === null) throw new Error('outside base');
-    const manifest: MarketplaceManifest = JSON.parse(content);
-    const pluginRoot = manifest.metadata?.pluginRoot;
-
-    // Validate pluginRoot starts with './' if provided (per Claude Code convention)
-    if (pluginRoot === undefined || isValidRelativePath(pluginRoot)) {
-      for (const plugin of manifest.plugins ?? []) {
-        // Skip remote sources (object with source/repo) - only handle local string paths
-        if (typeof plugin.source !== 'string' && plugin.source !== undefined) continue;
-
-        // Validate source starts with './' if provided (per Claude Code convention)
-        if (plugin.source !== undefined && !isValidRelativePath(plugin.source)) continue;
-
-        const pluginBase = join(basePath, pluginRoot ?? '', plugin.source ?? '');
-        // Security: a plugin directory must stay inside basePath
-        if (isContainedIn(pluginBase, basePath)) visit(pluginBase, plugin);
+  const marketplace = await readContainedJson<MarketplaceManifest>(
+    basePath,
+    '.claude-plugin/marketplace.json'
+  );
+  const pluginRoot = marketplace?.metadata?.pluginRoot;
+  if (marketplace && (pluginRoot === undefined || isValidRelativePath(pluginRoot))) {
+    for (const plugin of marketplace.plugins ?? []) {
+      // Only handle local `./` paths; skip remote source objects.
+      if (
+        plugin.source !== undefined &&
+        (typeof plugin.source !== 'string' || !isValidRelativePath(plugin.source))
+      ) {
+        continue;
+      }
+      const pluginBase = join(basePath, pluginRoot ?? '', plugin.source ?? '');
+      if (isContainedIn(pluginBase, basePath)) {
+        visit(pluginBase, plugin);
       }
     }
-  } catch {
-    // File doesn't exist or invalid JSON
   }
 
-  try {
-    const content = await readContainedFile(basePath, '.claude-plugin/plugin.json');
-    if (content !== null) visit(basePath, JSON.parse(content) as PluginManifest);
-  } catch {
-    // File doesn't exist or invalid JSON
+  const singlePlugin = await readContainedJson<PluginManifest>(
+    basePath,
+    '.claude-plugin/plugin.json'
+  );
+  if (singlePlugin) {
+    visit(basePath, singlePlugin);
   }
 }
 
 /**
- * Extract skill search directories from plugin manifests.
- * Only resolves local paths - remote sources are skipped.
- *
- * Returns directories that CONTAIN skills (to be searched for child SKILL.md files).
- * For explicit skill paths in manifests, adds the parent directory so the
- * existing discovery loop finds them.
+ * Extract skill search directories from plugin manifests (local paths only).
+ * For explicit skill paths in manifests, adds their parent directory so the
+ * discovery loop finds them, plus the conventional `skills/` directory.
  */
 export async function getPluginSkillPaths(basePath: string): Promise<string[]> {
   const searchDirs: string[] = [];
-
   await forEachLocalPlugin(basePath, (pluginBase, plugin) => {
     for (const skillPath of plugin.skills ?? []) {
-      // Validate skill path starts with './' (per Claude Code convention)
       if (!isValidRelativePath(skillPath)) continue;
-
-      const skillDir = dirname(join(pluginBase, skillPath));
-      if (isContainedIn(skillDir, basePath)) searchDirs.push(skillDir);
+      const skillParentDir = dirname(join(pluginBase, skillPath));
+      if (isContainedIn(skillParentDir, basePath)) {
+        searchDirs.push(skillParentDir);
+      }
     }
-    // Always add conventional skills/ directory for discovery
-    // (deduplication happens via seenNames in discoverSkills)
     searchDirs.push(join(pluginBase, 'skills'));
   });
-
   return searchDirs;
 }
 
-/**
- * Get a map of skill directory paths to plugin names from plugin manifests.
- * This allows grouping skills by their parent plugin.
- *
- * Returns Map<AbsolutePath, PluginName>
- */
+/** Map absolute skill directory paths declared in plugin manifests to their parent plugin name. */
 export async function getPluginGroupings(basePath: string): Promise<Map<string, string>> {
   const groupings = new Map<string, string>();
-
   await forEachLocalPlugin(basePath, (pluginBase, plugin) => {
     if (!plugin.name) return;
     for (const skillPath of plugin.skills ?? []) {
-      // Validate skill path starts with './' (per Claude Code convention)
       if (!isValidRelativePath(skillPath)) continue;
-
       const skillDir = join(pluginBase, skillPath);
-      // Store absolute path as key for reliable matching
-      if (isContainedIn(skillDir, basePath)) groupings.set(resolve(skillDir), plugin.name);
+      if (isContainedIn(skillDir, basePath)) {
+        groupings.set(resolve(skillDir), plugin.name);
+      }
     }
   });
-
   return groupings;
 }

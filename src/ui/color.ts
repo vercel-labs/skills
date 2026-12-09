@@ -31,14 +31,14 @@ const sgr = (code: string): string => (colorEnabled ? `\x1b[${code}m` : '');
 
 export const RESET = sgr('0');
 export const BOLD = sgr('1');
-// 256-color grays - visible on both light and dark backgrounds
+// 256-color grays — visible on both light and dark backgrounds
 export const DIM = sgr('38;5;102'); // darker gray for secondary text
 export const TEXT = sgr('38;5;145'); // lighter gray for primary text
 export const CYAN = sgr('36');
 export const YELLOW = sgr('33');
 
-// 256-color middle grays (lighter → darker) for the logo gradient
-export const GRAYS = [250, 248, 245, 243, 240, 238].map((n) => sgr(`38;5;${n}`));
+// 256-color middle grays (lighter -> darker) for the logo gradient
+export const GRAYS = [250, 248, 245, 243, 240, 238].map((code) => sgr(`38;5;${code}`));
 
 /** Returns the cursor to column 0 and erases the line; empty when not a TTY. */
 export const CLEAR_LINE = isTTY ? '\r\x1b[K' : '';
