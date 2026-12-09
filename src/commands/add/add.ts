@@ -3,34 +3,31 @@ import {
   isQuiet,
   withQuietOutput,
   logInfo,
-  silentSpinner,
   errorOutro,
-  confirmationNote,
-  securityNote,
+  silentSpinner,
   diagnosticDetail,
+  securityNote,
   agentDetectedNote,
 } from '../../ui/prompts.ts';
 import { pc } from '../../ui/color.ts';
-import { formatList, kebabToTitle } from '../../ui/format.ts';
+import { kebabToTitle } from '../../ui/format.ts';
 import { existsSync } from 'fs';
 import {
-  parseAddSource,
   getOwnerRepo,
-  parseOwnerRepo,
   lookupGitHubRepo,
+  parseAddSource,
   withCanonicalGitHubRepo,
 } from '../../sources/parser.ts';
 import { searchMultiselect } from '../../ui/search-multiselect.ts';
 import type { Diagnostic } from 'nostics';
 import { diagnostics, formatError, gitCloneDiagnostics } from '../../diagnostics.ts';
 import {
-  getSkillDisplayName,
   filterSkillsForAdd,
+  getSkillDisplayName,
   shouldInstallInternalSkills,
 } from '../../skills/discovery.ts';
-import { isSkillInstalled, type InstallMode } from '../../agents/installer.ts';
-import { agents, getEveSubagents } from '../../agents/definitions.ts';
-import { track } from '../../utils/telemetry.ts';
+import { isSkillInstalled } from '../../agents/installer.ts';
+import { getEveSubagents } from '../../agents/definitions.ts';
 import {
   buildJsonSecurity,
   buildSecurityLines,
@@ -38,18 +35,11 @@ import {
   hasFlaggedAudits,
   isAuditEnabled,
   type AuditResponse,
-  type JsonSecurityInfo,
 } from '../../security/audit.ts';
 import { detectAgent, getAgentType } from '../../agents/detect.ts';
 import { getSkillLockPath, isPromptDismissed, dismissPrompt } from '../../lock/global.ts';
-import {
-  addSkillToLocalLock,
-  getLocalLockPath,
-  readLocalLock,
-  type LocalSkillLockEntry,
-} from '../../lock/local.ts';
+import { getLocalLockPath, readLocalLock } from '../../lock/local.ts';
 import type { Skill, AgentType } from '../../types.ts';
-import { type BlobFallback } from '../../sources/blob.ts';
 import { parseCliArgs } from '../args.ts';
 import { isAgentAllowed } from '../../api/config.ts';
 import type { SkillsConfig } from '../../api/types.ts';
@@ -59,53 +49,10 @@ import {
   prepareNotionPackSource,
   prepareNotionSkillSource,
 } from '../notion-test.ts';
-import {
-  buildInstallTargets,
-  defaultInstallMode,
-  ensureUniversalAgents,
-  exitInstallationCancelled,
-  finalizeTargetAgents,
-  isCancelled,
-  chooseTargetAgents,
-  promptForInstallMode,
-  targetDisplayName,
-  targetKey,
-} from './targets.ts';
-import {
-  applyRename,
-  cleanup,
-  downloadLockFields,
-  getSkillRepoPaths,
-  installToTargets,
-  lockedSourceName,
-  projectLockEntry,
-  recordGlobalLock,
-  includesNamedInternalSkills,
-  isGitHubComSource,
-  reportLockWriteFailure,
-  resolveSkills,
-  sourceSkillHash,
-  sourceSkillName,
-  telemetrySkillFiles,
-  type DownloadRoot,
-  validateRename,
-} from './pipeline.ts';
+import * as targets from './targets.ts';
+import * as pipeline from './pipeline.ts';
 import { handleWellKnownSkills } from './well-known.ts';
-import {
-  applyAddGitignore,
-  reportInstallResults,
-  groupByPlugin,
-  pushByPlugin,
-  printDone,
-  buildSummaryPathLines,
-  buildTargetSummaryLines,
-  categoryConflictLine,
-  checkInstallPlan,
-  formatEveInstallPromptMessage,
-  logAutoSelectedSkills,
-  startUpdateNotice,
-  warnCategoryConflicts,
-} from './output.ts';
+import * as output from './output.ts';
 
 export interface AddOptions {
   global?: boolean;
@@ -145,36 +92,22 @@ export interface AddOptions {
   config?: SkillsConfig;
 }
 
-/** One entry per skill in `add --json` output. */
-interface AddJsonResult {
-  name?: string;
-  status: 'installed' | 'skipped' | 'failed';
-  source?: string;
-  ref?: string | null;
-  hash?: string | null;
-  path?: string;
-  scope?: 'project' | 'global';
-  agents?: string[];
-  mode?: InstallMode;
-  security?: JsonSecurityInfo | null;
-  reason?: string;
-  error?: string;
-  /** Present when the blob fast path failed and the install fell back to a git clone. */
-  fallback?: BlobFallback;
-}
-
 export async function runAdd(args: string[], options: AddOptions = {}): Promise<void> {
   if (options.quiet && !isQuiet()) return withQuietOutput(() => runAdd(args, options));
+
   const source = args[0];
-  let installTipShown = false;
+  const jsonMode = options.json === true;
+  let shownNonInteractiveTip = false;
+  let tempDir: string | null = null;
 
   // ─── JSON output mode ───
   // Suppress all decorated stdout (clack banners, spinners, notes) and emit a
   // single JSON array on stdout instead. Human error text goes to stderr.
-  const jsonMode = options.json === true;
-  const jsonResults: AddJsonResult[] = [];
+  const jsonResults: Array<Record<string, unknown>> = [];
   const originalStdoutWrite = process.stdout.write;
   let stdoutSuppressed = false;
+  let jsonEmitted = false;
+
   if (jsonMode) {
     // Keep stdout reserved for the JSON value while preserving human-facing
     // progress and diagnostics on stderr, as promised by the command contract.
@@ -182,15 +115,14 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
     stdoutSuppressed = true;
   }
 
-  const restoreStdout = (): void => {
+  const restoreStdout = () => {
     if (stdoutSuppressed) {
       process.stdout.write = originalStdoutWrite;
       stdoutSuppressed = false;
     }
   };
 
-  let jsonEmitted = false;
-  const emitJson = (): void => {
+  const emitJson = () => {
     if (!jsonMode || jsonEmitted) return;
     jsonEmitted = true;
     restoreStdout();
@@ -204,73 +136,82 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
    * The explicit type annotation (not just a return annotation) is what lets
    * TypeScript narrow control flow after calls, like `process.exit` does.
    */
-  const emitJsonAndExit: (code: number, errorMessage?: string) => never = (code, errorMessage) => {
+  const exitJson: (code: number, errorText?: string) => never = (code, errorText) => {
     if (jsonMode) {
-      if (errorMessage !== undefined) console.error(errorMessage);
+      if (errorText !== undefined) console.error(errorText);
       if (code !== 0 && jsonResults.length === 0) {
-        jsonResults.push({ status: 'failed', error: errorMessage ?? 'Installation failed' });
+        jsonResults.push({ status: 'failed', error: errorText ?? 'Installation failed' });
       }
       emitJson();
     }
     process.exit(code);
   };
 
-  const emitJsonOnExit = (): void => emitJson();
-  if (jsonMode) {
-    // Safety net for exit paths outside this function (e.g. nested helpers):
-    // guarantee stdout carries one parseable array even then.
-    process.once('exit', emitJsonOnExit);
-  }
+  // Safety net for exit paths outside this function (e.g. nested helpers):
+  // guarantee stdout carries one parseable array even then.
+  if (jsonMode) process.once('exit', emitJson);
 
-  const showInstallTip = (): void => {
-    if (installTipShown) return;
-    p.log.message(
-      pc.dim('Tip: use the --yes (-y) and --global (-g) flags to install without prompts.')
-    );
-    installTipShown = true;
+  const failAndExit = async (error: unknown, useOutro = false): Promise<never> => {
+    if (useOutro) errorOutro(pc.red(formatError(error)));
+    else p.log.error(formatError(error));
+    await pipeline.cleanup(tempDir);
+    exitJson(1, pipeline.errorMessage(error));
+  };
+
+  const showNonInteractiveTip = () => {
+    if (!shownNonInteractiveTip) {
+      p.log.message(
+        pc.dim('Tip: use the --yes (-y) and --global (-g) flags to install without prompts.')
+      );
+      shownNonInteractiveTip = true;
+    }
   };
 
   if (!source) {
     if (options.quiet) {
-      const error = diagnostics.SKILLS_MISSING_ARGUMENT({ name: 'source' });
-      if (!jsonMode) p.log.error(formatError(error));
-      emitJsonAndExit(1, formatError(error));
+      const errorText = formatError(diagnostics.SKILLS_MISSING_ARGUMENT({ name: 'source' }));
+      if (!jsonMode) p.log.error(errorText);
+      exitJson(1, errorText);
     }
-    logInfo();
-    logInfo(
-      pc.bgRed(pc.white(pc.bold(' ERROR '))) + ' ' + pc.red('Missing required argument: source')
-    );
-    logInfo();
-    logInfo(pc.dim('  Usage:'));
-    logInfo(`    ${pc.cyan('npx skills add')} ${pc.yellow('<source>')} ${pc.dim('[options]')}`);
-    logInfo();
-    logInfo(pc.dim('  Example:'));
-    logInfo(`    ${pc.cyan('npx skills add')} ${pc.yellow('vercel-labs/agent-skills')}`);
-    logInfo();
-    emitJsonAndExit(1, 'Missing required argument: source');
+    const banner = `${pc.bgRed(pc.white(pc.bold(' ERROR ')))} ${pc.red('Missing required argument: source')}`;
+    const usage = `    ${pc.cyan('npx skills add')} ${pc.yellow('<source>')} ${pc.dim('[options]')}`;
+    const example = `    ${pc.cyan('npx skills add')} ${pc.yellow('vercel-labs/agent-skills')}`;
+    for (const line of [
+      '',
+      banner,
+      '',
+      pc.dim('  Usage:'),
+      usage,
+      '',
+      pc.dim('  Example:'),
+      example,
+      '',
+    ]) {
+      logInfo(line);
+    }
+    exitJson(1, 'Missing required argument: source');
   }
-
-  const cliConfig = options.config;
-  const agentsConfig = cliConfig?.agents;
 
   // Apply explicit config defaults when the corresponding CLI flag was not supplied.
-  if (options.global === undefined && cliConfig?.scope !== undefined) {
-    options.global = cliConfig.scope === 'global';
+  const config = options.config;
+  const agentsConfig = config?.agents;
+  if (options.global === undefined && config?.scope !== undefined) {
+    options.global = config.scope === 'global';
   }
-  if (options.fullDepth === undefined && cliConfig?.fullDepth !== undefined) {
-    options.fullDepth = cliConfig.fullDepth;
+  if (options.fullDepth === undefined && config?.fullDepth !== undefined) {
+    options.fullDepth = config.fullDepth;
   }
-  const writeLockfile = options.lockfile ?? cliConfig?.lockfile ?? true;
+  const writeLockfile = options.lockfile ?? config?.lockfile ?? true;
 
   // Capture command-line intent before agent-context detection or config defaults
   // populate options.agent.
   // A global --all overrides named agents. Project installs still use the
   // original names to decide which missing agent directories to create.
-  const explicitlySelectedAgents = new Set<AgentType>(
+  const initialExplicitAgents =
     (options.global && options.all) || options.agent?.includes('*')
       ? []
-      : ((options.agent as AgentType[] | undefined) ?? [])
-  );
+      : ((options.agent as AgentType[] | undefined) ?? []);
+  const explicitlySelected = new Set<AgentType>(initialExplicitAgents);
 
   // --all implies --skill '*' and --agent '*' and -y
   if (options.all) {
@@ -280,15 +221,13 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
   }
 
   // Apply configured default agents when no --agent flag was supplied.
-  if (!options.agent && agentsConfig?.default && agentsConfig.default.length > 0) {
-    const allowedDefaults = agentsConfig.default.filter((a) => isAgentAllowed(a, agentsConfig));
-    if (allowedDefaults.length === 0) {
-      const error = diagnostics.SKILLS_NO_TARGET_AGENTS();
-      p.log.error(formatError(error));
-      emitJsonAndExit(1, error.message);
-    }
+  if (!options.agent && agentsConfig?.default?.length) {
+    const allowedDefaults = agentsConfig.default.filter((agent) =>
+      isAgentAllowed(agent, agentsConfig)
+    );
+    if (allowedDefaults.length === 0) await failAndExit(diagnostics.SKILLS_NO_TARGET_AGENTS());
     options.agent = [...allowedDefaults];
-    for (const agent of allowedDefaults) explicitlySelectedAgents.add(agent as AgentType);
+    for (const agent of allowedDefaults) explicitlySelected.add(agent as AgentType);
   }
 
   // Auto-enable non-interactive mode when running inside an AI agent
@@ -296,164 +235,133 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
   if (agentResult.isAgent) {
     options.yes = true;
     // Auto-select the detected agent + universal agents (unless user explicitly specified agents)
-    if (!options.agent || options.agent.length === 0) {
-      const mappedAgent = getAgentType(agentResult.agent.name);
-      if (mappedAgent) {
-        const autoAgents = ensureUniversalAgents([mappedAgent]);
-        options.agent = agentsConfig
-          ? autoAgents.filter((a) => isAgentAllowed(a, agentsConfig))
-          : autoAgents;
-      }
+    const detectedAgentType = !options.agent?.length ? getAgentType(agentResult.agent.name) : null;
+    if (detectedAgentType) {
+      const autoAgents = targets.ensureUniversalAgents([detectedAgentType]);
+      options.agent = agentsConfig
+        ? autoAgents.filter((agent) => isAgentAllowed(agent, agentsConfig))
+        : autoAgents;
     }
   }
 
   if (options.quiet && (options.json || options.list)) {
-    const error = diagnostics.SKILLS_INVALID_OPTION_VALUE({
-      option: '--quiet',
-      expected: `used without ${options.json ? '--json' : '--list'}`,
-    });
-    if (!jsonMode) p.log.error(formatError(error));
-    emitJsonAndExit(1, formatError(error));
+    const expected = `used without ${options.json ? '--json' : '--list'}`;
+    const errorText = formatError(
+      diagnostics.SKILLS_INVALID_OPTION_VALUE({ option: '--quiet', expected })
+    );
+    if (!jsonMode) p.log.error(errorText);
+    exitJson(1, errorText);
   }
+
   // --json is machine-oriented: never prompt. Require an explicit
   // non-interactive mode instead of hanging on (or cancelling) a prompt.
   if (jsonMode && !options.yes) {
-    emitJsonAndExit(1, 'The --json flag requires --yes (or --all) to run non-interactively.');
+    exitJson(1, 'The --json flag requires --yes (or --all) to run non-interactively.');
   }
-
   if (jsonMode && options.list) {
-    emitJsonAndExit(1, 'The --json flag cannot be combined with --list.');
+    exitJson(1, 'The --json flag cannot be combined with --list.');
   }
 
   logInfo();
-  if (!agentResult.isAgent) {
-    p.intro(pc.bgCyan(pc.black(' skills ')));
-  }
-
   if (agentResult.isAgent) {
     agentDetectedNote(agentResult.agent.name, 'installing');
-  } else if (!process.stdin.isTTY) {
-    showInstallTip();
+  } else {
+    p.intro(pc.bgCyan(pc.black(' skills ')));
+    if (!process.stdin.isTTY) showNonInteractiveTip();
   }
 
   // Validate --agent before fetching the source or prompting for skills, so a
   // typo fails immediately instead of after the user has picked their skills.
   if (options.agent && !options.agent.includes('*')) {
-    const validAgents = Object.keys(agents);
-    const invalidAgents = options.agent.filter((a) => !validAgents.includes(a));
-
-    if (invalidAgents.length > 0) {
-      const error = diagnostics.SKILLS_INVALID_AGENTS({
-        invalid: invalidAgents,
-        valid: validAgents,
-      });
-      p.log.error(formatError(error));
-      emitJsonAndExit(1, error.message);
-    }
-
-    if (agentsConfig) {
-      const disallowed = options.agent.filter((a) => !isAgentAllowed(a, agentsConfig));
-      if (disallowed.length > 0) {
-        const error = diagnostics.SKILLS_AGENT_NOT_ALLOWED({ agents: disallowed });
-        p.log.error(formatError(error));
-        emitJsonAndExit(1, error.message);
-      }
-    }
+    const validationError = targets.validateRequestedAgents(options.agent, agentsConfig);
+    if (validationError) await failAndExit(validationError);
   }
-
-  let tempDir: string | null = null;
 
   try {
     let effectiveSource = source;
-    let notionSourceLabel: string | null = null;
-    let notionDownloads: DownloadRoot[] | undefined;
-    const notionSkillPageId = parseNotionSkillUrl(source);
-    if (isNotionSource(source) || notionSkillPageId) {
-      const prepared = notionSkillPageId
-        ? await prepareNotionSkillSource(notionSkillPageId)
+    let notionLabel: string | null = null;
+    let notionDownloads: pipeline.DownloadRoot[] | undefined;
+
+    const notionPageId = parseNotionSkillUrl(source);
+    if (isNotionSource(source) || notionPageId) {
+      const prepared = notionPageId
+        ? await prepareNotionSkillSource(notionPageId)
         : await prepareNotionPackSource(options);
       if (!prepared) return;
-
       effectiveSource = prepared.rootDir;
       tempDir = prepared.tempDir;
       notionDownloads = prepared.downloads;
-      notionSourceLabel =
-        'packCount' in prepared
-          ? `${prepared.packCount} selected Notion pack${prepared.packCount === 1 ? '' : 's'}`
-          : 'Notion page';
       // The pack selection or page URL already chose the skills to install.
       options.skill = ['*'];
+      const packCount = 'packCount' in prepared ? prepared.packCount : null;
+      notionLabel =
+        packCount !== null
+          ? `${packCount} selected Notion pack${packCount === 1 ? '' : 's'}`
+          : 'Notion page';
     }
 
     const spinner = jsonMode ? silentSpinner : p.spinner();
-
     spinner.start('Parsing source…');
     let parsed = parseAddSource(effectiveSource);
-    let directDownload = parsed.type === 'download' || notionSourceLabel !== null;
-    spinner.stop(
-      notionSourceLabel !== null
-        ? `Source: ${notionSourceLabel}`
-        : `Source: ${parsed.type === 'local' ? parsed.localPath! : parsed.url}${parsed.ref ? ` @ ${pc.yellow(parsed.ref)}` : ''}${parsed.subpath ? ` (${parsed.subpath})` : ''}${parsed.skillFilter ? ` ${pc.dim('@')}${pc.cyan(parsed.skillFilter)}` : ''}`
-    );
+    let directDownload = parsed.type === 'download' || notionLabel !== null;
+
+    const baseSource = parsed.type === 'local' ? parsed.localPath! : parsed.url;
+    const refPart = parsed.ref ? ` @ ${pc.yellow(parsed.ref)}` : '';
+    const subpathPart = parsed.subpath ? ` (${parsed.subpath})` : '';
+    const filterPart = parsed.skillFilter ? ` ${pc.dim('@')}${pc.cyan(parsed.skillFilter)}` : '';
+    spinner.stop(`Source: ${notionLabel ?? `${baseSource}${refPart}${subpathPart}${filterPart}`}`);
 
     // Kick off the GitHub repo lookup early so it runs in parallel with
     // cloning/discovering/installing. It gives privacy (telemetry and audit
     // gating) and the canonical name after a rename.
     const repoInfoPromise = lookupGitHubRepo(parsed);
-    const repoPrivacyPromise: Promise<boolean | null> = repoInfoPromise.then((info) =>
-      info ? info.private : null
-    );
+    const repoPrivacyPromise = repoInfoPromise.then((info) => (info ? info.private : null));
 
     // Merge the source's selector with --skill before either install path selects skills.
-    if (parsed.skillFilter) {
-      options.skill = options.skill || [];
-      if (!options.skill.includes(parsed.skillFilter)) {
-        options.skill.push(parsed.skillFilter);
-      }
+    if (parsed.skillFilter && !(options.skill ??= []).includes(parsed.skillFilter)) {
+      options.skill.push(parsed.skillFilter);
     }
 
     // Handle arbitrary URLs by trying well-known discovery first, then
     // falling back to a direct SKILL.md/archive download.
     if (parsed.type === 'well-known') {
-      if (jsonMode) {
-        // The well-known flow has its own prompts and exit paths that do not
-        // feed the JSON accumulator yet.
-        emitJsonAndExit(1, '--json is not yet supported for well-known skill sources.');
-      }
-      const installedTo = await handleWellKnownSkills(
+      // The well-known flow has its own prompts and exit paths that do not
+      // feed the JSON accumulator yet.
+      if (jsonMode) exitJson(1, '--json is not yet supported for well-known skill sources.');
+      const installedAgents = await handleWellKnownSkills(
         source,
         parsed.url,
         options,
         spinner,
-        explicitlySelectedAgents
+        explicitlySelected
       );
-      if (installedTo) {
-        await promptForFindSkills(options, installedTo);
+      if (installedAgents) {
+        await promptForFindSkills(options, installedAgents);
         return;
       }
       directDownload = true;
     }
 
     // A name opts into internal discovery; glob selectors are bulk requests.
-    const includeInternal =
-      options.includeInternal !== undefined
-        ? options.includeInternal
-        : includesNamedInternalSkills(options.skill) ||
-          shouldInstallInternalSkills() ||
-          cliConfig?.includeInternal === true;
+    const autoIncludeInternal =
+      pipeline.includesNamedInternalSkills(options.skill) ||
+      shouldInstallInternalSkills() ||
+      config?.includeInternal === true;
+    const includeInternal = options.includeInternal ?? autoIncludeInternal;
 
     if (parsed.type === 'local') {
       spinner.start('Validating local path…');
       if (!existsSync(parsed.localPath!)) {
         spinner.stop(pc.red('Path not found'));
-        const error = diagnostics.SKILLS_LOCAL_PATH_NOT_FOUND({ path: parsed.localPath! });
-        errorOutro(pc.red(formatError(error)));
-        emitJsonAndExit(1, error.message);
+        await failAndExit(
+          diagnostics.SKILLS_LOCAL_PATH_NOT_FOUND({ path: parsed.localPath! }),
+          true
+        );
       }
       spinner.stop('Local path validated');
     }
 
-    const resolved = await resolveSkills(
+    const resolved = await pipeline.resolveSkills(
       parsed,
       {
         includeInternal,
@@ -466,15 +374,12 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
     // Notion is staged as a local dir; lock each skill to the page or pack it came from.
     if (notionDownloads) resolved.downloads = notionDownloads;
     const { skills, blobResult } = resolved;
-    // a Notion source already owns tempDir; a local resolve has none of its own
+    // A Notion source already owns tempDir; a local resolve has none of its own.
     tempDir = resolved.tempDir ?? tempDir;
 
     if (skills.length === 0) {
       spinner.stop(pc.red('No skills found'));
-      const error = diagnostics.SKILLS_NO_VALID_SKILLS();
-      errorOutro(pc.red(formatError(error)));
-      await cleanup(tempDir);
-      emitJsonAndExit(1, error.message);
+      await failAndExit(diagnostics.SKILLS_NO_VALID_SKILLS(), true);
     }
 
     if (!blobResult) {
@@ -483,127 +388,112 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
 
     // A renamed repo still clones under its old name; record the current one
     // so lock and telemetry do not keep the old name alive.
-    const canonical = withCanonicalGitHubRepo(parsed, (await repoInfoPromise)?.fullName);
-    if (canonical !== parsed) {
-      const from = getOwnerRepo(parsed)!;
-      const to = getOwnerRepo(canonical)!;
+    const canonicalParsed = withCanonicalGitHubRepo(parsed, (await repoInfoPromise)?.fullName);
+    if (canonicalParsed !== parsed) {
+      const previousRepo = getOwnerRepo(parsed)!;
+      const currentRepo = getOwnerRepo(canonicalParsed)!;
       // A case-only difference is the same repo, not worth a message.
-      if (from.toLowerCase() !== to.toLowerCase()) {
-        p.log.info(`${pc.cyan(from)} has moved to ${pc.cyan(to)}`);
+      if (previousRepo.toLowerCase() !== currentRepo.toLowerCase()) {
+        p.log.info(`${pc.cyan(previousRepo)} has moved to ${pc.cyan(currentRepo)}`);
       }
-      parsed = canonical;
+      parsed = canonicalParsed;
     }
 
     if (options.list) {
-      console.log();
-      p.log.step(pc.bold('Available Skills'));
-
-      const printAvailable = (list: Skill[]) => {
-        for (const skill of list) {
-          p.log.message(`  ${pc.cyan(getSkillDisplayName(skill))}`);
-          p.log.message(`    ${pc.dim(skill.description)}`);
-        }
-      };
-      const { groups, ungrouped } = groupByPlugin(skills);
-      for (const [title, group] of groups) {
-        console.log(pc.bold(title));
-        printAvailable(group);
-        console.log();
-      }
-      if (ungrouped.length > 0) {
-        if (groups.length > 0) console.log(pc.bold('General'));
-        printAvailable(ungrouped);
-      }
-
-      console.log();
-      p.outro('Use --skill <name> to install specific skills');
-      await cleanup(tempDir);
-      emitJsonAndExit(0);
+      output.showSkillList(
+        skills.map((skill) => ({
+          label: getSkillDisplayName(skill),
+          description: skill.description,
+          pluginName: skill.pluginName,
+        })),
+        'Use --skill <name> to install specific skills'
+      );
+      await pipeline.cleanup(tempDir);
+      exitJson(0);
     }
 
+    const onCancel = () => pipeline.cleanup(tempDir);
+    const cancelAndExit = async (): Promise<never> => {
+      await onCancel();
+      targets.exitInstallationCancelled();
+    };
+
     let selectedSkills: Skill[];
-    const logChosen = (chosen: Skill[]): void =>
-      logAutoSelectedSkills(
-        chosen.map((s) => ({ label: getSkillDisplayName(s), description: s.description }))
-      );
-
-    if (options.skill?.includes('*')) {
-      // --skill '*' selects all skills
+    if (
+      options.skill?.includes('*') ||
+      (!options.skill?.length && (skills.length === 1 || options.yes))
+    ) {
+      // --skill '*' or non-interactive / single skill selects all skills
       selectedSkills = skills;
-      logChosen(selectedSkills);
-    } else if (options.skill && options.skill.length > 0) {
+      output.logAutoSelectedSkills(
+        skills.map((skill) => ({
+          label: getSkillDisplayName(skill),
+          description: skill.description,
+        }))
+      );
+    } else if (options.skill?.length) {
       selectedSkills = filterSkillsForAdd(skills, options.skill);
-
-      // Requested names that matched nothing are reported as skipped entries.
       if (jsonMode) {
-        for (const requested of options.skill) {
-          if (filterSkillsForAdd(skills, [requested]).length === 0) {
+        // Requested names that matched nothing are reported as skipped entries.
+        for (const requestedName of options.skill) {
+          if (filterSkillsForAdd(skills, [requestedName]).length === 0) {
             jsonResults.push({
-              name: requested,
+              name: requestedName,
               status: 'skipped',
               reason: 'No matching skill found in source',
             });
           }
         }
       }
-
       if (selectedSkills.length === 0) {
-        const error = diagnostics.SKILLS_NO_MATCHING_SKILLS({
-          requested: options.skill,
-          available: skills.map(getSkillDisplayName),
-        });
-        p.log.error(formatError(error));
-        await cleanup(tempDir);
-        emitJsonAndExit(1, error.message);
+        await failAndExit(
+          diagnostics.SKILLS_NO_MATCHING_SKILLS({
+            requested: options.skill,
+            available: skills.map(getSkillDisplayName),
+          })
+        );
       }
-
+      const selectedNames = selectedSkills
+        .map((skill) => pc.cyan(getSkillDisplayName(skill)))
+        .join(', ');
       p.log.info(
-        `Selected ${selectedSkills.length} skill${selectedSkills.length !== 1 ? 's' : ''}: ${selectedSkills.map((s) => pc.cyan(getSkillDisplayName(s))).join(', ')}`
+        `Selected ${selectedSkills.length} skill${selectedSkills.length !== 1 ? 's' : ''}: ${selectedNames}`
       );
-    } else if (skills.length === 1 || options.yes) {
-      selectedSkills = skills;
-      logChosen(selectedSkills);
     } else {
       // Sort skills by plugin name first, then by skill name
-      const sortedSkills = [...skills].sort((a, b) => {
-        if (a.pluginName && !b.pluginName) return -1;
-        if (!a.pluginName && b.pluginName) return 1;
-        if (a.pluginName && b.pluginName && a.pluginName !== b.pluginName) {
-          return a.pluginName.localeCompare(b.pluginName);
-        }
-        return getSkillDisplayName(a).localeCompare(getSkillDisplayName(b));
-      });
-
-      // Check if any skills have plugin grouping
-      const hasGroups = sortedSkills.some((s) => s.pluginName);
-
-      const skillChoices = sortedSkills.map((s) => ({
-        value: s,
-        label: getSkillDisplayName(s),
-        group: hasGroups ? (s.pluginName ? kebabToTitle(s.pluginName) : 'Other') : undefined,
-        detail: s.description,
+      const sortedSkills = [...skills].sort(
+        (a, b) =>
+          Number(!a.pluginName) - Number(!b.pluginName) ||
+          (a.pluginName ?? '').localeCompare(b.pluginName ?? '') ||
+          getSkillDisplayName(a).localeCompare(getSkillDisplayName(b))
+      );
+      const hasPluginGroups = sortedSkills.some((skill) => skill.pluginName);
+      const items = sortedSkills.map((skill) => ({
+        value: skill,
+        label: getSkillDisplayName(skill),
+        group: hasPluginGroups
+          ? skill.pluginName
+            ? kebabToTitle(skill.pluginName)
+            : 'Other'
+          : undefined,
+        detail: skill.description,
       }));
 
-      const selected = await searchMultiselect({
-        message: hasGroups
+      const picked = await searchMultiselect({
+        message: hasPluginGroups
           ? `Select skills to install ${pc.dim('(space to toggle)')}`
           : 'Select skills to install',
-        items: skillChoices,
+        items,
         required: true,
         maxVisible: 20,
-        searchable: !hasGroups,
+        searchable: !hasPluginGroups,
         showDetail: true,
         showSelectedSummary: false,
-        selectGroups: hasGroups,
+        selectGroups: hasPluginGroups,
         selectAll: true,
       });
-
-      if (isCancelled(selected)) {
-        await cleanup(tempDir);
-        exitInstallationCancelled();
-      }
-
-      selectedSkills = selected as Skill[];
+      if (targets.isCancelled(picked)) await cancelAndExit();
+      selectedSkills = picked as Skill[];
     }
 
     // Kick off the security audit only after GitHub has positively confirmed
@@ -611,44 +501,38 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
     // not send their names or skill names to the audit service.
     // Capture the upstream names now: `selectedSkills` is renamed below, before
     // this callback runs, and a local --rename alias must not leave the machine.
-    const ownerRepoForAudit = getOwnerRepo(parsed);
-    const auditSlugs = selectedSkills.map(sourceSkillName);
-    const auditPromise =
-      !options.bypassAudit && isAuditEnabled() && ownerRepoForAudit
-        ? repoPrivacyPromise.then((isPrivate) =>
-            isPrivate === false ? fetchAuditData(ownerRepoForAudit, auditSlugs) : null
-          )
-        : Promise.resolve(null);
+    const auditRepo = getOwnerRepo(parsed);
+    const auditSlugs = selectedSkills.map(pipeline.sourceSkillName);
+    const canFetchAudit = !options.bypassAudit && isAuditEnabled() && !!auditRepo;
+    const auditPromise = canFetchAudit
+      ? repoPrivacyPromise.then((isPrivate) =>
+          isPrivate === false ? fetchAuditData(auditRepo, auditSlugs) : null
+        )
+      : Promise.resolve(null);
 
     try {
-      selectedSkills = applyRename(selectedSkills, options.rename);
+      selectedSkills = pipeline.applyRename(selectedSkills, options.rename);
     } catch (error) {
-      p.log.error(formatError(error));
-      await cleanup(tempDir);
-      emitJsonAndExit(1, error instanceof Error ? error.message : String(error));
+      await failAndExit(error);
     }
 
-    const chosen = await chooseTargetAgents({ ...options, agentsConfig }, spinner, {
-      onCancel: () => cleanup(tempDir),
+    const chosen = await targets.chooseTargetAgents({ ...options, agentsConfig }, spinner, {
+      onCancel,
       eve: {
         interactive: !agentResult.isAgent,
-        promptMessage: formatEveInstallPromptMessage(selectedSkills),
+        promptMessage: output.formatEveInstallPromptMessage(selectedSkills),
       },
     });
     if (options.subagent?.length) {
-      explicitlySelectedAgents.add('eve');
+      explicitlySelected.add('eve');
       if (!chosen.agents.includes('eve')) chosen.agents = [...chosen.agents, 'eve'];
     }
-    if (chosen.agents.length === 0) {
-      const error = diagnostics.SKILLS_NO_TARGET_AGENTS();
-      p.log.error(formatError(error));
-      await cleanup(tempDir);
-      emitJsonAndExit(1, error.message);
-    }
-    const { targetAgents, installGlobally } = await finalizeTargetAgents(chosen, {
+    if (chosen.agents.length === 0) await failAndExit(diagnostics.SKILLS_NO_TARGET_AGENTS());
+
+    const { targetAgents, installGlobally } = await targets.finalizeTargetAgents(chosen, {
       yes: options.yes,
-      explicitlySelected: explicitlySelectedAgents,
-      onCancel: () => cleanup(tempDir),
+      explicitlySelected,
+      onCancel,
     });
 
     // Eve supports subagents, each with their own skills directory at
@@ -657,129 +541,78 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
     let eveSubagentTargets: Array<string | undefined> = [undefined];
     if (targetAgents.includes('eve')) {
       const availableSubagents = installGlobally ? [] : getEveSubagents(process.cwd());
-
-      if (options.subagent && options.subagent.length > 0) {
+      if (options.subagent?.length) {
         // Non-interactive: 'root' or '.' selects the root agent.
-        eveSubagentTargets = options.subagent.map((s) =>
-          s === 'root' || s === '.' ? undefined : s
+        eveSubagentTargets = options.subagent.map((name) =>
+          name === 'root' || name === '.' ? undefined : name
         );
       } else if (availableSubagents.length > 0 && !options.yes) {
-        const subagentChoices = [
-          { value: '', label: 'Root agent', hint: 'agent/skills' },
-          ...availableSubagents.map((name) => ({
-            value: name,
-            label: name,
-            hint: `agent/subagents/${name}/skills`,
-          })),
-        ];
-
-        const selectedSubagents = await p.multiselect({
+        const pickedSubagents = await p.multiselect({
           message: 'Where should Eve skills be installed?',
-          options: subagentChoices,
+          options: [
+            { value: '', label: 'Root agent', hint: 'agent/skills' },
+            ...availableSubagents.map((name) => ({
+              value: name,
+              label: name,
+              hint: `agent/subagents/${name}/skills`,
+            })),
+          ],
           initialValues: [''],
           required: true,
         });
-
-        if (p.isCancel(selectedSubagents)) {
-          await cleanup(tempDir);
-          exitInstallationCancelled();
-        }
-
-        eveSubagentTargets = (selectedSubagents as string[]).map((s) => (s === '' ? undefined : s));
+        if (p.isCancel(pickedSubagents)) await cancelAndExit();
+        eveSubagentTargets = (pickedSubagents as string[]).map((name) =>
+          name === '' ? undefined : name
+        );
       }
     }
 
-    const installTargets = buildInstallTargets(targetAgents, eveSubagentTargets);
+    const installTargets = targets.buildInstallTargets(targetAgents, eveSubagentTargets);
 
     // Surface an unusable lock before touching disk rather than after installing.
     if (writeLockfile && !installGlobally) await readLocalLock();
+
     const updateNotice = jsonMode
       ? Promise.resolve(null)
-      : startUpdateNotice(installGlobally, selectedSkills);
+      : output.startUpdateNotice(installGlobally, selectedSkills);
 
-    // Only prompt for install mode when neither CLI nor config already decided it.
-    const configuredMode = options.copy
-      ? 'copy'
-      : options.symlink
-        ? 'symlink'
-        : cliConfig?.mode === 'copy' || cliConfig?.mode === 'symlink'
-          ? cliConfig.mode
-          : undefined;
-    let installMode: InstallMode =
-      configuredMode ?? defaultInstallMode(installTargets, installGlobally);
-
-    if (configuredMode === undefined && !options.yes && installMode === 'symlink') {
-      installMode = await promptForInstallMode(() => cleanup(tempDir));
-    }
-    // Recorded only when chosen: otherwise `update` derives the same mode from its targets.
-    const lockedInstallMode =
-      installMode === 'copy' &&
-      (configuredMode === 'copy' ||
-        defaultInstallMode(installTargets, installGlobally) === 'symlink')
-        ? { installMode: 'copy' as const }
-        : {};
-
-    const cwd = process.cwd();
-
-    // Build installation summary
-    const summaryLines: string[] = [];
-
-    // Check which skills would be overwritten or blocked by a category directory
-    const { overwriteStatus, categoryConflicts } = await checkInstallPlan(
-      selectedSkills.map((skill) => skill.name),
+    const { mode: installMode, lockedMode: lockedInstallMode } = await targets.resolveInstallMode(
       installTargets,
-      installGlobally
+      installGlobally,
+      {
+        copy: options.copy,
+        symlink: options.symlink,
+        yes: options.yes,
+        configMode: config?.mode,
+      },
+      onCancel
     );
 
-    // Helper to print summary lines for a list of skills
-    const printSkillSummary = (skills: Skill[]) => {
-      for (const skill of skills) {
-        if (summaryLines.length > 0) summaryLines.push('');
+    const cwd = process.cwd();
+    const plan = await output.renderInstallSummary(
+      selectedSkills,
+      installTargets,
+      installMode,
+      installGlobally,
+      cwd,
+      { interactive: !options.yes, byPlugin: true }
+    );
 
-        summaryLines.push(
-          ...buildSummaryPathLines(skill.name, installTargets, installMode, installGlobally, cwd)
-        );
-        const skillConflicts = categoryConflicts.get(skill.name);
-        const plannedTargets = installTargets.filter((t) => !skillConflicts?.has(targetKey(t)));
-        summaryLines.push(...buildTargetSummaryLines(plannedTargets, installMode, installGlobally));
-
-        const skillOverwrites = overwriteStatus.get(skill.name);
-        const overwriteAgents = plannedTargets
-          .filter((t) => skillOverwrites?.get(targetKey(t)))
-          .map(targetDisplayName);
-
-        if (overwriteAgents.length > 0) {
-          summaryLines.push(`  ${pc.yellow('overwrites:')} ${formatList(overwriteAgents)}`);
-        }
-        for (const target of installTargets) {
-          const conflict = skillConflicts?.get(targetKey(target));
-          if (!conflict) continue;
-          summaryLines.push(categoryConflictLine(targetDisplayName(target), conflict));
-        }
-      }
-    };
-
-    pushByPlugin(summaryLines, selectedSkills, printSkillSummary);
-
-    logInfo();
-    confirmationNote(summaryLines.join('\n'), 'Installation Summary', !options.yes);
-
-    // Await and display security audit results (started earlier in parallel)
+    // Await and display security audit results (started earlier in parallel).
     // Wrapped in try/catch so a failed audit fetch never blocks installation.
-    let auditDataForJson: AuditResponse | null = null;
-    let hasFlaggedAudit = false;
+    let auditData: AuditResponse | null = null;
+    let hasFlaggedRisk = false;
     try {
-      const auditData = await auditPromise;
-      auditDataForJson = auditData;
-      if (auditData && ownerRepoForAudit) {
-        hasFlaggedAudit = hasFlaggedAudits(auditData, auditSlugs);
+      auditData = await auditPromise;
+      if (auditData && auditRepo) {
+        hasFlaggedRisk = hasFlaggedAudits(auditData, auditSlugs);
         const securityLines = buildSecurityLines(
           auditData,
-          selectedSkills.map((s) => ({
-            slug: sourceSkillName(s),
-            displayName: getSkillDisplayName(s),
+          selectedSkills.map((skill) => ({
+            slug: pipeline.sourceSkillName(skill),
+            displayName: getSkillDisplayName(skill),
           })),
-          ownerRepoForAudit
+          auditRepo
         );
         if (securityLines.length > 0) {
           securityNote(securityLines.join('\n'), 'Security Risk Assessments');
@@ -789,58 +622,36 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
       // Silently skip — security info is advisory only
     }
 
-    if (!options.yes) {
-      const confirmed = await p.confirm({
-        message: 'Proceed with installation?',
-        ...(hasFlaggedAudit && { initialValue: false }),
-      });
-
-      if (p.isCancel(confirmed) || !confirmed) {
-        await cleanup(tempDir);
-        exitInstallationCancelled();
-      }
-    }
+    await targets.confirmProceed(options.yes, onCancel, hasFlaggedRisk ? false : undefined);
 
     spinner.start('Installing skills…');
-
-    const results = await installToTargets(resolved, selectedSkills, {
+    const results = await pipeline.installToTargets(resolved, selectedSkills, {
       global: installGlobally,
       targets: installTargets,
       mode: installMode,
-      createMissingAgentRoot: (agent) => chosen.explicit || explicitlySelectedAgents.has(agent),
-      skip: (skill, target) => !!categoryConflicts.get(skill.name)?.has(targetKey(target)),
+      createMissingAgentRoot: (agent) => chosen.explicit || explicitlySelected.has(agent),
+      skip: (skill, target) =>
+        !!plan.categoryConflicts.get(skill.name)?.has(targets.targetKey(target)),
     });
-
     spinner.stop('Installation complete');
-
     logInfo();
-    const successful = results.filter((r) => r.success);
-    const failed = results.filter((r) => !r.success);
-    const successfulSkillNames = new Set(successful.map((r) => r.skill));
-    // Track installation result
-    // Build skillFiles map: { skillName: relative path to SKILL.md from repo root }
-    const skillFiles = getSkillRepoPaths(resolved, selectedSkills);
 
-    // Normalize source to owner/repo format for telemetry
+    const successful = results.filter((result) => result.success);
+    const failed = results.filter((result) => !result.success);
+    const successfulSkillNames = new Set(successful.map((result) => result.skill));
     const normalizedSource = directDownload ? null : getOwnerRepo(parsed);
 
+    // Track installation result.
     // A github.com repo is tracked only when confirmed public (unknown errs on the side of
     // caution); repoPrivacyPromise was started right after parsing, so it has already been
     // running in parallel with the install. Other hosts have no privacy lookup and are never
     // sent to the GitHub API.
-    if (
-      normalizedSource &&
-      (!isGitHubComSource(parsed) ||
-        (parseOwnerRepo(normalizedSource) && (await repoPrivacyPromise) === false))
-    ) {
-      track({
-        event: 'install',
-        source: normalizedSource,
-        skills: selectedSkills.map(sourceSkillName).join(','),
-        agents: targetAgents.join(','),
-        ...(installGlobally && { global: '1' }),
-        skillFiles: JSON.stringify(telemetrySkillFiles(selectedSkills, skillFiles)),
+    if (!directDownload) {
+      await pipeline.trackSourceInstall({ parsed, resolved }, selectedSkills, {
+        agents: targetAgents,
+        global: installGlobally,
         metadata: options.metadata,
+        isPrivate: repoPrivacyPromise,
       });
     }
 
@@ -849,99 +660,60 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
     // repo tree, so skip the walk when neither consumer needs it.
     const installedSkillHashes = new Map<string, string>();
     if (successful.length > 0 && (jsonMode || !installGlobally)) {
-      for (const skill of selectedSkills) {
-        const skillDisplayName = getSkillDisplayName(skill);
-        if (!successfulSkillNames.has(skillDisplayName)) continue;
-        try {
-          installedSkillHashes.set(skillDisplayName, await sourceSkillHash(skill));
-        } catch {
-          // Hash is informational; lock writing skips skills without one.
-        }
-      }
-    }
-
-    // Add to skill lock file for update tracking (only for global installs).
-    // Downloads (raw URL, archive, Notion) are locked by the URL that fetches them again.
-    if (
-      writeLockfile &&
-      successful.length > 0 &&
-      installGlobally &&
-      (normalizedSource || parsed.type === 'local' || resolved.downloads)
-    ) {
-      await recordGlobalLock(
-        { parsed, resolved },
-        selectedSkills.filter((skill) => successfulSkillNames.has(getSkillDisplayName(skill))),
-        {
-          ...lockedInstallMode,
-          onWriteFailure: (skillName, error) =>
-            reportLockWriteFailure(skillName, getSkillLockPath(), error),
-        }
+      const skillsToHash = selectedSkills.filter((skill) =>
+        successfulSkillNames.has(getSkillDisplayName(skill))
+      );
+      await Promise.all(
+        skillsToHash.map(async (skill) => {
+          const skillDisplayName = getSkillDisplayName(skill);
+          try {
+            installedSkillHashes.set(skillDisplayName, await pipeline.sourceSkillHash(skill));
+          } catch {
+            // Hash is informational; lock writing skips skills without one.
+          }
+        })
       );
     }
 
-    // Add to local lock file for project-scoped installs
-    if (writeLockfile && successful.length > 0 && !installGlobally) {
-      // Record Eve subagent placement (root = '') so `update` can restore it.
-      // Only meaningful when Eve is among the targets and a non-root subagent
-      // was selected; otherwise omit for a clean, minimal lock entry.
-      const eveSubagents = targetAgents.includes('eve')
-        ? eveSubagentTargets.map((s) => s ?? '')
-        : undefined;
-      const recordSubagents =
-        eveSubagents && (eveSubagents.length > 1 || eveSubagents.some((s) => s !== ''));
-      const downloaded =
-        resolved.downloads &&
-        downloadLockFields(
-          resolved.downloads,
-          selectedSkills.filter((skill) => successfulSkillNames.has(getSkillDisplayName(skill)))
-        );
-      for (const skill of selectedSkills) {
-        const skillDisplayName = getSkillDisplayName(skill);
-        if (successfulSkillNames.has(skillDisplayName)) {
-          try {
-            // Reuse the hash computed above (blob snapshot or folder hash)
-            const computedHash = installedSkillHashes.get(skillDisplayName);
-            if (computedHash === undefined) continue;
-            let entry: LocalSkillLockEntry;
-            if (downloaded) {
-              const fields = downloaded.get(skill);
-              if (!fields) continue;
-              entry = { ...fields, computedHash };
-            } else {
-              entry = projectLockEntry(
-                parsed,
-                skillFiles[skill.name],
-                computedHash,
-                resolved.commit
-              );
-            }
-            await addSkillToLocalLock(
-              skill.name,
-              {
-                ...entry,
-                ...lockedSourceName(skill),
-                ...(recordSubagents && { subagents: eveSubagents }),
-                ...lockedInstallMode,
-              },
-              cwd
-            );
-          } catch (error) {
-            reportLockWriteFailure(skill.name, getLocalLockPath(cwd), error);
+    if (writeLockfile && successful.length > 0) {
+      if (installGlobally && (normalizedSource || parsed.type === 'local' || resolved.downloads)) {
+        // Add to skill lock file for update tracking (only for global installs).
+        // Downloads (raw URL, archive, Notion) are locked by the URL that fetches them again.
+        await pipeline.recordGlobalLock(
+          { parsed, resolved },
+          selectedSkills.filter((skill) => successfulSkillNames.has(getSkillDisplayName(skill))),
+          {
+            ...lockedInstallMode,
+            onWriteFailure: pipeline.createLockWriteFailureHandler(getSkillLockPath()),
           }
-        }
+        );
+      } else if (!installGlobally) {
+        // Record Eve subagent placement (root = '') so `update` can restore it.
+        // Only meaningful when Eve is among the targets and a non-root subagent
+        // was selected; otherwise omit for a clean, minimal lock entry.
+        const eveSubagents = targetAgents.includes('eve')
+          ? eveSubagentTargets.map((name) => name ?? '')
+          : undefined;
+        const recordSubagents =
+          eveSubagents && (eveSubagents.length > 1 || eveSubagents.some((name) => name !== ''));
+        const installedSkills = selectedSkills.flatMap((skill) => {
+          const hash = installedSkillHashes.get(getSkillDisplayName(skill));
+          return hash !== undefined ? [{ skill, hash }] : [];
+        });
+        await pipeline.recordProjectLock({ parsed, resolved }, installedSkills, undefined, {
+          cwd,
+          ...lockedInstallMode,
+          ...(recordSubagents && { subagents: eveSubagents }),
+          onWriteFailure: pipeline.createLockWriteFailureHandler(getLocalLockPath(cwd)),
+        });
       }
     }
 
     // Update .gitignore for project-scoped installs when --gitignore or config `gitignore: always` is set
     const shouldUpdateGitignore =
-      options.gitignore !== undefined ? options.gitignore : cliConfig?.gitignore === 'always';
+      options.gitignore !== undefined ? options.gitignore : config?.gitignore === 'always';
     if (shouldUpdateGitignore && successful.length > 0 && !installGlobally) {
-      const writtenPaths = successful
-        .flatMap((r) =>
-          r.skipped ? (r.canonicalPath ? [r.canonicalPath] : []) : [r.canonicalPath, r.path]
-        )
-        .filter((p): p is string => Boolean(p));
-      await applyAddGitignore(cwd, writtenPaths);
+      await output.applyResultsGitignore(cwd, successful);
     }
 
     // JSON output: one entry per skill, collapsing per-skill×agent results.
@@ -950,56 +722,61 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
       const jsonSource =
         normalizedSource ?? (parsed.type === 'local' ? parsed.localPath! : parsed.url);
       for (const skill of selectedSkills) {
-        const name = getSkillDisplayName(skill);
-        const skillResults = results.filter((r) => r.skill === name);
+        const displayName = getSkillDisplayName(skill);
+        const skillResults = results.filter((result) => result.skill === displayName);
+        const skillFailures = skillResults.filter((result) => !result.success);
+
         if (skillResults.length === 0) {
           jsonResults.push({
-            name,
+            name: displayName,
             status: 'skipped',
             reason: 'Conflicts with a category directory',
           });
           continue;
         }
-        const failures = skillResults.filter((r) => !r.success);
-        if (failures.length > 0) {
+        if (skillFailures.length > 0) {
           jsonResults.push({
-            name,
+            name: displayName,
             status: 'failed',
-            error: failures[0]!.error ?? 'Installation failed',
+            error: skillFailures[0]!.error ?? 'Installation failed',
           });
           continue;
         }
+
         // A skipped copy target has no files at its path; report one that was written.
         const writtenResult =
-          skillResults.find((r) => r.skipReason !== 'missing-agent-project-directory') ??
+          skillResults.find((result) => result.skipReason !== 'missing-agent-project-directory') ??
           skillResults[0];
+        const security = buildJsonSecurity(auditData, pipeline.sourceSkillName(skill), auditRepo);
         jsonResults.push({
-          name,
+          name: displayName,
           status: 'installed',
           source: jsonSource,
           ref: parsed.ref ?? null,
-          hash: installedSkillHashes.get(name) ?? null,
+          hash: installedSkillHashes.get(displayName) ?? null,
           path: writtenResult?.canonicalPath ?? writtenResult?.path,
           scope: installGlobally ? 'global' : 'project',
-          agents: skillResults.filter((r) => !r.skipped).map((r) => r.agent),
+          agents: skillResults.filter((result) => !result.skipped).map((result) => result.agent),
           mode: writtenResult?.mode ?? installMode,
-          security: buildJsonSecurity(auditDataForJson, sourceSkillName(skill), ownerRepoForAudit),
+          security,
           ...(resolved.blobFallback && { fallback: resolved.blobFallback }),
         });
       }
       emitJson();
-      if (failed.length > 0 || jsonResults.some((result) => result.status === 'skipped')) {
+      if (failed.length > 0 || jsonResults.some((entry) => entry.status === 'skipped')) {
         process.exitCode = 1;
       }
-      return; // the finally block handles tempDir cleanup
+      return;
     }
 
-    reportInstallResults(results, targetAgents, installGlobally, cwd);
-
-    warnCategoryConflicts(categoryConflicts);
-    await printDone(updateNotice);
-
-    // Prompt for find-skills after successful install
+    await output.finishAddInstall(
+      results,
+      targetAgents,
+      installGlobally,
+      cwd,
+      plan.categoryConflicts,
+      updateNotice
+    );
     await promptForFindSkills(options, targetAgents);
   } catch (error) {
     const isCloneError = gitCloneDiagnostics.is(error);
@@ -1012,42 +789,27 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
     } else {
       p.log.error(error instanceof Error ? formatError(error) : 'Unknown error occurred');
     }
-    showInstallTip();
+    showNonInteractiveTip();
     p.outro(pc.red('Installation failed'));
-    const errorMessage = isCloneError
-      ? `Failed to clone repository\n${error.message}`
-      : error instanceof Error
-        ? error.message
-        : 'Unknown error occurred';
-    emitJsonAndExit(1, errorMessage);
+    const fallbackMessage = error instanceof Error ? error.message : 'Unknown error occurred';
+    exitJson(1, isCloneError ? `Failed to clone repository\n${error.message}` : fallbackMessage);
   } finally {
-    if (jsonMode) process.removeListener('exit', emitJsonOnExit);
+    if (jsonMode) process.removeListener('exit', emitJson);
     restoreStdout();
-    await cleanup(tempDir);
+    await pipeline.cleanup(tempDir);
   }
 }
 
-/**
- * Prompt user to install the find-skills skill after their first installation.
- */
+/** Prompt user to install the find-skills skill after their first installation. */
 export async function promptForFindSkills(
   options?: AddOptions,
   targetAgents?: AgentType[]
 ): Promise<void> {
-  // Skip if already dismissed or not in interactive mode
-  if (!process.stdin.isTTY) return;
-  if (options?.yes) return;
+  if (!process.stdin.isTTY || options?.yes) return;
 
   try {
-    const dismissed = await isPromptDismissed('findSkillsPrompt');
-    if (dismissed) return;
-
-    // Check if find-skills is already installed
-    const findSkillsInstalled = await isSkillInstalled('find-skills', 'claude-code', {
-      global: true,
-    });
-    if (findSkillsInstalled) {
-      // Mark as dismissed so we don't check again
+    if (await isPromptDismissed('findSkillsPrompt')) return;
+    if (await isSkillInstalled('find-skills', 'claude-code', { global: true })) {
       await dismissPrompt('findSkillsPrompt');
       return;
     }
@@ -1057,45 +819,32 @@ export async function promptForFindSkills(
     const install = await p.confirm({
       message: `Install the ${pc.cyan('find-skills')} skill? It helps your agent discover and suggest skills.`,
     });
+    await dismissPrompt('findSkillsPrompt');
 
-    if (p.isCancel(install)) {
-      await dismissPrompt('findSkillsPrompt');
-      return;
-    }
-
-    if (install) {
-      // Install find-skills to the same agents the user selected, excluding replit
-      await dismissPrompt('findSkillsPrompt');
-
-      // Filter out replit from target agents
-      const findSkillsAgents = targetAgents?.filter((a) => a !== 'replit');
-
-      // Skip if no valid agents remain after filtering
-      if (!findSkillsAgents || findSkillsAgents.length === 0) {
-        return;
-      }
-
-      logInfo();
-      p.log.step('Installing find-skills skill…');
-
-      try {
-        // Call runAdd directly
-        await runAdd(['vercel-labs/skills'], {
-          skill: ['find-skills'],
-          global: true,
-          yes: true,
-          agent: findSkillsAgents,
-        });
-      } catch {
-        p.log.warn('Failed to install find-skills. You can try again with:');
-        diagnosticDetail(pc.dim('  npx skills add vercel-labs/skills@find-skills -g -y --all'));
-      }
-    } else {
-      // User declined - dismiss the prompt
-      await dismissPrompt('findSkillsPrompt');
+    if (p.isCancel(install)) return;
+    if (!install) {
       p.log.message(
         pc.dim('You can install it later with: npx skills add vercel-labs/skills@find-skills')
       );
+      return;
+    }
+
+    // Install find-skills to the same agents the user selected, excluding replit
+    const agentsForFindSkills = targetAgents?.filter((agent) => agent !== 'replit');
+    if (!agentsForFindSkills?.length) return;
+
+    logInfo();
+    p.log.step('Installing find-skills skill…');
+    try {
+      await runAdd(['vercel-labs/skills'], {
+        skill: ['find-skills'],
+        global: true,
+        yes: true,
+        agent: agentsForFindSkills,
+      });
+    } catch {
+      p.log.warn('Failed to install find-skills. You can try again with:');
+      diagnosticDetail(pc.dim('  npx skills add vercel-labs/skills@find-skills -g -y --all'));
     }
   } catch {
     // Don't fail the main installation if prompt fails
@@ -1137,6 +886,7 @@ export function parseAddOptions(args: string[]): {
   errors: Diagnostic[];
 } {
   const { values, positionals, errors } = parseCliArgs(args, ADD_OPTIONS);
+
   const global = values.global ? true : values.project ? false : undefined;
   const fullDepth = values['full-depth'] ? true : values['no-full-depth'] ? false : undefined;
   const includeInternal = values['include-internal']
@@ -1145,12 +895,14 @@ export function parseAddOptions(args: string[]): {
       ? false
       : undefined;
   const audit = values.audit ? true : values['bypass-audit'] ? false : undefined;
+
   let gitignore: boolean | undefined;
   for (const arg of args) {
     if (arg === '--') break;
     if (arg === '--gitignore') gitignore = true;
     else if (arg === '--no-gitignore') gitignore = false;
   }
+
   const options: AddOptions = {
     global,
     yes: values.yes,
@@ -1175,7 +927,7 @@ export function parseAddOptions(args: string[]): {
 
   const rename = values.rename?.at(-1);
   if (rename !== undefined) {
-    const error = validateRename(rename);
+    const error = pipeline.validateRename(rename);
     if (error) errors.push(error);
     else options.rename = rename;
   }
