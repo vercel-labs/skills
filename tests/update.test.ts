@@ -2176,6 +2176,82 @@ describe('Update Cleanup Unit Tests', () => {
       expect(output).toContain('npx skills update -p --discover');
       logSpy.mockRestore();
     });
+
+    it('skips cloning project repos when getRemoteHeadCommit matches all pinned commits', async () => {
+      const pinnedCommit = 'a'.repeat(40);
+      vi.mocked(localLock.readLocalLock).mockResolvedValue({
+        version: 2,
+        skills: {
+          'skill-a': {
+            source: 'owner/repo',
+            sourceType: 'github',
+            skillPath: 'skills/skill-a/SKILL.md',
+            computedHash: 'same',
+            commit: pinnedCommit,
+          },
+        },
+      });
+      vi.mocked(installer.listInstalledSkills).mockResolvedValue([
+        {
+          name: 'skill-a',
+          description: 'A',
+          path: '/project/.agents/skills/skill-a',
+          canonicalPath: '/project/.agents/skills/skill-a',
+          scope: 'project',
+          agents: ['cursor'],
+        },
+      ]);
+      vi.mocked(git.getRemoteHeadCommit).mockResolvedValue(pinnedCommit);
+
+      const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+      await updateProjectSkills({ yes: true });
+      const output = stripAnsi(logSpy.mock.calls.flat().join('\n'));
+      logSpy.mockRestore();
+
+      expect(git.getRemoteHeadCommit).toHaveBeenCalledWith(
+        'https://github.com/owner/repo.git',
+        undefined
+      );
+      expect(git.cloneRepo).not.toHaveBeenCalled();
+      expect(output).toContain('All project skills are up to date');
+    });
+
+    it('still clones when --discover is passed even if getRemoteHeadCommit matches', async () => {
+      const pinnedCommit = 'b'.repeat(40);
+      vi.mocked(localLock.readLocalLock).mockResolvedValue({
+        version: 2,
+        skills: {
+          'skill-a': {
+            source: 'owner/repo',
+            sourceType: 'github',
+            skillPath: 'skills/skill-a/SKILL.md',
+            computedHash: 'same',
+            commit: pinnedCommit,
+          },
+        },
+      });
+      vi.mocked(installer.listInstalledSkills).mockResolvedValue([
+        {
+          name: 'skill-a',
+          description: 'A',
+          path: '/project/.agents/skills/skill-a',
+          canonicalPath: '/project/.agents/skills/skill-a',
+          scope: 'project',
+          agents: ['cursor'],
+        },
+      ]);
+      vi.mocked(git.getRemoteHeadCommit).mockResolvedValue(pinnedCommit);
+      vi.mocked(git.cloneRepo).mockResolvedValue('/tmp/repo');
+      vi.mocked(skills.discoverSkills).mockResolvedValue([
+        { name: 'skill-a', path: '/tmp/repo/skills/skill-a', description: 'A', rawContent: '' },
+      ]);
+      vi.mocked(localLock.computeSkillFolderHash).mockResolvedValue('same');
+
+      await updateProjectSkills({ yes: true, discover: true });
+
+      expect(git.getRemoteHeadCommit).not.toHaveBeenCalled();
+      expect(git.cloneRepo).toHaveBeenCalledTimes(1);
+    });
   });
 });
 

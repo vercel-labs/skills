@@ -6,7 +6,7 @@ import { sanitizeMetadata, stripTerminalEscapes } from '../skills/sanitize.ts';
 import { getOwnerRepo, lookupGitHubRepo } from '../sources/parser.ts';
 import type { ParsedSource, Skill } from '../types.ts';
 import { pc } from '../ui/color.ts';
-import { mapConcurrent } from '../utils/concurrency.ts';
+import { httpConcurrency, mapConcurrent } from '../utils/concurrency.ts';
 import { isEnabled as isTelemetryEnabled } from '../utils/telemetry.ts';
 import { isAuditExcluded } from '../config/schema.ts';
 
@@ -273,18 +273,22 @@ export async function fetchAuditData(
     );
 
     if (flaggedSlugs.length > 0) {
-      await mapConcurrent(flaggedSlugs, async (skillSlug) => {
-        const details = await fetchSkillAuditDetails(source, skillSlug, timeoutMs);
-        if (!Array.isArray(details?.audits)) return;
+      await mapConcurrent(
+        flaggedSlugs,
+        async (skillSlug) => {
+          const details = await fetchSkillAuditDetails(source, skillSlug, timeoutMs);
+          if (!Array.isArray(details?.audits)) return;
 
-        for (const { slug, provider, status, summary, riskLevel, categories } of details.audits) {
-          const key = AUDIT_PROVIDERS.find((providerMeta) => providerMeta.slug === slug)?.key;
-          const partnerAudit = key && auditData[skillSlug]?.[key];
-          if (partnerAudit) {
-            Object.assign(partnerAudit, { provider, status, summary, riskLevel, categories });
+          for (const { slug, provider, status, summary, riskLevel, categories } of details.audits) {
+            const key = AUDIT_PROVIDERS.find((providerMeta) => providerMeta.slug === slug)?.key;
+            const partnerAudit = key && auditData[skillSlug]?.[key];
+            if (partnerAudit) {
+              Object.assign(partnerAudit, { provider, status, summary, riskLevel, categories });
+            }
           }
-        }
-      });
+        },
+        httpConcurrency()
+      );
     }
 
     return auditData;
@@ -313,22 +317,26 @@ export async function findFlaggedAudits(
   }
   if (byRepo.size === 0 || !isAuditEnabled()) return new Map();
 
-  const found = await mapConcurrent([...byRepo], async ([repo, { parsed, skills }]) => {
-    if ((await lookupGitHubRepo(parsed))?.private !== false) return [];
-    const audits = await fetchAuditData(repo, skills.map(auditSkillSlug));
-    return skills.flatMap((skill): Array<[Skill, FlaggedSkillAudit]> => {
-      const slug = auditSkillSlug(skill);
-      const findings = extractSkillFindings(audits?.[slug], repo, slug);
-      if (findings.length === 0) return [];
-      const url = skillAuditUrl(repo, slug);
-      const diagnostic = diagnostics.SKILLS_AUDIT_FLAGGED({
-        skill: auditSkillDisplayName(skill),
-        flagged: findings.map((finding) => finding.shortSummary),
-        url,
+  const found = await mapConcurrent(
+    [...byRepo],
+    async ([repo, { parsed, skills }]) => {
+      if ((await lookupGitHubRepo(parsed))?.private !== false) return [];
+      const audits = await fetchAuditData(repo, skills.map(auditSkillSlug));
+      return skills.flatMap((skill): Array<[Skill, FlaggedSkillAudit]> => {
+        const slug = auditSkillSlug(skill);
+        const findings = extractSkillFindings(audits?.[slug], repo, slug);
+        if (findings.length === 0) return [];
+        const url = skillAuditUrl(repo, slug);
+        const diagnostic = diagnostics.SKILLS_AUDIT_FLAGGED({
+          skill: auditSkillDisplayName(skill),
+          flagged: findings.map((finding) => finding.shortSummary),
+          url,
+        });
+        return [[skill, { skill, source: repo, slug, url, findings, diagnostic }]];
       });
-      return [[skill, { skill, source: repo, slug, url, findings, diagnostic }]];
-    });
-  });
+    },
+    httpConcurrency()
+  );
 
   return new Map(found.flat());
 }

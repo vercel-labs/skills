@@ -30,7 +30,13 @@ import {
   shouldUseFullDepthForUpdate,
   lockedSubpathForUpdate,
 } from './source.ts';
-import { cloneRepo, cleanupTempDir, getGitTreeHash, getHeadCommit } from '../../sources/git.ts';
+import {
+  cloneRepo,
+  cleanupTempDir,
+  getGitTreeHash,
+  getHeadCommit,
+  getRemoteHeadCommit,
+} from '../../sources/git.ts';
 import {
   discoverSkills,
   filterSkills,
@@ -44,7 +50,7 @@ import {
   getSkillFolderHashFromTree,
   type RepoTree,
 } from '../../sources/blob.ts';
-import { mapConcurrent } from '../../utils/concurrency.ts';
+import { httpConcurrency, mapConcurrent } from '../../utils/concurrency.ts';
 import { parseSource } from '../../sources/parser.ts';
 import {
   buildInstallTargets,
@@ -1441,14 +1447,21 @@ export async function updateGlobalSkills(
   const onDisk = await installedSkillNames(true);
   const groups = [...bySource.values()];
   printFetching(groups.length);
-  const checkouts = await mapConcurrent(groups, (itemsForSource) => {
-    const firstEntry = itemsForSource[0]!.entry;
-    return fetchGlobalSource(
-      firstEntry,
-      lockedNamesFor(firstEntry).map((name) => lock.skills[name]?.skillPath),
-      options.discover
-    );
-  });
+  const allGitHubApiChecks =
+    !options.discover &&
+    groups.every((itemsForSource) => itemsForSource[0]!.entry.sourceType === 'github');
+  const checkouts = await mapConcurrent(
+    groups,
+    (itemsForSource) => {
+      const firstEntry = itemsForSource[0]!.entry;
+      return fetchGlobalSource(
+        firstEntry,
+        lockedNamesFor(firstEntry).map((name) => lock.skills[name]?.skillPath),
+        options.discover
+      );
+    },
+    allGitHubApiChecks ? httpConcurrency() : undefined
+  );
 
   for (const [index, itemsForSource] of groups.entries()) {
     const firstEntry = itemsForSource[0]!.entry;
@@ -1919,24 +1932,70 @@ export async function updateProjectSkills(
   let upToDateCount = downloads.upToDateCount;
   let printedSourceNotice = false;
 
-  const groups = [...bySource.values()].map((skillsForSource) => ({
-    skillsForSource,
-    cloneSource: buildLocalCloneSource(skillsForSource[0]!.entry),
-  }));
-  printFetching(groups.filter((group) => group.cloneSource !== null).length);
-  // Clone dir per group; null when the source is unresolvable or the clone failed.
-  const clones = await mapConcurrent(groups, ({ skillsForSource, cloneSource }) =>
-    cloneSource === null
-      ? Promise.resolve(null)
-      : cloneRepo(cloneSource, skillsForSource[0]!.entry.ref).catch(() => null)
-  );
-
-  for (const [index, { skillsForSource, cloneSource }] of groups.entries()) {
+  const groups = [...bySource.values()].map((skillsForSource) => {
     const firstEntry = skillsForSource[0]!.entry;
-    const source = firstEntry.sourceUrl || firstEntry.source;
     const allLockedForSource = Object.entries(localLock.skills)
       .filter(([_, entry]) => projectSourceKey(entry) === projectSourceKey(firstEntry))
       .map(([name, _]) => name);
+    return {
+      skillsForSource,
+      allLockedForSource,
+      cloneSource: buildLocalCloneSource(firstEntry),
+    };
+  });
+
+  // Fast path: when not discovering new skills, check remote HEAD via `git ls-remote`
+  // for groups whose locked skills all share a pinned 40-char commit and exist on disk.
+  // If the remote tip still matches that commit, skip cloning the repository completely.
+  const COMMIT_SHA_RE = /^[0-9a-f]{40}$/i;
+  const unchangedGroups = new Set<number>();
+  if (!options.discover) {
+    await mapConcurrent(
+      groups.map((group, index) => ({ group, index })),
+      async ({ group, index }) => {
+        const { skillsForSource, allLockedForSource, cloneSource } = group;
+        if (cloneSource === null) return;
+        const pinnedCommit = skillsForSource[0]!.entry.commit;
+        if (!pinnedCommit || !COMMIT_SHA_RE.test(pinnedCommit)) return;
+        const normalizedPin = pinnedCommit.toLowerCase();
+        const allLockedMatchPin = allLockedForSource.every(
+          (name) => localLock.skills[name]?.commit?.toLowerCase() === normalizedPin
+        );
+        if (!allLockedMatchPin) return;
+        const allReadyOnDisk = skillsForSource.every(
+          (skill) => Boolean(skill.entry.computedHash) && onDisk.has(skill.name)
+        );
+        if (!allReadyOnDisk) return;
+
+        const remoteCommit = await getRemoteHeadCommit(cloneSource, skillsForSource[0]!.entry.ref);
+        if (remoteCommit && remoteCommit === normalizedPin) {
+          unchangedGroups.add(index);
+        }
+      },
+      httpConcurrency()
+    );
+  }
+
+  printFetching(
+    groups.filter((group, index) => group.cloneSource !== null && !unchangedGroups.has(index))
+      .length
+  );
+  // Clone dir per group; null when the source is unresolvable, unchanged, or the clone failed.
+  const clones = await mapConcurrent(
+    groups.map((group, index) => ({ ...group, index })),
+    ({ skillsForSource, cloneSource, index }) =>
+      cloneSource === null || unchangedGroups.has(index)
+        ? Promise.resolve(null)
+        : cloneRepo(cloneSource, skillsForSource[0]!.entry.ref).catch(() => null)
+  );
+
+  for (const [index, { skillsForSource, allLockedForSource, cloneSource }] of groups.entries()) {
+    if (unchangedGroups.has(index)) {
+      upToDateCount += skillsForSource.length;
+      continue;
+    }
+    const firstEntry = skillsForSource[0]!.entry;
+    const source = firstEntry.sourceUrl || firstEntry.source;
 
     const tempDir = clones[index]!;
 

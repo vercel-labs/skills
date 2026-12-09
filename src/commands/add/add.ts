@@ -849,15 +849,19 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
     // repo tree, so skip the walk when neither consumer needs it.
     const installedSkillHashes = new Map<string, string>();
     if (successful.length > 0 && (jsonMode || !installGlobally)) {
-      for (const skill of selectedSkills) {
-        const skillDisplayName = getSkillDisplayName(skill);
-        if (!successfulSkillNames.has(skillDisplayName)) continue;
-        try {
-          installedSkillHashes.set(skillDisplayName, await sourceSkillHash(skill));
-        } catch {
-          // Hash is informational; lock writing skips skills without one.
-        }
-      }
+      const skillsToHash = selectedSkills.filter((skill) =>
+        successfulSkillNames.has(getSkillDisplayName(skill))
+      );
+      await Promise.all(
+        skillsToHash.map(async (skill) => {
+          const skillDisplayName = getSkillDisplayName(skill);
+          try {
+            installedSkillHashes.set(skillDisplayName, await sourceSkillHash(skill));
+          } catch {
+            // Hash is informational; lock writing skips skills without one.
+          }
+        })
+      );
     }
 
     // Add to skill lock file for update tracking (only for global installs).

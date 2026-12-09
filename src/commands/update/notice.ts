@@ -1,6 +1,6 @@
 import { getSkillFolderHashFromTree, type RepoTree, type TreeEntry } from '../../sources/blob.ts';
 import { isCI } from '../../utils/ci.ts';
-import { mapConcurrent } from '../../utils/concurrency.ts';
+import { httpConcurrency, mapConcurrent } from '../../utils/concurrency.ts';
 import { getGitHubHost } from '../../sources/github-host.ts';
 import { readLocalLock } from '../../lock/local.ts';
 import { readSkillLock } from '../../lock/global.ts';
@@ -128,15 +128,19 @@ export async function countOutdatedSkills(
     return tree;
   };
 
-  const outdated = await mapConcurrent(skills, async ({ repo, ref, skillPath, pin }) => {
-    const tip = await treeAt(repo, ref ?? 'HEAD');
-    const latest = tip && getSkillFolderHashFromTree(tip, skillPath);
-    if (!latest) return false;
-    if ('hash' in pin) return latest !== pin.hash;
-    const pinned = await treeAt(repo, pin.commit);
-    const installed = pinned && getSkillFolderHashFromTree(pinned, skillPath);
-    return !!installed && latest !== installed;
-  });
+  const outdated = await mapConcurrent(
+    skills,
+    async ({ repo, ref, skillPath, pin }) => {
+      const tip = await treeAt(repo, ref ?? 'HEAD');
+      const latest = tip && getSkillFolderHashFromTree(tip, skillPath);
+      if (!latest) return false;
+      if ('hash' in pin) return latest !== pin.hash;
+      const pinned = await treeAt(repo, pin.commit);
+      const installed = pinned && getSkillFolderHashFromTree(pinned, skillPath);
+      return !!installed && latest !== installed;
+    },
+    httpConcurrency()
+  );
   if (incomplete || signal.aborted) return null;
   return outdated.filter(Boolean).length;
 }
