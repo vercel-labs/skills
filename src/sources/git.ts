@@ -341,14 +341,15 @@ async function tryGhClone(repo: GitHubRepoInfo, tempDir: string, ref?: string): 
   }
 
   const gitFlags = ref ? ['--depth=1', '--branch', ref] : ['--depth=1'];
+  const callerEnv = gitEnvForOtherRepo();
   await execFileAsync('gh', ['repo', 'clone', cloneTarget, tempDir, '--', ...gitFlags], {
     timeout: CLONE_TIMEOUT_MS,
     env: {
-      ...gitEnvForOtherRepo(),
+      ...callerEnv,
       GIT_TERMINAL_PROMPT: '0',
       GIT_ALLOW_PROTOCOL: NETWORK_GIT_PROTOCOLS,
       GIT_CONFIG_PARAMETERS: [
-        process.env.GIT_CONFIG_PARAMETERS,
+        callerEnv.GIT_CONFIG_PARAMETERS,
         ...NO_REPO_EXECUTABLES.map((entry) => `'${entry}'`),
       ]
         .filter(Boolean)
