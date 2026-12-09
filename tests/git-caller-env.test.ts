@@ -6,7 +6,7 @@ import { dirname, join, resolve } from 'path';
 import { pathToFileURL } from 'url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanupTempDir, cloneRepo, getHeadCommit } from '../src/sources/git.ts';
-import { gitEnvForOtherRepo } from '../src/sources/git-env.ts';
+import { gitEnvForOtherRepo, parseGitConfigParameters } from '../src/sources/git-env.ts';
 
 const fixtureEnv = {
   GIT_CONFIG_NOSYSTEM: '1',
@@ -136,26 +136,108 @@ describe('cloneRepo with Git variables from the caller environment', () => {
     }
   );
 
-  it('resolves relative init.templateDir in GIT_CONFIG_COUNT and GIT_CONFIG_PARAMETERS against caller cwd', () => {
-    vi.stubEnv('GIT_CONFIG_COUNT', '2');
+  it('resolves relative init.templateDir and include paths in GIT_CONFIG_COUNT and GIT_CONFIG_PARAMETERS against caller cwd', () => {
+    vi.stubEnv('GIT_CONFIG_COUNT', '3');
     vi.stubEnv('GIT_CONFIG_KEY_0', 'init.templateDir');
     vi.stubEnv('GIT_CONFIG_VALUE_0', '.template');
     vi.stubEnv('GIT_CONFIG_KEY_1', 'include.path');
     vi.stubEnv('GIT_CONFIG_VALUE_1', './extra.gitconfig');
+    vi.stubEnv('GIT_CONFIG_KEY_2', 'includeIf.gitdir:/.path');
+    vi.stubEnv('GIT_CONFIG_VALUE_2', './cond.gitconfig');
     vi.stubEnv('GIT_CONFIG_PARAMETERS', "'init.templateDir=.tpl' 'core.fsmonitor=false'");
 
     const env = gitEnvForOtherRepo();
 
     expect(env.GIT_CONFIG_VALUE_0).toBe(resolve('.template'));
     expect(env.GIT_CONFIG_VALUE_1).toBe(resolve('./extra.gitconfig'));
+    expect(env.GIT_CONFIG_VALUE_2).toBe(resolve('./cond.gitconfig'));
     expect(env.GIT_CONFIG_PARAMETERS).toBe(
-      `'init.templateDir=${resolve('.tpl')}' 'core.fsmonitor=false'`
+      `'init.templateDir'='${resolve('.tpl')}' 'core.fsmonitor'='false'`
     );
   });
 
-  it.skipIf(process.platform === 'win32')(
-    'never executes template filters from the cloned repository under a relative init.templateDir',
-    async () => {
+  it('normalizes split-quoted, escaped, and includeIf entries in GIT_CONFIG_PARAMETERS', () => {
+    vi.stubEnv(
+      'GIT_CONFIG_PARAMETERS',
+      [
+        "'init.templateDir'='.template'",
+        "'include.path'='./a'\\''b'\\!'c.gitconfig'",
+        "'includeIf.gitdir:foo=bar/.path'='./cond.gitconfig'",
+        "'core.fsmonitor'='false'",
+        "'foo.flag'=",
+        "'init.templateDir'='~/.tpl'",
+      ].join(' ')
+    );
+
+    const env = gitEnvForOtherRepo();
+    const resolvedInclude = resolve("./a'b!c.gitconfig")
+      .replace(/'/g, "'\\''")
+      .replace(/!/g, "'\\!'");
+
+    expect(env.GIT_CONFIG_PARAMETERS).toBe(
+      [
+        `'init.templateDir'='${resolve('.template')}'`,
+        `'include.path'='${resolvedInclude}'`,
+        `'includeIf.gitdir:foo=bar/.path'='${resolve('./cond.gitconfig')}'`,
+        `'core.fsmonitor'='false'`,
+        `'foo.flag'=`,
+        `'init.templateDir'='~/.tpl'`,
+      ].join(' ')
+    );
+    expect(parseGitConfigParameters(env.GIT_CONFIG_PARAMETERS!)).toEqual([
+      { key: 'init.templateDir', value: resolve('.template') },
+      { key: 'include.path', value: resolve("./a'b!c.gitconfig") },
+      { key: 'includeIf.gitdir:foo=bar/.path', value: resolve('./cond.gitconfig') },
+      { key: 'core.fsmonitor', value: 'false' },
+      { key: 'foo.flag' },
+      { key: 'init.templateDir', value: '~/.tpl' },
+    ]);
+  });
+
+  it.each([
+    'init.templateDir=.template',
+    '"init.templateDir=.template"',
+    "'init.templateDir'=.template",
+    " 'init.templateDir'='.template'",
+    "'init.templateDir'='.template' 'unterminated",
+    "'init.templateDir'='.tpl''extra'",
+    "'init.templateDir'='a'='b'",
+    "'=value'",
+  ])('drops malformed GIT_CONFIG_PARAMETERS rather than forwarding un-rebased paths: %s', (raw) => {
+    vi.stubEnv('GIT_CONFIG_PARAMETERS', raw);
+
+    const env = gitEnvForOtherRepo();
+
+    expect(parseGitConfigParameters(raw)).toBeNull();
+    expect(env.GIT_CONFIG_PARAMETERS).toBeUndefined();
+  });
+
+  it.skipIf(process.platform === 'win32').each([
+    [
+      'GIT_CONFIG_COUNT',
+      {
+        GIT_CONFIG_COUNT: '2',
+        GIT_CONFIG_KEY_0: 'init.templateDir',
+        GIT_CONFIG_VALUE_0: '.template',
+        GIT_CONFIG_KEY_1: 'protocol.file.allow',
+        GIT_CONFIG_VALUE_1: 'always',
+      },
+    ],
+    [
+      'split-quoted GIT_CONFIG_PARAMETERS',
+      {
+        GIT_CONFIG_PARAMETERS: "'init.templateDir'='.template' 'protocol.file.allow'='always'",
+      },
+    ],
+    [
+      'legacy single-quoted GIT_CONFIG_PARAMETERS',
+      {
+        GIT_CONFIG_PARAMETERS: "'init.templateDir=.template' 'protocol.file.allow=always'",
+      },
+    ],
+  ])(
+    'never executes template filters from the cloned repository under a relative init.templateDir (%s)',
+    async (_label, envVars) => {
       const marker = join(root, 'template-filter-ran');
       const sub = await createRepo(root, 'sub', {
         '.gitattributes': '*.txt filter=evil\n',
@@ -176,14 +258,11 @@ describe('cloneRepo with Git variables from the caller environment', () => {
       );
       git(source.dir, 'commit', '-qm', 'add submodule');
 
-      vi.stubEnv('GIT_CONFIG_COUNT', '2');
-      vi.stubEnv('GIT_CONFIG_KEY_0', 'init.templateDir');
-      vi.stubEnv('GIT_CONFIG_VALUE_0', '.template');
-      vi.stubEnv('GIT_CONFIG_KEY_1', 'protocol.file.allow');
-      vi.stubEnv('GIT_CONFIG_VALUE_1', 'always');
+      for (const [key, value] of Object.entries(envVars)) vi.stubEnv(key, value);
 
-      await clone(source.url);
+      const dir = await clone(source.url);
 
+      expect(existsSync(join(dir, 'vendor/sub/trigger.txt'))).toBe(true);
       expect(existsSync(marker)).toBe(false);
     }
   );

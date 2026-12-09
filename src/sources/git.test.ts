@@ -246,6 +246,7 @@ describe('git clone fallbacks', () => {
       },
     ],
     [{ GIT_CONFIG_PARAMETERS: "'protocol.file.allow=always'" }],
+    [{ GIT_CONFIG_PARAMETERS: "'protocol.file.allow'='always'" }],
   ])('allows the file protocol for submodules only on explicit opt-in: %j', async (env) => {
     for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value);
     const submoduleClient = createGitClientMock(vi.fn());
@@ -276,6 +277,7 @@ describe('git clone fallbacks', () => {
         GIT_CONFIG_VALUE_0: 'always',
       },
     ],
+    [{ GIT_CONFIG_PARAMETERS: "'foo.bar'='protocol.file.allow=always'" }],
   ])('keeps submodules network-only without the exact opt-in: %j', async (env) => {
     for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value);
     const submoduleClient = createGitClientMock(vi.fn());

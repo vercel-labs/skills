@@ -9,7 +9,7 @@ import { promisify } from 'util';
 import { diagnostics } from '../diagnostics.ts';
 import { isGitHubHost } from './github-host.ts';
 import { markClone, unmarkClone } from './clone-marker.ts';
-import { gitEnvForOtherRepo, NO_REPO_EXECUTABLES } from './git-env.ts';
+import { gitEnvForOtherRepo, NO_REPO_EXECUTABLES, parseGitConfigParameters } from './git-env.ts';
 
 const DEFAULT_CLONE_TIMEOUT_MS = 300_000; // 5 minutes
 const NETWORK_GIT_PROTOCOLS = 'https:http:ssh:git';
@@ -263,7 +263,14 @@ function hasExplicitFileProtocolOptIn(env: NodeJS.ProcessEnv): boolean {
       }
     }
   }
-  return /(?:^|')protocol\.file\.allow=always(?:'|$)/i.test(env.GIT_CONFIG_PARAMETERS ?? '');
+  const params = env.GIT_CONFIG_PARAMETERS;
+  if (!params) return false;
+  return (
+    parseGitConfigParameters(params)?.some(
+      ({ key, value }) =>
+        key.toLowerCase() === 'protocol.file.allow' && value?.toLowerCase() === 'always'
+    ) ?? false
+  );
 }
 
 async function initializeSubmodules(repoDir: string, extraEnv?: NodeJS.ProcessEnv): Promise<void> {
