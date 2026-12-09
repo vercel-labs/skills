@@ -11,7 +11,7 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdirSync, rmSync, writeFileSync } from 'fs';
+import { mkdirSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
 import { discoverSkills } from '../src/skills/discovery.ts';
@@ -176,6 +176,83 @@ describe('discoverSkills — bounded depth-3 inside skill container dirs', () =>
 
     expect(skills).toHaveLength(1);
     expect(skills[0].name).toBe('root-skill');
+  });
+
+  const unixOnly = it.skipIf(process.platform === 'win32');
+
+  unixOnly(
+    'ignores an external SKILL.md symlink above a nested skill whether its target exists or is missing',
+    async () => {
+      const outsideDir = join(tmpdir(), `skills-nested-outside-${Date.now()}-${Math.random()}`);
+      mkdirSync(outsideDir, { recursive: true });
+      const existingTarget = join(outsideDir, 'SKILL.md');
+      const missingTarget = join(outsideDir, 'missing.md');
+      writeFileSync(
+        existingTarget,
+        '---\nname: outside-skill\ndescription: outside description\n---\n'
+      );
+
+      try {
+        for (const [label, target] of [
+          ['existing', existingTarget],
+          ['missing', missingTarget],
+        ] as const) {
+          const repoDir = join(testDir, `repo-${label}`);
+          writeSkill(join(repoDir, 'skills', 'category', 'nested'), 'nested-skill');
+          symlinkSync(target, join(repoDir, 'skills', 'category', 'SKILL.md'));
+
+          const defaultSkills = await discoverSkills(repoDir);
+          const skipFullSkills = await discoverSkills(repoDir, undefined, { skipFullSearch: true });
+          const fullDepthSkills = await discoverSkills(repoDir, undefined, { fullDepth: true });
+
+          expect(defaultSkills.map((s) => s.name)).toEqual(['nested-skill']);
+          expect(skipFullSkills.map((s) => s.name)).toEqual(['nested-skill']);
+          expect(fullDepthSkills.map((s) => s.name)).toEqual(['nested-skill']);
+        }
+      } finally {
+        rmSync(outsideDir, { recursive: true, force: true });
+      }
+    }
+  );
+
+  unixOnly(
+    'ignores an external root SKILL.md symlink and still discovers nested skills',
+    async () => {
+      const outsideDir = join(tmpdir(), `skills-root-outside-${Date.now()}-${Math.random()}`);
+      mkdirSync(outsideDir, { recursive: true });
+      const existingTarget = join(outsideDir, 'SKILL.md');
+      const missingTarget = join(outsideDir, 'missing.md');
+      writeFileSync(
+        existingTarget,
+        '---\nname: outside-root\ndescription: outside root description\n---\n'
+      );
+
+      try {
+        for (const [label, target] of [
+          ['existing', existingTarget],
+          ['missing', missingTarget],
+        ] as const) {
+          const repoDir = join(testDir, `root-repo-${label}`);
+          writeSkill(join(repoDir, 'skills', 'nested'), 'nested-skill');
+          symlinkSync(target, join(repoDir, 'SKILL.md'));
+
+          const skills = await discoverSkills(repoDir);
+          expect(skills.map((s) => s.name)).toEqual(['nested-skill']);
+        }
+      } finally {
+        rmSync(outsideDir, { recursive: true, force: true });
+      }
+    }
+  );
+
+  unixOnly('still stops descending past an internal SKILL.md symlink', async () => {
+    writeSkill(join(testDir, 'shared'), 'shared-skill');
+    writeSkill(join(testDir, 'skills', 'category', 'nested'), 'nested-skill');
+    symlinkSync('../../shared/SKILL.md', join(testDir, 'skills', 'category', 'SKILL.md'));
+
+    const skills = await discoverSkills(testDir);
+
+    expect(skills.map((s) => s.name)).toEqual(['shared-skill']);
   });
 });
 

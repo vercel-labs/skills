@@ -374,4 +374,45 @@ describe('submodules of a cloned source', () => {
       }
     }
   );
+
+  unixOnly(
+    'ignores an external SKILL.md symlink above a nested skill for discovery and submodule fetches',
+    () => {
+      const existingHostFile = join(root, 'existing-host-skill.md');
+      const missingHostFile = join(root, 'missing-host-skill.md');
+      writeFileSync(existingHostFile, skillMd('host-secret'));
+
+      const outcomes: Array<{ stdout: string; fetchedSubmodules: string[] }> = [];
+      for (const [name, target] of [
+        ['existing', existingHostFile],
+        ['missing', missingHostFile],
+      ] as const) {
+        const unused = makeRepo(`unused-nested-${name}`, { 'README.md': 'unused\n' });
+        const probing = makeRepo(`probing-nested-${name}`, {
+          'skills/category/nested/SKILL.md': skillMd('nested'),
+        });
+        addSubmodule(probing, unused, 'vendor/unused');
+        symlinkSync(target, join(probing, 'skills', 'category', 'SKILL.md'));
+        git(probing, 'add', '-A');
+        git(probing, 'commit', '-q', '-m', 'external SKILL.md symlink');
+
+        trace = join(root, `git-trace-nested-${name}.log`);
+        env = { ...env, GIT_TRACE: trace };
+        const result = addFrom(probing, '--list');
+
+        expect(result.exitCode).toBe(0);
+        expect(result.stdout).toContain('nested');
+        expect(result.stdout).not.toContain('host-secret');
+        expect(fetched('vendor/unused')).toBe(false);
+        const traceLog = existsSync(trace) ? readFileSync(trace, 'utf-8') : '';
+        const fetchedSubmodules = [...traceLog.matchAll(/--path (\S+) /g)].map((m) => m[1]);
+        outcomes.push({
+          stdout: result.stdout.replaceAll(pathToFileURL(probing).href, '<source>'),
+          fetchedSubmodules,
+        });
+      }
+
+      expect(outcomes[0]).toEqual(outcomes[1]);
+    }
+  );
 });
