@@ -179,8 +179,6 @@ const cases: [path: string, pattern: string][] = [
   ['8', '{10..1..-2}'],
   ['1', '{1..10..-2}'],
   ['3', '{1..10..-2}'],
-  ['1', '{1..5..0}'],
-  ['2', '{1..5..0}'],
   ['1', '{1..5..02}'],
   ['3', '{1..5..02}'],
   ['03', '{1..5..02}'],
@@ -213,7 +211,6 @@ const cases: [path: string, pattern: string][] = [
   ['c', '{e..a..2}'],
   ['e', '{e..a..-2}'],
   ['a', '{a..e..-2}'],
-  ['b', '{a..e..0}'],
   ['a', '{a..a}'],
   ['[', '{Z..a}'],
   ['_', '{Z..a}'],
@@ -284,6 +281,21 @@ const cases: [path: string, pattern: string][] = [
 describe('fallbackMatchesGlob', () => {
   it.each(cases)('%s vs %s agrees with path.matchesGlob', (path, pattern) => {
     expect(fallbackMatchesGlob(path, pattern)).toBe(posix.matchesGlob(path, pattern));
+  });
+
+  it('treats zero-step brace ranges as step 1 without throwing', () => {
+    // Tested directly rather than against posix.matchesGlob because Node 22 throws
+    // RangeError: Invalid array length on step 0 brace ranges.
+    expect(fallbackMatchesGlob('1', '{1..5..0}')).toBe(true);
+    expect(fallbackMatchesGlob('2', '{1..5..0}')).toBe(true);
+    expect(fallbackMatchesGlob('5', '{1..5..0}')).toBe(true);
+    expect(fallbackMatchesGlob('6', '{1..5..0}')).toBe(false);
+    expect(fallbackMatchesGlob('2', '{1..5..-0}')).toBe(true);
+    expect(fallbackMatchesGlob('2', '{1..5..00}')).toBe(true);
+    expect(fallbackMatchesGlob('a', '{a..e..0}')).toBe(true);
+    expect(fallbackMatchesGlob('b', '{a..e..0}')).toBe(true);
+    expect(fallbackMatchesGlob('f', '{a..e..0}')).toBe(false);
+    expect(fallbackMatchesGlob('b', '{e..a..0}')).toBe(true);
   });
 
   it('runs in polynomial time on backtracking-heavy patterns (no ReDoS)', () => {
