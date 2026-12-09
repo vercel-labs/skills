@@ -3,6 +3,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { parseFrontmatter, setFrontmatterName } from './frontmatter.ts';
+import { parseFrontmatterAsync, tryFastParseSimpleYaml } from './frontmatter-fast.ts';
 import { parseSkillMd } from './discovery.ts';
 
 describe('parseFrontmatter', () => {
@@ -37,20 +38,23 @@ describe('parseFrontmatter', () => {
     ['stacked comments and blank lines', '<!-- A -->\n<!-- B -->\n\n'],
     ['BOM and HTML comment', '\uFEFF<!-- License -->\r\n'],
     ['leading blank lines', '\n\n\n'],
-  ])('tolerates %s before frontmatter', (_label, prefix) => {
+  ])('tolerates %s before frontmatter', async (_label, prefix) => {
     const raw = `${prefix}---\nname: my-skill\ndescription: A skill.\n---\n# Body\n`;
-    expect(parseFrontmatter(raw)).toEqual({
+    const expected = {
       data: { name: 'my-skill', description: 'A skill.' },
       content: '# Body\n',
-    });
+    };
+    expect(parseFrontmatter(raw)).toEqual(expected);
+    expect(await parseFrontmatterAsync(raw)).toEqual(expected);
   });
 
-  it('keeps original raw content when leading comments have no frontmatter', () => {
+  it('keeps original raw content when leading comments have no frontmatter', async () => {
     const raw = '<!-- Only a comment -->\n\n# Body\n';
     expect(parseFrontmatter(raw)).toEqual({ data: {}, content: raw });
+    expect(await parseFrontmatterAsync(raw)).toEqual({ data: {}, content: raw });
   });
 
-  it('rejects indented or same-line delimiters and unclosed comments in linear time', () => {
+  it('rejects indented or same-line delimiters and unclosed comments in linear time', async () => {
     for (const raw of [
       '  ---\nname: indented\n---\n',
       '<!-- comment -->---\nname: inline\n---\n',
@@ -58,7 +62,57 @@ describe('parseFrontmatter', () => {
       ' '.repeat(50_000) + '<!-- unclosed',
     ]) {
       expect(parseFrontmatter(raw)).toEqual({ data: {}, content: raw });
+      expect(await parseFrontmatterAsync(raw)).toEqual({ data: {}, content: raw });
     }
+  });
+
+  it('fast-paths simple flat and 1-level nested frontmatter', async () => {
+    const raw = [
+      '---',
+      'name: my-skill',
+      'description: "Use React\'s hooks safely"',
+      "license: 'MIT'",
+      'metadata:',
+      '  author: vercel',
+      '  internal: true',
+      '  draft: false',
+      '---',
+      '# Body',
+      '',
+    ].join('\n');
+    const expected = {
+      data: {
+        name: 'my-skill',
+        description: "Use React's hooks safely",
+        license: 'MIT',
+        metadata: { author: 'vercel', internal: true, draft: false },
+      },
+      content: '# Body\n',
+    };
+    expect(tryFastParseSimpleYaml(raw.slice(4, raw.indexOf('\n---')))).toEqual(expected.data);
+    expect(parseFrontmatter(raw)).toEqual(expected);
+    expect(await parseFrontmatterAsync(raw)).toEqual(expected);
+  });
+
+  it.each([
+    ['multiline folded scalar', 'name: example\ndescription: >\n  hello\n  world'],
+    ['comments', 'name: example # inline comment\ndescription: test'],
+    ['numbers and nulls', 'name: 123\nversion: 1.5\nempty: null'],
+    ['escape sequences', 'name: "line1\\nline2"\ndescription: ok'],
+    ['arrays', 'name: example\ntags:\n  - a\n  - b'],
+    ['flow collections', 'name: example\nmetadata: { internal: true }'],
+    ['empty mapping key', 'name:\ndescription: ok'],
+  ])('falls back to full yaml parser for %s', async (_label, yamlBody) => {
+    expect(tryFastParseSimpleYaml(yamlBody)).toBeNull();
+    const raw = `---\n${yamlBody}\n---\n# Body\n`;
+    expect(await parseFrontmatterAsync(raw)).toEqual(parseFrontmatter(raw));
+  });
+
+  it('delegates invalid YAML syntax errors to the full yaml parser', async () => {
+    const raw = '---\nname: example\nnote: foo: bar\n---\n# Body\n';
+    expect(tryFastParseSimpleYaml('name: example\nnote: foo: bar')).toBeNull();
+    expect(() => parseFrontmatter(raw)).toThrow();
+    await expect(parseFrontmatterAsync(raw)).rejects.toThrow();
   });
 });
 
