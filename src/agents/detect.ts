@@ -72,8 +72,7 @@ export async function detectAgent(): Promise<AgentResult> {
  * When true, the CLI should skip interactive prompts and use sensible defaults.
  */
 export async function isRunningInAgent(): Promise<boolean> {
-  const result = await detectAgent();
-  return result.isAgent;
+  return (await detectAgent()).isAgent;
 }
 
 /**
