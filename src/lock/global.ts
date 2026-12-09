@@ -176,13 +176,31 @@ export async function addSkillToLock(
   skillName: string,
   entry: Omit<SkillLockEntry, 'installedAt' | 'updatedAt'>
 ): Promise<void> {
+  await addSkillsToLock([{ name: skillName, entry }]);
+}
+
+/**
+ * Add or update multiple skill entries in the lock file in one lock acquisition and write.
+ */
+export async function addSkillsToLock(
+  entries: ReadonlyArray<{ name: string; entry: Omit<SkillLockEntry, 'installedAt' | 'updatedAt'> }>
+): Promise<void> {
+  if (entries.length === 0) return;
   await updateSkillLock((lock) => {
     const now = new Date().toISOString();
-    lock.skills[skillName] = {
-      ...entry,
-      installedAt: lock.skills[skillName]?.installedAt ?? now,
-      updatedAt: now,
-    };
+    for (const { name, entry } of entries) {
+      const existing = Object.hasOwn(lock.skills, name) ? lock.skills[name] : undefined;
+      Object.defineProperty(lock.skills, name, {
+        value: {
+          ...entry,
+          installedAt: existing?.installedAt ?? now,
+          updatedAt: now,
+        },
+        writable: true,
+        enumerable: true,
+        configurable: true,
+      });
+    }
   });
 }
 

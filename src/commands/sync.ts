@@ -5,11 +5,11 @@ import { existsSync } from 'fs';
 import { isDeepStrictEqual } from 'node:util';
 import { glob, lstat, readdir, readFile, readlink, realpath, rm } from 'fs/promises';
 import { basename, dirname, join, posix, relative, resolve, sep } from 'path';
-import { parse as parseYaml } from 'yaml';
 import { shortenPath } from '../ui/format.ts';
 import { hasSkillMd, parseSkillMd } from '../skills/discovery.ts';
 import {
   installSkillForAgent,
+  getAgentBaseDir,
   getCanonicalPath,
   getCanonicalSkillsDir,
   getInstallPath,
@@ -27,6 +27,7 @@ import {
 import { searchMultiselect } from '../ui/search-multiselect.ts';
 import {
   addSkillToLocalLock,
+  addSkillsToLocalLock,
   computeSkillFolderHash,
   frozenLockfileError,
   lockChangeReason,
@@ -161,24 +162,29 @@ async function discoverPackageSkills(
     ];
   }
 
-  const skills: PackageSkill[] = [];
-  for (const dir of ['skills', 'dist/skills']) {
-    for (const name of await readdir(join(pkgDir, dir)).catch(() => [])) {
-      const skillDir = join(pkgDir, dir, name);
-      if (!(await hasSkillMd(skillDir))) continue;
-      const skill = await parseSkillMd(join(skillDir, 'SKILL.md'));
-      if (skill) {
-        skills.push({
+  const containerEntries = await Promise.all(
+    (['skills', 'dist/skills'] as const).map(async (dir) => ({
+      dir,
+      names: await readdir(join(pkgDir, dir)).catch(() => [] as string[]),
+    }))
+  );
+  const discovered = await Promise.all(
+    containerEntries.flatMap(({ dir, names }) =>
+      names.map(async (name): Promise<PackageSkill | null> => {
+        const skillDir = join(pkgDir, dir, name);
+        const skill = await parseSkillMd(join(skillDir, 'SKILL.md'), { silentMissing: true });
+        if (!skill) return null;
+        return {
           ...skill,
           packageName,
           packageVersion: pkg.version,
           skillPath: `${dir}/${name}/SKILL.md`,
           depth,
-        });
-      }
-    }
-  }
-  return skills;
+        };
+      })
+    )
+  );
+  return discovered.filter((s): s is PackageSkill => s !== null);
 }
 
 /**
@@ -266,7 +272,9 @@ async function findWorkspacePackages(cwd: string, pkg: PackageJson): Promise<str
     ...(Array.isArray(pkg.workspaces) ? pkg.workspaces : (pkg.workspaces?.packages ?? [])),
   ];
   try {
-    const pnpm: unknown = parseYaml(await readFile(join(cwd, 'pnpm-workspace.yaml'), 'utf-8'));
+    const rawWorkspace = await readFile(join(cwd, 'pnpm-workspace.yaml'), 'utf-8');
+    const { parse: parseYaml } = await import('yaml');
+    const pnpm: unknown = parseYaml(rawWorkspace);
     if (pnpm && typeof pnpm === 'object' && 'packages' in pnpm && Array.isArray(pnpm.packages)) {
       patterns.push(...pnpm.packages.filter((p) => typeof p === 'string'));
     }
@@ -1317,48 +1325,136 @@ export async function runSync(args: string[], options: SyncOptions = {}): Promis
     error?: string;
   }> = [];
 
-  for (const { skill, source, agents: missing } of activeCachedToInstall) {
-    for (const agent of missing) {
-      const result = await installSkillForAgent(skill, agent, {
-        cwd,
-        mode: 'symlink',
-        createMissingAgentRoot: true,
-      });
-      results.push({
-        skill: skill.name,
-        packageName: source,
-        agent: agents[agent].displayName,
-        success: result.success,
-        path: result.path,
-        canonicalPath: result.canonicalPath,
-        error: result.error,
-      });
-    }
-  }
+  await Promise.all(
+    activeCachedToInstall.map(async ({ skill, source, agents: missing }) => {
+      const byBase = new Map<string, AgentType[]>();
+      for (const agent of missing) {
+        const base = getAgentBaseDir(agent, false, cwd);
+        const bucket = byBase.get(base);
+        if (bucket) bucket.push(agent);
+        else byBase.set(base, [agent]);
+      }
+      await Promise.all(
+        [...byBase.values()].map(async (bucket) => {
+          for (const agent of bucket) {
+            const result = await installSkillForAgent(skill, agent, {
+              cwd,
+              mode: 'symlink',
+              createMissingAgentRoot: true,
+            });
+            results.push({
+              skill: skill.name,
+              packageName: source,
+              agent: agents[agent].displayName,
+              success: result.success,
+              path: result.path,
+              canonicalPath: result.canonicalPath,
+              error: result.error,
+            });
+          }
+        })
+      );
+    })
+  );
 
-  for (const skill of activeToInstall) {
-    for (const agent of targetAgents) {
-      // Eve rewrites SKILL.md frontmatter on install, which a link cannot do
-      const agentMode = agent === 'eve' ? 'copy' : mode;
-      const result = await installSkillForAgent(skill, agent, {
-        global: false,
-        cwd,
-        mode: agentMode,
-        // A copy has no shared .agents/skills copy to fall back on, so sync
-        // keeps creating the agent's directory for it.
-        createMissingAgentRoot: agentMode === 'copy',
-      });
-      results.push({
-        skill: skill.name,
-        packageName: skill.packageName,
-        agent: agents[agent].displayName,
-        success: result.success,
-        path: result.path,
-        canonicalPath: result.canonicalPath,
-        error: result.error,
-      });
-    }
-  }
+  await Promise.all(
+    activeToInstall.map(async (skill) => {
+      const nonEve = targetAgents.filter((agent) => agent !== 'eve');
+      const hasEve = targetAgents.includes('eve');
+
+      const record = (
+        agent: AgentType,
+        result: Awaited<ReturnType<typeof installSkillForAgent>>
+      ) => {
+        results.push({
+          skill: skill.name,
+          packageName: skill.packageName,
+          agent: agents[agent].displayName,
+          success: result.success,
+          path: result.path,
+          canonicalPath: result.canonicalPath,
+          error: result.error,
+        });
+      };
+
+      const tasks: Promise<void>[] = [];
+
+      if (hasEve) {
+        // Eve rewrites SKILL.md frontmatter on install, which a link cannot do
+        tasks.push(
+          installSkillForAgent(skill, 'eve', {
+            global: false,
+            cwd,
+            mode: 'copy',
+            createMissingAgentRoot: true,
+          }).then((result) => record('eve', result))
+        );
+      }
+
+      if (nonEve.length > 0) {
+        const runBucketed = async (agentList: AgentType[], canonicalAlreadyPrepared: boolean) => {
+          const byBase = new Map<string, AgentType[]>();
+          for (const agent of agentList) {
+            const base = getAgentBaseDir(agent, false, cwd);
+            const bucket = byBase.get(base);
+            if (bucket) bucket.push(agent);
+            else byBase.set(base, [agent]);
+          }
+          await Promise.all(
+            [...byBase.values()].map(async (bucket) => {
+              for (const agent of bucket) {
+                const result = await installSkillForAgent(skill, agent, {
+                  global: false,
+                  cwd,
+                  mode,
+                  // A copy has no shared .agents/skills copy to fall back on, so sync
+                  // keeps creating the agent's directory for it.
+                  createMissingAgentRoot: mode === 'copy',
+                  canonicalAlreadyPrepared,
+                });
+                record(agent, result);
+              }
+            })
+          );
+        };
+
+        if (mode === 'copy') {
+          tasks.push(runBucketed(nonEve, false));
+        } else {
+          tasks.push(
+            (async () => {
+              let prepared = false;
+              let remainingStart = nonEve.length;
+              for (let i = 0; i < nonEve.length; i++) {
+                const agent = nonEve[i]!;
+                const result = await installSkillForAgent(skill, agent, {
+                  global: false,
+                  cwd,
+                  mode,
+                  createMissingAgentRoot: false,
+                });
+                record(agent, result);
+                if (
+                  result.success &&
+                  result.canonicalPath &&
+                  !(result.skipped && !result.skipReason)
+                ) {
+                  prepared = true;
+                  remainingStart = i + 1;
+                  break;
+                }
+              }
+              if (prepared && remainingStart < nonEve.length) {
+                await runBucketed(nonEve.slice(remainingStart), true);
+              }
+            })()
+          );
+        }
+      }
+
+      await Promise.all(tasks);
+    })
+  );
 
   spinner.stop('Sync complete');
 
@@ -1367,27 +1463,40 @@ export async function runSync(args: string[], options: SyncOptions = {}): Promis
   const failed = results.filter((r) => !r.success);
   const successfulSkillNames = new Set(successful.map((r) => r.skill));
 
-  for (const skill of activeToInstall) {
-    if (!frozen && successfulSkillNames.has(skill.name)) {
+  if (!frozen) {
+    const skillsToLock = activeToInstall.filter((skill) => successfulSkillNames.has(skill.name));
+    if (skillsToLock.length > 0) {
       try {
-        const computedHash = await computeSkillFolderHash(skill.path);
-        const eveCopy = successful.find(
-          (r) => r.skill === skill.name && r.agent === agents.eve.displayName
-        );
-        const eveHash = eveCopy && (await computeSkillFolderHash(eveCopy.path));
-        await addSkillToLocalLock(
-          skill.name,
-          {
-            source: skill.packageName,
-            sourceType: 'node_modules',
-            skillPath: skill.skillPath,
-            ...(skill.packageVersion && { version: skill.packageVersion }),
-            ...(skill.via && { via: skill.via }),
-            computedHash,
-            ...(eveHash && eveHash !== computedHash && { eveHash }),
-          },
-          cwd
-        );
+        const lockEntries = (
+          await Promise.all(
+            skillsToLock.map(async (skill) => {
+              try {
+                const eveCopy = successful.find(
+                  (r) => r.skill === skill.name && r.agent === agents.eve.displayName
+                );
+                const [computedHash, eveHash] = await Promise.all([
+                  computeSkillFolderHash(skill.path),
+                  eveCopy ? computeSkillFolderHash(eveCopy.path) : Promise.resolve(undefined),
+                ]);
+                return {
+                  name: skill.name,
+                  entry: {
+                    source: skill.packageName,
+                    sourceType: 'node_modules',
+                    skillPath: skill.skillPath,
+                    ...(skill.packageVersion && { version: skill.packageVersion }),
+                    ...(skill.via && { via: skill.via }),
+                    computedHash,
+                    ...(eveHash && eveHash !== computedHash && { eveHash }),
+                  },
+                };
+              } catch {
+                return null;
+              }
+            })
+          )
+        ).filter((item): item is NonNullable<typeof item> => item !== null);
+        await addSkillsToLocalLock(lockEntries, cwd);
       } catch {
         // Don't fail sync if lock file update fails
       }

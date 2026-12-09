@@ -1,5 +1,6 @@
 import { simpleGit } from 'simple-git';
 import { join, normalize, resolve, sep } from 'path';
+import { existsSync } from 'fs';
 import { mkdtemp, mkdir, rm } from 'fs/promises';
 import { tmpdir } from 'os';
 import { execFile } from 'child_process';
@@ -297,6 +298,11 @@ function hasExplicitFileProtocolOptIn(env: NodeJS.ProcessEnv): boolean {
 }
 
 async function initializeSubmodules(repoDir: string, extraEnv?: NodeJS.ProcessEnv): Promise<void> {
+  // Real clones always create `.git`; skip spawning `git submodule update` when
+  // the cloned repository declares no `.gitmodules`.
+  if (existsSync(join(repoDir, '.git')) && !existsSync(join(repoDir, '.gitmodules'))) {
+    return;
+  }
   try {
     // An untrusted repository's .gitmodules must not clone local repositories,
     // so `file` is allowed only when the caller explicitly opted in with

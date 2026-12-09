@@ -293,11 +293,31 @@ export async function addSkillToLocalLock(
   entry: LocalSkillLockEntry,
   cwd?: string
 ): Promise<void> {
+  await addSkillsToLocalLock([{ name: skillName, entry }], cwd);
+}
+
+/**
+ * Add or update multiple skill entries in the local lock file in one lock acquisition and write.
+ */
+export async function addSkillsToLocalLock(
+  entries: ReadonlyArray<{ name: string; entry: LocalSkillLockEntry }>,
+  cwd?: string
+): Promise<void> {
+  if (entries.length === 0) return;
   const lockDir = cwd || process.cwd();
   const lockPath = getLocalLockPath(lockDir);
   await withLocalLock(lockPath, async () => {
     const lock = await readLocalLock(lockDir);
-    lock.skills = { ...lock.skills, [skillName]: entry };
+    const updated = { ...lock.skills };
+    for (const { name, entry } of entries) {
+      Object.defineProperty(updated, name, {
+        value: entry,
+        writable: true,
+        enumerable: true,
+        configurable: true,
+      });
+    }
+    lock.skills = updated;
     await writeLocalLockUnlocked(lock, lockDir, lockPath);
   });
 }
