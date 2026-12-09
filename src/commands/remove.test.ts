@@ -979,6 +979,167 @@ describe('remove -a with a subset of agents', { timeout: 30000 }, () => {
     const updatedLock = JSON.parse(readFileSync(lockPath, 'utf-8'));
     expect(updatedLock.skills[skillName]).toBeDefined();
   });
+
+  it('removes canonical copy and lock entry when -g -a targets a canonical agent and Pi is detected (#2956)', () => {
+    const skillName = 'webapp-testing';
+    mkdirSync(join(fakeHome, '.pi', 'agent'), { recursive: true });
+
+    const canonical = join(fakeHome, '.agents', 'skills', skillName);
+    mkdirSync(canonical, { recursive: true });
+    writeFileSync(
+      join(canonical, 'SKILL.md'),
+      `---\nname: ${skillName}\ndescription: shared skill\n---\n`
+    );
+
+    const claudeDir = join(fakeHome, '.claude', 'skills');
+    mkdirSync(claudeDir, { recursive: true });
+    const claudeLink = join(claudeDir, skillName);
+    symlinkSync(canonical, claudeLink, 'junction');
+
+    const lockDir = join(fakeHome, '.local', 'state', 'skills');
+    mkdirSync(lockDir, { recursive: true });
+    const lockPath = join(lockDir, '.skill-lock.json');
+    writeFileSync(
+      lockPath,
+      JSON.stringify(
+        {
+          version: 3,
+          skills: {
+            [skillName]: {
+              source: 'anthropics/skills',
+              sourceType: 'github',
+              sourceUrl: 'https://github.com/anthropics/skills',
+              skillFolderHash: 'somehash',
+              installedAt: '2026-07-01T00:00:00.000Z',
+              updatedAt: '2026-07-01T00:00:00.000Z',
+            },
+          },
+        },
+        null,
+        2
+      )
+    );
+
+    const result = runCli(
+      ['remove', skillName, '-g', '-a', 'claude-code', '-a', 'codex', '-y'],
+      fakeHome,
+      { HOME: fakeHome }
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toContain('Successfully removed 1 skill(s)');
+    expect(existsSync(claudeLink)).toBe(false);
+    expect(existsSync(canonical)).toBe(false);
+
+    const updatedLock = JSON.parse(readFileSync(lockPath, 'utf-8'));
+    expect(updatedLock.skills[skillName]).toBeUndefined();
+  });
+
+  it('reports keeping canonical copy when another non-canonical agent still uses the skill (#2956)', () => {
+    const skillName = 'webapp-testing';
+    mkdirSync(join(fakeHome, '.pi', 'agent'), { recursive: true });
+    mkdirSync(join(fakeHome, '.codeium', 'windsurf'), { recursive: true });
+
+    const canonical = join(fakeHome, '.agents', 'skills', skillName);
+    mkdirSync(canonical, { recursive: true });
+    writeFileSync(
+      join(canonical, 'SKILL.md'),
+      `---\nname: ${skillName}\ndescription: shared skill\n---\n`
+    );
+
+    const claudeDir = join(fakeHome, '.claude', 'skills');
+    mkdirSync(claudeDir, { recursive: true });
+    const claudeLink = join(claudeDir, skillName);
+    symlinkSync(canonical, claudeLink, 'junction');
+
+    const windsurfDir = join(fakeHome, '.codeium', 'windsurf', 'skills');
+    mkdirSync(windsurfDir, { recursive: true });
+    const windsurfLink = join(windsurfDir, skillName);
+    symlinkSync(canonical, windsurfLink, 'junction');
+
+    const lockDir = join(fakeHome, '.local', 'state', 'skills');
+    mkdirSync(lockDir, { recursive: true });
+    const lockPath = join(lockDir, '.skill-lock.json');
+    writeFileSync(
+      lockPath,
+      JSON.stringify(
+        {
+          version: 3,
+          skills: {
+            [skillName]: {
+              source: 'anthropics/skills',
+              sourceType: 'github',
+              sourceUrl: 'https://github.com/anthropics/skills',
+              skillFolderHash: 'somehash',
+              installedAt: '2026-07-01T00:00:00.000Z',
+              updatedAt: '2026-07-01T00:00:00.000Z',
+            },
+          },
+        },
+        null,
+        2
+      )
+    );
+
+    const result = runCli(
+      ['remove', skillName, '-g', '-a', 'claude-code', '-a', 'codex', '-y'],
+      fakeHome,
+      { HOME: fakeHome }
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).not.toContain('Successfully removed');
+    expect(result.stdout).toContain('kept canonical copy (still used by Windsurf)');
+    expect(existsSync(claudeLink)).toBe(false);
+    expect(existsSync(windsurfLink)).toBe(true);
+    expect(existsSync(canonical)).toBe(true);
+
+    const updatedLock = JSON.parse(readFileSync(lockPath, 'utf-8'));
+    expect(updatedLock.skills[skillName]).toBeDefined();
+  });
+
+  it('sanitizes terminal escapes from lock keys in the kept-canonical-copy log line', () => {
+    const poisonedKey = '\x1b]52;c;cHdu\x07evil-skill';
+    const sanitizedDir = '52-c-chdu-evil-skill';
+    const projectDir = join(fakeHome, 'project');
+    mkdirSync(join(fakeHome, '.codeium', 'windsurf'), { recursive: true });
+    mkdirSync(join(projectDir, '.claude', 'skills'), { recursive: true });
+    mkdirSync(join(projectDir, '.windsurf', 'skills'), { recursive: true });
+
+    const canonical = join(projectDir, '.agents', 'skills', sanitizedDir);
+    mkdirSync(canonical, { recursive: true });
+    writeFileSync(
+      join(canonical, 'SKILL.md'),
+      `---\nname: ${sanitizedDir}\ndescription: shared skill\n---\n`
+    );
+    symlinkSync(canonical, join(projectDir, '.claude', 'skills', sanitizedDir), 'junction');
+    symlinkSync(canonical, join(projectDir, '.windsurf', 'skills', sanitizedDir), 'junction');
+    writeFileSync(
+      join(projectDir, 'skills-lock.json'),
+      JSON.stringify({
+        version: 2,
+        skills: {
+          [poisonedKey]: {
+            source: 'owner/repo',
+            sourceType: 'github',
+            computedHash: 'abc123',
+          },
+        },
+      })
+    );
+
+    const result = runCli(
+      ['remove', '--all', '-a', 'claude-code', '-a', 'codex', '-y'],
+      projectDir,
+      {
+        HOME: fakeHome,
+      }
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).not.toContain('\x1b]52;');
+    expect(result.stdout).toContain('kept canonical copy (still used by Windsurf)');
+  });
 });
 
 describe(

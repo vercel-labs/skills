@@ -635,6 +635,58 @@ describe('sync command', () => {
       expect(result.stderr).toContain('SKILLS_REMOVE_UNMANAGED_DIR_KEPT');
     });
 
+    it('keeps a hand-written canonical folder whose hash does not match a remapped sync lock entry', () => {
+      declareDeps([]);
+      const handwritten = canonical('代码审查');
+      writeSkill(handwritten, '代码审查', 'My hand-written skill');
+      writeFileSync(join(handwritten, 'notes.md'), 'keep me');
+      writeFileSync(
+        join(testDir, 'skills-lock.json'),
+        JSON.stringify({
+          version: 2,
+          skills: {
+            代码审查: {
+              source: 'pkg-a',
+              sourceType: 'node_modules',
+              version: '1.0.0',
+              computedHash: '0'.repeat(64),
+            },
+          },
+        })
+      );
+
+      sync();
+
+      expect(readFileSync(join(handwritten, 'notes.md'), 'utf-8')).toBe('keep me');
+      expect(readLock().skills['代码审查']).toBeUndefined();
+    });
+
+    it('refuses to overwrite a hand-written canonical folder when a remapped sync lock entry exists', () => {
+      declareDeps(['pkg-a']);
+      writeSkill(join(createPackage('pkg-a'), 'skills', 'review'), '代码审查', 'From package');
+      const handwritten = canonical('代码审查');
+      writeSkill(handwritten, '代码审查', 'My hand-written skill');
+      writeFileSync(join(handwritten, 'notes.md'), 'keep me');
+      writeFileSync(
+        join(testDir, 'skills-lock.json'),
+        JSON.stringify({
+          version: 2,
+          skills: {
+            代码审查: {
+              source: 'pkg-a',
+              sourceType: 'node_modules',
+              version: '1.0.0',
+              computedHash: '0'.repeat(64),
+            },
+          },
+        })
+      );
+
+      sync();
+
+      expect(readFileSync(join(handwritten, 'notes.md'), 'utf-8')).toBe('keep me');
+    });
+
     it('never removes skills installed with skills add or written by hand', () => {
       declareDeps([]);
       writeSkill(canonical('added'), 'added');

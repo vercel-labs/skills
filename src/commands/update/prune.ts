@@ -1,4 +1,4 @@
-import { lstatSync, readFileSync, readdirSync } from 'fs';
+import { lstatSync, readFileSync, readdirSync, type Stats } from 'fs';
 import { lstat, realpath } from 'fs/promises';
 import { dirname, isAbsolute, join, sep } from 'path';
 import { agents, getEveSubagents } from '../../agents/definitions.ts';
@@ -38,33 +38,50 @@ const PRUNE_LOCK_FIELDS = [
 
 export type PruneLockEntry = Partial<Pick<LocalSkillLockEntry, (typeof PRUNE_LOCK_FIELDS)[number]>>;
 
-function isWithin(root: string, path: string): boolean {
-  return path === root || path.startsWith(root + sep);
+function isWithin(root: string, targetPath: string): boolean {
+  return targetPath === root || targetPath.startsWith(root + sep);
+}
+
+function fileMode(stats: { mode: number }): number {
+  return stats.mode & 0o7777;
+}
+
+/** Returns stats, `null` on ENOENT, or `undefined` when the path cannot be inspected. */
+function tryLstat(targetPath: string): Promise<Stats | null | undefined> {
+  return lstat(targetPath).catch((error) =>
+    (error as NodeJS.ErrnoException).code === 'ENOENT' ? null : undefined
+  );
+}
+
+function tryRealpath(targetPath: string): Promise<string | null> {
+  return realpath(targetPath).catch(() => null);
 }
 
 /** Compare exact bytes and modes; lock hashes normalize or omit some content. */
-function matchesInstalledCopy(reference: string, installed: string): boolean {
-  if ((lstatSync(reference).mode & 0o7777) !== (lstatSync(installed).mode & 0o7777)) return false;
-  const sourceEntries = readdirSync(reference, { withFileTypes: true }).filter(
+function matchesInstalledCopy(referenceDir: string, installedDir: string): boolean {
+  if (fileMode(lstatSync(referenceDir)) !== fileMode(lstatSync(installedDir))) return false;
+  const sourceEntries = readdirSync(referenceDir, { withFileTypes: true }).filter(
     (entry) => !isExcluded(entry.name, entry.isDirectory())
   );
-  const installedEntries = readdirSync(installed, { withFileTypes: true });
+  const installedEntries = readdirSync(installedDir, { withFileTypes: true });
   if (sourceEntries.length !== installedEntries.length) return false;
-  const names = new Set(installedEntries.map((entry) => entry.name));
+  const installedNames = new Set(installedEntries.map((entry) => entry.name));
+
   for (const entry of sourceEntries) {
-    if (!names.has(entry.name)) return false;
-    const sourcePath = join(reference, entry.name);
-    const installedPath = join(installed, entry.name);
+    if (!installedNames.has(entry.name)) return false;
+    const sourcePath = join(referenceDir, entry.name);
+    const installedPath = join(installedDir, entry.name);
     const sourceStats = lstatSync(sourcePath);
     const installedStats = lstatSync(installedPath);
     if (sourceStats.isDirectory() && installedStats.isDirectory()) {
       if (!matchesInstalledCopy(sourcePath, installedPath)) return false;
     } else if (sourceStats.isFile() && installedStats.isFile()) {
       if (
-        (sourceStats.mode & 0o7777) !== (installedStats.mode & 0o7777) ||
+        fileMode(sourceStats) !== fileMode(installedStats) ||
         !readFileSync(sourcePath).equals(readFileSync(installedPath))
-      )
+      ) {
         return false;
+      }
     } else {
       // Symlinks, special files, and type changes require manual review.
       return false;
@@ -75,23 +92,26 @@ function matchesInstalledCopy(reference: string, installed: string): boolean {
 
 /** Refuse to follow source symlinks or mistake an invalid SKILL.md for a deletion. */
 async function upstreamPathIsMissing(checkout: string, skillPath: string): Promise<boolean> {
-  if (isAbsolute(skillPath)) return false;
   const parts = skillPath.split(/[\\/]/).filter(Boolean);
-  if (parts.some((part) => part === '.' || part === '..')) return false;
-  let path = checkout;
+  if (isAbsolute(skillPath) || parts.some((part) => part === '.' || part === '..')) return false;
+  let currentPath = checkout;
   for (const part of parts) {
-    path = join(path, part);
-    try {
-      const stats = await lstat(path);
-      if (stats.isSymbolicLink()) return false;
-    } catch (error) {
-      return (
-        (error as NodeJS.ErrnoException).code === 'ENOENT' &&
-        isGitPathMissing(checkout, parts.join('/'))
-      );
-    }
+    currentPath = join(currentPath, part);
+    const stats = await tryLstat(currentPath);
+    if (stats === undefined || stats?.isSymbolicLink()) return false;
+    if (stats === null) return isGitPathMissing(checkout, parts.join('/'));
   }
   return false;
+}
+
+async function inspectInstallPath(targetPath: string, folderName: string) {
+  const stats = await tryLstat(targetPath);
+  if (!stats) return stats;
+  return {
+    stats,
+    resolvedPath: join(await realpath(dirname(targetPath)), folderName),
+    target: await tryRealpath(targetPath),
+  };
 }
 
 /** Verify every path removeCommand could delete against the original Git checkout. */
@@ -113,35 +133,33 @@ export async function pruneSkipReason(
     return 'the original source, path, or commit is unavailable';
   }
   if (entry.skillName && entry.skillName !== name) return 'the installed skill was renamed';
+
   const cloneSource = buildLocalCloneSource({ ...entry, source: entry.source });
   if (!cloneSource || !(await upstreamPathIsMissing(currentCheckout, entry.skillPath))) {
     return 'the current source path cannot be verified as deleted';
   }
 
-  let original: string;
+  const originalCheckout = await cloneRepo(cloneSource, entry.commit).catch(() => null);
+  if (!originalCheckout) return 'the original installed commit cannot be retrieved';
+
   try {
-    original = await cloneRepo(cloneSource, entry.commit);
-    await fetchSubmodules(original);
-  } catch {
-    return 'the original installed commit cannot be retrieved';
-  }
-  try {
-    if ((await getHeadCommit(original))?.toLowerCase() !== entry.commit.toLowerCase()) {
+    await fetchSubmodules(originalCheckout);
+    const headCommit = (await getHeadCommit(originalCheckout))?.toLowerCase();
+    if (headCommit !== entry.commit.toLowerCase()) {
       return 'the original installed commit cannot be verified';
     }
-    const reference = join(original, dirname(entry.skillPath));
-    if (
-      !isWithin(await realpath(original), await realpath(reference)) ||
-      !(await lstat(reference)).isDirectory() ||
-      (await computeSkillFolderHash(reference)) !== entry.computedHash
-    )
-      return 'the original installed contents cannot be verified';
+    const referenceDir = join(originalCheckout, dirname(entry.skillPath));
+    const isReferenceValid =
+      isWithin(await realpath(originalCheckout), await realpath(referenceDir)) &&
+      (await lstat(referenceDir)).isDirectory() &&
+      (await computeSkillFolderHash(referenceDir)) === entry.computedHash;
+    if (!isReferenceValid) return 'the original installed contents cannot be verified';
 
     const cwd = await realpath(process.cwd());
     const currentEntries = (await readLocalLock(cwd)).skills;
-    const current = currentEntries[name];
+    const currentEntry = currentEntries[name];
     const folderName = sanitizeName(name);
-    if (!current || PRUNE_LOCK_FIELDS.some((field) => current[field] !== entry[field])) {
+    if (!currentEntry || PRUNE_LOCK_FIELDS.some((field) => currentEntry[field] !== entry[field])) {
       return 'the lock entry changed during update';
     }
     if (
@@ -149,21 +167,24 @@ export async function pruneSkipReason(
     ) {
       return 'another lock entry uses the same install name';
     }
-    const canonical = getCanonicalPath(name, { cwd });
-    const paths = new Set<string>([canonical]);
-    const globalPaths = new Set<string>([getCanonicalPath(name, { global: true, cwd })]);
+
+    const canonicalPath = getCanonicalPath(name, { cwd });
+    const globalOptions = { global: true, cwd };
+    const projectPaths = new Set<string>([canonicalPath]);
+    const globalPaths = new Set<string>([getCanonicalPath(name, globalOptions)]);
+
     for (const [id, agent] of Object.entries(agents) as Array<
       [AgentType, (typeof agents)[AgentType]]
     >) {
-      paths.add(getInstallPath(name, id, { cwd }));
-      paths.add(join(cwd, agent.skillsDir, folderName));
+      projectPaths.add(getInstallPath(name, id, { cwd }));
+      projectPaths.add(join(cwd, agent.skillsDir, folderName));
       if (agent.globalSkillsDir) {
-        globalPaths.add(getInstallPath(name, id, { global: true, cwd }));
+        globalPaths.add(getInstallPath(name, id, globalOptions));
         globalPaths.add(join(agent.globalSkillsDir, folderName));
       }
       if (id === 'eve') {
         for (const subagent of getEveSubagents(cwd)) {
-          paths.add(join(getEveSubagentSkillsDir(subagent, cwd), folderName));
+          projectPaths.add(join(getEveSubagentSkillsDir(subagent, cwd), folderName));
         }
       }
     }
@@ -171,45 +192,34 @@ export async function pruneSkipReason(
     const resolvedGlobalPaths = new Set<string>();
     const globalTargets = new Set<string>();
     for (const globalPath of globalPaths) {
-      try {
-        await lstat(globalPath);
-        resolvedGlobalPaths.add(join(await realpath(dirname(globalPath)), folderName));
-        const target = await realpath(globalPath).catch(() => null);
-        if (!target) return 'a global install path cannot be resolved';
-        globalTargets.add(target);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-          return 'a global install path cannot be inspected';
-        }
-      }
+      const inspected = await inspectInstallPath(globalPath, folderName);
+      if (inspected === undefined) return 'a global install path cannot be inspected';
+      if (!inspected) continue;
+      if (!inspected.target) return 'a global install path cannot be resolved';
+      resolvedGlobalPaths.add(inspected.resolvedPath);
+      globalTargets.add(inspected.target);
     }
 
-    for (const path of paths) {
-      let stats;
-      try {
-        stats = await lstat(path);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
-        return 'an install path cannot be inspected';
-      }
-      const resolvedPath = join(await realpath(dirname(path)), folderName);
-      const target = await realpath(path).catch(() => null);
-      if (resolvedGlobalPaths.has(resolvedPath) || (target && globalTargets.has(target))) {
-        return 'an install path is shared with global skills';
-      }
-      if (!isWithin(cwd, resolvedPath)) {
+    for (const installPath of projectPaths) {
+      const inspected = await inspectInstallPath(installPath, folderName);
+      if (inspected === undefined) return 'an install path cannot be inspected';
+      if (!inspected) continue;
+      const isSharedWithGlobal =
+        resolvedGlobalPaths.has(inspected.resolvedPath) ||
+        (!!inspected.target && globalTargets.has(inspected.target));
+      if (isSharedWithGlobal) return 'an install path is shared with global skills';
+      if (!isWithin(cwd, inspected.resolvedPath)) {
         return 'an install path resolves outside the project';
       }
-      if (stats.isSymbolicLink()) {
-        if (path === canonical) return 'the canonical skill is a symlink';
-        const canonicalTarget = await realpath(canonical).catch(() => null);
-        if (!target || target !== canonicalTarget) {
+      if (inspected.stats.isSymbolicLink()) {
+        if (installPath === canonicalPath) return 'the canonical skill is a symlink';
+        if (!inspected.target || inspected.target !== (await tryRealpath(canonicalPath))) {
           return 'an agent link does not point to the canonical skill';
         }
         continue;
       }
-      if (!stats.isDirectory()) return 'an install path is not a directory';
-      if (!matchesInstalledCopy(reference, path)) {
+      if (!inspected.stats.isDirectory()) return 'an install path is not a directory';
+      if (!matchesInstalledCopy(referenceDir, installPath)) {
         return 'it has local changes or cannot be verified';
       }
     }
@@ -217,6 +227,6 @@ export async function pruneSkipReason(
   } catch {
     return 'the installed or original contents cannot be inspected';
   } finally {
-    await cleanupTempDir(original);
+    await cleanupTempDir(originalCheckout);
   }
 }
