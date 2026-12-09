@@ -1,53 +1,82 @@
 import type { Diagnostic } from 'nostics';
-import { diagnostics as d } from '../diagnostics.ts';
+import { diagnostics } from '../diagnostics.ts';
 import { parseSource } from '../sources/parser.ts';
 import type { ParsedSource } from '../types.ts';
 
-type Entry = string | { source: string; skills?: string[]; ref?: string };
-export type RemoteSkillsRequest = { parsed: ParsedSource; skills: string[] };
-type ParsedField = {
+type SkillsFieldEntry = string | { source: string; skills?: string[]; ref?: string };
+
+export interface RemoteSkillsRequest {
+  parsed: ParsedSource;
+  skills: string[];
+}
+
+export interface ParsedSkillsField {
   npm: Array<{ package: string; skills: string[] }>;
   remote: RemoteSkillsRequest[];
   errors: Diagnostic[];
-};
-const REMOTE = new Set<ParsedSource['type']>(['github', 'gitlab', 'git']);
+}
 
-const isEntry = (v: unknown): v is Entry => {
-  if (typeof v === 'string') return true;
-  if (!v || typeof v !== 'object' || !('source' in v) || typeof v.source !== 'string') return false;
-  const { skills, ref } = v as { skills?: unknown; ref?: unknown };
-  return (
-    (skills === undefined ||
-      (Array.isArray(skills) && skills.every((s) => typeof s === 'string'))) &&
-    (ref === undefined || typeof ref === 'string')
-  );
-};
-export function parseSkillsField(entries: unknown[], declarer: string): ParsedField {
-  const out: ParsedField = { npm: [], remote: [], errors: [] };
-  for (const raw of entries) {
-    if (!isEntry(raw)) {
-      out.errors.push(
-        d.SKILLS_PACKAGE_SKILLS_INVALID_ENTRY({ declarer, entry: JSON.stringify(raw) })
+const REMOTE_SOURCE_TYPES = new Set<ParsedSource['type']>(['github', 'gitlab', 'git']);
+
+function isSkillsFieldEntry(value: unknown): value is SkillsFieldEntry {
+  if (typeof value === 'string') return true;
+  if (
+    !value ||
+    typeof value !== 'object' ||
+    !('source' in value) ||
+    typeof value.source !== 'string'
+  ) {
+    return false;
+  }
+  const { skills, ref } = value as { skills?: unknown; ref?: unknown };
+  const hasValidSkills =
+    skills === undefined ||
+    (Array.isArray(skills) && skills.every((skill) => typeof skill === 'string'));
+  const hasValidRef = ref === undefined || typeof ref === 'string';
+  return hasValidSkills && hasValidRef;
+}
+
+export function parseSkillsField(entries: unknown[], declarer: string): ParsedSkillsField {
+  const result: ParsedSkillsField = { npm: [], remote: [], errors: [] };
+
+  for (const rawEntry of entries) {
+    if (!isSkillsFieldEntry(rawEntry)) {
+      result.errors.push(
+        diagnostics.SKILLS_PACKAGE_SKILLS_INVALID_ENTRY({
+          declarer,
+          entry: JSON.stringify(rawEntry),
+        })
       );
       continue;
     }
-    const { source, skills = [], ref } = typeof raw === 'string' ? { source: raw } : raw;
+
+    const {
+      source,
+      skills = [],
+      ref,
+    } = typeof rawEntry === 'string' ? { source: rawEntry } : rawEntry;
+
     if (source.startsWith('npm:')) {
-      ref !== undefined
-        ? out.errors.push(d.SKILLS_PACKAGE_SKILLS_REF_NOT_ALLOWED({ declarer, source }))
-        : out.npm.push({ package: source.slice(4), skills });
+      if (ref !== undefined) {
+        result.errors.push(diagnostics.SKILLS_PACKAGE_SKILLS_REF_NOT_ALLOWED({ declarer, source }));
+      } else {
+        result.npm.push({ package: source.slice('npm:'.length), skills });
+      }
       continue;
     }
-    const r = parseSource(source);
-    if (!REMOTE.has(r.type))
-      out.errors.push(d.SKILLS_PACKAGE_SKILLS_NOT_GIT_SOURCE({ declarer, source }));
-    else if (ref !== undefined && r.ref !== undefined)
-      out.errors.push(d.SKILLS_PACKAGE_SKILLS_DUPLICATE_REF({ declarer, source }));
-    else
-      out.remote.push({
-        parsed: { ...r, ref: ref ?? r.ref },
-        skills: r.skillFilter ? [...skills, r.skillFilter] : skills,
+
+    const parsed = parseSource(source);
+    if (!REMOTE_SOURCE_TYPES.has(parsed.type)) {
+      result.errors.push(diagnostics.SKILLS_PACKAGE_SKILLS_NOT_GIT_SOURCE({ declarer, source }));
+    } else if (ref !== undefined && parsed.ref !== undefined) {
+      result.errors.push(diagnostics.SKILLS_PACKAGE_SKILLS_DUPLICATE_REF({ declarer, source }));
+    } else {
+      result.remote.push({
+        parsed: { ...parsed, ref: ref ?? parsed.ref },
+        skills: parsed.skillFilter ? [...skills, parsed.skillFilter] : skills,
       });
+    }
   }
-  return out;
+
+  return result;
 }

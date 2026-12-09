@@ -3,60 +3,99 @@ import { defineDiagnostics, Diagnostic, type InferDiagnosticCodes } from 'nostic
 import { ansiFormatter } from 'nostics/formatters/ansi';
 import { pc } from './ui/color.ts';
 
-const avail = (ns: string[]) =>
-  ns.length ? ['Available skills:', ...ns.map((n) => `  - ${n}`)].join('\n') : '';
-const editDist = (a: string, b: string) => {
+// An empty fix is omitted from the output.
+function formatAvailableSkills(names: string[]): string {
+  return names.length > 0
+    ? ['Available skills:', ...names.map((name) => `  - ${name}`)].join('\n')
+    : '';
+}
+
+function editDistance(a: string, b: string): number {
   let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
   for (let i = 1; i <= a.length; i++) {
-    const r = [i];
-    for (let j = 1; j <= b.length; j++)
-      r[j] = Math.min(prev[j]! + 1, r[j - 1]! + 1, prev[j - 1]! + +(a[i - 1] !== b[j - 1]));
-    prev = r;
+    const row = [i];
+    for (let j = 1; j <= b.length; j++) {
+      row[j] = Math.min(
+        prev[j]! + 1,
+        row[j - 1]! + 1,
+        prev[j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1)
+      );
+    }
+    prev = row;
   }
   return prev[b.length]!;
-};
-const closest = (name: string, valid: string[]) => {
-  const key = (id: string) => id.toLowerCase().replace(/[^a-z0-9]/g, '');
-  const want = key(name);
-  if (want.length <= 2) return [];
-  let m = valid.filter(
-    (id) => key(id).includes(want) || (key(id).length > 2 && want.includes(key(id)))
-  );
-  if (!m.length && want.length > 3) m = valid.filter((id) => editDist(key(id), want) <= 2);
-  return m.length <= 3 ? m : [];
-};
-const hint = (c: string[]) => (c.length ? `Did you mean ${c.join(', ')}?\n` : '');
-const agFix = (inv: string[], val: string[]) =>
-  `${hint([...new Set(inv.flatMap((n) => closest(n, val)))])}Valid agents: ${val.join(', ')}`;
-const pData = (p: { path: string }) => ({ path: p.path });
-const fixAvail = (p: { available: string[] }) => avail(p.available);
+}
 
-type Msg = string | ((p: any) => string);
-type CodeInput =
-  | Msg
-  | readonly [Msg, Msg]
-  | { readonly why: Msg; readonly fix?: Msg; readonly data?: (p: any) => any };
-type CodeSpec<V> = V extends readonly [infer W, infer F]
-  ? { readonly why: W; readonly fix: F }
+// Agent ids an unknown name most likely stands for: one contains the other once
+// case and separators are ignored (claude -> claude-code, cursor-cli -> cursor),
+// or else a typo of at most two edits (cursr -> cursor).
+// A name that matches more than three ids is too vague to suggest from.
+function closestAgents(name: string, valid: string[]): string[] {
+  const normalizeId = (id: string) => id.toLowerCase().replace(/[^a-z0-9]/g, '');
+  const wanted = normalizeId(name);
+  if (wanted.length <= 2) return [];
+
+  let matches = valid.filter((id) => {
+    const known = normalizeId(id);
+    return known.includes(wanted) || (known.length > 2 && wanted.includes(known));
+  });
+  if (matches.length === 0 && wanted.length > 3) {
+    matches = valid.filter((id) => editDistance(normalizeId(id), wanted) <= 2);
+  }
+  return matches.length <= 3 ? matches : [];
+}
+
+function formatDidYouMean(candidates: string[]): string {
+  return candidates.length > 0 ? `Did you mean ${candidates.join(', ')}?\n` : '';
+}
+
+function formatValidAgentsFix(invalid: string[], valid: string[]): string {
+  const suggestions = [...new Set(invalid.flatMap((name) => closestAgents(name, valid)))];
+  return `${formatDidYouMean(suggestions)}Valid agents: ${valid.join(', ')}`;
+}
+
+const pathData = (p: { path: string }) => ({ path: p.path });
+const availableSkillsFix = (p: { available: string[] }) => formatAvailableSkills(p.available);
+
+type MessageTemplate = string | ((p: any) => string);
+type CodeDefinitionInput =
+  | MessageTemplate
+  | readonly [MessageTemplate, MessageTemplate]
+  | {
+      readonly why: MessageTemplate;
+      readonly fix?: MessageTemplate;
+      readonly data?: (p: any) => any;
+    };
+type NormalizedCodeDefinition<V> = V extends readonly [infer Why, infer Fix]
+  ? { readonly why: Why; readonly fix: Fix }
   : V extends { readonly why: unknown }
     ? V
     : { readonly why: V };
-const wrap = <const T extends Record<string, CodeInput>>(m: T) =>
-  Object.fromEntries(
-    Object.entries(m).map(([k, v]) => [
-      k,
-      Array.isArray(v)
-        ? { why: v[0], fix: v[1] }
-        : typeof v === 'object' && v !== null && 'why' in v
-          ? v
-          : { why: v },
-    ])
-  ) as { readonly [K in keyof T]: CodeSpec<T[K]> };
 
-const baseCodes = wrap({
+function defineDiagnosticCodes<const T extends Record<string, CodeDefinitionInput>>(codeMap: T) {
+  return Object.fromEntries(
+    Object.entries(codeMap).map(([code, entry]) => [
+      code,
+      Array.isArray(entry)
+        ? { why: entry[0], fix: entry[1] }
+        : typeof entry === 'object' && entry !== null && 'why' in entry
+          ? entry
+          : { why: entry },
+    ])
+  ) as { readonly [K in keyof T]: NormalizedCodeDefinition<T[K]> };
+}
+
+/**
+ * Codes are `SKILLS_<WHAT_WENT_WRONG>` and permanent: never rename or reuse
+ * one. Entries are grouped by area: command line, sources and skill selection,
+ * download, archive, install, package.json "skills" field, Notion, `skills use`,
+ * and internal. Groups that callers match as a whole get their own catalog
+ * below so `catalog.is(error)` checks the group.
+ */
+const baseCodes = defineDiagnosticCodes({
   SKILLS_INVALID_AGENTS: [
     (p: { invalid: string[]; valid: string[] }) => `Invalid agents: ${p.invalid.join(', ')}`,
-    (p: { invalid: string[]; valid: string[] }) => agFix(p.invalid, p.valid),
+    (p: { invalid: string[]; valid: string[] }) => formatValidAgentsFix(p.invalid, p.valid),
   ],
   SKILLS_OPTION_REQUIRES_VALUE: (p: { option: string; value: string }) =>
     `${p.option} requires ${p.value}`,
@@ -101,7 +140,7 @@ const baseCodes = wrap({
     `Invalid subpath: "${p.subpath}" resolves outside the repository directory. Subpath must not contain ".." segments that escape the base path.`,
   SKILLS_NO_MATCHING_SKILLS: [
     (p: { requested: string[] }) => `No matching skills found for: ${p.requested.join(', ')}`,
-    fixAvail,
+    availableSkillsFix,
   ],
   SKILLS_NO_VALID_SKILLS:
     'No valid skills found. Skills require a SKILL.md with name and description.',
@@ -109,7 +148,7 @@ const baseCodes = wrap({
     (p: { names: string[] }) =>
       [
         'This source contains multiple skills. Specify exactly one skill:',
-        ...p.names.map((n) => `  - ${n}`),
+        ...p.names.map((name) => `  - ${name}`),
       ].join('\n'),
     (p: { source: string; names: string[] }) =>
       `Examples:\n  skills use ${p.source}@${p.names[0] ?? '<skill>'}\n  skills use ${p.source} --skill ${p.names[0] ?? '<skill>'}`,
@@ -138,7 +177,7 @@ const baseCodes = wrap({
     'No skills found at this URL. Make sure the server has a /.well-known/agent-skills/index.json or /.well-known/skills/index.json file.',
   SKILLS_SKILL_SKIPPED: {
     why: (p: { path: string; reason: string }) => `⚠ Skipped ${p.path} — ${p.reason}`,
-    data: pData,
+    data: pathData,
   },
   SKILLS_DOWNLOAD_HTTP_ERROR: (p: { status: number }) => `Download failed with HTTP ${p.status}`,
   SKILLS_DOWNLOAD_TOO_LARGE: (p: { maxBytes: number }) =>
@@ -180,7 +219,7 @@ const baseCodes = wrap({
   SKILLS_CLEANUP_OUTSIDE_TEMP_DIR: 'Attempted to clean up directory outside of temp directory',
   SKILLS_BROKEN_SYMLINK: {
     why: (p: { path: string }) => `Skipping broken symlink: ${p.path}`,
-    data: pData,
+    data: pathData,
   },
   SKILLS_LOCK_MISSING_SOURCE_URL: (p: { skill: string }) =>
     `Cannot restore ${p.skill}: skills-lock.json is missing sourceUrl for this generic Git source`,
@@ -195,11 +234,11 @@ const baseCodes = wrap({
   SKILLS_SYMLINK_OUTSIDE_SKILL: {
     why: (p: { path: string }) =>
       `Skipping symlink that points outside the skill directory: ${p.path}`,
-    data: pData,
+    data: pathData,
   },
   SKILLS_SYMLINK_CYCLE: {
     why: (p: { path: string }) => `Skipping symlink that creates a directory cycle: ${p.path}`,
-    data: pData,
+    data: pathData,
   },
   SKILLS_SKILL_MD_NOT_COPYABLE: [
     (p: { reason: string }) => `${p.reason}, so the installed skill would have no SKILL.md`,
@@ -257,7 +296,7 @@ const baseCodes = wrap({
   SKILLS_USE_MULTIPLE_AGENTS: 'skills use --agent accepts exactly one agent.',
   SKILLS_USE_NO_MATCHING_SKILL: [
     (p: { selector: string }) => `No matching skill found for: ${p.selector}`,
-    fixAvail,
+    availableSkillsFix,
   ],
   SKILLS_SEARCH_FAILED: (p: { detail: string }) => `Could not search for skills: ${p.detail}`,
   SKILLS_SOURCE_FETCH_FAILED: (p: { source: string; detail: string }) =>
@@ -266,14 +305,15 @@ const baseCodes = wrap({
     'This source was already disposed. Resolve it again with resolveSource().',
   SKILLS_DUPLICATE_SKILL_NAME: [
     (p: { skills: string[] }) =>
-      ['Several folders declare the same skill name:', ...p.skills.map((x) => `  - ${x}`)].join(
-        '\n'
-      ),
+      [
+        'Several folders declare the same skill name:',
+        ...p.skills.map((skill) => `  - ${skill}`),
+      ].join('\n'),
     "Select another skill, or install with duplicates: 'first'.",
   ],
   SKILLS_SKILL_CONTAINS_SYMLINKS: [
     (p: { links: string[] }) =>
-      ['Skills contain symlinks:', ...p.links.map((l) => `  - ${l}`)].join('\n'),
+      ['Skills contain symlinks:', ...p.links.map((link) => `  - ${link}`)].join('\n'),
     "Remove the symlinks from the source, or install with symlinks: 'follow'.",
   ],
   SKILLS_AGENT_NOT_ALLOWED: (p: { agents: string[] }) =>
@@ -293,7 +333,8 @@ const baseCodes = wrap({
   SKILLS_PROVIDER_ALREADY_REGISTERED: (p: { id: string }) =>
     `Provider with id "${p.id}" already registered`,
 });
-const gitCodes = wrap({
+
+const gitCodes = defineDiagnosticCodes({
   SKILLS_UNSUPPORTED_GIT_TRANSPORT: (p: { transport: string }) =>
     `Unsupported Git transport: ${p.transport}`,
   SKILLS_GIT_CLONE_TIMEOUT: (p: { seconds: number }) =>
@@ -308,7 +349,8 @@ const gitCodes = wrap({
   SKILLS_GIT_CLONE_FAILED: (p: { url: string; detail: string }) =>
     `Failed to clone ${p.url}: ${p.detail}`,
 });
-const archiveCodes = wrap({
+
+const archiveCodes = defineDiagnosticCodes({
   SKILLS_ARCHIVE_UNSAFE_PATH: (p: { path: string }) => `Archive contains unsafe path: ${p.path}`,
   SKILLS_ARCHIVE_ENCRYPTED_ENTRY: 'Encrypted zip entries are not supported',
   SKILLS_ARCHIVE_LINK_ENTRY: 'Archive links are not supported',
@@ -317,7 +359,8 @@ const archiveCodes = wrap({
   SKILLS_ARCHIVE_TOO_LARGE: (p: { maxBytes: number; overrideEnv?: string }) =>
     `Archive extracts to more than ${p.maxBytes} bytes.${p.overrideEnv ? ` Set ${p.overrideEnv} to override.` : ''}`,
 });
-const cfgCodes = wrap({
+
+const configCodes = defineDiagnosticCodes({
   SKILLS_CONFIG_PARSE_ERROR: [
     (p: { path: string; line?: number; col?: number; detail: string }) =>
       `Invalid YAML in ${p.path}${p.line !== undefined ? `:${p.line}${p.col !== undefined ? `:${p.col}` : ''}` : ''}: ${p.detail}`,
@@ -327,8 +370,8 @@ const cfgCodes = wrap({
     (p: { path: string; key: string; valid?: string[] }) =>
       `Unknown config key "${p.key}" in ${p.path} (ignored)`,
     (p: { path: string; key: string; valid?: string[] }) => {
-      const c = p.valid?.length ? closest(p.key, p.valid) : [];
-      return c.length ? `Did you mean ${c.join(', ')}?` : '';
+      const candidates = p.valid?.length ? closestAgents(p.key, p.valid) : [];
+      return candidates.length > 0 ? `Did you mean ${candidates.join(', ')}?` : '';
     },
   ],
   SKILLS_CONFIG_LOCAL_KEY_IGNORED: [
@@ -343,7 +386,7 @@ const cfgCodes = wrap({
     (p: { path: string; key: string; invalid: string[]; valid: string[] }) =>
       `Unknown agent(s) in "${p.key}" (${p.path}): ${p.invalid.join(', ')} (ignored)`,
     (p: { path: string; key: string; invalid: string[]; valid: string[] }) =>
-      agFix(p.invalid, p.valid),
+      formatValidAgentsFix(p.invalid, p.valid),
   ],
   SKILLS_CONFIG_DUPLICATE_FILE: [
     (p: { path: string; ignoredPath: string }) =>
@@ -358,7 +401,7 @@ const cfgCodes = wrap({
   SKILLS_CONFIG_UNKNOWN_SET_KEY: [
     (p: { key: string; valid: string[] }) => `Unknown config key: ${p.key}`,
     (p: { key: string; valid: string[] }) =>
-      `${hint(closest(p.key, p.valid))}Valid keys: ${p.valid.join(', ')}`,
+      `${formatDidYouMean(closestAgents(p.key, p.valid))}Valid keys: ${p.valid.join(', ')}`,
   ],
   SKILLS_CONFIG_FILE_EXISTS: [
     (p: { path: string }) => `Config file already exists: ${p.path}`,
@@ -369,7 +412,7 @@ const cfgCodes = wrap({
 const baseDiagnostics = defineDiagnostics({ codes: baseCodes });
 export const gitCloneDiagnostics = defineDiagnostics({ codes: gitCodes });
 export const rejectedArchiveDiagnostics = defineDiagnostics({ codes: archiveCodes });
-export const configDiagnostics = defineDiagnostics({ codes: cfgCodes });
+export const configDiagnostics = defineDiagnostics({ codes: configCodes });
 
 type Catalog = { is: (error: unknown) => boolean };
 type GuardOf<R> = R extends { is: (error: unknown) => error is infer D } ? D : never;
@@ -379,13 +422,14 @@ type UnionToIntersection<U> = (U extends unknown ? (u: U) => void : never) exten
 ) => void
   ? I
   : never;
+
 function mergeCatalogs<const R extends readonly Catalog[]>(
   ...catalogs: R
 ): UnionToIntersection<CodesOf<R[number]>> & {
   is: (error: unknown) => error is GuardOf<R[number]>;
 } {
   return Object.defineProperty(Object.assign({}, ...catalogs), 'is', {
-    value: (error: unknown) => catalogs.some((c) => c.is(error)),
+    value: (error: unknown) => catalogs.some((catalog) => catalog.is(error)),
   });
 }
 
@@ -397,27 +441,33 @@ export const diagnostics = mergeCatalogs(
 );
 export type DiagnosticCode = InferDiagnosticCodes<typeof diagnostics>;
 
-const fmtDiag = ansiFormatter(pc);
+const formatDiagnostic = ansiFormatter(pc);
+
 export function formatError(error: unknown): string {
-  return error instanceof Diagnostic
-    ? fmtDiag(error)
-    : error instanceof Error
-      ? error.message
-      : String(error);
+  if (error instanceof Diagnostic) return formatDiagnostic(error);
+  return error instanceof Error ? error.message : String(error);
 }
+
 /** @deprecated */
 export function isDiagnostic(error: unknown, ...codes: DiagnosticCode[]): error is Diagnostic {
   return diagnostics.is(error) && codes.includes(error.code);
 }
+
 type WarningHandler = (warning: Diagnostic<unknown>) => void;
-const handlers = new AsyncLocalStorage<WarningHandler>();
+const warningHandlers = new AsyncLocalStorage<WarningHandler>();
+
 export function warn(warning: Diagnostic<unknown>): void {
-  const h = handlers.getStore();
-  h ? h(warning) : console.warn(formatError(warning));
+  const handler = warningHandlers.getStore();
+  if (handler) {
+    handler(warning);
+  } else {
+    console.warn(formatError(warning));
+  }
 }
+
 export function withWarnings<T>(
   handler: WarningHandler | undefined,
   fn: () => Promise<T>
 ): Promise<T> {
-  return handlers.run(handler ?? (() => {}), fn);
+  return warningHandlers.run(handler ?? (() => {}), fn);
 }

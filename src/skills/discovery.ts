@@ -1,192 +1,464 @@
+import type { Dirent } from 'fs';
 import { readdir, readFile, realpath, stat } from 'fs/promises';
 import { basename, dirname, join, normalize, posix, relative, resolve, sep } from 'path';
 import { AGENT_PROJECT_SKILL_DIRS } from '../agents/definitions.ts';
-import { diagnostics as d, warn } from '../diagnostics.ts';
+import { diagnostics, warn } from '../diagnostics.ts';
 import { getLocalLockPath, readLocalLock } from '../lock/local.ts';
 import { getSkillsShSearchDirs } from '../sources/skills-sh.ts';
 import type { Skill } from '../types.ts';
 import { DEFAULT_SKILL_CONTAINER_DEPTH } from '../utils/constants.ts';
-import { parseFrontmatter } from './frontmatter.ts';
+import { parseFrontmatterAsync } from './frontmatter-fast.ts';
 import { getPluginGroupings, getPluginSkillPaths } from './plugin-manifest.ts';
 import { sanitizeMetadata, stripTerminalEscapes } from './sanitize.ts';
 
-const SKIP = ['node_modules', '.git', 'dist', 'build', '__pycache__'];
-const BASE_DIRS = 'skills skills/.curated skills/.experimental skills/.system'.split(' ');
-const norm = (n: string) => n.toLowerCase().replace(/[\s_]+/g, '-');
-const isRec = (v: unknown): v is Record<string, unknown> =>
-  typeof v === 'object' && v !== null && !Array.isArray(v);
-export type DiscoverSkillsOptions = {
-  includeInternal?: boolean;
-  fullDepth?: boolean;
-  includeDuplicateNames?: boolean;
-  knownSkillDirs?: string[];
-};
+const SKIP_DIRS = ['node_modules', '.git', 'dist', 'build', '__pycache__'];
+const STANDARD_SKILL_DIRS = ['skills', 'skills/.curated', 'skills/.experimental', 'skills/.system'];
 
-export const shouldInstallInternalSkills = (): boolean =>
-  process.env.INSTALL_INTERNAL_SKILLS === '1' || process.env.INSTALL_INTERNAL_SKILLS === 'true';
-export const isInternalSkill = (m: unknown): boolean =>
-  isRec(m) && (m.internal === true || m.internal === 'true' || m.internal === '1');
-export const hasSkillMd = (dir: string): Promise<boolean> =>
-  stat(join(dir, 'SKILL.md')).then(
-    (s) => s.isFile(),
-    () => false
+function normalizeSkillName(name: string): string {
+  return name.toLowerCase().replace(/[\s_]+/g, '-');
+}
+
+function normalizeRelativePath(relPath: string): string {
+  return relPath.split(sep).join('/').replace(/\/+/g, '/');
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+export interface DiscoverSkillsOptions {
+  /** Include internal skills (e.g., when user explicitly requests a skill by name) */
+  includeInternal?: boolean;
+  /** Search all subdirectories even when a root SKILL.md exists */
+  fullDepth?: boolean;
+  /** Preserve duplicate skill names so callers can detect ambiguous locations */
+  includeDuplicateNames?: boolean;
+  /** Repo-relative skill folders to check however deep they sit, such as those a lock file records */
+  knownSkillDirs?: string[];
+}
+
+export function shouldInstallInternalSkills(): boolean {
+  const envValue = process.env.INSTALL_INTERNAL_SKILLS;
+  return envValue === '1' || envValue === 'true';
+}
+
+export function isInternalSkill(metadata: unknown): boolean {
+  if (!isPlainRecord(metadata)) return false;
+  return metadata.internal === true || metadata.internal === 'true' || metadata.internal === '1';
+}
+
+export async function hasSkillMd(dir: string): Promise<boolean> {
+  try {
+    const fileStat = await stat(join(dir, 'SKILL.md'));
+    return fileStat.isFile();
+  } catch {
+    return false;
+  }
+}
+
+export function getSkillDisplayName(skill: Skill): string {
+  return skill.name || basename(skill.path);
+}
+
+export function isSkillGlob(query: string): boolean {
+  return /[*?[\]{}]/.test(query) || /[!+@]\(/.test(query);
+}
+
+/**
+ * Validates that a resolved subpath stays within the base directory.
+ * Prevents path traversal attacks where subpath contains ".." segments
+ * that would escape the cloned repository directory.
+ */
+export function isSubpathSafe(basePath: string, subpath: string): boolean {
+  const normalizedBase = normalize(resolve(basePath));
+  const normalizedTarget = normalize(resolve(join(basePath, subpath)));
+  return normalizedTarget === normalizedBase || normalizedTarget.startsWith(normalizedBase + sep);
+}
+
+function warnSkippedSkill(skillMdPath: string, reason: string): null {
+  warn(
+    diagnostics.SKILLS_SKILL_SKIPPED({
+      path: sanitizeMetadata(skillMdPath),
+      reason: stripTerminalEscapes(reason),
+    })
   );
-export const getSkillDisplayName = (s: Skill): string => s.name || basename(s.path);
-export const isSkillGlob = (q: string): boolean => /[*?[\]{}]/.test(q) || /[!+@]\(/.test(q);
-export const isSubpathSafe = (base: string, sub: string): boolean => {
-  const [b, t] = [normalize(resolve(base)), normalize(resolve(join(base, sub)))];
-  return t === b || t.startsWith(b + sep);
-};
+  return null;
+}
+
 export async function parseSkillMd(
-  mdPath: string,
-  opts?: { includeInternal?: boolean }
+  skillMdPath: string,
+  options?: { includeInternal?: boolean; silentMissing?: boolean }
 ): Promise<Skill | null> {
-  const skip = (r: string) => (
-    warn(
-      d.SKILLS_SKILL_SKIPPED({ path: sanitizeMetadata(mdPath), reason: stripTerminalEscapes(r) })
-    ),
-    null
-  );
   let content: string;
+  try {
+    content = await readFile(skillMdPath, 'utf-8');
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (options?.silentMissing && (code === 'ENOENT' || code === 'ENOTDIR')) {
+      return null;
+    }
+    return warnSkippedSkill(skillMdPath, `failed to read file: ${(error as Error).message}`);
+  }
+
   let data: Record<string, unknown>;
   try {
-    content = await readFile(mdPath, 'utf-8');
-  } catch (e) {
-    return skip(`failed to read file: ${(e as Error).message}`);
+    ({ data } = await parseFrontmatterAsync(content));
+  } catch (error) {
+    return warnSkippedSkill(skillMdPath, `YAML parse error: ${(error as Error).message}`);
   }
-  try {
-    ({ data } = parseFrontmatter(content));
-  } catch (e) {
-    return skip(`YAML parse error: ${(e as Error).message}`);
+
+  const missingFields = (['name', 'description'] as const).filter((field) => !data[field]);
+  if (missingFields.length > 0) {
+    return warnSkippedSkill(
+      skillMdPath,
+      `missing required frontmatter field(s): ${missingFields.join(', ')}`
+    );
   }
-  const missing = (['name', 'description'] as const).filter((k) => !data[k]);
-  if (missing.length) return skip(`missing required frontmatter field(s): ${missing.join(', ')}`);
-  if (typeof data.name !== 'string' || typeof data.description !== 'string')
-    return skip(
+  if (typeof data.name !== 'string' || typeof data.description !== 'string') {
+    return warnSkippedSkill(
+      skillMdPath,
       `frontmatter "name" and "description" must be strings (got ${typeof data.name} and ${typeof data.description})`
     );
-  const [name, description] = [sanitizeMetadata(data.name), sanitizeMetadata(data.description)];
-  const empty = (['name', 'description'] as const).filter((_, i) => !(i ? description : name));
-  if (empty.length) return skip(`empty required frontmatter field(s): ${empty.join(', ')}`);
-  const metadata = isRec(data.metadata) ? data.metadata : undefined;
-  return isInternalSkill(metadata) && !shouldInstallInternalSkills() && !opts?.includeInternal
-    ? null
-    : { name, description, path: dirname(mdPath), rawContent: content, metadata };
+  }
+
+  const name = sanitizeMetadata(data.name);
+  const description = sanitizeMetadata(data.description);
+  const emptyFields: string[] = [];
+  if (!name) emptyFields.push('name');
+  if (!description) emptyFields.push('description');
+  if (emptyFields.length > 0) {
+    return warnSkippedSkill(
+      skillMdPath,
+      `empty required frontmatter field(s): ${emptyFields.join(', ')}`
+    );
+  }
+
+  const metadata = isPlainRecord(data.metadata) ? data.metadata : undefined;
+  if (isInternalSkill(metadata) && !shouldInstallInternalSkills() && !options?.includeInternal) {
+    return null;
+  }
+
+  return {
+    name,
+    description,
+    path: dirname(skillMdPath),
+    rawContent: content,
+    metadata,
+  };
 }
-const findSkillDirs = async (dir: string, depth = 0, max = 5): Promise<string[]> => {
-  if (depth > max) return [];
-  const [has, entries] = await Promise.all([
-    hasSkillMd(dir),
-    readdir(dir, { withFileTypes: true }).catch(() => []),
-  ]);
-  const sub = await Promise.all(
-    entries
-      .filter((e) => e.isDirectory() && !SKIP.includes(e.name))
-      .map((e) => findSkillDirs(join(dir, e.name), depth + 1, max))
-  );
-  return [...(has ? [dir] : []), ...sub.flat()];
-};
+
+async function findSkillDirs(dir: string, depth = 0, maxDepth = 5): Promise<string[]> {
+  if (depth > maxDepth) return [];
+
+  try {
+    const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+    // Reuse the readdir entries to avoid an extra stat() when SKILL.md is a regular file or absent.
+    const skillMdEntry = entries.find((entry) => entry.name === 'SKILL.md');
+    let hasSkill = false;
+    if (skillMdEntry) {
+      if (skillMdEntry.isFile()) {
+        hasSkill = true;
+      } else if (skillMdEntry.isSymbolicLink()) {
+        hasSkill = await hasSkillMd(dir);
+      }
+    }
+
+    const currentDir = hasSkill ? [dir] : [];
+    const subDirResults = await Promise.all(
+      entries
+        .filter((entry) => entry.isDirectory() && !SKIP_DIRS.includes(entry.name))
+        .map((entry) => findSkillDirs(join(dir, entry.name), depth + 1, maxDepth))
+    );
+
+    return [...currentDir, ...subDirResults.flat()];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * The source repo's own lock, used only to skip skills it merely installed.
+ * It is never written here, so an unusable or out-of-root lockfile just means
+ * nothing is skipped.
+ */
+async function sourceLockedSkillNames(
+  basePath: string,
+  isWithinRealBase: (realTarget: string) => boolean
+): Promise<string[]> {
+  const realLockPath = await realpath(getLocalLockPath(basePath)).catch(() => null);
+  if (!realLockPath || !isWithinRealBase(realLockPath)) return [];
+  try {
+    return Object.keys((await readLocalLock(basePath)).skills);
+  } catch (error) {
+    if (diagnostics.SKILLS_INVALID_LOCAL_LOCK.is(error)) return [];
+    throw error;
+  }
+}
+
 export async function discoverSkills(
   basePath: string,
   subpath?: string,
-  opts?: DiscoverSkillsOptions
+  options?: DiscoverSkillsOptions
 ): Promise<Skill[]> {
-  if (subpath && !isSubpathSafe(basePath, subpath))
-    throw d.SKILLS_SUBPATH_OUTSIDE_REPO({ subpath });
+  if (subpath && !isSubpathSafe(basePath, subpath)) {
+    throw diagnostics.SKILLS_SUBPATH_OUTSIDE_REPO({ subpath });
+  }
+
   const skills: Skill[] = [];
-  const seen = new Set<string>();
-  const parsedPaths = new Set<string>();
+  const seenNames = new Set<string>();
+  const parsedSkillPaths = new Set<string>();
+
   const realBase = await realpath(basePath).catch(() => null);
-  const inBase = (t: string) =>
-    realBase !== null &&
-    (t === realBase || t.startsWith(realBase.endsWith(sep) ? realBase : realBase + sep));
-  let locked = new Set<string>();
-  const realLock = await realpath(getLocalLockPath(basePath)).catch(() => null);
-  if (realLock && inBase(realLock)) {
-    try {
-      locked = new Set(Object.keys((await readLocalLock(basePath)).skills).map(norm));
-    } catch (err) {
-      if (!d.SKILLS_INVALID_LOCAL_LOCK.is(err)) throw err;
-    }
-  }
+  const isWithinRealBase = (realTarget: string): boolean => {
+    if (realBase === null) return false;
+    if (realTarget === realBase) return true;
+    const prefix = realBase.endsWith(sep) ? realBase : realBase + sep;
+    return realTarget.startsWith(prefix);
+  };
+
   const searchPath = subpath ? join(basePath, subpath) : basePath;
-  const groupings = await getPluginGroupings(searchPath);
-  const parseAt = async (dir: string) => {
-    const md = resolve(dir, 'SKILL.md');
-    const real = await realpath(md).catch(() => null);
-    if (!real || !inBase(real) || parsedPaths.has(real)) return null;
-    parsedPaths.add(real);
-    return parseSkillMd(md, opts);
-  };
-  const record = (s: Skill | null) => {
-    if (!s || (!opts?.includeDuplicateNames && seen.has(s.name))) return false;
-    if (locked.size) {
-      const rel = relative(basePath, s.path).split(sep).join('/').replace(/\/+/g, '/');
-      if (
-        AGENT_PROJECT_SKILL_DIRS.some((x) => rel === x || rel.startsWith(`${x}/`)) &&
-        (locked.has(norm(s.name)) || locked.has(norm(basename(s.path))))
-      )
-        return false;
-    }
-    const plugin = groupings.get(resolve(s.path));
-    if (plugin !== undefined) s.pluginName = plugin;
-    return (skills.push(s), seen.add(s.name), true);
-  };
-  if ((await hasSkillMd(searchPath)) && record(await parseAt(searchPath)) && !opts?.fullDepth)
-    return skills;
-  const deepDirs = new Set([
-    ...[...BASE_DIRS, ...AGENT_PROJECT_SKILL_DIRS].map((x) => join(searchPath, x)),
-    ...(await getSkillsShSearchDirs(searchPath)),
+
+  const [lockedNamesList, pluginGroupings, rootHasSkill] = await Promise.all([
+    sourceLockedSkillNames(basePath, isWithinRealBase),
+    getPluginGroupings(searchPath),
+    hasSkillMd(searchPath),
   ]);
-  const priorityDirs = [searchPath, ...deepDirs, ...(await getPluginSkillPaths(searchPath))];
-  const tryAdd = async (dir: string) =>
-    (await hasSkillMd(dir)) ? (record(await parseAt(dir)), true) : false;
-  const walk = async (dir: string, max: number, depth = 1): Promise<void> => {
-    for (const e of await readdir(dir, { withFileTypes: true }).catch(() => []))
-      if (
-        e.isDirectory() &&
-        !((await tryAdd(join(dir, e.name))) || depth >= max || SKIP.includes(e.name))
-      )
-        await walk(join(dir, e.name), max, depth + 1);
+
+  const lockedSkillNames = new Set(lockedNamesList.map(normalizeSkillName));
+
+  const enhanceSkill = (skill: Skill): Skill => {
+    const pluginName = pluginGroupings.get(resolve(skill.path));
+    if (pluginName !== undefined) {
+      skill.pluginName = pluginName;
+    }
+    return skill;
   };
-  for (const dir of opts?.knownSkillDirs ?? []) {
-    if (!realBase || !isSubpathSafe(basePath, dir)) continue;
-    const real = await realpath(join(basePath, dir)).catch(() => null);
-    if (real && inBase(real)) await tryAdd(join(basePath, dir));
+
+  const isInstalledProjectSkill = (skill: Skill): boolean => {
+    if (lockedSkillNames.size === 0) return false;
+
+    const relativeDir = normalizeRelativePath(relative(basePath, skill.path));
+    const isAgentSkillPath = AGENT_PROJECT_SKILL_DIRS.some(
+      (dir) => relativeDir === dir || relativeDir.startsWith(`${dir}/`)
+    );
+    if (!isAgentSkillPath) return false;
+
+    return (
+      lockedSkillNames.has(normalizeSkillName(skill.name)) ||
+      lockedSkillNames.has(normalizeSkillName(basename(skill.path)))
+    );
+  };
+
+  // Resolve each candidate SKILL.md to its real path before reading it:
+  // 1. Rejects symlinks pointing outside the source root (including root SKILL.md),
+  //    so untrusted repositories cannot read or leak local files' metadata.
+  // 2. Deduplicates internal symlink aliases (e.g. `.claude` -> `.agents`) so one
+  //    skill tree exposed at two paths collapses to one discovery entry.
+  const parseSkillAt = async (skillDir: string): Promise<Skill | null> => {
+    const skillMdPath = resolve(skillDir, 'SKILL.md');
+    const realSkillMd = await realpath(skillMdPath).catch(() => null);
+    if (!realSkillMd || !isWithinRealBase(realSkillMd)) return null;
+    if (parsedSkillPaths.has(realSkillMd)) return null;
+    parsedSkillPaths.add(realSkillMd);
+    return parseSkillMd(skillMdPath, options);
+  };
+
+  // If pointing directly at a skill, add it (and return early unless fullDepth is set).
+  // If the root SKILL.md is an installed project skill tracked by skills-lock.json,
+  // ignore it and continue scanning in case the repo also contains source skills.
+  if (rootHasSkill) {
+    const skill = await parseSkillAt(searchPath);
+    if (skill && !isInstalledProjectSkill(skill)) {
+      skills.push(enhanceSkill(skill));
+      seenNames.add(skill.name);
+      if (!options?.fullDepth) {
+        return skills;
+      }
+    }
   }
-  for (const dir of priorityDirs)
-    await walk(dir, deepDirs.has(dir) ? DEFAULT_SKILL_CONTAINER_DEPTH : 1);
-  if (!skills.length || opts?.fullDepth)
-    for (const dir of await findSkillDirs(searchPath)) record(await parseAt(dir));
+
+  const [skillsShSearchDirs, pluginSkillPaths] = await Promise.all([
+    getSkillsShSearchDirs(searchPath),
+    getPluginSkillPaths(searchPath),
+  ]);
+
+  const rawPriorityDirs = [
+    searchPath,
+    ...STANDARD_SKILL_DIRS.map((dir) => join(searchPath, dir)),
+    ...AGENT_PROJECT_SKILL_DIRS.map((dir) => join(searchPath, dir)),
+    ...skillsShSearchDirs,
+  ];
+
+  // Known skill container dirs are walked up to three levels deep so layouts
+  // like `skills/<category>/<category>/<skill>/SKILL.md` are discovered without
+  // requiring `--full-depth`. The repo root (first entry) keeps its depth-1
+  // behavior to avoid surfacing unrelated `SKILL.md` files (e.g. `examples/foo/SKILL.md`),
+  // and plugin-manifest-declared dirs stay at depth-1 to honor the manifest spec.
+  const deepContainerDirs = new Set(rawPriorityDirs.slice(1));
+
+  // Add skill paths declared in plugin manifests and deduplicate while preserving priority order.
+  const prioritySearchDirs: string[] = [];
+  const seenPriorityDirs = new Set<string>();
+  for (const dir of [...rawPriorityDirs, ...pluginSkillPaths]) {
+    if (!seenPriorityDirs.has(dir)) {
+      seenPriorityDirs.add(dir);
+      prioritySearchDirs.push(dir);
+    }
+  }
+
+  interface CandidateSkillDir {
+    skillDir: string;
+    skillMdPath: string;
+    realSkillMd: string | null;
+  }
+
+  // Collect candidate skill directories in parallel per level, preserving
+  // directory entry order when registering skills so dedupe order is deterministic.
+  const collectSkillDirsIn = async (
+    dir: string,
+    maxDepth: number,
+    depth = 1,
+    prefetchedEntries?: Dirent[] | null
+  ): Promise<CandidateSkillDir[]> => {
+    const entries =
+      prefetchedEntries !== undefined
+        ? prefetchedEntries
+        : await readdir(dir, { withFileTypes: true }).catch(() => null);
+    if (!entries || entries.length === 0) return [];
+
+    const childDirs = entries.filter((entry) => entry.isDirectory());
+    if (childDirs.length === 0) return [];
+
+    const childResults = await Promise.all(
+      childDirs.map(async (entry): Promise<CandidateSkillDir[]> => {
+        const childDir = join(dir, entry.name);
+        if (await hasSkillMd(childDir)) {
+          const skillMdPath = resolve(childDir, 'SKILL.md');
+          const realSkillMd = await realpath(skillMdPath).catch(() => null);
+          return [{ skillDir: childDir, skillMdPath, realSkillMd }];
+        }
+        if (depth >= maxDepth || SKIP_DIRS.includes(entry.name)) return [];
+        return collectSkillDirsIn(childDir, maxDepth, depth + 1);
+      })
+    );
+
+    return childResults.flat();
+  };
+
+  const registerCandidates = async (candidates: CandidateSkillDir[]): Promise<void> => {
+    // Filter out out-of-root and duplicate real paths in deterministic order
+    // before reading and parsing SKILL.md files in parallel.
+    const toParse: CandidateSkillDir[] = [];
+    for (const candidate of candidates) {
+      if (!candidate.realSkillMd || !isWithinRealBase(candidate.realSkillMd)) continue;
+      if (parsedSkillPaths.has(candidate.realSkillMd)) continue;
+      parsedSkillPaths.add(candidate.realSkillMd);
+      toParse.push(candidate);
+    }
+    if (toParse.length === 0) return;
+
+    const parsed = await Promise.all(
+      toParse.map(({ skillMdPath }) => parseSkillMd(skillMdPath, options))
+    );
+    for (const skill of parsed) {
+      if (!skill || (!options?.includeDuplicateNames && seenNames.has(skill.name))) continue;
+      if (isInstalledProjectSkill(skill)) continue;
+      skills.push(enhanceSkill(skill));
+      seenNames.add(skill.name);
+    }
+  };
+
+  // A locked folder can sit deeper than the walk reaches; a skill still there
+  // is current, not deleted or relocated. Known folders are read before the
+  // walk so that, when a folder the walk reaches links its SKILL.md to one of
+  // them, the locked folder wins the dedupe on SKILL.md's real path.
+  // The walk never enters a linked directory, so a known folder that links
+  // outside the base must not be read either.
+  if (options?.knownSkillDirs?.length) {
+    const knownCandidates = (
+      await Promise.all(
+        options.knownSkillDirs.map(async (dir): Promise<CandidateSkillDir | null> => {
+          if (!realBase || !isSubpathSafe(basePath, dir)) return null;
+          const skillDir = join(basePath, dir);
+          const realDir = await realpath(skillDir).catch(() => null);
+          if (!realDir || !isWithinRealBase(realDir)) return null;
+          if (!(await hasSkillMd(skillDir))) return null;
+          const skillMdPath = resolve(skillDir, 'SKILL.md');
+          const realSkillMd = await realpath(skillMdPath).catch(() => null);
+          return { skillDir, skillMdPath, realSkillMd };
+        })
+      )
+    ).filter((candidate): candidate is CandidateSkillDir => candidate !== null);
+    await registerCandidates(knownCandidates);
+  }
+
+  // Pre-fetch priority directory listings in parallel, then walk and register in priority order.
+  const priorityEntries = await Promise.all(
+    prioritySearchDirs.map((dir) => readdir(dir, { withFileTypes: true }).catch(() => null))
+  );
+  const walkedPerPriority = await Promise.all(
+    prioritySearchDirs.map((dir, index) => {
+      const entries = priorityEntries[index];
+      if (!entries) return Promise.resolve<CandidateSkillDir[]>([]);
+      const maxDepth = deepContainerDirs.has(dir) ? DEFAULT_SKILL_CONTAINER_DEPTH : 1;
+      return collectSkillDirsIn(dir, maxDepth, 1, entries);
+    })
+  );
+  await registerCandidates(walkedPerPriority.flat());
+
+  // Fall back to recursive search if nothing found, or if fullDepth is set.
+  if (skills.length === 0 || options?.fullDepth) {
+    const allSkillDirs = await findSkillDirs(searchPath);
+    const fallbackCandidates = await Promise.all(
+      allSkillDirs.map(async (skillDir): Promise<CandidateSkillDir> => {
+        const skillMdPath = resolve(skillDir, 'SKILL.md');
+        const realSkillMd = await realpath(skillMdPath).catch(() => null);
+        return { skillDir, skillMdPath, realSkillMd };
+      })
+    );
+    await registerCandidates(fallbackCandidates);
+  }
+
   return skills;
 }
-export const filterSkills = (skills: Skill[], inputs: string[]): Skill[] => {
-  const sel = new Set(
-    inputs.flatMap((q) => {
-      const exact = skills.filter((s) => getSkillDisplayName(s).toLowerCase() === q.toLowerCase());
-      return exact.length ? exact : skills.filter((s) => norm(getSkillDisplayName(s)) === norm(q));
+
+export function filterSkills(skills: Skill[], inputNames: string[]): Skill[] {
+  const matched = new Set(
+    inputNames.flatMap((query) => {
+      const lowerQuery = query.toLowerCase();
+      const exactMatches = skills.filter(
+        (skill) => getSkillDisplayName(skill).toLowerCase() === lowerQuery
+      );
+      if (exactMatches.length > 0) return exactMatches;
+      const normalizedQuery = normalizeSkillName(query);
+      return skills.filter(
+        (skill) => normalizeSkillName(getSkillDisplayName(skill)) === normalizedQuery
+      );
     })
   );
-  return skills.filter((s) => sel.has(s));
-};
-export const matchSkillGlob = <T extends { metadata?: unknown }>(
+  return skills.filter((skill) => matched.has(skill));
+}
+
+export function matchSkillGlob<T extends { metadata?: unknown }>(
   skills: T[],
-  sel: string,
-  namesOf: (s: T) => string[]
-): T[] =>
-  skills.filter(
-    (s) =>
-      (!isInternalSkill(s.metadata) || shouldInstallInternalSkills()) &&
-      namesOf(s).some((n) => posix.matchesGlob(n.toLowerCase(), sel.toLowerCase()))
+  selector: string,
+  namesOf: (skill: T) => string[]
+): T[] {
+  const lowerSelector = selector.toLowerCase();
+  return skills.filter(
+    (skill) =>
+      (!isInternalSkill(skill.metadata) || shouldInstallInternalSkills()) &&
+      namesOf(skill).some((name) => posix.matchesGlob(name.toLowerCase(), lowerSelector))
   );
-export const filterSkillsForAdd = (skills: Skill[], selectors: string[]): Skill[] => {
-  const sel = new Set(
-    selectors.flatMap((q) => {
-      const named = filterSkills(skills, [q]);
-      return named.length || !isSkillGlob(q)
-        ? named
-        : matchSkillGlob(skills, q, (s) => [getSkillDisplayName(s)]);
+}
+
+export function filterSkillsForAdd(skills: Skill[], selectors: string[]): Skill[] {
+  const matched = new Set(
+    selectors.flatMap((selector) => {
+      const namedMatches = filterSkills(skills, [selector]);
+      if (namedMatches.length > 0 || !isSkillGlob(selector)) return namedMatches;
+      return matchSkillGlob(skills, selector, (skill) => [getSkillDisplayName(skill)]);
     })
   );
-  return skills.filter((s) => sel.has(s));
-};
+  return skills.filter((skill) => matched.has(skill));
+}

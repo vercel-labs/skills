@@ -3,302 +3,468 @@ import type { Diagnostic } from 'nostics';
 import { isAuditExcluded } from '../config/schema.ts';
 import { diagnostics, warn } from '../diagnostics.ts';
 import { getSkillDisplayName } from '../skills/discovery.ts';
-import * as san from '../skills/sanitize.ts';
+import { sanitizeMetadata, stripTerminalEscapes } from '../skills/sanitize.ts';
 import { getOwnerRepo, lookupGitHubRepo } from '../sources/parser.ts';
 import type { ParsedSource, Skill } from '../types.ts';
 import { pc } from '../ui/color.ts';
-import { mapConcurrent } from '../utils/concurrency.ts';
+import { httpConcurrency, mapConcurrent } from '../utils/concurrency.ts';
 import { isEnabled as isTelemetryEnabled } from '../utils/telemetry.ts';
+import { getAuditPolicy, setAuditPolicy, type AuditPolicy } from './audit-policy.ts';
 
-type K<S extends string> = S extends `${infer A} ${infer B}` ? A | K<B> : S;
-type S = string;
+export { getAuditPolicy, setAuditPolicy, type AuditPolicy };
+
 const AUDIT_URL = 'https://www.skills.sh/tele/audit';
-const DETAIL_URL = 'https://skills.sh/api/v1/skills/audit';
+const AUDIT_DETAIL_URL = 'https://skills.sh/api/v1/skills/audit';
 const FLAGGED_RISKS = new Set(['medium', 'high', 'critical']);
+
 export const AUDIT_PROVIDERS = [
   { key: 'ath', shortLabel: 'Gen', label: 'Gen Agent Trust Hub', slug: 'agent-trust-hub' },
   { key: 'socket', shortLabel: 'Socket', label: 'Socket', slug: 'socket' },
   { key: 'snyk', shortLabel: 'Snyk', label: 'Snyk', slug: 'snyk' },
 ] as const;
+
 export type AuditProvider = (typeof AUDIT_PROVIDERS)[number];
 export type AuditProviderKey = AuditProvider['key'];
-export type PartnerAudit = Partial<Record<K<'provider status summary riskLevel'>, S>> & {
-  risk: K<'safe low medium high critical unknown'>;
+
+export interface PartnerAudit {
+  risk: 'safe' | 'low' | 'medium' | 'high' | 'critical' | 'unknown';
   alerts?: number;
   score?: number;
-  analyzedAt: S;
-  categories?: S[];
-};
-export type SkillAuditData = Record<S, PartnerAudit>;
-export type AuditResponse = Record<S, SkillAuditData>;
-export type AuditFinding = Record<
-  K<'provider shortSummary label status severity summary reviewUrl'>,
-  S
-> & { providerKey: AuditProviderKey; categories: S[] };
-export type FlaggedSkillAudit = Record<K<'source slug url'>, S> & {
+  analyzedAt: string;
+  provider?: string;
+  status?: string;
+  summary?: string;
+  riskLevel?: string;
+  categories?: string[];
+}
+
+export type SkillAuditData = Record<string, PartnerAudit>;
+export type AuditResponse = Record<string, SkillAuditData>;
+
+export interface AuditFinding {
+  providerKey: AuditProviderKey;
+  provider: string;
+  shortSummary: string;
+  label: string;
+  status: string;
+  severity: string;
+  summary: string;
+  categories: string[];
+  reviewUrl: string;
+}
+
+export interface FlaggedSkillAudit {
   skill: Skill;
+  source: string;
+  slug: string;
+  url: string;
   findings: AuditFinding[];
   diagnostic: Diagnostic<unknown>;
-};
-export type JsonSecurityFinding = Pick<
-  AuditFinding,
-  K<'provider status severity summary reviewUrl'>
-> & { categories?: S[] };
-export type JsonSecurityInfo = Partial<Record<K<'gen socket snyk details'>, S>> & {
+}
+
+export interface JsonSecurityFinding {
+  provider: string;
+  status: string;
+  severity: string;
+  summary: string;
+  categories?: string[];
+  reviewUrl: string;
+}
+
+export interface JsonSecurityInfo {
+  gen?: string;
+  socket?: string;
+  snyk?: string;
   flagged: boolean;
   findings?: JsonSecurityFinding[];
-};
-export type AuditPolicy = { enabled?: boolean; forceEnabled?: boolean; exclude?: readonly S[] };
-export type ConfirmFlaggedOptions = {
+  details?: string;
+}
+
+export interface ConfirmFlaggedOptions {
   prompt: boolean;
-  message: (s: S) => S;
-  onDecline?: (s: S) => void;
+  message: (skillName: string) => string;
+  onDecline?: (skillName: string) => void;
+}
+
+type AuditDetail = Pick<
+  PartnerAudit,
+  'provider' | 'status' | 'summary' | 'riskLevel' | 'categories'
+> & {
+  slug: string;
 };
 
-let policy: AuditPolicy | undefined;
-export const setAuditPolicy = (p0: AuditPolicy | undefined): void => void (policy = p0);
-const cl = san.sanitizeMetadata;
-const strip = san.stripTerminalEscapes;
-const plural = (n: number) => `${n} alert${n === 1 ? '' : 's'}`;
-const enc = encodeURIComponent;
-const baseUrl = (s: S) => `https://skills.sh/${s.split('/').map(enc).join('/')}`;
-const disp = (s: Skill) => getSkillDisplayName(s) || s.name;
-const slugOf = (s: Skill) => s.renamedFrom ?? disp(s);
-const optOut = (v?: S) => !!v && !['0', 'false'].includes(v.trim().toLowerCase());
-export const isAuditEnabled = (): boolean => {
-  if (policy?.forceEnabled) return true;
-  if (policy?.enabled === false) return false;
-  return policy?.enabled === true
-    ? !optOut(process.env.DISABLE_TELEMETRY) && !optOut(process.env.DO_NOT_TRACK)
-    : isTelemetryEnabled();
-};
-export const isFlaggedAudit = (a: PartnerAudit | undefined): a is PartnerAudit =>
-  !!a &&
-  (a.status === 'warn' || a.status === 'fail' || (a.alerts ?? 0) > 0 || FLAGGED_RISKS.has(a.risk));
-export const skillAuditUrl = (s: S, slug: S) => `${baseUrl(s)}/${enc(slug)}`;
-export const providerAuditUrl = (s: S, slug: S, pSlug: S) =>
-  `${skillAuditUrl(s, slug)}/security/${enc(pSlug)}`;
-export const hasFlaggedAudits = (data: AuditResponse | null, slugs: readonly S[]) =>
-  !!data && slugs.some((s) => Object.values(data[s] ?? {}).some(isFlaggedAudit));
+function formatAlertCount(count: number): string {
+  return `${count} alert${count === 1 ? '' : 's'}`;
+}
 
-export const extractSkillFindings = (
+function encodeSourcePath(source: string): string {
+  return source.split('/').map(encodeURIComponent).join('/');
+}
+
+function sourceAuditBaseUrl(source: string): string {
+  return `https://skills.sh/${encodeSourcePath(source)}`;
+}
+
+function auditSkillDisplayName(skill: Skill): string {
+  return getSkillDisplayName(skill) || skill.name;
+}
+
+function auditSkillSlug(skill: Skill): string {
+  return skill.renamedFrom ?? auditSkillDisplayName(skill);
+}
+
+function isEnvOptOut(value: string | undefined): boolean {
+  if (!value) return false;
+  const normalized = value.trim().toLowerCase();
+  return normalized !== '0' && normalized !== 'false';
+}
+
+export function isAuditEnabled(): boolean {
+  const auditPolicy = getAuditPolicy();
+  if (auditPolicy?.forceEnabled) return true;
+  if (auditPolicy?.enabled === false) return false;
+  if (auditPolicy?.enabled === true) {
+    return !isEnvOptOut(process.env.DISABLE_TELEMETRY) && !isEnvOptOut(process.env.DO_NOT_TRACK);
+  }
+  return isTelemetryEnabled();
+}
+
+export function isFlaggedAudit(audit: PartnerAudit | undefined): audit is PartnerAudit {
+  if (!audit) return false;
+  return (
+    audit.status === 'warn' ||
+    audit.status === 'fail' ||
+    (audit.alerts ?? 0) > 0 ||
+    FLAGGED_RISKS.has(audit.risk)
+  );
+}
+
+export function skillAuditUrl(source: string, slug: string): string {
+  return `${sourceAuditBaseUrl(source)}/${encodeURIComponent(slug)}`;
+}
+
+export function providerAuditUrl(source: string, slug: string, providerSlug: string): string {
+  return `${skillAuditUrl(source, slug)}/security/${encodeURIComponent(providerSlug)}`;
+}
+
+export function hasFlaggedAudits(data: AuditResponse | null, slugs: readonly string[]): boolean {
+  return Boolean(
+    data && slugs.some((slug) => Object.values(data[slug] ?? {}).some(isFlaggedAudit))
+  );
+}
+
+export function extractSkillFindings(
   data: SkillAuditData | undefined,
-  src: S | null,
-  slug: S
-): AuditFinding[] =>
-  !data
-    ? []
-    : AUDIT_PROVIDERS.flatMap((m) => {
-        const a = data[m.key];
-        if (!isFlaggedAudit(a)) return [];
-        const n = a.alerts ?? 0;
-        const status = cl((a.status ?? 'warn').toLowerCase()) || 'warn';
-        const severity = cl((a.riskLevel ?? a.risk).toLowerCase()) || 'unknown';
-        const [uSt, uSv] = [status.toUpperCase(), severity.toUpperCase()];
-        const short =
-          m.key === 'socket' && n > 0
-            ? plural(n)
-            : FLAGGED_RISKS.has(a.risk)
-              ? `${a.risk} risk`
-              : n > 0
-                ? plural(n)
-                : status;
-        return [
-          {
-            providerKey: m.key,
-            provider: cl(a.provider ?? m.label),
-            shortSummary: `${m.shortLabel}: ${short}`,
-            label: cl(uSv === 'UNKNOWN' || uSv === uSt ? uSt : `${uSt} · ${uSv}`),
-            status,
-            severity,
-            summary: cl(
-              a.summary ??
-                (n > 0
-                  ? `${plural(n)} reported.`
-                  : `${a.risk[0]!.toUpperCase()}${a.risk.slice(1)} risk reported.`)
-            ),
-            categories: (a.categories ?? []).map(cl).filter(Boolean),
-            reviewUrl: src ? providerAuditUrl(src, slug, m.slug) : '',
-          },
-        ];
-      });
-const fetchJson = async <T>(url: S, ms: number): Promise<T | null> => {
-  const c = new AbortController();
-  const t = setTimeout(() => c.abort(), ms);
+  source: string | null,
+  slug: string
+): AuditFinding[] {
+  if (!data) return [];
+
+  return AUDIT_PROVIDERS.flatMap((providerMeta) => {
+    const partnerAudit = data[providerMeta.key];
+    if (!isFlaggedAudit(partnerAudit)) return [];
+
+    const alertCount = partnerAudit.alerts ?? 0;
+    const status = sanitizeMetadata((partnerAudit.status ?? 'warn').toLowerCase()) || 'warn';
+    const severity =
+      sanitizeMetadata((partnerAudit.riskLevel ?? partnerAudit.risk).toLowerCase()) || 'unknown';
+    const upperStatus = status.toUpperCase();
+    const upperSeverity = severity.toUpperCase();
+
+    const shortDetail =
+      providerMeta.key === 'socket' && alertCount > 0
+        ? formatAlertCount(alertCount)
+        : FLAGGED_RISKS.has(partnerAudit.risk)
+          ? `${partnerAudit.risk} risk`
+          : alertCount > 0
+            ? formatAlertCount(alertCount)
+            : status;
+
+    const fallbackSummary =
+      alertCount > 0
+        ? `${formatAlertCount(alertCount)} reported.`
+        : `${partnerAudit.risk[0]!.toUpperCase()}${partnerAudit.risk.slice(1)} risk reported.`;
+
+    return [
+      {
+        providerKey: providerMeta.key,
+        provider: sanitizeMetadata(partnerAudit.provider ?? providerMeta.label),
+        shortSummary: `${providerMeta.shortLabel}: ${shortDetail}`,
+        label: sanitizeMetadata(
+          upperSeverity === 'UNKNOWN' || upperSeverity === upperStatus
+            ? upperStatus
+            : `${upperStatus} · ${upperSeverity}`
+        ),
+        status,
+        severity,
+        summary: sanitizeMetadata(partnerAudit.summary ?? fallbackSummary),
+        categories: (partnerAudit.categories ?? []).map(sanitizeMetadata).filter(Boolean),
+        reviewUrl: source ? providerAuditUrl(source, slug, providerMeta.slug) : '',
+      },
+    ];
+  });
+}
+
+async function fetchJsonWithTimeout<T>(url: string, timeoutMs: number): Promise<T | null> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const r = await fetch(url, { signal: c.signal });
-    return r.ok ? ((await r.json()) as T) : null;
+    const response = await fetch(url, { signal: controller.signal });
+    return response.ok ? ((await response.json()) as T) : null;
   } catch {
     return null;
   } finally {
-    clearTimeout(t);
+    clearTimeout(timeout);
   }
-};
+}
+
+/**
+ * Fetch security audit results for skills from the audit API.
+ * Enriches flagged skills with provider details; returns null on error or
+ * timeout so security checks remain advisory and fail-open.
+ */
 export async function fetchAuditData(
-  source: S,
-  skillSlugs: S[],
-  ms = 3000
+  source: string,
+  skillSlugs: string[],
+  timeoutMs = 3000
 ): Promise<AuditResponse | null> {
   if (!isAuditEnabled()) return null;
-  const slugs = [...new Set(skillSlugs)].filter(
-    (s) => !isAuditExcluded(policy?.exclude, source, s)
+
+  const uniqueSlugs = [...new Set(skillSlugs)].filter(
+    (slug) => !isAuditExcluded(getAuditPolicy()?.exclude, source, slug)
   );
-  if (!slugs.length) return null;
-  const data = await fetchJson<AuditResponse>(
-    `${AUDIT_URL}?${new URLSearchParams({ source, skills: slugs.join(',') })}`,
-    ms
+  if (uniqueSlugs.length === 0) return null;
+
+  const params = new URLSearchParams({ source, skills: uniqueSlugs.join(',') });
+  const auditData = await fetchJsonWithTimeout<AuditResponse>(
+    `${AUDIT_URL}?${params.toString()}`,
+    timeoutMs
   );
-  if (!data) return null;
-  await mapConcurrent(
-    slugs.filter((s) => Object.values(data[s] ?? {}).some(isFlaggedAudit)),
-    async (sk) => {
-      const det = await fetchJson<{ audits?: Array<Partial<PartnerAudit> & { slug: S }> }>(
-        `${DETAIL_URL}/${enc(source)}/${enc(sk)}`,
-        ms
-      );
-      for (const { slug, provider, status, summary, riskLevel, categories } of det?.audits ?? []) {
-        const k = AUDIT_PROVIDERS.find((m) => m.slug === slug)?.key;
-        if (k && data[sk]?.[k])
-          Object.assign(data[sk]![k]!, { provider, status, summary, riskLevel, categories });
-      }
-    }
+  if (!auditData) return null;
+
+  const flaggedSlugs = uniqueSlugs.filter((slug) =>
+    Object.values(auditData[slug] ?? {}).some(isFlaggedAudit)
   );
-  return data;
+
+  if (flaggedSlugs.length > 0) {
+    await mapConcurrent(
+      flaggedSlugs,
+      async (skillSlug) => {
+        const details = await fetchJsonWithTimeout<{ audits?: AuditDetail[] }>(
+          `${AUDIT_DETAIL_URL}/${encodeURIComponent(source)}/${encodeURIComponent(skillSlug)}`,
+          timeoutMs
+        );
+        if (!Array.isArray(details?.audits)) return;
+
+        for (const { slug, provider, status, summary, riskLevel, categories } of details.audits) {
+          const providerKey = AUDIT_PROVIDERS.find(
+            (providerMeta) => providerMeta.slug === slug
+          )?.key;
+          const partnerAudit = providerKey && auditData[skillSlug]?.[providerKey];
+          if (partnerAudit) {
+            Object.assign(partnerAudit, { provider, status, summary, riskLevel, categories });
+          }
+        }
+      },
+      httpConcurrency()
+    );
+  }
+
+  return auditData;
 }
+
+/**
+ * Find security audit findings for every flagged skill in `sources`.
+ * Audits are only requested for repos GitHub confirms are public, once per
+ * repo, and a failed request is skipped.
+ */
 export async function findFlaggedAudits(
   sources: Array<{ parsed: ParsedSource; skills: Skill[] }>
 ): Promise<Map<Skill, FlaggedSkillAudit>> {
-  const byRepo = new Map<S, { parsed: ParsedSource; skills: Skill[] }>();
+  const byRepo = new Map<string, { parsed: ParsedSource; skills: Skill[] }>();
   for (const { parsed, skills } of sources) {
     const repo = parsed.type === 'github' ? getOwnerRepo(parsed) : null;
-    if (repo && skills.length) {
-      const g = byRepo.get(repo) ?? { parsed, skills: [] };
-      byRepo.set(repo, (g.skills.push(...skills), g));
-    }
+    if (!repo || skills.length === 0) continue;
+    const group = byRepo.get(repo) ?? { parsed, skills: [] };
+    group.skills.push(...skills);
+    byRepo.set(repo, group);
   }
-  if (!byRepo.size || !isAuditEnabled()) return new Map();
-  const found = await mapConcurrent([...byRepo], async ([repo, { parsed, skills }]) => {
-    if ((await lookupGitHubRepo(parsed))?.private !== false) return [];
-    const audits = await fetchAuditData(repo, skills.map(slugOf));
-    return skills.flatMap((skill): Array<[Skill, FlaggedSkillAudit]> => {
-      const slug = slugOf(skill);
-      const findings = extractSkillFindings(audits?.[slug], repo, slug);
-      if (!findings.length) return [];
-      const url = skillAuditUrl(repo, slug);
-      const diagnostic = diagnostics.SKILLS_AUDIT_FLAGGED({
-        skill: disp(skill),
-        flagged: findings.map((f) => f.shortSummary),
-        url,
+  if (byRepo.size === 0 || !isAuditEnabled()) return new Map();
+
+  const found = await mapConcurrent(
+    [...byRepo],
+    async ([repo, { parsed, skills }]) => {
+      if ((await lookupGitHubRepo(parsed))?.private !== false) return [];
+      const audits = await fetchAuditData(repo, skills.map(auditSkillSlug));
+      return skills.flatMap((skill): Array<[Skill, FlaggedSkillAudit]> => {
+        const slug = auditSkillSlug(skill);
+        const findings = extractSkillFindings(audits?.[slug], repo, slug);
+        if (findings.length === 0) return [];
+        const url = skillAuditUrl(repo, slug);
+        const diagnostic = diagnostics.SKILLS_AUDIT_FLAGGED({
+          skill: auditSkillDisplayName(skill),
+          flagged: findings.map((finding) => finding.shortSummary),
+          url,
+        });
+        return [[skill, { skill, source: repo, slug, url, findings, diagnostic }]];
       });
-      return [[skill, { skill, source: repo, slug, url, findings, diagnostic }]];
-    });
-  });
+    },
+    httpConcurrency()
+  );
+
   return new Map(found.flat());
 }
-const cell = (a?: PartnerAudit, sock = false) => {
-  if (!a) return pc.dim('--');
-  if (sock) return (a.alerts ?? 0) > 0 ? pc.red(plural(a.alerts!)) : pc.green('0 alerts');
-  if (a.risk === 'critical') return pc.red(pc.bold('Critical Risk'));
-  if (a.risk === 'high') return pc.red('High Risk');
-  if (a.risk === 'medium') return pc.yellow('Med Risk');
-  if (a.risk === 'low') return pc.green('Low Risk');
-  return a.risk === 'safe' ? pc.green('Safe') : pc.dim('--');
-};
-const pad = (s: S, w: number) => s + ' '.repeat(Math.max(0, w - strip(s).length));
-const wrap = (text: S, w = 88) => {
-  const out: S[] = [];
-  let line = '';
-  for (const word of strip(text).replace(/\s+/g, ' ').trim().split(' '))
-    if (word)
-      line && line.length + word.length + 1 > w
-        ? (out.push(line), (line = word))
-        : (line = line ? `${line} ${word}` : word);
-  return line ? [...out, line] : out;
-};
+
+function formatAuditCell(audit?: PartnerAudit, isSocket = false): string {
+  if (!audit) return pc.dim('--');
+  if (isSocket) {
+    return (audit.alerts ?? 0) > 0 ? pc.red(formatAlertCount(audit.alerts!)) : pc.green('0 alerts');
+  }
+  if (audit.risk === 'critical') return pc.red(pc.bold('Critical Risk'));
+  if (audit.risk === 'high') return pc.red('High Risk');
+  if (audit.risk === 'medium') return pc.yellow('Med Risk');
+  if (audit.risk === 'low') return pc.green('Low Risk');
+  return audit.risk === 'safe' ? pc.green('Safe') : pc.dim('--');
+}
+
+function padVisible(text: string, width: number): string {
+  return text + ' '.repeat(Math.max(0, width - stripTerminalEscapes(text).length));
+}
+
+function wrapText(text: string, maxWidth = 88): string[] {
+  const lines: string[] = [];
+  let currentLine = '';
+  for (const word of stripTerminalEscapes(text).replace(/\s+/g, ' ').trim().split(' ')) {
+    if (!word) continue;
+    if (currentLine && currentLine.length + word.length + 1 > maxWidth) {
+      lines.push(currentLine);
+      currentLine = word;
+    } else {
+      currentLine = currentLine ? `${currentLine} ${word}` : word;
+    }
+  }
+  return currentLine ? [...lines, currentLine] : lines;
+}
+
 export function formatFlaggedFindings(
-  entries: Array<{ displayName: S; findings: AuditFinding[] }>,
-  opts: { heading?: S } = {}
-): S[] {
-  const items = entries.flatMap((e) => e.findings.map((f) => ({ name: e.displayName, f })));
-  if (!items.length) return [];
-  const head = opts.heading ? [pc.yellow(pc.bold(opts.heading))] : [];
+  entries: Array<{ displayName: string; findings: AuditFinding[] }>,
+  options: { heading?: string } = {}
+): string[] {
+  const items = entries.flatMap((entry) =>
+    entry.findings.map((finding) => ({ displayName: entry.displayName, finding }))
+  );
+  if (items.length === 0) return [];
+
+  const heading = options.heading ? [pc.yellow(pc.bold(options.heading))] : [];
   return [
-    ...head,
-    ...items.flatMap(({ name, f }) => [
-      `${pc.cyan(cl(name))} ${pc.dim('·')} ${f.provider} ${pc.dim('·')} ${pc.yellow(f.label)}${pc.dim(f.categories.length ? ` · ${f.categories.join(', ').replaceAll('_', ' ')}` : '')}`,
-      ...wrap(f.summary).map((l) => `  ${l}`),
-      ...(f.reviewUrl ? [`  ${pc.dim('Review:')} ${pc.dim(f.reviewUrl)}`] : []),
-    ]),
+    ...heading,
+    ...items.flatMap(({ displayName, finding }) => {
+      const categorySuffix =
+        finding.categories.length > 0
+          ? pc.dim(` · ${finding.categories.join(', ').replaceAll('_', ' ')}`)
+          : '';
+      return [
+        `${pc.cyan(sanitizeMetadata(displayName))} ${pc.dim('·')} ${finding.provider} ${pc.dim('·')} ${pc.yellow(finding.label)}${categorySuffix}`,
+        ...wrapText(finding.summary).map((line) => `  ${line}`),
+        ...(finding.reviewUrl ? [`  ${pc.dim('Review:')} ${pc.dim(finding.reviewUrl)}`] : []),
+      ];
+    }),
   ];
 }
-export const buildSecurityLines = (
+
+export function buildSecurityLines(
   data: AuditResponse | null,
-  skills: Array<{ slug: S; displayName: S }>,
-  source: S
-): S[] => {
-  if (!data || !skills.some((s) => Object.keys(data[s.slug] ?? {}).length > 0)) return [];
-  const names = skills.map((s) => cl(s.displayName));
-  const w = Math.min(Math.max(...names.map((n) => n.length)), 36);
-  const fl = formatFlaggedFindings(
-    skills.map((s) => ({
-      displayName: s.displayName,
-      findings: extractSkillFindings(data[s.slug], source, s.slug),
+  skills: Array<{ slug: string; displayName: string }>,
+  source: string
+): string[] {
+  if (!data || !skills.some((skill) => Object.keys(data[skill.slug] ?? {}).length > 0)) {
+    return [];
+  }
+
+  const displayNames = skills.map((skill) => sanitizeMetadata(skill.displayName));
+  const nameColumnWidth = Math.min(Math.max(...displayNames.map((name) => name.length)), 36);
+
+  const flaggedLines = formatFlaggedFindings(
+    skills.map((skill) => ({
+      displayName: skill.displayName,
+      findings: extractSkillFindings(data[skill.slug], source, skill.slug),
     })),
     { heading: 'Review before installing:' }
   );
+
   return [
-    pad('', w + 2) + pad(pc.dim('Gen'), 18) + pad(pc.dim('Socket'), 18) + pc.dim('Snyk'),
-    ...skills.map((s, i) => {
-      const d = data[s.slug];
-      const name = names[i]!.length > w ? names[i]!.slice(0, w - 1) + '\u2026' : names[i]!;
+    padVisible('', nameColumnWidth + 2) +
+      padVisible(pc.dim('Gen'), 18) +
+      padVisible(pc.dim('Socket'), 18) +
+      pc.dim('Snyk'),
+    ...skills.map((skill, index) => {
+      const skillAudit = data[skill.slug];
+      const rawName = displayNames[index]!;
+      const label =
+        rawName.length > nameColumnWidth
+          ? `${rawName.slice(0, nameColumnWidth - 1)}\u2026`
+          : rawName;
       return (
-        pad(pc.cyan(name), w + 2) +
-        pad(cell(d?.ath), 18) +
-        pad(cell(d?.socket, true), 18) +
-        cell(d?.snyk)
+        padVisible(pc.cyan(label), nameColumnWidth + 2) +
+        padVisible(formatAuditCell(skillAudit?.ath), 18) +
+        padVisible(formatAuditCell(skillAudit?.socket, true), 18) +
+        formatAuditCell(skillAudit?.snyk)
       );
     }),
-    ...(fl.length ? ['', ...fl] : []),
+    ...(flaggedLines.length > 0 ? ['', ...flaggedLines] : []),
     '',
-    `${pc.dim('Details:')} ${pc.dim(baseUrl(source))}`,
+    `${pc.dim('Details:')} ${pc.dim(sourceAuditBaseUrl(source))}`,
   ];
-};
-export const buildJsonSecurity = (
+}
+
+export function buildJsonSecurity(
   data: AuditResponse | null,
-  slug: S,
-  source: S | null
-): JsonSecurityInfo | null => {
-  const d = data?.[slug];
-  if (!d || !Object.keys(d).length) return null;
-  const f = extractSkillFindings(d, source, slug);
+  slug: string,
+  source: string | null
+): JsonSecurityInfo | null {
+  const skillAudit = data?.[slug];
+  if (!skillAudit || Object.keys(skillAudit).length === 0) return null;
+
+  const findings = extractSkillFindings(skillAudit, source, slug);
   return {
-    ...(d.ath && { gen: d.ath.risk }),
-    ...(d.socket && { socket: plural(d.socket.alerts ?? 0) }),
-    ...(d.snyk && { snyk: d.snyk.risk }),
-    flagged: f.length > 0,
-    ...(f.length && {
-      findings: f.map(({ providerKey: _, shortSummary: _s, label: _l, categories: c, ...r }) => ({
-        ...r,
-        ...(c.length && { categories: c }),
-      })),
+    ...(skillAudit.ath && { gen: skillAudit.ath.risk }),
+    ...(skillAudit.socket && { socket: formatAlertCount(skillAudit.socket.alerts ?? 0) }),
+    ...(skillAudit.snyk && { snyk: skillAudit.snyk.risk }),
+    flagged: findings.length > 0,
+    ...(findings.length > 0 && {
+      findings: findings.map(
+        ({ providerKey: _key, shortSummary: _short, label: _label, categories, ...rest }) => ({
+          ...rest,
+          ...(categories.length > 0 && { categories }),
+        })
+      ),
     }),
-    ...(source && { details: baseUrl(source) }),
+    ...(source && { details: sourceAuditBaseUrl(source) }),
   };
-};
-export const reportFlaggedAudit = (fl: FlaggedSkillAudit): void => {
-  warn(fl.diagnostic);
-  const lines = formatFlaggedFindings([{ displayName: disp(fl.skill), findings: fl.findings }]);
-  if (lines.length) console.warn(lines.join('\n'));
-};
-export const confirmFlaggedSkill = async (
-  fl: FlaggedSkillAudit | undefined,
-  opts: ConfirmFlaggedOptions
-): Promise<boolean> => {
-  if (!fl) return true;
-  reportFlaggedAudit(fl);
-  if (!opts.prompt) return true;
-  const name = cl(disp(fl.skill));
-  return (await p.confirm({ message: opts.message(name), initialValue: false })) === true
-    ? true
-    : (opts.onDecline?.(name), false);
-};
+}
+
+export function reportFlaggedAudit(flaggedAudit: FlaggedSkillAudit): void {
+  warn(flaggedAudit.diagnostic);
+  const lines = formatFlaggedFindings([
+    { displayName: auditSkillDisplayName(flaggedAudit.skill), findings: flaggedAudit.findings },
+  ]);
+  if (lines.length > 0) console.warn(lines.join('\n'));
+}
+
+export async function confirmFlaggedSkill(
+  flaggedAudit: FlaggedSkillAudit | undefined,
+  options: ConfirmFlaggedOptions
+): Promise<boolean> {
+  if (!flaggedAudit) return true;
+  reportFlaggedAudit(flaggedAudit);
+  if (!options.prompt) return true;
+
+  const skillName = sanitizeMetadata(auditSkillDisplayName(flaggedAudit.skill));
+  const confirmed = await p.confirm({
+    message: options.message(skillName),
+    initialValue: false,
+  });
+  if (confirmed === true) return true;
+  options.onDecline?.(skillName);
+  return false;
+}

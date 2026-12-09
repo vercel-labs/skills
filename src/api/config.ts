@@ -1,76 +1,122 @@
 import { agents as agentConfigs } from '../agents/definitions.ts';
-import { diagnostics as d } from '../diagnostics.ts';
+import { diagnostics } from '../diagnostics.ts';
 import type { AgentType } from '../types.ts';
-import type * as T from './types.ts';
+import type {
+  AgentsConfig,
+  AuditConfig,
+  BaseOptions,
+  GitignoreMode,
+  InstallMode,
+  Scope,
+  SkillsConfig,
+} from './types.ts';
 
-type K<S extends string> = S extends `${infer A} ${infer B}` ? A | K<B> : S;
-export type ResolvedConfig = Record<K<'lockfile fullDepth includeInternal telemetry'>, boolean> & {
+export interface ResolvedConfig {
   cwd: string;
-  scope: T.Scope;
-  mode: T.InstallMode;
-  gitignore: T.GitignoreMode;
+  scope: Scope;
+  mode: InstallMode;
+  lockfile: boolean;
+  gitignore: GitignoreMode;
   audit: { enabled: boolean; exclude: readonly string[] };
+  fullDepth: boolean;
+  includeInternal: boolean;
   duplicates: 'first' | 'error';
   symlinks: 'follow' | 'reject';
-  agents: T.AgentsConfig;
-};
-type Overrides = Omit<T.SkillsConfig, 'agents'>;
-const badOpt = (option: string, expected: string) =>
-  d.SKILLS_INVALID_OPTION_VALUE({ option, expected });
-const ENUMS: ReadonlyArray<[keyof ResolvedConfig, readonly string[], string]> = [
+  telemetry: boolean;
+  agents: AgentsConfig;
+}
+
+type ConfigOverrides = Omit<SkillsConfig, 'agents'>;
+
+function invalidOptionError(option: string, expected: string) {
+  return diagnostics.SKILLS_INVALID_OPTION_VALUE({ option, expected });
+}
+
+const ENUM_VALIDATIONS: ReadonlyArray<[keyof ResolvedConfig, readonly string[], string]> = [
   ['scope', ['project', 'global'], "'project' or 'global'"],
   ['mode', ['auto', 'symlink', 'copy'], "'auto', 'symlink' or 'copy'"],
   ['duplicates', ['first', 'error'], "'first' or 'error'"],
   ['symlinks', ['follow', 'reject'], "'follow' or 'reject'"],
 ];
-const normAudit = (
-  v: boolean | T.AuditConfig | undefined
-): { enabled: boolean; exclude: readonly string[] } => {
-  if (v === undefined || typeof v === 'boolean') return { enabled: v ?? true, exclude: [] };
-  if (typeof v !== 'object' || v === null || Array.isArray(v))
-    throw badOpt('audit', 'a boolean or { enabled?: boolean, exclude?: string[] }');
-  if (v.enabled !== undefined && typeof v.enabled !== 'boolean')
-    throw badOpt('audit.enabled', 'a boolean');
+
+function normalizeAuditConfig(value: boolean | AuditConfig | undefined): {
+  enabled: boolean;
+  exclude: readonly string[];
+} {
+  if (value === undefined || typeof value === 'boolean') {
+    return { enabled: value ?? true, exclude: [] };
+  }
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw invalidOptionError('audit', 'a boolean or { enabled?: boolean, exclude?: string[] }');
+  }
+  if (value.enabled !== undefined && typeof value.enabled !== 'boolean') {
+    throw invalidOptionError('audit.enabled', 'a boolean');
+  }
   if (
-    v.exclude !== undefined &&
-    (!Array.isArray(v.exclude) || v.exclude.some((i) => typeof i !== 'string' || !i.trim()))
-  )
-    throw badOpt('audit.exclude', 'an array of non-empty strings');
-  return { enabled: v.enabled ?? true, exclude: v.exclude ?? [] };
-};
-export function resolveConfig(options: T.BaseOptions & Overrides = {}): ResolvedConfig {
-  const cfg = options.config ?? {};
-  const pick = <K0 extends keyof Overrides>(k: K0): Overrides[K0] => options[k] ?? cfg[k];
-  const gi = pick('gitignore');
-  if (gi !== undefined && gi !== true && gi !== false && gi !== 'auto' && gi !== 'always')
-    throw badOpt('gitignore', "'auto', 'always', true, or false");
-  const res: ResolvedConfig = {
+    value.exclude !== undefined &&
+    (!Array.isArray(value.exclude) ||
+      value.exclude.some((entry) => typeof entry !== 'string' || !entry.trim()))
+  ) {
+    throw invalidOptionError('audit.exclude', 'an array of non-empty strings');
+  }
+  return { enabled: value.enabled ?? true, exclude: value.exclude ?? [] };
+}
+
+export function resolveConfig(options: BaseOptions & ConfigOverrides = {}): ResolvedConfig {
+  const config = options.config ?? {};
+  const pick = <Key extends keyof ConfigOverrides>(key: Key): ConfigOverrides[Key] =>
+    options[key] ?? config[key];
+
+  const gitignore = pick('gitignore');
+  if (
+    gitignore !== undefined &&
+    gitignore !== true &&
+    gitignore !== false &&
+    gitignore !== 'auto' &&
+    gitignore !== 'always'
+  ) {
+    throw invalidOptionError('gitignore', "'auto', 'always', true, or false");
+  }
+
+  const resolved: ResolvedConfig = {
     cwd: options.cwd ?? process.cwd(),
     scope: pick('scope') ?? 'project',
     mode: pick('mode') ?? 'auto',
     lockfile: pick('lockfile') ?? true,
-    gitignore: gi === undefined || gi === true ? 'auto' : gi,
-    audit: normAudit(pick('audit')),
+    gitignore: gitignore === undefined || gitignore === true ? 'auto' : gitignore,
+    audit: normalizeAuditConfig(pick('audit')),
     fullDepth: pick('fullDepth') ?? false,
     includeInternal: pick('includeInternal') ?? false,
     duplicates: pick('duplicates') ?? 'first',
     symlinks: pick('symlinks') ?? 'follow',
     telemetry: pick('telemetry') ?? true,
-    agents: cfg.agents ?? {},
+    agents: config.agents ?? {},
   };
-  for (const [opt, valid, expected] of ENUMS)
-    if (!valid.includes(res[opt] as string)) throw badOpt(opt, expected);
-  assertKnownAgents(res.agents.include);
-  assertKnownAgents(res.agents.exclude);
-  assertKnownAgents(res.agents.default);
-  return res;
+
+  for (const [option, validValues, expected] of ENUM_VALIDATIONS) {
+    if (!validValues.includes(resolved[option] as string)) {
+      throw invalidOptionError(option, expected);
+    }
+  }
+
+  assertKnownAgents(resolved.agents.include);
+  assertKnownAgents(resolved.agents.exclude);
+  assertKnownAgents(resolved.agents.default);
+  return resolved;
 }
+
 export function assertKnownAgents(
   ids: readonly string[] | undefined
 ): asserts ids is readonly AgentType[] | undefined {
   const unknown = ids?.filter((id) => !Object.hasOwn(agentConfigs, id)) ?? [];
-  if (unknown.length)
-    throw d.SKILLS_INVALID_AGENTS({ invalid: unknown, valid: Object.keys(agentConfigs) });
+  if (unknown.length > 0) {
+    throw diagnostics.SKILLS_INVALID_AGENTS({
+      invalid: unknown,
+      valid: Object.keys(agentConfigs),
+    });
+  }
 }
-export const isAgentAllowed = (agent: string, config: T.AgentsConfig): boolean =>
-  (!config.include || config.include.includes(agent)) && !config.exclude?.includes(agent);
+
+export function isAgentAllowed(agent: string, config: AgentsConfig): boolean {
+  return (!config.include || config.include.includes(agent)) && !config.exclude?.includes(agent);
+}

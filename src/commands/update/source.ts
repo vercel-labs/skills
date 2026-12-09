@@ -1,5 +1,6 @@
 import { isCommitSha } from '../../sources/git.ts';
 import { GITHUB_FULL_NAME, parseSource } from '../../sources/parser.ts';
+
 export interface UpdateSourceEntry {
   source: string;
   sourceUrl?: string;
@@ -7,80 +8,195 @@ export interface UpdateSourceEntry {
   ref?: string;
   skillPath?: string;
 }
+
 export interface LocalUpdateSourceEntry extends UpdateSourceEntry {}
-const bare = (s: string) => !s.includes(':') && !s.startsWith('.') && !s.startsWith('/');
-const gitOrLab = (t?: string) => t === 'git' || t === 'gitlab';
-const folderOf = (p: string) => p.replace(/\/?SKILL\.md$/, '').replace(/\/$/, '');
-const ghOrGl = (s: string) => ['github.com', 'gitlab.com'].includes(URL.parse(s)?.hostname ?? '');
-const subOk = (s: string) =>
-  !/^(?:git@|ssh:\/\/)/.test(s) && !s.endsWith('.git') && (!/^https?:\/\//.test(s) || ghOrGl(s));
-function normGH(s: string, shorthand = true): string | undefined {
-  const r = s.replace(/^git@github\.com:/i, 'ssh://git@github.com/');
-  const u = URL.parse(r.replace(/^(?:www\.)?github\.com\//i, 'https://github.com/'));
-  let p = s;
-  if (u) {
-    const [h, pr] = [u.hostname.toLowerCase(), u.protocol];
-    const ok =
-      (pr === 'ssh:' && h === 'ssh.github.com' && u.port === '443') ||
-      ((h === 'github.com' || h === 'www.github.com') &&
-        ['http:', 'https:', 'ssh:'].includes(pr) &&
-        (!u.port || (pr === 'ssh:' && u.port === '22')));
-    if (!ok || u.search || u.hash) return undefined;
-    p = u.pathname.slice(1);
-  } else if (!shorthand) return undefined;
-  const n = p.replace(/\/$/, '').replace(/\.git$/i, '');
-  return GITHUB_FULL_NAME.test(n) ? n.toLowerCase() : undefined;
+
+function isBareShorthand(source: string): boolean {
+  return !source.includes(':') && !source.startsWith('.') && !source.startsWith('/');
 }
-export function matchesUpdateSource(
-  e: Partial<UpdateSourceEntry> & { sourceBaseUrl?: string },
-  s?: string
-): boolean {
-  const [t, u] = [e.sourceType, e.sourceUrl || e.source];
-  if (s === undefined || s === e.sourceUrl || s === e.sourceBaseUrl) return true;
-  if (!(gitOrLab(t) && bare(s)) && s === e.source) return true;
-  if ((t === 'github' || t === 'git') && e.source) {
-    const repo = normGH(u!, t === 'github');
-    if (repo) return repo === normGH(s);
+
+function isGenericGitOrGitLab(sourceType?: string): boolean {
+  return sourceType === 'git' || sourceType === 'gitlab';
+}
+
+/**
+ * Derive the skill's folder path from a SKILL.md-terminated skillPath.
+ * Returns '' when the skill lives at the repo root.
+ */
+function deriveSkillFolder(skillPath: string): string {
+  return skillPath.replace(/\/?SKILL\.md$/, '').replace(/\/$/, '');
+}
+
+/**
+ * Whether a skill folder can be safely appended to the given source as a
+ * subpath. Only true for sources the source-parser can resolve as a
+ * GitHub/GitLab tree URL — owner/repo shorthand or an HTTPS URL on those
+ * hosts. Full SSH URLs (`git@host:owner/repo.git` or `ssh://...`) and generic Git URLs
+ * (anything ending in `.git`, or hosts other than github.com/gitlab.com)
+ * cannot have a subpath appended without producing an unclonable URL.
+ */
+function supportsAppendedSubpath(source: string): boolean {
+  if (/^(?:git@|ssh:\/\/)/.test(source) || source.endsWith('.git')) return false;
+  if (/^https?:\/\//.test(source)) {
+    const hostname = URL.parse(source)?.hostname;
+    return hostname === 'github.com' || hostname === 'gitlab.com';
   }
-  if (!gitOrLab(t) || !/^https?:\/\//i.test(s)) return false;
-  const p = parseSource(s);
-  return p.type === t && !p.ref && !p.subpath && !p.skillFilter && p.url === u;
+  return true;
 }
+
+function normalizeGitHubSource(source: string, allowShorthand = true): string | undefined {
+  const normalizedUrl = source
+    .replace(/^git@github\.com:/i, 'ssh://git@github.com/')
+    .replace(/^(?:www\.)?github\.com\//i, 'https://github.com/');
+  const parsedUrl = URL.parse(normalizedUrl);
+  let repoPath = source;
+  if (parsedUrl) {
+    const host = parsedUrl.hostname.toLowerCase();
+    const githubSshOverHttps =
+      parsedUrl.protocol === 'ssh:' && host === 'ssh.github.com' && parsedUrl.port === '443';
+    const publicGitHub =
+      (host === 'github.com' || host === 'www.github.com') &&
+      ['http:', 'https:', 'ssh:'].includes(parsedUrl.protocol) &&
+      (!parsedUrl.port || (parsedUrl.protocol === 'ssh:' && parsedUrl.port === '22'));
+    if ((!publicGitHub && !githubSshOverHttps) || parsedUrl.search || parsedUrl.hash) {
+      return undefined;
+    }
+    repoPath = parsedUrl.pathname.slice(1);
+  } else if (!allowShorthand) {
+    return undefined;
+  }
+  const repoName = repoPath.replace(/\/$/, '').replace(/\.git$/i, '');
+  return GITHUB_FULL_NAME.test(repoName) ? repoName.toLowerCase() : undefined;
+}
+
+/** Match a source without replacing the repository URL or ref in the lock. */
+export function matchesUpdateSource(
+  entry: Partial<UpdateSourceEntry> & { sourceBaseUrl?: string },
+  source?: string
+): boolean {
+  if (source === undefined) return true;
+  if (source === entry.sourceUrl || source === entry.sourceBaseUrl) return true;
+
+  // Older generic Git and GitLab locks could record an ambiguous owner/repo
+  // in `source`. Match those entries using the original full URL instead.
+  const isAmbiguous = isGenericGitOrGitLab(entry.sourceType) && isBareShorthand(source);
+  if (!isAmbiguous && source === entry.source) return true;
+
+  const entryUrl = entry.sourceUrl || entry.source;
+  if ((entry.sourceType === 'github' || entry.sourceType === 'git') && entry.source) {
+    const repo = normalizeGitHubSource(entryUrl!, entry.sourceType === 'github');
+    if (repo) return repo === normalizeGitHubSource(source);
+  }
+
+  if (isGenericGitOrGitLab(entry.sourceType) && /^https?:\/\//i.test(source)) {
+    const parsed = parseSource(source);
+    return (
+      parsed.type === entry.sourceType &&
+      !parsed.ref &&
+      !parsed.subpath &&
+      !parsed.skillFilter &&
+      parsed.url === entryUrl
+    );
+  }
+  return false;
+}
+
 export function formatSourceInput(sourceUrl: string, ref?: string): string {
   return ref ? `${sourceUrl}#${ref}` : sourceUrl;
 }
-export function buildGitHubCompareUrl(cloneSource: string, installed?: string, upstream?: string) {
-  if (!installed || !upstream || installed === upstream) return;
-  if (!isCommitSha(installed) || !isCommitSha(upstream)) return;
-  const r = normGH(cloneSource, false);
-  if (r) return `https://github.com/${r}/compare/${installed}..${upstream}`;
+
+/** Compare the two checked revisions, even if the upstream branch has since moved. */
+export function buildGitHubCompareUrl(
+  cloneSource: string,
+  installed?: string,
+  upstream?: string
+): string | undefined {
+  if (
+    !installed ||
+    !upstream ||
+    installed === upstream ||
+    !isCommitSha(installed) ||
+    !isCommitSha(upstream)
+  ) {
+    return;
+  }
+  const repo = normalizeGitHubSource(cloneSource, false);
+  if (repo) return `https://github.com/${repo}/compare/${installed}..${upstream}`;
 }
-const localSrc = (e: LocalUpdateSourceEntry) =>
-  e.sourceUrl || (gitOrLab(e.sourceType) && bare(e.source) ? null : e.source);
-const entrySrc = (e: UpdateSourceEntry, pref = false) =>
-  e.sourceType && e.sourceType !== 'github' ? localSrc(e) : (pref && e.sourceUrl) || e.source;
-function fmtPath(s: string | null, sp?: string, ref?: string): string | null {
-  if (!s || !sp || !subOk(s)) return s ? formatSourceInput(s, ref) : null;
-  const f = folderOf(sp);
-  return formatSourceInput(f ? `${s}/${f}` : s, ref);
+
+function getLocalSource(entry: LocalUpdateSourceEntry): string | null {
+  if (entry.sourceUrl) return entry.sourceUrl;
+  // Older project locks normalized both generic Git and GitLab sources to an
+  // owner/repo shorthand. Without the original URL, treating either one as a
+  // source would incorrectly redirect the operation to GitHub.
+  if (isGenericGitOrGitLab(entry.sourceType) && isBareShorthand(entry.source)) {
+    return null;
+  }
+  return entry.source;
 }
-export function buildLocalCloneSource(e: LocalUpdateSourceEntry): string | null {
-  const s = localSrc(e);
-  return s && e.sourceType === 'github' && bare(s)
-    ? `https://github.com/${s.replace(/\.git$/, '')}.git`
-    : s;
+
+function getSourceForEntry(entry: UpdateSourceEntry, preferSourceUrl = false): string | null {
+  if (entry.sourceType && entry.sourceType !== 'github') {
+    return getLocalSource(entry);
+  }
+  return (preferSourceUrl && entry.sourceUrl) || entry.source;
 }
-export function shouldUseFullDepthForUpdate(e: LocalUpdateSourceEntry): boolean {
-  const s = e.skillPath ? entrySrc(e) : null;
-  return s !== null && !subOk(s);
+
+function formatSourceWithPath(
+  source: string | null,
+  skillPath?: string,
+  ref?: string
+): string | null {
+  if (!source) return null;
+  if (!skillPath || !supportsAppendedSubpath(source)) {
+    return formatSourceInput(source, ref);
+  }
+  const folder = deriveSkillFolder(skillPath);
+  return formatSourceInput(folder ? `${source}/${folder}` : source, ref);
 }
-export function lockedSubpathForUpdate(e: LocalUpdateSourceEntry): string | undefined {
-  const sp = e.skillPath;
-  return sp && shouldUseFullDepthForUpdate(e) ? folderOf(sp) || undefined : undefined;
+
+/** Build a cloneable repository URL for project update source checks. */
+export function buildLocalCloneSource(entry: LocalUpdateSourceEntry): string | null {
+  const source = getLocalSource(entry);
+  if (!source) return null;
+  if (entry.sourceType === 'github' && isBareShorthand(source)) {
+    return `https://github.com/${source.replace(/\.git$/, '')}.git`;
+  }
+  return source;
 }
-export function buildUpdateInstallSource(e: UpdateSourceEntry): string | null {
-  return fmtPath(entrySrc(e, !e.skillPath), e.skillPath, e.ref);
+
+export function shouldUseFullDepthForUpdate(entry: LocalUpdateSourceEntry): boolean {
+  if (!entry.skillPath) return false;
+  const source = getSourceForEntry(entry);
+  return source !== null && !supportsAppendedSubpath(source);
 }
-export function buildLocalUpdateSource(e: LocalUpdateSourceEntry): string | null {
-  return fmtPath(localSrc(e), e.skillPath, e.ref);
+
+/**
+ * The locked skill folder to discover from when the install source cannot
+ * carry it (generic Git and SSH URLs). The whole repository is cloned, so the
+ * folder is applied after cloning instead, and a same-name mirror elsewhere in
+ * the repository is never picked up.
+ */
+export function lockedSubpathForUpdate(entry: LocalUpdateSourceEntry): string | undefined {
+  if (!entry.skillPath || !shouldUseFullDepthForUpdate(entry)) return undefined;
+  return deriveSkillFolder(entry.skillPath) || undefined;
+}
+
+/**
+ * Build the source argument for `skills add` during update.
+ * Uses shorthand form for path-targeted updates to avoid branch/path ambiguity.
+ */
+export function buildUpdateInstallSource(entry: UpdateSourceEntry): string | null {
+  const source = getSourceForEntry(entry, !entry.skillPath);
+  return formatSourceWithPath(source, entry.skillPath, entry.ref);
+}
+
+/**
+ * Build the source argument for `skills add` during project-level update.
+ * Returns null for legacy generic-Git or GitLab lock entries whose source was
+ * normalized to an ambiguous owner/repo shorthand. Those entries lack the
+ * original host, so reinterpreting them as GitHub would be unsafe.
+ */
+export function buildLocalUpdateSource(entry: LocalUpdateSourceEntry): string | null {
+  return formatSourceWithPath(getLocalSource(entry), entry.skillPath, entry.ref);
 }

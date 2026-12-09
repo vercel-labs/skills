@@ -3,257 +3,376 @@ import { join, posix } from 'path';
 import type { Diagnostic } from 'nostics';
 import { agents as agentConfigs } from '../agents/definitions.ts';
 import { sanitizeName } from '../agents/installer.ts';
-import * as pipe from '../commands/add/pipeline.ts';
+import {
+  collectInstalled,
+  installToTargets,
+  recordGlobalLock,
+  recordGlobalWellKnownLock,
+  recordProjectLock,
+  renameSkill,
+  trackSourceInstall,
+  validateRename,
+  type FetchedSource,
+} from '../commands/add/pipeline.ts';
 import { defaultInstallMode, nonInteractiveTargetAgents } from '../commands/add/targets.ts';
-import { diagnostics as d, withWarnings, type DiagnosticCode } from '../diagnostics.ts';
+import { diagnostics, withWarnings, type DiagnosticCode } from '../diagnostics.ts';
 import { readLocalLock } from '../lock/local.ts';
-import { filterSkills, getSkillDisplayName as disp } from '../skills/discovery.ts';
+import { filterSkills, getSkillDisplayName } from '../skills/discovery.ts';
 import type { AgentType, Skill } from '../types.ts';
 import { addPathsToGitignore, collectInstalledPathsForGitignore } from '../utils/gitignore.ts';
 import { flushTelemetry, setVersion } from '../utils/telemetry.ts';
 import { assertKnownAgents, isAgentAllowed, resolveConfig } from './config.ts';
 import { getFetchedSource, openSource } from './resolve.ts';
-import type * as T from './types.ts';
+import type {
+  InstallFailure,
+  InstalledSkillTarget,
+  InstallOptions,
+  InstallResult,
+  SkillSource,
+  SkippedSkillTarget,
+} from './types.ts';
 import { version } from './version.ts';
 
-const f = Object.freeze;
-const badOpt = (option: string, expected: string) =>
-  d.SKILLS_INVALID_OPTION_VALUE({ option, expected });
-const mkFail = (
+function invalidOptionError(option: string, expected: string) {
+  return diagnostics.SKILLS_INVALID_OPTION_VALUE({ option, expected });
+}
+
+function makeInstallFailure(
   skill: string,
   agent: string,
-  { code, message }: Diagnostic<unknown, DiagnosticCode>
-): T.InstallFailure => f({ skill, agent, code, message });
+  diag: Diagnostic<unknown, DiagnosticCode>
+): InstallFailure {
+  return Object.freeze({ skill, agent, code: diag.code, message: diag.message });
+}
+
+function validateNonEmptyStringArray(
+  values: readonly string[] | undefined,
+  option: string
+): readonly string[] | undefined {
+  if (
+    values !== undefined &&
+    (!Array.isArray(values) || values.some((item) => typeof item !== 'string' || !item))
+  ) {
+    throw invalidOptionError(option, 'an array of non-empty strings');
+  }
+  return values;
+}
 
 export async function installSkills(
-  source: string | T.SkillSource,
-  options: T.InstallOptions = {}
-): Promise<T.InstallResult> {
-  const cfg = resolveConfig(options);
-  const checkArr = (xs: readonly string[] | undefined, opt: string) => {
-    if (xs !== undefined && (!Array.isArray(xs) || xs.some((n) => typeof n !== 'string' || !n)))
-      throw badOpt(opt, 'an array of non-empty strings');
-    return xs;
-  };
-  const req = checkArr(options.skills, 'skills');
-  assertKnownAgents(checkArr(options.agents, 'agents'));
+  source: string | SkillSource,
+  options: InstallOptions = {}
+): Promise<InstallResult> {
+  const config = resolveConfig(options);
+  const requestedSkills = validateNonEmptyStringArray(options.skills, 'skills');
+  assertKnownAgents(validateNonEmptyStringArray(options.agents, 'agents'));
+
   if (options.rename !== undefined) {
     if (
       typeof options.rename !== 'object' ||
       options.rename === null ||
       Array.isArray(options.rename)
-    )
-      throw badOpt('rename', 'an object mapping skill names to new names');
-    for (const [from, to] of Object.entries(options.rename)) {
-      const opt = `rename[${JSON.stringify(from)}]`;
-      const err = typeof to === 'string' ? pipe.validateRename(to, opt) : badOpt(opt, 'a string');
-      if (err) throw err;
+    ) {
+      throw invalidOptionError('rename', 'an object mapping skill names to new names');
+    }
+    for (const [fromName, toName] of Object.entries(options.rename)) {
+      const optionName = `rename[${JSON.stringify(fromName)}]`;
+      const error =
+        typeof toName === 'string'
+          ? validateRename(toName, optionName)
+          : invalidOptionError(optionName, 'a string');
+      if (error) throw error;
     }
   }
-  if (typeof source !== 'string' && options.ref !== undefined)
-    throw badOpt('ref', 'used with a source string; pass it to resolveSource() instead');
+
+  if (typeof source !== 'string' && options.ref !== undefined) {
+    throw invalidOptionError(
+      'ref',
+      'used with a source string; pass it to resolveSource() instead'
+    );
+  }
 
   return withWarnings(options.onWarning, async () => {
-    if (cfg.scope === 'project' && cfg.lockfile) await readLocalLock(cfg.cwd);
+    if (config.scope === 'project' && config.lockfile) {
+      await readLocalLock(config.cwd);
+    }
     options.signal?.throwIfAborted();
-    const owned = typeof source === 'string';
-    const handle = owned ? await openSource(source, cfg, req ?? [], options) : source;
+
+    const ownsSourceHandle = typeof source === 'string';
+    const handle = ownsSourceHandle
+      ? await openSource(source, config, requestedSkills ?? [], options)
+      : source;
+
     try {
       const fetched = getFetchedSource(handle);
-      const avail = fetched.resolved!.skills;
-      const names = req ?? (fetched.parsed.skillFilter ? [fetched.parsed.skillFilter] : undefined);
-      let selected = avail;
-      if (names?.length && !names.includes('*')) {
-        const ambig = names.find((n) => filterSkills(avail, [n]).length > 1);
-        if (ambig !== undefined) throw d.SKILLS_AMBIGUOUS_SKILL_SELECTOR({ selector: ambig });
-        const missing = names.filter((n) => !filterSkills(avail, [n]).length);
-        if (missing.length)
-          throw d.SKILLS_NO_MATCHING_SKILLS({ requested: missing, available: avail.map(disp) });
-        selected = filterSkills(avail, [...names]);
+      const availableSkills = fetched.resolved!.skills;
+      const requestedNames =
+        requestedSkills ?? (fetched.parsed.skillFilter ? [fetched.parsed.skillFilter] : undefined);
+
+      let selected = availableSkills;
+      if (requestedNames?.length && !requestedNames.includes('*')) {
+        const ambiguous = requestedNames.find(
+          (name) => filterSkills(availableSkills, [name]).length > 1
+        );
+        if (ambiguous !== undefined) {
+          throw diagnostics.SKILLS_AMBIGUOUS_SKILL_SELECTOR({ selector: ambiguous });
+        }
+        const missing = requestedNames.filter(
+          (name) => filterSkills(availableSkills, [name]).length === 0
+        );
+        if (missing.length > 0) {
+          throw diagnostics.SKILLS_NO_MATCHING_SKILLS({
+            requested: missing,
+            available: availableSkills.map(getSkillDisplayName),
+          });
+        }
+        selected = filterSkills(availableSkills, [...requestedNames]);
       }
+
       let skills = selected;
       if (options.rename) {
-        const map = new Map<Skill, string>();
-        for (const [from, to] of Object.entries(options.rename)) {
-          const m = filterSkills(selected, [from]);
-          if (!m.length)
-            throw d.SKILLS_NO_MATCHING_SKILLS({ requested: [from], available: selected.map(disp) });
-          if (m.length > 1) throw d.SKILLS_AMBIGUOUS_SKILL_SELECTOR({ selector: from });
-          map.set(m[0]!, to);
+        const renameMap = new Map<Skill, string>();
+        for (const [fromName, toName] of Object.entries(options.rename)) {
+          const matches = filterSkills(selected, [fromName]);
+          if (matches.length === 0) {
+            throw diagnostics.SKILLS_NO_MATCHING_SKILLS({
+              requested: [fromName],
+              available: selected.map(getSkillDisplayName),
+            });
+          }
+          if (matches.length > 1) {
+            throw diagnostics.SKILLS_AMBIGUOUS_SKILL_SELECTOR({ selector: fromName });
+          }
+          renameMap.set(matches[0]!, toName);
         }
-        skills = selected.map((s) => (map.has(s) ? pipe.renameSkill(s, map.get(s)!) : s));
-        const claimed = new Map<string, boolean>();
-        for (const s of skills) {
-          const key = sanitizeName(disp(s));
-          const isRen = s.renamedFrom !== undefined;
-          if (claimed.has(key) && (isRen || claimed.get(key)))
-            throw badOpt(
+
+        skills = selected.map((skill) =>
+          renameMap.has(skill) ? renameSkill(skill, renameMap.get(skill)!) : skill
+        );
+
+        const claimedNames = new Map<string, boolean>();
+        for (const skill of skills) {
+          const sanitized = sanitizeName(getSkillDisplayName(skill));
+          const isRenamed = skill.renamedFrom !== undefined;
+          if (claimedNames.has(sanitized) && (isRenamed || claimedNames.get(sanitized))) {
+            throw invalidOptionError(
               'rename',
-              `a map to distinct names, but two skills would be installed as ${key}`
+              `a map to distinct names, but two skills would be installed as ${sanitized}`
             );
-          claimed.set(key, isRen || (claimed.get(key) ?? false));
+          }
+          claimedNames.set(sanitized, isRenamed || (claimedNames.get(sanitized) ?? false));
         }
       }
-      if (cfg.duplicates === 'error') {
-        const sNames = new Set(selected.map(disp));
-        const dupes = handle.skills.filter((i) => sNames.has(i.name) && i.duplicates);
-        if (dupes.length)
-          throw d.SKILLS_DUPLICATE_SKILL_NAME({
-            skills: dupes.map((i) => `${i.name}: ${[i.path ?? '?', ...i.duplicates!].join(', ')}`),
+
+      if (config.duplicates === 'error') {
+        const selectedNames = new Set(selected.map(getSkillDisplayName));
+        const duplicates = handle.skills.filter(
+          (info) => selectedNames.has(info.name) && info.duplicates
+        );
+        if (duplicates.length > 0) {
+          throw diagnostics.SKILLS_DUPLICATE_SKILL_NAME({
+            skills: duplicates.map(
+              (info) => `${info.name}: ${[info.path ?? '?', ...info.duplicates!].join(', ')}`
+            ),
           });
+        }
       }
-      if (cfg.symlinks === 'reject') {
-        const found: string[] = [];
-        for (const s of skills)
-          for (const l of await findSymlinks(fetched, s)) found.push(`${disp(s)}: ${l}`);
-        if (found.length) throw d.SKILLS_SKILL_CONTAINS_SYMLINKS({ links: found });
+
+      if (config.symlinks === 'reject') {
+        const foundLinks: string[] = [];
+        for (const skill of skills) {
+          for (const linkPath of await findSymlinksInSkill(fetched, skill)) {
+            foundLinks.push(`${getSkillDisplayName(skill)}: ${linkPath}`);
+          }
+        }
+        if (foundLinks.length > 0) {
+          throw diagnostics.SKILLS_SKILL_CONTAINS_SYMLINKS({ links: foundLinks });
+        }
       }
-      const named = (options.agents ?? cfg.agents.default) as readonly AgentType[] | undefined;
-      const global = cfg.scope === 'global';
-      const cands = named
-        ? [...new Set(named)]
-        : await nonInteractiveTargetAgents(cfg.cwd, { preferEve: !global });
+
+      const namedAgents = (options.agents ?? config.agents.default) as
+        readonly AgentType[] | undefined;
+      const isGlobal = config.scope === 'global';
+      const targetCandidates = namedAgents
+        ? [...new Set(namedAgents)]
+        : await nonInteractiveTargetAgents(config.cwd, { preferEve: !isGlobal });
+
       const targets: AgentType[] = [];
-      const failT: T.InstallFailure[] = [];
-      const fail = (a: AgentType, diag: Diagnostic<unknown, DiagnosticCode>) =>
-        named && skills.forEach((s) => failT.push(mkFail(disp(s), a, diag)));
-      for (const a of cands) {
-        if (!isAgentAllowed(a, cfg.agents)) fail(a, d.SKILLS_AGENT_NOT_ALLOWED({ agents: [a] }));
-        else if (global && agentConfigs[a].globalSkillsDir === undefined)
-          fail(a, d.SKILLS_GLOBAL_INSTALL_UNSUPPORTED({ agent: agentConfigs[a].displayName }));
-        else targets.push(a);
+      const failed: InstallFailure[] = [];
+      const recordAgentFailure = (agent: AgentType, diag: Diagnostic<unknown, DiagnosticCode>) => {
+        if (!namedAgents) return;
+        for (const skill of skills) {
+          failed.push(makeInstallFailure(getSkillDisplayName(skill), agent, diag));
+        }
+      };
+
+      for (const agent of targetCandidates) {
+        if (!isAgentAllowed(agent, config.agents)) {
+          recordAgentFailure(agent, diagnostics.SKILLS_AGENT_NOT_ALLOWED({ agents: [agent] }));
+        } else if (isGlobal && agentConfigs[agent].globalSkillsDir === undefined) {
+          recordAgentFailure(
+            agent,
+            diagnostics.SKILLS_GLOBAL_INSTALL_UNSUPPORTED({
+              agent: agentConfigs[agent].displayName,
+            })
+          );
+        } else {
+          targets.push(agent);
+        }
       }
-      if (!targets.length) throw d.SKILLS_NO_TARGET_AGENTS();
+
+      if (targets.length === 0) {
+        throw diagnostics.SKILLS_NO_TARGET_AGENTS();
+      }
       options.signal?.throwIfAborted();
 
-      const explicit = new Set<AgentType>(
-        (options.agents ?? cfg.agents.default ?? []) as AgentType[]
+      const explicitAgents = new Set<AgentType>(
+        (options.agents ?? config.agents.default ?? []) as AgentType[]
       );
-      const tList = targets.map((agent) => ({ agent }));
+      const targetList = targets.map((agent) => ({ agent }));
       options.onProgress?.({
         type: 'install:start',
         skills: skills.length,
         agents: targets.length,
       });
-      const results = await pipe.installToTargets(fetched.resolved!, skills, {
-        global,
-        cwd: cfg.cwd,
-        targets: tList,
-        mode: cfg.mode === 'auto' ? defaultInstallMode(tList, global) : cfg.mode,
-        createMissingAgentRoot: (a) => explicit.has(a),
+
+      const installResults = await installToTargets(fetched.resolved!, skills, {
+        global: isGlobal,
+        cwd: config.cwd,
+        targets: targetList,
+        mode: config.mode === 'auto' ? defaultInstallMode(targetList, isGlobal) : config.mode,
+        createMissingAgentRoot: (agent) => explicitAgents.has(agent),
       });
-      const instT: T.InstalledSkillTarget[] = [];
-      const skipT: T.SkippedSkillTarget[] = [];
-      for (const r of results) {
-        if (!r.success)
-          failT.push(
-            mkFail(
-              r.skill,
-              r.agentType,
-              d.SKILLS_INSTALL_FAILED({
-                skill: r.skill,
-                agent: r.agentType,
-                detail: r.error ?? 'unknown error',
+
+      const installedTargets: InstalledSkillTarget[] = [];
+      const skippedTargets: SkippedSkillTarget[] = [];
+      for (const item of installResults) {
+        if (!item.success) {
+          failed.push(
+            makeInstallFailure(
+              item.skill,
+              item.agentType,
+              diagnostics.SKILLS_INSTALL_FAILED({
+                skill: item.skill,
+                agent: item.agentType,
+                detail: item.error ?? 'unknown error',
               })
             )
           );
-        else if (r.skipReason === 'missing-agent-project-directory')
-          skipT.push({ skill: r.skill, agent: r.agentType, reason: 'missing-agent-directory' });
-        else
-          instT.push(
-            f({
-              skill: r.skill,
-              agent: r.agentType,
-              scope: cfg.scope,
-              mode: r.mode === 'copy' || r.symlinkFailed ? 'copy' : 'symlink',
-              path: r.path,
-              ...(r.canonicalPath && { canonicalPath: r.canonicalPath }),
+        } else if (item.skipReason === 'missing-agent-project-directory') {
+          skippedTargets.push({
+            skill: item.skill,
+            agent: item.agentType,
+            reason: 'missing-agent-directory',
+          });
+        } else {
+          installedTargets.push(
+            Object.freeze({
+              skill: item.skill,
+              agent: item.agentType,
+              scope: config.scope,
+              mode: item.mode === 'copy' || item.symlinkFailed ? 'copy' : 'symlink',
+              path: item.path,
+              ...(item.canonicalPath && { canonicalPath: item.canonicalPath }),
             })
           );
+        }
       }
-      const result: T.InstallResult = f({
+
+      const result: InstallResult = Object.freeze({
         source: handle.source,
-        installed: f(instT),
-        skipped: f(skipT),
-        failed: f(failT),
+        installed: Object.freeze(installedTargets),
+        skipped: Object.freeze(skippedTargets),
+        failed: Object.freeze(failed),
       });
+
       options.onProgress?.({
         type: 'install:done',
         installed: result.installed.length,
         failed: result.failed.length,
       });
 
-      const installed = await pipe.collectInstalled(skills, results);
-      const instSkills = installed.map(({ skill }) => skill);
-      if (cfg.lockfile && installed.length) {
-        const modeOpt = cfg.mode === 'copy' ? { installMode: 'copy' as const } : {};
+      const installed = await collectInstalled(skills, installResults);
+      const installedSkills = installed.map(({ skill }) => skill);
+
+      if (config.lockfile && installed.length > 0) {
+        const modeOption = config.mode === 'copy' ? { installMode: 'copy' as const } : {};
         try {
-          if (!global)
-            await pipe.recordProjectLock(fetched, installed, undefined, {
-              cwd: cfg.cwd,
-              ...modeOpt,
+          if (!isGlobal) {
+            await recordProjectLock(fetched, installed, undefined, {
+              cwd: config.cwd,
+              ...modeOption,
             });
-          else if (instSkills.some((s) => 'wellKnown' in s))
-            await pipe.recordGlobalWellKnownLock(fetched.parsed.url, installed);
-          else
-            await pipe.recordGlobalLock(fetched, instSkills, {
-              ...modeOpt,
-              onWriteFailure: (_s, e) => {
-                throw e;
+          } else if (installedSkills.some((skill) => 'wellKnown' in skill)) {
+            await recordGlobalWellKnownLock(fetched.parsed.url, installed);
+          } else {
+            await recordGlobalLock(fetched, installedSkills, {
+              ...modeOption,
+              onWriteFailure: (_skill, error) => {
+                throw error;
               },
             });
-        } catch (err) {
-          throw d.SKILLS_LOCK_WRITE_FAILED({
-            detail: err instanceof Error ? err.message : String(err),
-            cause: err,
+          }
+        } catch (error) {
+          throw diagnostics.SKILLS_LOCK_WRITE_FAILED({
+            detail: error instanceof Error ? error.message : String(error),
+            cause: error,
           });
         }
       }
-      if (!global && cfg.gitignore === 'always' && installed.length) {
-        const written = results
-          .filter((r) => r.success)
-          .flatMap((r) => (r.skipped ? [r.canonicalPath] : [r.canonicalPath, r.path]))
-          .filter((p): p is string => Boolean(p));
-        await collectInstalledPathsForGitignore(cfg.cwd, written)
+
+      if (!isGlobal && config.gitignore === 'always' && installed.length > 0) {
+        const writtenPaths = installResults
+          .filter((item) => item.success)
+          .flatMap((item) =>
+            item.skipped ? [item.canonicalPath] : [item.canonicalPath, item.path]
+          )
+          .filter((filePath): filePath is string => Boolean(filePath));
+        await collectInstalledPathsForGitignore(config.cwd, writtenPaths)
           .then((paths) =>
-            paths.length ? addPathsToGitignore({ cwd: cfg.cwd, paths }) : undefined
+            paths.length > 0 ? addPathsToGitignore({ cwd: config.cwd, paths }) : undefined
           )
           .catch(() => {});
       }
-      if (cfg.telemetry && installed.length) {
+
+      if (config.telemetry && installed.length > 0) {
         setVersion(version);
-        await pipe.trackSourceInstall(fetched, instSkills, {
+        await trackSourceInstall(fetched, installedSkills, {
           agents: targets,
-          global,
+          global: isGlobal,
           ...(options.metadata && { metadata: JSON.stringify(options.metadata) }),
         });
         await flushTelemetry(3000);
       }
+
       return result;
     } finally {
-      if (owned) await handle.dispose();
+      if (ownsSourceHandle) await handle.dispose();
     }
   });
 }
 
-const findSymlinks = async (fetched: pipe.FetchedSource, skill: Skill): Promise<string[]> => {
+async function findSymlinksInSkill(fetched: FetchedSource, skill: Skill): Promise<string[]> {
   if ('repoPath' in skill && typeof skill.repoPath === 'string') {
     const dir = posix.dirname(skill.repoPath);
-    const pfx = dir === '.' ? '' : `${dir}/`;
+    const prefix = dir === '.' ? '' : `${dir}/`;
     return (fetched.resolved?.blobResult?.tree.tree ?? [])
-      .filter((e) => e.mode === '120000' && e.path.startsWith(pfx))
-      .map((e) => e.path.slice(pfx.length));
+      .filter((entry) => entry.mode === '120000' && entry.path.startsWith(prefix))
+      .map((entry) => entry.path.slice(prefix.length));
   }
   if (!skill.path) return [];
   if ((await lstat(skill.path)).isSymbolicLink()) return ['.'];
+
   const links: string[] = [];
-  const walk = async (dir: string, rel: string): Promise<void> => {
-    for (const e of await readdir(dir, { withFileTypes: true })) {
-      const r = rel ? `${rel}/${e.name}` : e.name;
-      if (e.isSymbolicLink()) links.push(r);
-      else if (e.isDirectory() && e.name !== '.git') await walk(join(dir, e.name), r);
+  const walk = async (dir: string, relPrefix: string): Promise<void> => {
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      const relPath = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
+      if (entry.isSymbolicLink()) {
+        links.push(relPath);
+      } else if (entry.isDirectory() && entry.name !== '.git') {
+        await walk(join(dir, entry.name), relPath);
+      }
     }
   };
   await walk(skill.path, '');
   return links;
-};
+}

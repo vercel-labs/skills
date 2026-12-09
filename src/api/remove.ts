@@ -1,83 +1,112 @@
 import { agents as agentConfigs } from '../agents/definitions.ts';
-import * as rm from '../commands/remove.ts';
-import { diagnostics as d, warn, withWarnings } from '../diagnostics.ts';
+import {
+  findGloballyTrackedSkills,
+  findUntrackedSkills,
+  removeInstalledSkills,
+  resolveSkillsToRemove,
+  scanInstalledSkillNames,
+  trackRemovals,
+} from '../commands/remove.ts';
+import { diagnostics, warn, withWarnings } from '../diagnostics.ts';
 import { readSkillLock } from '../lock/global.ts';
 import { readLocalLock } from '../lock/local.ts';
 import type { AgentType } from '../types.ts';
 import { flushTelemetry, setVersion } from '../utils/telemetry.ts';
 import { assertKnownAgents, isAgentAllowed, resolveConfig } from './config.ts';
-import type * as T from './types.ts';
+import type { DiagnosticCode, RemoveFailure, RemoveOptions, RemoveResult } from './types.ts';
 import { version } from './version.ts';
 
 export function removeSkills(
   names: readonly string[],
-  options: T.RemoveOptions = {}
-): Promise<T.RemoveResult> {
+  options: RemoveOptions = {}
+): Promise<RemoveResult> {
   return withWarnings(options.onWarning, async () => {
-    const cfg = resolveConfig(options);
-    if (!Array.isArray(names) || names.some((n) => typeof n !== 'string' || !n))
-      throw d.SKILLS_INVALID_OPTION_VALUE({
+    const config = resolveConfig(options);
+    if (!Array.isArray(names) || names.some((name) => typeof name !== 'string' || !name)) {
+      throw diagnostics.SKILLS_INVALID_OPTION_VALUE({
         option: 'names',
         expected: 'an array of non-empty strings',
       });
+    }
+
     assertKnownAgents(options.agents);
-    const disallowed = options.agents?.filter((a) => !isAgentAllowed(a, cfg.agents));
-    if (disallowed?.length) throw d.SKILLS_AGENT_NOT_ALLOWED({ agents: disallowed });
+    const disallowed = options.agents?.filter((agent) => !isAgentAllowed(agent, config.agents));
+    if (disallowed?.length) {
+      throw diagnostics.SKILLS_AGENT_NOT_ALLOWED({ agents: disallowed });
+    }
+
     const targetAgents = ((options.agents ?? Object.keys(agentConfigs)) as AgentType[]).filter(
-      (a) => isAgentAllowed(a, cfg.agents)
+      (agent) => isAgentAllowed(agent, config.agents)
     );
-    if (!targetAgents.length) throw d.SKILLS_NO_TARGET_AGENTS();
+    if (targetAgents.length === 0) {
+      throw diagnostics.SKILLS_NO_TARGET_AGENTS();
+    }
     options.signal?.throwIfAborted();
 
-    const global = cfg.scope === 'global';
-    const { cwd } = cfg;
-    const installed = await rm.scanInstalledSkillNames(global, cwd);
-    const lockEntries = (global ? await readSkillLock() : await readLocalLock(cwd)).skills;
+    const isGlobal = config.scope === 'global';
+    const { cwd } = config;
+    const installed = await scanInstalledSkillNames(isGlobal, cwd);
+    const lockEntries = (isGlobal ? await readSkillLock() : await readLocalLock(cwd)).skills;
     const lockKeys = Object.keys(lockEntries);
-    const srcByKey = Object.fromEntries(lockKeys.map((k) => [k, lockEntries[k]?.source]));
-    const res = (req: string[]) => rm.resolveSkillsToRemove(req, installed, lockKeys, srcByKey);
-    const all = names.includes('*');
-    const notFound = all ? [] : names.filter((n) => !res([n]).length);
-    let selected = all ? res(lockKeys) : res([...names]);
-    if (all) {
-      const untracked = rm.findUntrackedSkills(installed, lockKeys);
-      if (untracked.length) warn(d.SKILLS_REMOVE_UNTRACKED_SKIPPED({ skills: untracked }));
+    const sourceByKey = Object.fromEntries(lockKeys.map((key) => [key, lockEntries[key]?.source]));
+    const resolveTargets = (requested: string[]) =>
+      resolveSkillsToRemove(requested, installed, lockKeys, sourceByKey);
+
+    const removeAll = names.includes('*');
+    const notFound = removeAll ? [] : names.filter((name) => resolveTargets([name]).length === 0);
+    let selected = removeAll ? resolveTargets(lockKeys) : resolveTargets([...names]);
+
+    if (removeAll) {
+      const untracked = findUntrackedSkills(installed, lockKeys);
+      if (untracked.length > 0) {
+        warn(diagnostics.SKILLS_REMOVE_UNTRACKED_SKIPPED({ skills: untracked }));
+      }
     }
-    const failed: T.RemoveFailure[] = [];
-    const pushFail = (
-      skill: string,
-      { code, message }: { code: T.DiagnosticCode; message: string }
-    ) => failed.push({ skill, code, message });
-    if (!global) {
-      const tracked = new Set(await rm.findGloballyTrackedSkills(selected, cwd));
-      tracked.forEach((s) => pushFail(s, d.SKILLS_REMOVE_GLOBALLY_TRACKED({ skills: [s] })));
-      selected = selected.filter((s) => !tracked.has(s));
+
+    const failed: RemoveFailure[] = [];
+    const recordFailure = (skill: string, diag: { code: DiagnosticCode; message: string }) => {
+      failed.push({ skill, code: diag.code, message: diag.message });
+    };
+
+    if (!isGlobal) {
+      const globallyTracked = new Set(await findGloballyTrackedSkills(selected, cwd));
+      for (const skill of globallyTracked) {
+        recordFailure(skill, diagnostics.SKILLS_REMOVE_GLOBALLY_TRACKED({ skills: [skill] }));
+      }
+      selected = selected.filter((skill) => !globallyTracked.has(skill));
     }
     options.signal?.throwIfAborted();
-    const results = await rm.removeInstalledSkills(selected, {
-      global,
+
+    const results = await removeInstalledSkills(selected, {
+      global: isGlobal,
       cwd,
       targetAgents,
-      lockfile: cfg.lockfile,
+      lockfile: config.lockfile,
     });
-    results.forEach(
-      (r) =>
-        !r.success &&
-        pushFail(
-          r.skill,
-          d.SKILLS_REMOVE_FAILED({ skill: r.skill, detail: r.error ?? 'unknown error' })
-        )
-    );
-    if (cfg.telemetry) {
+    for (const result of results) {
+      if (!result.success) {
+        recordFailure(
+          result.skill,
+          diagnostics.SKILLS_REMOVE_FAILED({
+            skill: result.skill,
+            detail: result.error ?? 'unknown error',
+          })
+        );
+      }
+    }
+
+    if (config.telemetry) {
       setVersion(version);
-      await rm.trackRemovals(results, targetAgents, global);
+      await trackRemovals(results, targetAgents, isGlobal);
       await flushTelemetry(3000);
     }
-    const f = Object.freeze;
-    return f({
-      removed: f(results.filter((r) => r.success).map((r) => r.skill)),
-      notFound: f(notFound),
-      failed: f(failed),
+
+    return Object.freeze({
+      removed: Object.freeze(
+        results.filter((result) => result.success).map((result) => result.skill)
+      ),
+      notFound: Object.freeze(notFound),
+      failed: Object.freeze(failed),
     });
   });
 }

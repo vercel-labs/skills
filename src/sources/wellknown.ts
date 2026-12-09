@@ -2,21 +2,31 @@ import { createHash } from 'node:crypto';
 import { gunzipSync } from 'node:zlib';
 import { readZipArchive } from './archive.ts';
 import { getSkillsShPackPath } from './skills-sh.ts';
-import { diagnostics as D } from '../diagnostics.ts';
+import { diagnostics } from '../diagnostics.ts';
 import { parseFrontmatter } from '../skills/frontmatter.ts';
 import { sanitizeMetadata } from '../skills/sanitize.ts';
 import { isInternalSkill, shouldInstallInternalSkills } from '../skills/discovery.ts';
 
-const SCHEMA_V2 = 'https://schemas.agentskills.io/discovery/0.2.0/schema.json';
-const WK_PATHS = ['.well-known/agent-skills', '.well-known/skills'] as const;
-const MAX_UNPACKED = 50 * 1024 * 1024;
-const MAX_FILES = 1000;
-const MAX_TAR = MAX_UNPACKED + (MAX_FILES + 4) * 512;
-const SKILL_NAME_RE = /^(?!.*--)[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
-const dec = (b: Uint8Array) => new TextDecoder().decode(b);
-const isStr = (v: unknown): v is string => typeof v === 'string' && v.length > 0;
-const get = (url: string, ms: number, init?: RequestInit) =>
-  fetch(url, { ...init, signal: AbortSignal.timeout(ms) });
+const DISCOVERY_SCHEMA_V2 = 'https://schemas.agentskills.io/discovery/0.2.0/schema.json';
+const WELL_KNOWN_PATHS = ['.well-known/agent-skills', '.well-known/skills'] as const;
+const INDEX_FILE = 'index.json';
+const MAX_ARCHIVE_UNPACKED_BYTES = 50 * 1024 * 1024;
+const MAX_ARCHIVE_FILES = 1000;
+const MAX_INDEX_BYTES = 1024 * 1024;
+const MAX_SKILL_MD_BYTES = 2 * 1024 * 1024;
+const TAR_BLOCK_BYTES = 512;
+// Tar adds a header per entry plus end-of-archive blocks on top of the file bytes.
+const MAX_TAR_BYTES = MAX_ARCHIVE_UNPACKED_BYTES + (MAX_ARCHIVE_FILES + 4) * TAR_BLOCK_BYTES;
+const DISCOVERY_TIMEOUT_MS = 10_000;
+/** Bounds each skill file download, matching download.ts. */
+const FILE_FETCH_TIMEOUT_MS = 30_000;
+const SKILL_NAME_PATTERN = /^(?!.*--)[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
+
+const decodeUtf8 = (bytes: Uint8Array): string => new TextDecoder().decode(bytes);
+const isNonEmptyString = (value: unknown): value is string =>
+  typeof value === 'string' && value.length > 0;
+const asRecord = (value: unknown): Record<string, unknown> | null =>
+  value && typeof value === 'object' ? (value as Record<string, unknown>) : null;
 
 export interface RemoteSkill {
   name: string;
@@ -26,10 +36,12 @@ export interface RemoteSkill {
   sourceUrl: string;
   metadata?: Record<string, unknown>;
 }
+
 export interface ProviderMatch {
   matches: boolean;
   sourceIdentifier?: string;
 }
+
 export interface HostProvider {
   readonly id: string;
   readonly displayName: string;
@@ -38,18 +50,24 @@ export interface HostProvider {
   toRawUrl(url: string): string;
   getSourceIdentifier(url: string): string;
 }
+
+/** Legacy pre-0.2.0 well-known index.json structure. */
 export interface WellKnownIndexV1 {
   skills: WellKnownSkillEntryV1[];
 }
+
 export interface WellKnownSkillEntryV1 {
   name: string;
   description: string;
   files: string[];
 }
+
+/** Current v0.2.0 well-known discovery index. */
 export interface WellKnownIndexV2 {
-  $schema: typeof SCHEMA_V2;
+  $schema: typeof DISCOVERY_SCHEMA_V2;
   skills: WellKnownSkillEntryV2[];
 }
+
 export interface WellKnownSkillEntryV2 {
   name: string;
   type: 'skill-md' | 'archive';
@@ -57,9 +75,11 @@ export interface WellKnownSkillEntryV2 {
   url: string;
   digest: string;
 }
+
 export type WellKnownIndex = WellKnownIndexV1 | WellKnownIndexV2;
 export type WellKnownSkillEntry = WellKnownSkillEntryV1 | WellKnownSkillEntryV2;
 export type WellKnownFileContent = string | Uint8Array;
+
 export type NormalizedWellKnownEntry = { name: string; description: string } & (
   | {
       version: '0.1.0';
@@ -76,112 +96,147 @@ export type NormalizedWellKnownEntry = { name: string; description: string } & (
       indexEntry: WellKnownSkillEntryV2;
     }
 );
+
 export interface WellKnownSkill extends RemoteSkill {
   files: Map<string, WellKnownFileContent>;
   executables?: ReadonlySet<string>;
   indexEntry: WellKnownSkillEntry;
 }
+
+/** Skill metadata available before downloading legacy supporting files. */
 export interface DiscoveredWellKnownSkill extends RemoteSkill {
   filePaths: string[];
   load(): Promise<WellKnownSkill>;
 }
+
 export interface FetchAllSkillsOptions {
+  /** Include skills marked with metadata.internal: true. */
   includeInternal?: boolean;
 }
-type ResolvedIndex = {
+
+/** A fetched and normalized index, with the base URL and well-known path it was found at. */
+interface ResolvedWellKnownIndex {
   index: WellKnownIndex;
   entries: NormalizedWellKnownEntry[];
   resolvedBaseUrl: string;
   resolvedWellKnownPath: string;
   indexUrl: string;
-};
+}
 
-async function readBytes(res: Response, max: number): Promise<Uint8Array> {
-  const len = Number(res.headers.get('content-length'));
-  if (Number.isFinite(len) && len > max) throw D.SKILLS_WELLKNOWN_ARCHIVE_TOO_LARGE();
-  if (!res.body) {
-    const b = new Uint8Array(await res.arrayBuffer());
-    if (b.byteLength > max) throw D.SKILLS_WELLKNOWN_ARCHIVE_TOO_LARGE();
-    return b;
+/** Read a response body, failing as soon as it grows past `maxBytes`. */
+async function readResponseBytes(response: Response, maxBytes: number): Promise<Uint8Array> {
+  const declaredLength = Number(response.headers.get('content-length'));
+  if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
+    throw diagnostics.SKILLS_WELLKNOWN_ARCHIVE_TOO_LARGE();
   }
-  const reader = res.body.getReader();
+
+  if (!response.body) {
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    if (bytes.byteLength > maxBytes) throw diagnostics.SKILLS_WELLKNOWN_ARCHIVE_TOO_LARGE();
+    return bytes;
+  }
+
+  const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
-  let total = 0;
+  let totalBytes = 0;
   try {
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
-      if ((total += value.byteLength) > max) {
+      totalBytes += value.byteLength;
+      if (totalBytes > maxBytes) {
         await reader.cancel().catch(() => {});
-        throw D.SKILLS_WELLKNOWN_ARCHIVE_TOO_LARGE();
+        throw diagnostics.SKILLS_WELLKNOWN_ARCHIVE_TOO_LARGE();
       }
       chunks.push(value);
     }
   } finally {
     reader.releaseLock();
   }
-  return new Uint8Array(Buffer.concat(chunks, total));
+  return new Uint8Array(Buffer.concat(chunks, totalBytes));
 }
 
-const legacyUrls = (e: Extract<NormalizedWellKnownEntry, { version: '0.1.0' }>) => {
-  const dir = `${e.baseUrl.replace(/\/$/, '')}/${e.wellKnownPath}/${e.name}`;
-  return { dir, md: `${dir}/SKILL.md` };
-};
+/** Artifacts must use https:, or http: only when the index itself was fetched over http:. */
+function isAllowedArtifactUrl(artifactUrl: string, indexUrl: string): boolean {
+  const { protocol } = new URL(artifactUrl);
+  return protocol === 'https:' || (protocol === 'http:' && new URL(indexUrl).protocol === 'http:');
+}
+
+function legacySkillUrls(entry: Extract<NormalizedWellKnownEntry, { version: '0.1.0' }>) {
+  const directory = `${entry.baseUrl.replace(/\/$/, '')}/${entry.wellKnownPath}/${entry.name}`;
+  return { directory, skillMd: `${directory}/SKILL.md` };
+}
+
+/** The URL an installation records for this index entry. */
 export function wellKnownEntrySourceUrl(entry: NormalizedWellKnownEntry): string {
-  return entry.version === '0.2.0' ? entry.artifactUrl : legacyUrls(entry).md;
+  return entry.version === '0.2.0' ? entry.artifactUrl : legacySkillUrls(entry).skillMd;
 }
 
-const asObj = (e: unknown) => (e && typeof e === 'object' ? (e as Record<string, unknown>) : null);
-const hasBase = (r: Record<string, unknown>) =>
-  isStr(r.name) && SKILL_NAME_RE.test(r.name) && isStr(r.description);
-const isSafeLegacy = (p: unknown): p is string => isStr(p) && !/^[\\/]|\0|\.\./.test(p);
-
-const isValidV1 = (e: unknown): e is WellKnownSkillEntryV1 => {
-  const r = asObj(e);
+function hasValidBaseFields(record: Record<string, unknown>): boolean {
   return (
-    !!r &&
-    hasBase(r) &&
-    Array.isArray(r.files) &&
-    r.files.length > 0 &&
-    r.files.every(isSafeLegacy) &&
-    r.files.some((f) => f.toLowerCase() === 'skill.md')
+    isNonEmptyString(record.name) &&
+    SKILL_NAME_PATTERN.test(record.name) &&
+    isNonEmptyString(record.description)
   );
-};
+}
 
-const isValidV2 = (e: unknown): e is WellKnownSkillEntryV2 => {
-  const r = asObj(e);
+/**
+ * Preserve stricter legacy file-path rules: reject absolute paths, Windows
+ * absolute-ish paths, NUL bytes, and any occurrence of "..".
+ */
+function isSafeLegacyFilePath(filePath: unknown): filePath is string {
+  return isNonEmptyString(filePath) && !/^[\\/]|\0|\.\./.test(filePath);
+}
+
+function isValidSkillEntryV1(entry: unknown): entry is WellKnownSkillEntryV1 {
+  const record = asRecord(entry);
+  return (
+    !!record &&
+    hasValidBaseFields(record) &&
+    Array.isArray(record.files) &&
+    record.files.length > 0 &&
+    record.files.every(isSafeLegacyFilePath) &&
+    record.files.some((file) => file.toLowerCase() === 'skill.md')
+  );
+}
+
+function isValidSkillEntryV2(entry: unknown): entry is WellKnownSkillEntryV2 {
+  const record = asRecord(entry);
   if (
-    !r ||
-    !hasBase(r) ||
-    (r.description as string).length > 1024 ||
-    (r.type !== 'skill-md' && r.type !== 'archive') ||
-    !isStr(r.url) ||
-    !isStr(r.digest) ||
-    !/^sha256:[a-f0-9]{64}$/.test(r.digest)
-  )
+    !record ||
+    !hasValidBaseFields(record) ||
+    (record.description as string).length > 1024 ||
+    (record.type !== 'skill-md' && record.type !== 'archive') ||
+    !isNonEmptyString(record.url) ||
+    !isNonEmptyString(record.digest) ||
+    !/^sha256:[a-f0-9]{64}$/.test(record.digest)
+  ) {
     return false;
+  }
   try {
-    new URL(r.url, 'https://example.com/.well-known/agent-skills/index.json');
+    // Ensure URL is resolvable as either absolute or relative.
+    new URL(record.url, 'https://example.com/.well-known/agent-skills/index.json');
     return true;
   } catch {
     return false;
   }
-};
-
-function normTarPath(raw: string): string | null {
-  if (!raw || /^[\\/]|^[A-Za-z]:|[\\\0]/.test(raw)) return null;
-  const parts = raw.split('/');
-  const n = parts.includes('..') ? [] : parts.filter((p) => p && p !== '.');
-  return n.length ? n.join('/') : null;
 }
 
-const tarStr = (b: Uint8Array, o: number, len: number) => {
-  const s = b.subarray(o, o + len);
-  const nul = s.indexOf(0);
-  return dec(nul >= 0 ? s.subarray(0, nul) : s);
-};
+function normalizeArchivePath(rawPath: string): string | null {
+  if (!rawPath || /^[\\/]|^[A-Za-z]:|[\\\0]/.test(rawPath)) return null;
+  const parts = rawPath.split('/');
+  if (parts.includes('..')) return null;
+  const normalized = parts.filter((part) => part && part !== '.');
+  return normalized.length > 0 ? normalized.join('/') : null;
+}
 
-function parseSkill(
+function readTarString(buffer: Uint8Array, offset: number, length: number): string {
+  const slice = buffer.subarray(offset, offset + length);
+  const nulIndex = slice.indexOf(0);
+  return decodeUtf8(nulIndex >= 0 ? slice.subarray(0, nulIndex) : slice);
+}
+
+function parseWellKnownSkill(
   content: string,
   entry: NormalizedWellKnownEntry,
   sourceUrl: string,
@@ -190,20 +245,28 @@ function parseSkill(
 ): WellKnownSkill | null {
   const { data } = parseFrontmatter(content);
   if (typeof data.name !== 'string' || typeof data.description !== 'string') return null;
-  const metadata = asObj(data.metadata) ?? undefined;
   return {
     name: sanitizeMetadata(data.name),
     description: sanitizeMetadata(data.description),
     content,
     installName: entry.name,
     sourceUrl,
-    metadata,
+    metadata: asRecord(data.metadata) ?? undefined,
     files,
     executables,
     indexEntry: entry.indexEntry,
   };
 }
 
+/**
+ * Well-known skills provider using RFC 8615 well-known URIs.
+ *
+ * Supports both v0.2.0 ($schema + type/url/digest single-artifact model) and
+ * legacy/v0.1.0 (name/description/files directory model).
+ *
+ * Prefers /.well-known/agent-skills/index.json over /.well-known/skills/index.json,
+ * and checks path-relative indexes before root .well-known for scoped URLs.
+ */
 export class WellKnownProvider implements HostProvider {
   readonly id = 'well-known';
   readonly displayName = 'Well-Known Skills';
@@ -212,9 +275,10 @@ export class WellKnownProvider implements HostProvider {
     if (!/^https?:\/\//.test(url)) return { matches: false };
     try {
       const { hostname } = new URL(url);
-      return ['github.com', 'gitlab.com', 'huggingface.co'].includes(hostname)
-        ? { matches: false }
-        : { matches: true, sourceIdentifier: `wellknown/${hostname}` };
+      if (['github.com', 'gitlab.com', 'huggingface.co'].includes(hostname)) {
+        return { matches: false };
+      }
+      return { matches: true, sourceIdentifier: `wellknown/${hostname}` };
     } catch {
       return { matches: false };
     }
@@ -223,109 +287,168 @@ export class WellKnownProvider implements HostProvider {
   async fetchIndex(
     baseUrl: string,
     options?: { updateCheck?: boolean }
-  ): Promise<ResolvedIndex | null> {
-    return (await this.fetchIndexCandidates(baseUrl, options))[0] ?? null;
+  ): Promise<ResolvedWellKnownIndex | null> {
+    const candidates = await this.fetchIndexCandidates(baseUrl, options);
+    return candidates[0] ?? null;
   }
 
   private async fetchIndexCandidates(
     baseUrl: string,
     options?: { updateCheck?: boolean }
-  ): Promise<ResolvedIndex[]> {
+  ): Promise<ResolvedWellKnownIndex[]> {
     try {
       const parsed = new URL(baseUrl);
       const basePath = parsed.pathname.replace(/\/$/, '');
-      const origin = `${parsed.protocol}//${parsed.host}`;
-      const srcBase = `${origin}${basePath}`;
-      const isPack = basePath === getSkillsShPackPath(parsed);
-      const signal = AbortSignal.timeout(10_000);
+      const rootOrigin = `${parsed.protocol}//${parsed.host}`;
+      const sourceBaseUrl = `${rootOrigin}${basePath}`;
+      const isPackPage = basePath === getSkillsShPackPath(parsed);
+      const signal = AbortSignal.timeout(DISCOVERY_TIMEOUT_MS);
       const headers = options?.updateCheck ? { 'X-Skills-Update-Check': '1' } : undefined;
-      const candidates: ResolvedIndex[] = [];
-      let rateLimitedUrl: string | undefined;
 
-      for (const wp of WK_PATHS) {
-        for (const base of basePath ? [srcBase, origin] : [srcBase]) {
-          const indexUrl = `${base}/${wp}/index.json`;
-          try {
-            const res = await fetch(indexUrl, { signal, headers });
-            if (!res.ok) {
-              if (res.status === 429 && isPack && base === srcBase) rateLimitedUrl ??= indexUrl;
-              continue;
-            }
-            const norm = this.normalizeIndex(
-              JSON.parse(dec(await readBytes(res, 1024 * 1024))),
-              indexUrl,
-              wp
-            );
-            if (norm)
-              candidates.push({
-                ...norm,
-                resolvedBaseUrl: base,
-                resolvedWellKnownPath: wp,
-                indexUrl,
-              });
-          } catch {}
+      const urlsToTry: Array<{
+        indexUrl: string;
+        baseUrl: string;
+        wellKnownPath: string;
+      }> = [];
+      for (const wellKnownPath of WELL_KNOWN_PATHS) {
+        urlsToTry.push({
+          indexUrl: `${sourceBaseUrl}/${wellKnownPath}/${INDEX_FILE}`,
+          baseUrl: sourceBaseUrl,
+          wellKnownPath,
+        });
+        if (basePath) {
+          urlsToTry.push({
+            indexUrl: `${rootOrigin}/${wellKnownPath}/${INDEX_FILE}`,
+            baseUrl: rootOrigin,
+            wellKnownPath,
+          });
         }
       }
-      if (rateLimitedUrl && !candidates.some((c) => c.resolvedBaseUrl === srcBase))
-        throw D.SKILLS_WELLKNOWN_INDEX_RATE_LIMITED({ url: rateLimitedUrl });
+
+      // Probe all candidate index URLs in parallel, then collect in priority order.
+      const probeResults = await Promise.all(
+        urlsToTry.map(async ({ indexUrl, baseUrl: resolvedBaseUrl, wellKnownPath }) => {
+          try {
+            const response = await fetch(indexUrl, { signal, headers });
+            if (!response.ok) {
+              return {
+                candidate: null,
+                rateLimitedUrl:
+                  response.status === 429 && isPackPage && resolvedBaseUrl === sourceBaseUrl
+                    ? indexUrl
+                    : undefined,
+              };
+            }
+
+            const rawIndex = JSON.parse(
+              decodeUtf8(await readResponseBytes(response, MAX_INDEX_BYTES))
+            ) as unknown;
+            const normalized = this.normalizeIndex(rawIndex, indexUrl, wellKnownPath);
+            if (!normalized) return { candidate: null, rateLimitedUrl: undefined };
+
+            return {
+              candidate: {
+                ...normalized,
+                resolvedBaseUrl,
+                resolvedWellKnownPath: wellKnownPath,
+                indexUrl,
+              } satisfies ResolvedWellKnownIndex,
+              rateLimitedUrl: undefined,
+            };
+          } catch {
+            return { candidate: null, rateLimitedUrl: undefined };
+          }
+        })
+      );
+
+      const candidates: ResolvedWellKnownIndex[] = [];
+      let rateLimitedIndexUrl: string | undefined;
+      for (const { candidate, rateLimitedUrl } of probeResults) {
+        if (rateLimitedUrl) rateLimitedIndexUrl ??= rateLimitedUrl;
+        if (candidate) candidates.push(candidate);
+      }
+
+      if (
+        rateLimitedIndexUrl &&
+        !candidates.some((candidate) => candidate.resolvedBaseUrl === sourceBaseUrl)
+      ) {
+        throw diagnostics.SKILLS_WELLKNOWN_INDEX_RATE_LIMITED({ url: rateLimitedIndexUrl });
+      }
       return candidates;
     } catch (error) {
-      if (D.SKILLS_WELLKNOWN_INDEX_RATE_LIMITED.is(error)) throw error;
+      if (diagnostics.SKILLS_WELLKNOWN_INDEX_RATE_LIMITED.is(error)) throw error;
       return [];
     }
   }
 
-  private normalizeIndex(raw: unknown, indexUrl: string, wp: string) {
-    const obj = asObj(raw);
-    if (!obj || !Array.isArray(obj.skills)) return null;
-    const { skills, $schema } = obj;
+  private normalizeIndex(
+    rawIndex: unknown,
+    indexUrl: string,
+    wellKnownPath: string
+  ): { index: WellKnownIndex; entries: NormalizedWellKnownEntry[] } | null {
+    const record = asRecord(rawIndex);
+    if (!record || !Array.isArray(record.skills)) return null;
+    const { skills, $schema: schema } = record;
 
-    if ($schema === SCHEMA_V2) {
-      const idxProto = new URL(indexUrl).protocol;
+    if (schema === DISCOVERY_SCHEMA_V2) {
       const entries: NormalizedWellKnownEntry[] = [];
-      const v2: WellKnownSkillEntryV2[] = [];
-      for (const e of skills) {
-        if (!isValidV2(e)) continue;
-        const u = new URL(e.url, indexUrl);
-        if (u.protocol !== 'https:' && !(u.protocol === 'http:' && idxProto === 'http:')) continue;
-        entries.push({ version: '0.2.0', ...e, artifactUrl: u.toString(), indexEntry: e });
-        v2.push(e);
+      const v2Entries: WellKnownSkillEntryV2[] = [];
+      for (const entry of skills) {
+        if (!isValidSkillEntryV2(entry)) continue;
+        const artifactUrl = new URL(entry.url, indexUrl).toString();
+        if (!isAllowedArtifactUrl(artifactUrl, indexUrl)) continue;
+        entries.push({ version: '0.2.0', ...entry, artifactUrl, indexEntry: entry });
+        v2Entries.push(entry);
       }
-      return entries.length
-        ? { index: { $schema: SCHEMA_V2, skills: v2 } as WellKnownIndex, entries }
+      return entries.length > 0
+        ? { index: { $schema: DISCOVERY_SCHEMA_V2, skills: v2Entries }, entries }
         : null;
     }
 
-    if ($schema !== undefined) return null;
-    const u = new URL(indexUrl);
-    const baseUrl = `${u.protocol}//${u.host}${u.pathname.slice(0, -(wp.length + 12))}`;
-    const v1: WellKnownSkillEntryV1[] = [];
+    // Per the v0.2.0 draft, an absent $schema means legacy/v0.1.0.
+    // Unknown schemas are rejected because their shape may have changed incompatibly.
+    if (schema !== undefined) return null;
+
+    const parsedIndex = new URL(indexUrl);
+    const markerLength = `/${wellKnownPath}/${INDEX_FILE}`.length;
+    const baseUrl = `${parsedIndex.protocol}//${parsedIndex.host}${parsedIndex.pathname.slice(0, -markerLength)}`;
+    const v1Entries: WellKnownSkillEntryV1[] = [];
     const entries: NormalizedWellKnownEntry[] = [];
-    for (const e of skills) {
-      if (!isValidV1(e)) return null;
-      v1.push(e);
-      entries.push({ version: '0.1.0', ...e, baseUrl, wellKnownPath: wp, indexEntry: e });
+
+    // Preserve legacy all-or-nothing validation behavior for the old files[] format.
+    for (const entry of skills) {
+      if (!isValidSkillEntryV1(entry)) return null;
+      v1Entries.push(entry);
+      entries.push({ version: '0.1.0', ...entry, baseUrl, wellKnownPath, indexEntry: entry });
     }
-    return { index: { skills: v1 } as WellKnownIndex, entries };
+    return { index: { skills: v1Entries }, entries };
   }
 
   async fetchSkill(url: string): Promise<RemoteSkill | null> {
     try {
-      const m = new URL(url).pathname.match(/\/.well-known\/(?:agent-skills|skills)\/([^/]+)\/?$/);
-      const explicit = m?.[1] && m[1] !== 'index.json' ? m[1] : null;
+      const pathMatch = new URL(url).pathname.match(
+        /\/.well-known\/(?:agent-skills|skills)\/([^/]+)\/?$/
+      );
+      const explicitName = pathMatch?.[1] && pathMatch[1] !== INDEX_FILE ? pathMatch[1] : null;
       for (const { entries } of await this.fetchIndexCandidates(url)) {
-        const name = explicit ?? (entries.length === 1 ? entries[0]!.name : null);
-        const entry = name ? entries.find((s) => s.name === name) : undefined;
-        const skill = entry ? await this.fetchSkillByEntry(entry) : null;
+        const skillName = explicitName ?? (entries.length === 1 ? entries[0]!.name : null);
+        const skillEntry = skillName
+          ? entries.find((entry) => entry.name === skillName)
+          : undefined;
+        const skill = skillEntry ? await this.fetchSkillByEntry(skillEntry) : null;
         if (skill) return skill;
       }
       return null;
     } catch (error) {
-      if (D.is(error)) throw error;
+      if (diagnostics.is(error)) throw error;
       return null;
     }
   }
 
+  /**
+   * Fetch a skill by its normalized index entry. Kept public for tests and
+   * internal add flow; callers with legacy arguments are also supported.
+   */
   async fetchSkillByEntry(
     baseUrlOrEntry: string | NormalizedWellKnownEntry,
     legacyEntry?: WellKnownSkillEntryV1,
@@ -338,54 +461,72 @@ export class WellKnownProvider implements HostProvider {
               version: '0.1.0',
               ...legacyEntry,
               baseUrl: baseUrlOrEntry,
-              wellKnownPath: legacyWellKnownPath ?? WK_PATHS[0],
+              wellKnownPath: legacyWellKnownPath ?? WELL_KNOWN_PATHS[0],
               indexEntry: legacyEntry,
             }
           : null
         : baseUrlOrEntry;
     if (!entry) return null;
-    return entry.version === '0.1.0'
-      ? ((await this.discoverLegacy(entry))?.load() ?? null)
-      : this.fetchArtifact(entry);
+
+    if (entry.version === '0.1.0') {
+      const discovered = await this.discoverLegacySkillByEntry(entry);
+      return discovered ? discovered.load() : null;
+    }
+    return this.fetchArtifactSkillByEntry(entry);
   }
 
-  private async discoverLegacy(
+  private async discoverLegacySkillByEntry(
     entry: Extract<NormalizedWellKnownEntry, { version: '0.1.0' }>
   ): Promise<DiscoveredWellKnownSkill | null> {
     try {
-      const { dir, md } = legacyUrls(entry);
-      const res = await get(md, 30_000);
-      if (!res.ok) return null;
-      const content = dec(await readBytes(res, 2 * 1024 * 1024));
-      const skill = parseSkill(content, entry, md, new Map([['SKILL.md', content]]));
-      if (!skill) return null;
-      const other = entry.files.filter((f) => f.toLowerCase() !== 'skill.md');
+      const { directory: skillBaseUrl, skillMd: skillMdUrl } = legacySkillUrls(entry);
+      const response = await fetch(skillMdUrl, {
+        signal: AbortSignal.timeout(FILE_FETCH_TIMEOUT_MS),
+      });
+      if (!response.ok) return null;
 
+      const content = decodeUtf8(await readResponseBytes(response, MAX_SKILL_MD_BYTES));
+      const skill = parseWellKnownSkill(
+        content,
+        entry,
+        skillMdUrl,
+        new Map([['SKILL.md', content]])
+      );
+      if (!skill) return null;
+
+      const otherFiles = entry.files.filter((file) => file.toLowerCase() !== 'skill.md');
       return {
         ...skill,
-        filePaths: ['SKILL.md', ...other],
+        filePaths: ['SKILL.md', ...otherFiles],
         async load() {
-          const budget = { bytes: new TextEncoder().encode(content).byteLength };
-          const pairs = await Promise.all(
-            other.map(async (fp) => {
+          const fileBudget = { bytes: new TextEncoder().encode(content).byteLength };
+          const loadedFiles = await Promise.all(
+            otherFiles.map(async (filePath) => {
               let status: number | undefined;
               try {
-                const fr = await get(`${dir}/${fp}`, 30_000);
-                if (fr.ok) {
-                  const bytes = await readBytes(fr, MAX_UNPACKED - budget.bytes);
-                  budget.bytes += bytes.byteLength;
-                  return [fp, bytes] as const;
+                const fileResponse = await fetch(`${skillBaseUrl}/${filePath}`, {
+                  signal: AbortSignal.timeout(FILE_FETCH_TIMEOUT_MS),
+                });
+                if (fileResponse.ok) {
+                  const bytes = await readResponseBytes(
+                    fileResponse,
+                    MAX_ARCHIVE_UNPACKED_BYTES - fileBudget.bytes
+                  );
+                  fileBudget.bytes += bytes.byteLength;
+                  return [filePath, bytes] as const;
                 }
-                status = fr.status;
-              } catch {}
-              throw D.SKILLS_WELLKNOWN_FILE_FETCH_FAILED({
+                status = fileResponse.status;
+              } catch {
+                // Network and body-read failures leave the skill just as incomplete.
+              }
+              throw diagnostics.SKILLS_WELLKNOWN_FILE_FETCH_FAILED({
                 skill: sanitizeMetadata(entry.name),
-                path: sanitizeMetadata(fp),
+                path: sanitizeMetadata(filePath),
                 status,
               });
             })
           );
-          return { ...skill, files: new Map([...skill.files, ...pairs]) };
+          return { ...skill, files: new Map([...skill.files, ...loadedFiles]) };
         },
       };
     } catch {
@@ -393,92 +534,154 @@ export class WellKnownProvider implements HostProvider {
     }
   }
 
-  private async fetchArtifact(entry: Extract<NormalizedWellKnownEntry, { version: '0.2.0' }>) {
+  private async fetchArtifactSkillByEntry(
+    entry: Extract<NormalizedWellKnownEntry, { version: '0.2.0' }>
+  ): Promise<WellKnownSkill | null> {
     try {
-      const res = await get(entry.artifactUrl, 30_000);
-      if (!res.ok) return null;
-      const bytes = await readBytes(res, MAX_UNPACKED);
-      const actual = `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
-      if (actual !== entry.digest)
-        throw D.SKILLS_WELLKNOWN_DIGEST_MISMATCH({
+      const response = await fetch(entry.artifactUrl, {
+        signal: AbortSignal.timeout(FILE_FETCH_TIMEOUT_MS),
+      });
+      if (!response.ok) return null;
+
+      const bytes = await readResponseBytes(response, MAX_ARCHIVE_UNPACKED_BYTES);
+      const actualDigest = `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
+      if (actualDigest !== entry.digest) {
+        throw diagnostics.SKILLS_WELLKNOWN_DIGEST_MISMATCH({
           skill: entry.name,
           expected: entry.digest,
-          actual,
+          actual: actualDigest,
         });
-      const ct = res.headers.get('content-type') ?? '';
-      const url = entry.artifactUrl;
+      }
+
+      const contentType = response.headers.get('content-type') ?? '';
+      // A `skill-md` artifact is the SKILL.md itself; anything else is an archive holding one.
       const { files, executables } =
         entry.type === 'skill-md'
           ? {
               files: new Map<string, WellKnownFileContent>([['SKILL.md', bytes]]),
               executables: undefined,
             }
-          : /application\/zip/.test(ct) ||
-              /\.zip$/i.test(url) ||
-              (bytes[0] === 0x50 && bytes[1] === 0x4b)
-            ? readZipArchive(bytes, { maxExtractedBytes: MAX_UNPACKED, maxEntries: MAX_FILES })
-            : /application\/(?:x-)?gzip/.test(ct) ||
-                /\.(?:tar\.gz|tgz)$/i.test(url) ||
-                (bytes[0] === 0x1f && bytes[1] === 0x8b)
-              ? this.extractTarGz(bytes)
-              : (() => {
-                  throw D.SKILLS_ARCHIVE_UNSUPPORTED_FORMAT();
-                })();
-      const md = files.get('SKILL.md');
-      if (!md) return null;
-      const content = typeof md === 'string' ? md : dec(md);
+          : this.extractArchive(bytes, entry.artifactUrl, contentType);
+
+      const skillMdBytes = files.get('SKILL.md');
+      if (!skillMdBytes) return null;
+      const content = typeof skillMdBytes === 'string' ? skillMdBytes : decodeUtf8(skillMdBytes);
       files.set('SKILL.md', content);
-      return parseSkill(content, entry, url, files, executables);
+      return parseWellKnownSkill(content, entry, entry.artifactUrl, files, executables);
     } catch (error) {
-      if (D.SKILLS_WELLKNOWN_DIGEST_MISMATCH.is(error)) throw error;
+      // Never downgrade a digest mismatch to an unverified index or download.
+      if (diagnostics.SKILLS_WELLKNOWN_DIGEST_MISMATCH.is(error)) throw error;
       return null;
     }
   }
 
-  private extractTarGz(bytes: Uint8Array) {
+  private extractArchive(
+    bytes: Uint8Array,
+    artifactUrl: string,
+    contentType: string
+  ): { files: Map<string, WellKnownFileContent>; executables: Set<string> } {
+    const isZip =
+      contentType.includes('application/zip') ||
+      /\.zip$/i.test(artifactUrl) ||
+      (bytes[0] === 0x50 && bytes[1] === 0x4b);
+    if (isZip) {
+      return readZipArchive(bytes, {
+        maxExtractedBytes: MAX_ARCHIVE_UNPACKED_BYTES,
+        maxEntries: MAX_ARCHIVE_FILES,
+      });
+    }
+
+    const isTarGz =
+      /application\/(?:x-)?gzip/.test(contentType) ||
+      /\.(?:tar\.gz|tgz)$/i.test(artifactUrl) ||
+      (bytes[0] === 0x1f && bytes[1] === 0x8b);
+    if (isTarGz) {
+      return this.extractTarGz(bytes);
+    }
+
+    throw diagnostics.SKILLS_ARCHIVE_UNSUPPORTED_FORMAT();
+  }
+
+  private extractTarGz(bytes: Uint8Array): {
+    files: Map<string, WellKnownFileContent>;
+    executables: Set<string>;
+  } {
     let tar: Buffer;
     try {
-      tar = gunzipSync(Buffer.from(bytes), { maxOutputLength: MAX_TAR });
-    } catch (err) {
+      tar = gunzipSync(Buffer.from(bytes), { maxOutputLength: MAX_TAR_BYTES });
+    } catch (error) {
       if (
-        err instanceof RangeError ||
-        (err as NodeJS.ErrnoException)?.code === 'ERR_BUFFER_TOO_LARGE'
-      )
-        throw D.SKILLS_WELLKNOWN_ARCHIVE_TOO_LARGE();
-      throw err;
+        error instanceof RangeError ||
+        (error as NodeJS.ErrnoException | undefined)?.code === 'ERR_BUFFER_TOO_LARGE'
+      ) {
+        throw diagnostics.SKILLS_WELLKNOWN_ARCHIVE_TOO_LARGE();
+      }
+      throw error;
     }
+
     const files = new Map<string, WellKnownFileContent>();
     const executables = new Set<string>();
-    let total = 0;
-    for (let o = 0; o + 512 <= tar.length;) {
-      const h = tar.subarray(o, o + 512);
-      if (h.every((b) => b === 0)) break;
-      const mode = Number.parseInt(tarStr(h, 100, 8).trim(), 8);
-      const size = Number.parseInt(tarStr(h, 124, 12).trim() || '0', 8);
-      const flag = h[156];
-      const pfx = tarStr(h, 345, 155);
-      const path = pfx ? `${pfx}/${tarStr(h, 0, 100)}` : tarStr(h, 0, 100);
-      if (!Number.isFinite(size) || size < 0)
-        throw D.SKILLS_ARCHIVE_INVALID({ reason: 'Invalid tar entry size' });
-      o += 512;
-      if (flag === 0x32 || flag === 0x31) throw D.SKILLS_ARCHIVE_LINK_ENTRY();
-      if (flag === 0 || flag === 0x30) {
-        if (o + size > tar.length)
-          throw D.SKILLS_ARCHIVE_INVALID({ reason: 'Truncated tar archive' });
-        const norm = normTarPath(path);
-        if (!norm) throw D.SKILLS_WELLKNOWN_ARCHIVE_UNSAFE_PATH({ path });
-        if ((total += size) > MAX_UNPACKED) throw D.SKILLS_WELLKNOWN_ARCHIVE_TOO_LARGE();
-        if (files.size >= MAX_FILES) throw D.SKILLS_WELLKNOWN_ARCHIVE_TOO_MANY_FILES();
-        files.set(norm, new Uint8Array(tar.subarray(o, o + size)));
-        if (mode & 0o111) executables.add(norm);
-        else executables.delete(norm);
+    let totalBytes = 0;
+
+    for (let offset = 0; offset + TAR_BLOCK_BYTES <= tar.length;) {
+      const header = tar.subarray(offset, offset + TAR_BLOCK_BYTES);
+      if (header.every((byte) => byte === 0)) break;
+
+      const name = readTarString(header, 0, 100);
+      const mode = Number.parseInt(readTarString(header, 100, 8).trim(), 8);
+      const size = Number.parseInt(readTarString(header, 124, 12).trim() || '0', 8);
+      const typeFlag = header[156];
+      const prefix = readTarString(header, 345, 155);
+      const path = prefix ? `${prefix}/${name}` : name;
+
+      if (!Number.isFinite(size) || size < 0) {
+        throw diagnostics.SKILLS_ARCHIVE_INVALID({ reason: 'Invalid tar entry size' });
       }
-      o += Math.ceil(size / 512) * 512;
+      offset += TAR_BLOCK_BYTES;
+
+      // Reject symlinks (0x32) and hard links (0x31). Skip directories and metadata entries.
+      if (typeFlag === 0x32 || typeFlag === 0x31) {
+        throw diagnostics.SKILLS_ARCHIVE_LINK_ENTRY();
+      }
+
+      if (typeFlag === 0 || typeFlag === 0x30) {
+        if (offset + size > tar.length) {
+          throw diagnostics.SKILLS_ARCHIVE_INVALID({ reason: 'Truncated tar archive' });
+        }
+        const normalizedPath = normalizeArchivePath(path);
+        if (!normalizedPath) throw diagnostics.SKILLS_WELLKNOWN_ARCHIVE_UNSAFE_PATH({ path });
+
+        totalBytes += size;
+        if (totalBytes > MAX_ARCHIVE_UNPACKED_BYTES) {
+          throw diagnostics.SKILLS_WELLKNOWN_ARCHIVE_TOO_LARGE();
+        }
+        if (files.size >= MAX_ARCHIVE_FILES) {
+          throw diagnostics.SKILLS_WELLKNOWN_ARCHIVE_TOO_MANY_FILES();
+        }
+
+        files.set(normalizedPath, new Uint8Array(tar.subarray(offset, offset + size)));
+        if (mode & 0o111) executables.add(normalizedPath);
+        else executables.delete(normalizedPath);
+      }
+
+      offset += Math.ceil(size / TAR_BLOCK_BYTES) * TAR_BLOCK_BYTES;
     }
-    if (!files.has('SKILL.md')) throw D.SKILLS_ARCHIVE_MISSING_SKILL_MD();
+
+    if (!files.has('SKILL.md')) throw diagnostics.SKILLS_ARCHIVE_MISSING_SKILL_MD();
     return { files, executables };
   }
 
+  /**
+   * Discover skills before downloading legacy supporting files. Call load()
+   * only after selection so unrelated download failures cannot block a skill.
+   *
+   * When the URL is scoped to a path, only path-relative indexes are used.
+   * If the scope yields no skills but the host publishes a root index, this
+   * throws SKILLS_WELLKNOWN_SCOPE_NOT_FOUND instead of silently widening to the
+   * root index and installing the host's entire catalog.
+   * Digest mismatches throw SKILLS_WELLKNOWN_DIGEST_MISMATCH rather than
+   * downgrading to an index or download without integrity verification.
+   */
   async discoverSkills(
     url: string,
     options: FetchAllSkillsOptions = {}
@@ -487,53 +690,67 @@ export class WellKnownProvider implements HostProvider {
       const candidates = await this.fetchIndexCandidates(url);
       let scope: { scopePath: string; rootUrl: string } | null = null;
       try {
-        const u = new URL(url);
-        const scopePath = u.pathname.replace(/\/$/, '');
-        if (scopePath) scope = { scopePath, rootUrl: `${u.protocol}//${u.host}` };
-      } catch {}
-      const scoped = scope
-        ? candidates.filter((c) => c.resolvedBaseUrl !== scope.rootUrl)
+        const parsed = new URL(url);
+        const scopePath = parsed.pathname.replace(/\/$/, '');
+        if (scopePath) scope = { scopePath, rootUrl: `${parsed.protocol}//${parsed.host}` };
+      } catch {
+        // Ignore unparseable URLs; candidates will already be empty.
+      }
+
+      const scopedCandidates = scope
+        ? candidates.filter((candidate) => candidate.resolvedBaseUrl !== scope.rootUrl)
         : candidates;
-      const incInt = options.includeInternal || shouldInstallInternalSkills();
-      for (const { entries } of scoped) {
+      const includeInternal = options.includeInternal || shouldInstallInternalSkills();
+
+      for (const { entries } of scopedCandidates) {
         const loaded = await Promise.all(
-          entries.map(async (e) => {
-            if (e.version === '0.1.0') return this.discoverLegacy(e);
-            const s = await this.fetchArtifact(e);
-            return s ? { ...s, filePaths: [...s.files.keys()], load: async () => s } : null;
+          entries.map(async (entry) => {
+            if (entry.version === '0.1.0') return this.discoverLegacySkillByEntry(entry);
+            // Artifact metadata lives inside the verified artifact, so it is fetched together.
+            const skill = await this.fetchArtifactSkillByEntry(entry);
+            return skill
+              ? { ...skill, filePaths: [...skill.files.keys()], load: async () => skill }
+              : null;
           })
         );
         const skills = loaded.filter(
-          (s): s is DiscoveredWellKnownSkill =>
-            s !== null && (incInt || !isInternalSkill(s.metadata))
+          (skill): skill is DiscoveredWellKnownSkill =>
+            skill !== null && (includeInternal || !isInternalSkill(skill.metadata))
         );
-        if (skills.length) return skills;
+        if (skills.length > 0) return skills;
       }
-      if (scope && scoped.length < candidates.length)
-        throw D.SKILLS_WELLKNOWN_SCOPE_NOT_FOUND(scope);
+
+      if (scope && scopedCandidates.length < candidates.length) {
+        throw diagnostics.SKILLS_WELLKNOWN_SCOPE_NOT_FOUND(scope);
+      }
       return [];
     } catch (error) {
-      if (D.is(error)) throw error;
+      if (diagnostics.is(error)) throw error;
       return [];
     }
   }
 
+  /** Fetch every visible skill with all of its listed files. */
   async fetchAllSkills(
     url: string,
     options: FetchAllSkillsOptions = {}
   ): Promise<WellKnownSkill[]> {
-    return Promise.all((await this.discoverSkills(url, options)).map((s) => s.load()));
+    const skills = await this.discoverSkills(url, options);
+    return Promise.all(skills.map((skill) => skill.load()));
   }
 
   toRawUrl(url: string): string {
     try {
       if (url.toLowerCase().endsWith('/skill.md')) return url;
-      const u = new URL(url);
-      const m = u.pathname.match(/\/.well-known\/(?:agent-skills|skills)\/([^/]+)\/?$/);
-      const base = m?.[1]
-        ? u.pathname.replace(/\/.well-known\/(?:agent-skills|skills)\/.*$/, '')
-        : u.pathname.replace(/\/$/, '');
-      return `${u.protocol}//${u.host}${base}/${WK_PATHS[0]}/${m?.[1] ? `${m[1]}/SKILL.md` : 'index.json'}`;
+      const parsed = new URL(url);
+      const pathMatch = parsed.pathname.match(
+        /\/.well-known\/(?:agent-skills|skills)\/([^/]+)\/?$/
+      );
+      const basePath = pathMatch?.[1]
+        ? parsed.pathname.replace(/\/.well-known\/(?:agent-skills|skills)\/.*$/, '')
+        : parsed.pathname.replace(/\/$/, '');
+      const suffix = pathMatch?.[1] ? `${pathMatch[1]}/SKILL.md` : INDEX_FILE;
+      return `${parsed.protocol}//${parsed.host}${basePath}/${WELL_KNOWN_PATHS[0]}/${suffix}`;
     } catch {
       return url;
     }
@@ -553,10 +770,13 @@ export class WellKnownProvider implements HostProvider {
 }
 
 export function computeWellKnownSkillDigest(skill: WellKnownSkill): string {
-  if ('digest' in skill.indexEntry && skill.indexEntry.digest) return skill.indexEntry.digest;
+  if ('digest' in skill.indexEntry && skill.indexEntry.digest) {
+    return skill.indexEntry.digest;
+  }
   const hash = createHash('sha256');
-  for (const path of Array.from(skill.files.keys()).sort())
+  for (const path of Array.from(skill.files.keys()).sort()) {
     hash.update(path).update('\0').update(skill.files.get(path)!).update('\0');
+  }
   return `sha256:${hash.digest('hex')}`;
 }
 

@@ -5,61 +5,93 @@ import { diagnostics } from '../diagnostics.ts';
 import { getGitHubHost, isGitHubHost } from './github-host.ts';
 import { isCommitSha } from './git.ts';
 
+/** A GitHub `owner/repo`: the characters GitHub allows, never a `.` or `..` repo. */
 export const GITHUB_FULL_NAME = /^[A-Za-z0-9-]+\/(?!\.\.?$)[A-Za-z0-9._-]+$/;
-const ALIASES: Record<string, string> = {
+
+const SOURCE_ALIASES: Record<string, string> = {
   'coinbase/agentWallet': 'coinbase/agentic-wallet-skills',
   'vercel-labs/vercel-skills': 'vercel-labs/agent-skills',
 };
 
-type WebUrl = { origin: string; host: string; hostname: string; segments: string[] };
-const tryUrl = (s: string) => {
+/** An http(s) URL split into parts. The query and fragment are dropped. */
+interface WebUrl {
+  /** `scheme://authority`, userinfo and port kept; `https` when the input has no scheme. */
+  origin: string;
+  /** Lowercase host with port, without userinfo. */
+  host: string;
+  /** Lowercase host without port or userinfo. */
+  hostname: string;
+  /**
+   * Raw path segments, empty ones dropped. Unlike `new URL`, `.` and `..` stay
+   * as-is, so `sanitizeSubpath` still sees them.
+   */
+  segments: string[];
+}
+
+function tryParseUrl(input: string): URL | null {
   try {
-    return new URL(s);
+    return new URL(input);
   } catch {
     return null;
   }
-};
-const dec = (s: string) => {
+}
+
+function decodePercentEncoded(value: string): string {
   try {
-    return decodeURIComponent(s);
+    return decodeURIComponent(value);
   } catch {
-    return s;
+    return value;
   }
-};
-const mkSrc = (
+}
+
+function buildParsedSource(
   type: ParsedSource['type'],
   url: string,
   ref?: string,
   subpath?: string,
   skillFilter?: string
-): ParsedSource => ({
-  type,
-  url,
-  ...(ref ? { ref } : {}),
-  ...(subpath ? { subpath } : {}),
-  ...(skillFilter ? { skillFilter } : {}),
-});
+): ParsedSource {
+  return {
+    type,
+    url,
+    ...(ref ? { ref } : {}),
+    ...(subpath ? { subpath } : {}),
+    ...(skillFilter ? { skillFilter } : {}),
+  };
+}
 
+/**
+ * Extract owner/repo (or group/subgroup/repo for GitLab) from a parsed source
+ * for lockfile tracking and telemetry. Returns null for local/download sources.
+ */
 export function getOwnerRepo(parsed: ParsedSource): string | null {
   if (parsed.type === 'local' || parsed.type === 'download') return null;
-  const ssh = parsed.url.match(/^git@[^:]+:(.+)$/);
-  const p = ssh
-    ? ssh[1]!.replace(/\.git$/, '')
+
+  const sshMatch = parsed.url.match(/^git@[^:]+:(.+)$/);
+  const path = sshMatch
+    ? sshMatch[1]!.replace(/\.git$/, '')
     : /^(ssh|https?):\/\//.test(parsed.url)
-      ? tryUrl(parsed.url)
+      ? tryParseUrl(parsed.url)
           ?.pathname.slice(1)
           .replace(/\.git$/, '')
       : null;
-  return p?.includes('/') ? p : null;
+  return path?.includes('/') ? path : null;
 }
 
 export function parseOwnerRepo(ownerRepo: string): { owner: string; repo: string } | null {
-  const m = ownerRepo.match(/^([^/]+)\/([^/]+)$/);
-  return m ? { owner: m[1]!, repo: m[2]! } : null;
+  const match = ownerRepo.match(/^([^/]+)\/([^/]+)$/);
+  return match ? { owner: match[1]!, repo: match[2]! } : null;
 }
 
+/**
+ * Look up a GitHub.com repository. `fullName` is its canonical `owner/repo`
+ * (GitHub follows renames and transfers).
+ */
 export async function fetchGitHubRepoInfo(owner: string, repo: string) {
   if (!GITHUB_FULL_NAME.test(`${owner}/${repo}`)) return null;
+  // Loaded lazily: blob.ts imports this module. The anonymous request falls back
+  // to GITHUB_TOKEN/GH_TOKEN or `gh api` when GitHub rate-limits this IP, so a
+  // public repo is not reported as "unknown" (which skips install telemetry).
   const [{ fetchRepoInfo }, { getGitHubToken }] = await Promise.all([
     import('./blob.ts'),
     import('../lock/global.ts'),
@@ -67,134 +99,231 @@ export async function fetchGitHubRepoInfo(owner: string, repo: string) {
   return fetchRepoInfo(`${owner}/${repo}`, getGitHubToken);
 }
 
+/**
+ * Check if a GitHub repository is private.
+ * Returns true if private, false if public, null if unable to determine.
+ */
 export async function isRepoPrivate(owner: string, repo: string): Promise<boolean | null> {
   return (await fetchGitHubRepoInfo(owner, repo))?.private ?? null;
 }
 
+/**
+ * Point a GitHub.com source at its canonical `owner/repo`, keeping ref, subpath,
+ * and skill filter. Returns `parsed` itself when there is nothing to change.
+ */
 export function withCanonicalGitHubRepo(
   parsed: ParsedSource,
   fullName: string | null | undefined
 ): ParsedSource {
-  return parsed.type !== 'github' || !fullName || getOwnerRepo(parsed) === fullName
-    ? parsed
-    : { ...parsed, url: `https://github.com/${fullName}.git` };
+  if (parsed.type !== 'github' || !fullName || getOwnerRepo(parsed) === fullName) return parsed;
+  return { ...parsed, url: `https://github.com/${fullName}.git` };
 }
 
+/** The GitHub API lookup for a `github` source, or null for any other source. */
 export function lookupGitHubRepo(parsed: ParsedSource) {
-  const or = parsed.type === 'github' ? parseOwnerRepo(getOwnerRepo(parsed) ?? '') : null;
-  return or ? fetchGitHubRepoInfo(or.owner, or.repo) : Promise.resolve(null);
+  const ownerRepo = parsed.type === 'github' ? parseOwnerRepo(getOwnerRepo(parsed) ?? '') : null;
+  return ownerRepo ? fetchGitHubRepoInfo(ownerRepo.owner, ownerRepo.repo) : Promise.resolve(null);
 }
 
+/** Reject subpaths containing ".." segments that could escape the repository root. */
 export function sanitizeSubpath(subpath: string): string {
-  if (subpath.replace(/\\/g, '/').split('/').includes('..'))
+  if (subpath.replace(/\\/g, '/').split('/').includes('..')) {
     throw diagnostics.SKILLS_UNSAFE_SUBPATH({ subpath });
+  }
   return subpath;
 }
 
 function splitWebUrl(input: string, requireScheme: boolean): WebUrl | null {
-  const [, scheme, auth, path] = input.match(/^(?:(https?):\/\/)?([^/?#]*)([^?#]*)/i)!;
-  if (!auth || (requireScheme && !scheme)) return null;
-  const host = auth.replace(/^[^@]*@/, '').toLowerCase();
+  const [, scheme, authority, path] = input.match(/^(?:(https?):\/\/)?([^/?#]*)([^?#]*)/i)!;
+  if (!authority || (requireScheme && !scheme)) return null;
+  const host = authority.replace(/^[^@]*@/, '').toLowerCase();
   return {
-    origin: `${scheme?.toLowerCase() ?? 'https'}://${auth}`,
+    origin: `${scheme?.toLowerCase() ?? 'https'}://${authority}`,
     host,
     hostname: host.replace(/:\d*$/, ''),
     segments: path!.split('/').filter(Boolean),
   };
 }
 
-const onHost = (input: string, host: string) => {
-  const u = splitWebUrl(input, false);
-  return u && (u.hostname === host || u.hostname === `www.${host}`) ? u : null;
-};
+/** `input` split into parts when its host is `host` or `www.{host}`, scheme optional. */
+function webUrlOnHost(input: string, host: string): WebUrl | null {
+  const url = splitWebUrl(input, false);
+  return url && (url.hostname === host || url.hostname === `www.${host}`) ? url : null;
+}
 
-const treeParts = (segs: string[]) => {
-  const [ref, ...sub] = segs.map(dec);
-  return { ref: ref!, subpath: sub.length ? sanitizeSubpath(sub.join('/')) : undefined };
-};
+function treeRefAndSubpath(segments: string[]): { ref: string; subpath?: string } {
+  const [ref, ...subpathParts] = segments.map(decodePercentEncoded);
+  return {
+    ref: ref!,
+    subpath: subpathParts.length > 0 ? sanitizeSubpath(subpathParts.join('/')) : undefined,
+  };
+}
 
-function parseGitHubWeb(u: WebUrl, type: 'github' | 'git', fRef?: string, fSkill?: string) {
-  const [owner, rawRepo, marker, ...rest] = u.segments;
+/**
+ * A GitHub web URL (`/owner/repo[.git][/tree/ref[/subpath]]`) on github.com or
+ * an Enterprise host. Other pages under the repo (`/blob/...`, `/issues`)
+ * resolve to the repo itself.
+ */
+function parseGitHubWebUrl(
+  url: WebUrl,
+  type: 'github' | 'git',
+  fragmentRef?: string,
+  fragmentSkillFilter?: string
+): ParsedSource | null {
+  const [owner, rawRepo, marker, ...rest] = url.segments;
   const repo = rawRepo?.replace(/\.git$/, '');
   if (!owner || !repo) return null;
-  const t = marker === 'tree' && rest.length ? treeParts(rest) : undefined;
-  const orig = type === 'github' ? 'https://github.com' : u.origin;
-  return mkSrc(type, `${orig}/${owner}/${repo}.git`, t?.ref ?? fRef, t?.subpath, fSkill);
+  const tree = marker === 'tree' && rest.length > 0 ? treeRefAndSubpath(rest) : undefined;
+  const origin = type === 'github' ? 'https://github.com' : url.origin;
+  return buildParsedSource(
+    type,
+    `${origin}/${owner}/${repo}.git`,
+    tree?.ref ?? fragmentRef,
+    tree?.subpath,
+    fragmentSkillFilter
+  );
 }
 
-function parseGitLabWeb(u: WebUrl, anyPage: boolean, fRef?: string, fSkill?: string) {
-  const dash = u.segments.indexOf('-');
-  const repoSegs = dash < 0 ? u.segments : u.segments.slice(0, dash);
-  const isTree = dash > 0 && u.segments[dash + 1] === 'tree' && u.segments.length > dash + 2;
-  if (!isTree && !(anyPage && repoSegs.length >= 2)) return null;
-  const t = isTree ? treeParts(u.segments.slice(dash + 2)) : undefined;
-  const repoPath = repoSegs.join('/').replace(/\.git$/, '');
-  return mkSrc('gitlab', `${u.origin}/${repoPath}.git`, t?.ref ?? fRef, t?.subpath, fSkill);
+/**
+ * A GitLab web URL (`/group/sub/repo/-/tree/ref/path`). Subgroups of any depth
+ * work because GitLab ends the repo path at `-`. Returns null without `/-/tree/{ref}`,
+ * unless `anyPage` is set (gitlab.com).
+ */
+function parseGitLabWebUrl(
+  url: WebUrl,
+  anyPage: boolean,
+  fragmentRef?: string,
+  fragmentSkillFilter?: string
+): ParsedSource | null {
+  const dashIndex = url.segments.indexOf('-');
+  const repoSegments = dashIndex < 0 ? url.segments : url.segments.slice(0, dashIndex);
+  const isTree =
+    dashIndex > 0 && url.segments[dashIndex + 1] === 'tree' && url.segments.length > dashIndex + 2;
+  if (!isTree && !(anyPage && repoSegments.length >= 2)) return null;
+
+  const tree = isTree ? treeRefAndSubpath(url.segments.slice(dashIndex + 2)) : undefined;
+  const repoPath = repoSegments.join('/').replace(/\.git$/, '');
+  return buildParsedSource(
+    'gitlab',
+    `${url.origin}/${repoPath}.git`,
+    tree?.ref ?? fragmentRef,
+    tree?.subpath,
+    fragmentSkillFilter
+  );
 }
 
-function matchMirrored(pathname: string) {
-  const hm = pathname.match(
+/**
+ * Match a GitHub or GitLab repo path embedded in a proxy/mirror URL path, e.g.
+ * `/github.com/owner/repo` or `/https://github.com/owner/repo/tree/main/skill`.
+ */
+function matchMirroredRepoPath(
+  pathname: string
+): { base: string; ref?: string; subpath?: string } | null {
+  const hostMatch = pathname.match(
     /^(\/(?:.*?\/)?(?:https?:\/\/?)?(?:www\.)?(github|gitlab)\.com)(\/.*)$/i
   );
-  if (!hm) return null;
-  const rm =
-    hm[2]!.toLowerCase() === 'github'
-      ? hm[3]!.match(/^(\/[^/]+\/[^/]+?)(?:\.git)?(?:\/tree\/([^/]+)(?:\/(.+?))?)?\/?$/)
-      : hm[3]!.match(
+  if (!hostMatch) return null;
+
+  const [, prefix, kind, rest] = hostMatch;
+  const repoMatch =
+    kind!.toLowerCase() === 'github'
+      ? rest!.match(/^(\/[^/]+\/[^/]+?)(?:\.git)?(?:\/tree\/([^/]+)(?:\/(.+?))?)?\/?$/)
+      : rest!.match(
           /^(\/[^/]+(?:\/[^/]+)*?\/[^/]+?)(?:\.git)?(?:\/-\/tree\/([^/]+)(?:\/(.+?))?)?\/?$/
         );
-  return rm ? { base: `${hm[1]}${rm[1]}`, ref: rm[2], subpath: rm[3] } : null;
+  if (!repoMatch) return null;
+
+  const [, repoPath, ref, subpath] = repoMatch;
+  return { base: `${prefix}${repoPath}`, ref, subpath };
 }
 
-function parseMirrored(input: string, fRef?: string, fSkill?: string) {
-  const u = /^https?:\/\//i.test(input) ? tryUrl(input) : null;
-  const m = u && matchMirrored(u.pathname);
-  if (!u || !m) return null;
-  u.pathname = `${m.base}.git`;
-  u.search = u.hash = '';
-  const sub = m.subpath ? sanitizeSubpath(dec(m.subpath)) : undefined;
-  return mkSrc('git', u.toString(), m.ref ? dec(m.ref) : fRef, sub, fSkill);
+/**
+ * Parse a proxy or mirror URL that embeds a GitHub/GitLab repo in its path.
+ * Keeps the proxy host so the clone goes through it (#2079).
+ */
+function parseMirroredRepoSource(
+  input: string,
+  fragmentRef?: string,
+  fragmentSkillFilter?: string
+): ParsedSource | null {
+  const parsed = /^https?:\/\//i.test(input) ? tryParseUrl(input) : null;
+  const mirrored = parsed && matchMirroredRepoPath(parsed.pathname);
+  if (!parsed || !mirrored) return null;
+
+  parsed.pathname = `${mirrored.base}.git`;
+  parsed.search = '';
+  parsed.hash = '';
+  const ref = mirrored.ref ? decodePercentEncoded(mirrored.ref) : fragmentRef;
+  const subpath = mirrored.subpath
+    ? sanitizeSubpath(decodePercentEncoded(mirrored.subpath))
+    : undefined;
+  return buildParsedSource('git', parsed.toString(), ref, subpath, fragmentSkillFilter);
 }
 
-function parseAzure(input: string, fRef?: string, fSkill?: string) {
-  const u = /^https?:\/\//.test(input) ? tryUrl(input) : null;
-  if (!u) return null;
-  const segs = u.pathname.split('/').filter(Boolean);
-  const gi = segs.indexOf('_git');
-  const repo = gi >= 0 && gi < segs.length - 1 ? segs[gi + 1]!.replace(/\.git$/, '') : '';
+/**
+ * Parse Azure Repos HTTPS URLs (cloud and Server), identified by `/_git/{repo}`.
+ * Query `version` supports GB (branch) and GT (tag); GC (commit) is omitted
+ * because `git clone --branch` cannot check out a SHA.
+ */
+function parseAzureReposSource(
+  input: string,
+  fragmentRef?: string,
+  fragmentSkillFilter?: string
+): ParsedSource | null {
+  const parsed = /^https?:\/\//.test(input) ? tryParseUrl(input) : null;
+  if (!parsed) return null;
+
+  const segments = parsed.pathname.split('/').filter(Boolean);
+  const gitIndex = segments.indexOf('_git');
+  const repo =
+    gitIndex >= 0 && gitIndex < segments.length - 1
+      ? segments[gitIndex + 1]!.replace(/\.git$/, '')
+      : '';
   if (!repo) return null;
+
   const clonePath =
-    '/' + [...segs.slice(0, gi), '_git', repo].map((s) => encodeURIComponent(dec(s))).join('/');
-  const ref = /^(?:GB|GT)(.+)$/i.exec(u.searchParams.get('version') ?? '')?.[1] || fRef;
-  const p = u.searchParams.get('path');
-  return mkSrc(
+    '/' +
+    [...segments.slice(0, gitIndex), '_git', repo]
+      .map((segment) => encodeURIComponent(decodePercentEncoded(segment)))
+      .join('/');
+  const versionRef = /^(?:GB|GT)(.+)$/i.exec(parsed.searchParams.get('version') ?? '')?.[1];
+  const pathParam = parsed.searchParams.get('path');
+  const subpath = pathParam ? sanitizeSubpath(pathParam.replace(/^\/+/, '')) : undefined;
+  return buildParsedSource(
     'git',
-    `${u.protocol}//${u.host}${clonePath}`,
-    ref,
-    p ? sanitizeSubpath(p.replace(/^\/+/, '')) : undefined,
-    fSkill
+    `${parsed.protocol}//${parsed.host}${clonePath}`,
+    versionRef || fragmentRef,
+    subpath,
+    fragmentSkillFilter
   );
 }
 
-const isLocalPath = (s: string) =>
-  isAbsolute(s) ||
-  /^(?:\.\.?$|\.\.?\/|[a-zA-Z]:[/\\])/.test(s) ||
-  (sep === '\\' && /^\.\.?\\/.test(s));
+function isLocalPath(input: string): boolean {
+  return (
+    isAbsolute(input) ||
+    /^(?:\.\.?$|\.\.?\/|[a-zA-Z]:[/\\])/.test(input) ||
+    (sep === '\\' && /^\.\.?\\/.test(input))
+  );
+}
 
-function looksLikeGit(input: string): boolean {
+function looksLikeGitSource(input: string): boolean {
   if (/^(?:github:|gitlab:|git@|(?:ssh|https?):\/\/.+\.git(?:$|[/?]))/i.test(input)) return true;
   if (/^https?:\/\//.test(input)) {
-    const u = tryUrl(input);
-    if (u) {
-      const p = u.pathname;
-      if (isGitHubHost(u.host))
-        return /^\/[^/]+\/[^/]+(?:\.git)?(?:\/tree\/[^/]+(?:\/.*)?)?\/?$/.test(p);
-      if (u.hostname === 'gitlab.com')
-        return /^\/.+?\/[^/]+(?:\.git)?(?:\/-\/tree\/[^/]+(?:\/.*)?)?\/?$/.test(p);
-      if (/^\/.+?\/-\/tree\/[^/]+(?:\/.*)?$/.test(p) || matchMirrored(p)) return true;
-      const segs = p.split('/').filter(Boolean);
-      const gi = segs.indexOf('_git');
-      if (gi >= 0 && gi < segs.length - 1) return true;
+    const parsed = tryParseUrl(input);
+    if (parsed) {
+      const { pathname } = parsed;
+      if (isGitHubHost(parsed.host)) {
+        return /^\/[^/]+\/[^/]+(?:\.git)?(?:\/tree\/[^/]+(?:\/.*)?)?\/?$/.test(pathname);
+      }
+      if (parsed.hostname === 'gitlab.com') {
+        return /^\/.+?\/[^/]+(?:\.git)?(?:\/-\/tree\/[^/]+(?:\/.*)?)?\/?$/.test(pathname);
+      }
+      if (/^\/.+?\/-\/tree\/[^/]+(?:\/.*)?$/.test(pathname) || matchMirroredRepoPath(pathname)) {
+        return true;
+      }
+      const segments = pathname.split('/').filter(Boolean);
+      const gitIndex = segments.indexOf('_git');
+      if (gitIndex >= 0 && gitIndex < segments.length - 1) return true;
     }
   }
   return (
@@ -204,47 +333,97 @@ function looksLikeGit(input: string): boolean {
   );
 }
 
-function parseFrag(input: string) {
-  const hi = input.indexOf('#');
-  if (hi < 0) return { base: input };
-  const [base, frag] = [input.slice(0, hi), input.slice(hi + 1)];
-  if (!frag || !looksLikeGit(base)) return { base: input };
-  const ai = frag.indexOf('@');
-  if (ai < 0) return { base, ref: dec(frag) };
-  const [ref, skill] = [frag.slice(0, ai), frag.slice(ai + 1)];
-  return { base, ref: ref ? dec(ref) : undefined, skillFilter: skill ? dec(skill) : undefined };
+function parseFragmentRef(input: string): {
+  inputWithoutFragment: string;
+  ref?: string;
+  skillFilter?: string;
+} {
+  const hashIndex = input.indexOf('#');
+  if (hashIndex < 0) return { inputWithoutFragment: input };
+
+  const inputWithoutFragment = input.slice(0, hashIndex);
+  const fragment = input.slice(hashIndex + 1);
+  // Treat URL fragments as git refs only for git-like sources so generic well-known URLs are unchanged.
+  if (!fragment || !looksLikeGitSource(inputWithoutFragment)) {
+    return { inputWithoutFragment: input };
+  }
+
+  const atIndex = fragment.indexOf('@');
+  if (atIndex < 0) return { inputWithoutFragment, ref: decodePercentEncoded(fragment) };
+
+  const ref = fragment.slice(0, atIndex);
+  const skillFilter = fragment.slice(atIndex + 1);
+  return {
+    inputWithoutFragment,
+    ref: ref ? decodePercentEncoded(ref) : undefined,
+    skillFilter: skillFilter ? decodePercentEncoded(skillFilter) : undefined,
+  };
 }
 
-function isHostedArtifact(input: string): boolean {
-  const u = tryUrl(input);
-  if (!u) return false;
-  const host = u.hostname.toLowerCase();
+/**
+ * `owner/repo@name` selects a skill, except a version tag (`v1.2.3`, `1.2.3`, `v1.2`)
+ * or full commit SHA in that position acts as a checkout pin (`owner/repo#ref`).
+ * A single number like `v2` is ambiguous and stays a skill name (#2526).
+ */
+function isVersionPin(value: string): boolean {
+  return (
+    /^v?\d+(?:\.\d+)+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(value) || isCommitSha(value)
+  );
+}
+
+function isHostedArtifactUrl(input: string): boolean {
+  const parsed = tryParseUrl(input);
+  if (!parsed) return false;
+  const host = parsed.hostname.toLowerCase();
   if (
     ['raw.githubusercontent.com', 'codeload.github.com', 'objects.githubusercontent.com'].includes(
       host
     )
-  )
+  ) {
     return true;
-  if (host === 'github.com')
+  }
+  if (host === 'github.com') {
     return /^\/[^/]+\/[^/]+\/(?:archive\/|raw\/|releases\/(?:download\/|latest\/download\/))/.test(
-      u.pathname
+      parsed.pathname
     );
-  return host === 'gitlab.com' && /\/-\/(?:archive|raw)\//.test(u.pathname);
+  }
+  return host === 'gitlab.com' && /\/-\/(?:archive|raw)\//.test(parsed.pathname);
 }
 
-function isWellKnown(input: string): boolean {
+function isWellKnownUrl(input: string): boolean {
   if (!/^https?:\/\//.test(input) || input.endsWith('.git')) return false;
-  const u = tryUrl(input);
-  return !!u && !['github.com', 'gitlab.com', 'raw.githubusercontent.com'].includes(u.hostname);
+  const parsed = tryParseUrl(input);
+  return (
+    !!parsed && !['github.com', 'gitlab.com', 'raw.githubusercontent.com'].includes(parsed.hostname)
+  );
 }
 
-const isBareDomain = (s: string) =>
-  !/\.git$/i.test(s) &&
-  /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.(?:[a-z]{2,}|xn--[a-z0-9-]{2,})(?::\d+)?$/i.test(
-    s
-  ) &&
-  isWellKnown(`https://${s}`);
+function isBareDomain(input: string): boolean {
+  return (
+    !/\.git$/i.test(input) &&
+    /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.(?:[a-z]{2,}|xn--[a-z0-9-]{2,})(?::\d+)?$/i.test(
+      input
+    ) &&
+    isWellKnownUrl(`https://${input}`)
+  );
+}
 
+function hasExistingLocalTarget(input: string, cwd = process.cwd()): boolean {
+  return [input, `${input}.git`].some((candidateName) => {
+    try {
+      lstatSync(resolve(cwd, candidateName));
+      return true;
+    } catch {
+      return false;
+    }
+  });
+}
+
+/**
+ * Parse a source string into a structured format.
+ * `githubHost` pins `owner/repo` shorthand to a host regardless of GH_HOST,
+ * for inputs known to come from github.com (e.g. a public lock entry).
+ */
 export function parseSource(
   input: string,
   options: { githubHost?: string; cwd?: string } = {}
@@ -254,92 +433,123 @@ export function parseSource(
     return { type: 'local', url: localPath, localPath };
   }
 
-  const { base, ref: fRef, skillFilter: fSkill } = parseFrag(input);
-  input = ALIASES[base] ?? base;
+  const {
+    inputWithoutFragment,
+    ref: fragmentRef,
+    skillFilter: fragmentSkillFilter,
+  } = parseFragmentRef(input);
+  input = SOURCE_ALIASES[inputWithoutFragment] ?? inputWithoutFragment;
 
-  const pfx = input.match(/^(github|gitlab):(.+)$/);
-  if (pfx) {
-    const next = pfx[1] === 'gitlab' ? `https://gitlab.com/${pfx[2]}` : pfx[2]!;
-    const frag =
-      !fRef && !fSkill
+  const prefixMatch = input.match(/^(github|gitlab):(.+)$/);
+  if (prefixMatch) {
+    const expanded =
+      prefixMatch[1] === 'gitlab' ? `https://gitlab.com/${prefixMatch[2]}` : prefixMatch[2]!;
+    const fragment =
+      !fragmentRef && !fragmentSkillFilter
         ? ''
-        : `#${fRef ? encodeURIComponent(fRef) : ''}${fSkill ? `@${encodeURIComponent(fSkill)}` : ''}`;
-    return parseSource(`${next}${frag}`);
-  }
-  if (isHostedArtifact(input)) return { type: 'download', url: input };
-
-  const ent = splitWebUrl(input, true);
-  if (ent && ent.host !== 'github.com' && isGitHubHost(ent.host)) {
-    const r = parseGitHubWeb(ent, 'git', fRef, fSkill);
-    if (r) return r;
+        : `#${fragmentRef ? encodeURIComponent(fragmentRef) : ''}${fragmentSkillFilter ? `@${encodeURIComponent(fragmentSkillFilter)}` : ''}`;
+    return parseSource(`${expanded}${fragment}`);
   }
 
-  const ssh = input.match(/^git@([^:]+):([^/]+)\/([^/]+?)(?:\.git)?\/tree\/([^/]+)(?:\/(.+))?$/);
-  if (ssh && isGitHubHost(ssh[1]!))
-    return mkSrc(
+  // Hosted raw files and archive/release assets must be downloaded directly,
+  // not normalized to their parent repository and cloned.
+  if (isHostedArtifactUrl(input)) {
+    return { type: 'download', url: input };
+  }
+
+  // Explicit GitHub Enterprise URL: use generic git handling because GitHub.com
+  // API/blob fast paths target the public host.
+  const enterpriseUrl = splitWebUrl(input, true);
+  if (enterpriseUrl && enterpriseUrl.host !== 'github.com' && isGitHubHost(enterpriseUrl.host)) {
+    const enterprise = parseGitHubWebUrl(enterpriseUrl, 'git', fragmentRef, fragmentSkillFilter);
+    if (enterprise) return enterprise;
+  }
+
+  const sshTreeMatch = input.match(
+    /^git@([^:]+):([^/]+)\/([^/]+?)(?:\.git)?\/tree\/([^/]+)(?:\/(.+))?$/
+  );
+  if (sshTreeMatch && isGitHubHost(sshTreeMatch[1]!)) {
+    const [, host, owner, repo, ref, subpath] = sshTreeMatch;
+    return buildParsedSource(
       'git',
-      `git@${ssh[1]}:${ssh[2]}/${ssh[3]}.git`,
-      ssh[4],
-      ssh[5] ? sanitizeSubpath(ssh[5]) : undefined,
-      fSkill
+      `git@${host}:${owner}/${repo}.git`,
+      ref,
+      subpath ? sanitizeSubpath(subpath) : undefined,
+      fragmentSkillFilter
     );
-
-  const gh = onHost(input, 'github.com');
-  const glCom = onHost(input, 'gitlab.com');
-  const glUrl = glCom ? { ...glCom, origin: 'https://gitlab.com' } : splitWebUrl(input, true);
-  const matched =
-    (gh && parseGitHubWeb(gh, 'github', fRef, fSkill)) ||
-    (glUrl && parseGitLabWeb(glUrl, !!glCom, fRef, fSkill)) ||
-    parseMirrored(input, fRef, fSkill) ||
-    parseAzure(input, fRef, fSkill);
-  if (matched) return matched;
-
-  const githubHost = options.githubHost ?? getGitHubHost();
-  const shortType = githubHost === 'github.com' ? 'github' : 'git';
-  if (!input.includes(':') && !/^[./]/.test(input)) {
-    const at = input.match(/^([^/]+)\/([^/@]+)@(.+)$/);
-    if (at) {
-      const url = `https://${githubHost}/${at[1]}/${at[2]}.git`;
-      const isPin =
-        /^v?\d+(?:\.\d+)+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(at[3]!) ||
-        isCommitSha(at[3]!);
-      return !fRef && !fSkill && isPin
-        ? { type: shortType, url, ref: at[3] }
-        : mkSrc(shortType, url, fRef, undefined, fSkill || at[3]);
-    }
-    const sh = input.match(/^([^/]+)\/([^/]+)(?:\/(.+?))?\/?$/);
-    if (sh)
-      return {
-        type: shortType,
-        url: `https://${githubHost}/${sh[1]}/${sh[2]}.git`,
-        ...(fRef ? { ref: fRef } : {}),
-        subpath: sh[3] ? sanitizeSubpath(sh[3]) : sh[3],
-        ...(fSkill ? { skillFilter: fSkill } : {}),
-      };
   }
 
-  if (isWellKnown(input)) return { type: 'well-known', url: input };
-  if (
-    isBareDomain(input) &&
-    ![input, `${input}.git`].some((n) => {
-      try {
-        lstatSync(resolve(options.cwd ?? process.cwd(), n));
-        return true;
-      } catch {
-        return false;
+  // Web URLs are split by hand rather than with `new URL`, which would drop `..`
+  // segments before `sanitizeSubpath` sees them, and query/fragment are ignored
+  // (e.g. GitLab `?ref_type=heads`, #2122).
+  const githubUrl = webUrlOnHost(input, 'github.com');
+  const gitlabComUrl = webUrlOnHost(input, 'gitlab.com');
+  const gitlabUrl = gitlabComUrl
+    ? { ...gitlabComUrl, origin: 'https://gitlab.com' }
+    : splitWebUrl(input, true);
+  const matchedUrl =
+    (githubUrl && parseGitHubWebUrl(githubUrl, 'github', fragmentRef, fragmentSkillFilter)) ||
+    (gitlabUrl && parseGitLabWebUrl(gitlabUrl, !!gitlabComUrl, fragmentRef, fragmentSkillFilter)) ||
+    parseMirroredRepoSource(input, fragmentRef, fragmentSkillFilter) ||
+    parseAzureReposSource(input, fragmentRef, fragmentSkillFilter);
+  if (matchedUrl) return matchedUrl;
+
+  // GitHub shorthand (owner/repo, owner/repo/subpath, owner/repo@skill).
+  // Enterprise shorthand uses generic `git` since GitHub.com API optimizations don't apply.
+  const githubHost = options.githubHost ?? getGitHubHost();
+  const shorthandType = githubHost === 'github.com' ? 'github' : 'git';
+  if (!input.includes(':') && !/^[./]/.test(input)) {
+    const atSkillMatch = input.match(/^([^/]+)\/([^/@]+)@(.+)$/);
+    if (atSkillMatch) {
+      const [, owner, repo, skillOrPin] = atSkillMatch;
+      const url = `https://${githubHost}/${owner}/${repo}.git`;
+      if (!fragmentRef && !fragmentSkillFilter && isVersionPin(skillOrPin!)) {
+        return { type: shorthandType, url, ref: skillOrPin };
       }
-    })
-  )
+      return buildParsedSource(
+        shorthandType,
+        url,
+        fragmentRef,
+        undefined,
+        fragmentSkillFilter || skillOrPin
+      );
+    }
+
+    const shorthandMatch = input.match(/^([^/]+)\/([^/]+)(?:\/(.+?))?\/?$/);
+    if (shorthandMatch) {
+      const [, owner, repo, subpath] = shorthandMatch;
+      return {
+        type: shorthandType,
+        url: `https://${githubHost}/${owner}/${repo}.git`,
+        ...(fragmentRef ? { ref: fragmentRef } : {}),
+        subpath: subpath ? sanitizeSubpath(subpath) : subpath,
+        ...(fragmentSkillFilter ? { skillFilter: fragmentSkillFilter } : {}),
+      };
+    }
+  }
+
+  // Well-known skills: arbitrary HTTP(S) URLs that aren't GitHub/GitLab.
+  // Callers try well-known discovery first, then fall back to direct download.
+  if (isWellKnownUrl(input)) {
+    return { type: 'well-known', url: input };
+  }
+
+  // Bare domain (e.g. "openagreements.org"): route to well-known over HTTPS
+  // unless a matching local entry or "<input>.git" exists in cwd.
+  if (isBareDomain(input) && !hasExistingLocalTarget(input, options.cwd)) {
     return { type: 'well-known', url: `https://${input}` };
-  return mkSrc('git', input, fRef, undefined, fSkill);
+  }
+
+  return buildParsedSource('git', input, fragmentRef, undefined, fragmentSkillFilter);
 }
 
+/** An HTTP pack can select a skill for `add` with a `#@name` fragment. */
 export function parseAddSource(input: string): ParsedSource {
-  const sel = input.match(/^(https?:\/\/[^#]+)#@(.*)$/s);
-  if (sel) {
-    const source = parseSource(sel[1]!);
+  const selectorMatch = input.match(/^(https?:\/\/[^#]+)#@(.*)$/s);
+  if (selectorMatch) {
+    const source = parseSource(selectorMatch[1]!);
     if (source.type === 'well-known') {
-      const skillFilter = dec(sel[2]!);
+      const skillFilter = decodePercentEncoded(selectorMatch[2]!);
       if (!skillFilter.trim() || /[\p{Cc}\u2028\u2029]/u.test(skillFilter)) {
         throw diagnostics.SKILLS_INVALID_OPTION_VALUE({
           option: '#@skill',

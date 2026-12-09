@@ -5,318 +5,580 @@ import { formatList, kebabToTitle, shortenPath } from '../../ui/format.ts';
 import { stripTerminalEscapes } from '../../skills/sanitize.ts';
 import { diagnostics, warn } from '../../diagnostics.ts';
 import { getSkillDisplayName } from '../../skills/discovery.ts';
-import * as inst from '../../agents/installer.ts';
+import {
+  findCategoryDirSkills,
+  getCanonicalPath,
+  getInstallPath,
+  isSkillInstalled,
+  type InstallMode,
+} from '../../agents/installer.ts';
 import { agents, isUniversalAgent, readsCanonicalGlobally } from '../../agents/definitions.ts';
-import type { Skill as S, AgentType as A } from '../../types.ts';
+import type { Skill, AgentType } from '../../types.ts';
 import { getUpdateNotice } from '../update/notice.ts';
-import * as T from './targets.ts';
+import { EVE_AGENT_LABEL, targetDisplayName, targetKey, type InstallTarget } from './targets.ts';
 import type { TargetInstallResult } from './pipeline.ts';
-import * as gi from '../../utils/gitignore.ts';
+import {
+  addPathsToGitignore,
+  collectInstalledPathsForGitignore,
+  GITIGNORE_END_MARKER,
+  GITIGNORE_START_MARKER,
+} from '../../utils/gitignore.ts';
 
+/** An agent category directory (#1723) at a planned install path, with its nested skills. */
 export interface CategoryConflict {
   path: string;
   skills: string[];
 }
+
+export type CategoryConflictMap = Map<string, Map<string, CategoryConflict>>;
+
+export interface InstallPlan {
+  overwriteStatus: Map<string, Map<string, boolean>>;
+  categoryConflicts: CategoryConflictMap;
+}
+
 export const DONE_OUTRO =
   pc.green('Done!') + pc.dim('  Review skills before use; they run with full agent permissions.');
-type Mode = inst.InstallMode;
-type Tgt = T.InstallTarget;
-type CCMap = Map<string, Map<string, CategoryConflict>>;
-type Plan = { overwriteStatus: Map<string, Map<string, boolean>>; categoryConflicts: CCMap };
-type CopyRow = { agent: string; path: string; skipReason?: string };
-type ResRow = { agent: string; symlinkFailed?: boolean; skipped?: boolean; skipReason?: string };
-type SumItem = { name: string; pluginName?: string; extra?: string[] };
-type SumO = { interactive: boolean; byPlugin?: boolean; useAgentLines?: boolean };
-type ListRow = { label: string; description: string; extra?: string; pluginName?: string };
-type RepRow = Omit<TargetInstallResult, 'agentType'>;
-type GiRow = { skipped?: boolean; canonicalPath?: string; path: string };
-type Notice = Promise<string | null>;
-type GiRes = { status: string; added: string[]; removed: string[] };
-type AutoRow = { label: string; description?: string };
-type Named = { name: string; installName?: string };
-const MISSING_DIR = 'missing-agent-project-directory';
-const SKIP_SUF = ` ${pc.dim('(project directory not found)')}`;
-type FmtRow = [string, string[], string?];
-function fmtLines(rows: FmtRow[]) {
-  return rows.flatMap(([tag, items, suf = '']) =>
-    items.length ? [`  ${tag} ${formatList(items)}${suf}`] : []
+
+type LabeledLine = [label: string, items: string[], suffix?: string];
+
+const MISSING_AGENT_PROJECT_DIR = 'missing-agent-project-directory';
+const SKIPPED_DIR_SUFFIX = ` ${pc.dim('(project directory not found)')}`;
+
+function formatLabeledLines(rows: LabeledLine[]): string[] {
+  return rows.flatMap(([label, items, suffix = '']) =>
+    items.length > 0 ? [`  ${label} ${formatList(items)}${suffix}`] : []
   );
 }
-function splitAgents(list: A[], global: boolean) {
+
+/**
+ * Splits agents into universal and non-universal (symlinked) groups.
+ * Returns display names for each group. On a global install an agent counts as
+ * universal only if it reads the canonical directory; others get their own link.
+ */
+function splitAgentsByCanonical(
+  agentList: AgentType[],
+  isGlobal: boolean
+): { universal: string[]; symlinked: string[] } {
   const universal: string[] = [];
   const symlinked: string[] = [];
-  for (const a of list) {
-    const dest = (global ? readsCanonicalGlobally(a) : isUniversalAgent(a)) ? universal : symlinked;
-    dest.push(agents[a].displayName);
+  for (const agent of agentList) {
+    const bucket = (isGlobal ? readsCanonicalGlobally(agent) : isUniversalAgent(agent))
+      ? universal
+      : symlinked;
+    bucket.push(agents[agent].displayName);
   }
   return { universal, symlinked };
 }
-export function formatEveInstallPromptMessage(skills: S[]): string {
-  const names = skills.map((s) => pc.cyan(getSkillDisplayName(s)));
-  const named = formatList(names, 3);
-  const sub = stripTerminalEscapes(named).length <= 80 ? named : `${skills.length} selected skills`;
-  return `Detected an eve project. Install ${sub} for your ${T.EVE_AGENT_LABEL} to use?`;
+
+export function formatEveInstallPromptMessage(skills: Skill[]): string {
+  const names = skills.map((skill) => pc.cyan(getSkillDisplayName(skill)));
+  const formatted = formatList(names, 3);
+  const subject =
+    stripTerminalEscapes(formatted).length <= 80 ? formatted : `${skills.length} selected skills`;
+  return `Detected an eve project. Install ${subject} for your ${EVE_AGENT_LABEL} to use?`;
 }
-export function buildAgentSummaryLines(list: A[], mode: Mode, global: boolean): string[] {
-  if (mode !== 'symlink')
-    return fmtLines([[pc.dim('copy →'), list.map((a) => agents[a].displayName)]]);
-  const { universal, symlinked } = splitAgents(list, global);
-  const rows: FmtRow[] = [
+
+/** Builds summary lines showing universal vs symlinked (or copied) agents. */
+export function buildAgentSummaryLines(
+  agentList: AgentType[],
+  installMode: InstallMode,
+  isGlobal: boolean
+): string[] {
+  if (installMode !== 'symlink') {
+    // Copy mode - all agents get copies
+    return formatLabeledLines([
+      [pc.dim('copy →'), agentList.map((agent) => agents[agent].displayName)],
+    ]);
+  }
+  const { universal, symlinked } = splitAgentsByCanonical(agentList, isGlobal);
+  return formatLabeledLines([
     [pc.green('universal:'), universal],
     [pc.dim('symlink →'), symlinked],
-  ];
-  return fmtLines(rows);
+  ]);
 }
-export async function checkInstallPlan(names: string[], targets: Tgt[], g: boolean): Promise<Plan> {
+
+/**
+ * What installing each skill to each target would run into. Both maps are keyed
+ * by skill name, then target key: whether a skill is already installed there
+ * (it will be overwritten), and the category directory in the way, if any.
+ *
+ * Installing over a category directory (#1723) would delete its nested skills,
+ * so the plan records the conflict and skips that target.
+ */
+export async function checkInstallPlan(
+  skillNames: string[],
+  targets: InstallTarget[],
+  isGlobal: boolean
+): Promise<InstallPlan> {
   const overwriteStatus = new Map<string, Map<string, boolean>>();
-  const categoryConflicts: CCMap = new Map();
-  const check = async (sk: string) => {
-    const ow = new Map<string, boolean>();
-    const cc = new Map<string, CategoryConflict>();
-    overwriteStatus.set(sk, ow);
-    categoryConflicts.set(sk, cc);
-    await Promise.all(
-      targets.map(async (t) => {
-        const o = { global: g, eveSubagent: t.subagent };
-        const k = T.targetKey(t);
-        ow.set(k, await inst.isSkillInstalled(sk, t.agent, o));
-        try {
-          const path = inst.getInstallPath(sk, t.agent, o);
-          const skills = await inst.findCategoryDirSkills(path);
-          if (skills.length) cc.set(k, { path, skills });
-        } catch {}
-      })
-    );
-  };
-  await Promise.all(names.map(check));
+  const categoryConflicts: CategoryConflictMap = new Map();
+
+  await Promise.all(
+    skillNames.map(async (skillName) => {
+      const overwritesForSkill = new Map<string, boolean>();
+      const conflictsForSkill = new Map<string, CategoryConflict>();
+      overwriteStatus.set(skillName, overwritesForSkill);
+      categoryConflicts.set(skillName, conflictsForSkill);
+
+      await Promise.all(
+        targets.map(async (target) => {
+          const targetOpts = { global: isGlobal, eveSubagent: target.subagent };
+          const key = targetKey(target);
+          overwritesForSkill.set(key, await isSkillInstalled(skillName, target.agent, targetOpts));
+          try {
+            const installPath = getInstallPath(skillName, target.agent, targetOpts);
+            const nestedSkills = await findCategoryDirSkills(installPath);
+            if (nestedSkills.length > 0) {
+              conflictsForSkill.set(key, { path: installPath, skills: nestedSkills });
+            }
+          } catch {
+            // Unreadable or non-existent target path cannot be a category conflict
+          }
+        })
+      );
+    })
+  );
+
   return { overwriteStatus, categoryConflicts };
 }
-export function categoryConflictLine(name: string, c: CategoryConflict): string {
-  const shown = `${c.skills.slice(0, 3).join(', ')}${c.skills.length > 3 ? ', …' : ''}`;
-  return `  ${pc.red('conflicts with category:')} ${name} ${pc.dim(`(${basename(c.path)}/ contains ${shown})`)}`;
+
+export function categoryConflictLine(targetName: string, conflict: CategoryConflict): string {
+  const listed = `${conflict.skills.slice(0, 3).join(', ')}${conflict.skills.length > 3 ? ', …' : ''}`;
+  return `  ${pc.red('conflicts with category:')} ${targetName} ${pc.dim(`(${basename(conflict.path)}/ contains ${listed})`)}`;
 }
-export function warnCategoryConflicts(bySkill: CCMap): void {
-  const all = [...bySkill.values()].flatMap((m) => [...m.values()]);
-  if (!all.length) return;
+
+/** After install: one warning (with the fix) per category directory that was skipped. */
+export function warnCategoryConflicts(conflictsBySkill: CategoryConflictMap): void {
+  const allConflicts = [...conflictsBySkill.values()].flatMap((map) => [...map.values()]);
+  if (allConflicts.length === 0) return;
   logInfo();
-  for (const c of new Map(all.map((x) => [x.path, x])).values())
-    warn(diagnostics.SKILLS_CATEGORY_DIR_CONFLICT(c));
+  const uniqueByPath = new Map(allConflicts.map((conflict) => [conflict.path, conflict]));
+  for (const conflict of uniqueByPath.values()) {
+    warn(diagnostics.SKILLS_CATEGORY_DIR_CONFLICT(conflict));
+  }
 }
-export function buildTargetSummaryLines(targets: Tgt[], mode: Mode, global: boolean): string[] {
-  const root = targets.filter((t) => !t.subagent).map((t) => t.agent);
-  const { universal, symlinked } = splitAgents(root, global);
-  const lbl = pc.dim(mode === 'symlink' ? 'symlink →' : 'copy →');
-  const subs = targets.filter((t) => t.subagent).map(T.targetDisplayName);
-  const r1: FmtRow = [pc.green('universal:'), universal];
-  return fmtLines([r1, [lbl, symlinked], [pc.dim('copy →'), subs]]);
+
+/** Builds summary lines showing universal vs symlinked agents and Eve subagents. */
+export function buildTargetSummaryLines(
+  targets: InstallTarget[],
+  installMode: InstallMode,
+  isGlobal: boolean
+): string[] {
+  const rootAgents = targets.filter((target) => !target.subagent).map((target) => target.agent);
+  const { universal, symlinked } = splitAgentsByCanonical(rootAgents, isGlobal);
+  const modeLabel = pc.dim(installMode === 'symlink' ? 'symlink →' : 'copy →');
+  const subagentNames = targets.filter((target) => target.subagent).map(targetDisplayName);
+  return formatLabeledLines([
+    [pc.green('universal:'), universal],
+    [modeLabel, symlinked],
+    [pc.dim('copy →'), subagentNames],
+  ]);
 }
-export function buildSummaryPathLines(sk: string, tgts: Tgt[], m: Mode, g: boolean, cwd: string) {
-  const toLine = ({ agent, subagent }: Tgt) => {
-    const o = { global: g, cwd, eveSubagent: subagent };
-    const d =
-      m === 'copy' ? inst.getInstallPath(sk, agent, o) : inst.getCanonicalPath(sk, { ...o, agent });
-    return pc.cyan(shortenPath(d, cwd));
-  };
-  return [...new Set(tgts.map(toLine))];
+
+/**
+ * Builds the path lines shown above the agent list in the installation summary.
+ * Copy mode writes straight into each agent's own skills directory, while
+ * symlink/link mode materializes at the canonical path. Shared paths collapse
+ * to a single line.
+ */
+export function buildSummaryPathLines(
+  skillName: string,
+  targets: InstallTarget[],
+  installMode: InstallMode,
+  isGlobal: boolean,
+  cwd: string
+): string[] {
+  const pathLines = targets.map(({ agent, subagent }) => {
+    const pathOptions = { global: isGlobal, cwd, eveSubagent: subagent };
+    const destPath =
+      installMode === 'copy'
+        ? getInstallPath(skillName, agent, pathOptions)
+        : getCanonicalPath(skillName, { ...pathOptions, agent });
+    return pc.cyan(shortenPath(destPath, cwd));
+  });
+  return [...new Set(pathLines)];
 }
+
+export interface SummaryItem {
+  name: string;
+  pluginName?: string;
+  extra?: string[];
+}
+
 export async function renderInstallSummary(
-  items: SumItem[],
-  tgts: Tgt[],
-  m: Mode,
-  g: boolean,
+  items: SummaryItem[],
+  targets: InstallTarget[],
+  installMode: InstallMode,
+  isGlobal: boolean,
   cwd: string,
-  o: SumO
-) {
-  const names = items.map((x) => x.name);
-  const plan = await checkInstallPlan(names, tgts, g);
-  const lines: string[] = [];
-  const render = (list: SumItem[]) => {
-    for (const item of list) {
-      if (lines.length) lines.push('');
-      lines.push(...buildSummaryPathLines(item.name, tgts, m, g, cwd));
-      const cc = plan.categoryConflicts.get(item.name);
-      const owMap = plan.overwriteStatus.get(item.name);
-      const pl = tgts.filter((t) => !cc?.has(T.targetKey(t)));
-      let aL: string[] = [];
-      if (!o.useAgentLines) aL = buildTargetSummaryLines(pl, m, g);
-      else if (pl.length)
-        aL = buildAgentSummaryLines(
-          pl.map((t) => t.agent),
-          m,
-          g
+  options: { interactive: boolean; byPlugin?: boolean; useAgentLines?: boolean }
+): Promise<InstallPlan> {
+  const skillNames = items.map((item) => item.name);
+  const plan = await checkInstallPlan(skillNames, targets, isGlobal);
+  const summaryLines: string[] = [];
+
+  const renderItems = (group: SummaryItem[]) => {
+    for (const item of group) {
+      if (summaryLines.length > 0) summaryLines.push('');
+      summaryLines.push(...buildSummaryPathLines(item.name, targets, installMode, isGlobal, cwd));
+
+      const conflictsForSkill = plan.categoryConflicts.get(item.name);
+      const overwritesForSkill = plan.overwriteStatus.get(item.name);
+      const plannedTargets = targets.filter((target) => !conflictsForSkill?.has(targetKey(target)));
+
+      let agentLines: string[] = [];
+      if (!options.useAgentLines) {
+        agentLines = buildTargetSummaryLines(plannedTargets, installMode, isGlobal);
+      } else if (plannedTargets.length > 0) {
+        agentLines = buildAgentSummaryLines(
+          plannedTargets.map((target) => target.agent),
+          installMode,
+          isGlobal
         );
-      const ow = pl.filter((t) => owMap?.get(T.targetKey(t))).map(T.targetDisplayName);
-      lines.push(...aL, ...(item.extra ?? []), ...fmtLines([[pc.yellow('overwrites:'), ow]]));
-      for (const t of tgts) {
-        const c = cc?.get(T.targetKey(t));
-        if (c) lines.push(categoryConflictLine(T.targetDisplayName(t), c));
+      }
+
+      const overwritingTargets = plannedTargets
+        .filter((target) => overwritesForSkill?.get(targetKey(target)))
+        .map(targetDisplayName);
+
+      summaryLines.push(
+        ...agentLines,
+        ...(item.extra ?? []),
+        ...formatLabeledLines([[pc.yellow('overwrites:'), overwritingTargets]])
+      );
+
+      for (const target of targets) {
+        const conflict = conflictsForSkill?.get(targetKey(target));
+        if (conflict) {
+          summaryLines.push(categoryConflictLine(targetDisplayName(target), conflict));
+        }
       }
     }
   };
-  if (o.byPlugin) pushByPlugin(lines, items, render);
-  else render(items);
+
+  if (options.byPlugin) pushByPlugin(summaryLines, items, renderItems);
+  else renderItems(items);
+
   logInfo();
-  confirmationNote(lines.join('\n'), 'Installation Summary', o.interactive);
+  confirmationNote(summaryLines.join('\n'), 'Installation Summary', options.interactive);
   return plan;
 }
-export function buildCopyResultLines(skill: string, results: CopyRow[], cwd: string): string[] {
-  const lines = [`${pc.green('✓')} ${skill} ${pc.dim('(copied)')}`];
-  const seen = new Set<string>();
-  const skipped: string[] = [];
-  for (const r of results) {
-    if (r.skipReason === MISSING_DIR) skipped.push(r.agent);
-    else {
-      const sp = shortenPath(r.path, cwd);
-      if (!seen.has(sp)) seen.add(sp) && lines.push(`  ${pc.dim('→')} ${sp}`);
+
+/**
+ * Builds result lines for a copied skill: one line per distinct path, then the
+ * agents skipped because their project directory doesn't exist.
+ */
+export function buildCopyResultLines(
+  skillName: string,
+  results: Array<{ agent: string; path: string; skipReason?: string }>,
+  cwd: string
+): string[] {
+  const lines = [`${pc.green('✓')} ${skillName} ${pc.dim('(copied)')}`];
+  const seenPaths = new Set<string>();
+  const skippedAgents: string[] = [];
+
+  for (const result of results) {
+    if (result.skipReason === MISSING_AGENT_PROJECT_DIR) {
+      skippedAgents.push(result.agent);
+      continue;
+    }
+    const shortPath = shortenPath(result.path, cwd);
+    if (!seenPaths.has(shortPath)) {
+      seenPaths.add(shortPath);
+      lines.push(`  ${pc.dim('→')} ${shortPath}`);
     }
   }
-  return [...lines, ...fmtLines([[pc.yellow('skipped:'), skipped, SKIP_SUF]])];
+
+  return [
+    ...lines,
+    ...formatLabeledLines([[pc.yellow('skipped:'), skippedAgents, SKIPPED_DIR_SUFFIX]]),
+  ];
 }
-export function buildResultLines(results: ResRow[], list: A[], global: boolean): string[] {
-  const { universal, symlinked } = splitAgents(list, global);
-  const pick = (fn: (r: ResRow) => unknown) => results.filter(fn).map((r) => r.agent);
-  const ok = pick((r) => !r.symlinkFailed && !r.skipped && !universal.includes(r.agent));
-  const copied = pick((r) => r.symlinkFailed && !r.skipped);
-  const isSkip = (r: ResRow) =>
-    r.skipped && r.skipReason === MISSING_DIR && symlinked.includes(r.agent);
-  const r1: FmtRow = [pc.green('universal:'), universal];
-  const r2: FmtRow = [pc.dim('symlinked:'), ok];
-  const r3: FmtRow = [pc.yellow('copied:'), copied];
-  return fmtLines([r1, r2, r3, [pc.yellow('skipped:'), pick(isSkip), SKIP_SUF]]);
+
+/** Builds result lines from symlink installation results, splitting by universal vs symlinked. */
+export function buildResultLines(
+  results: Array<{
+    agent: string;
+    symlinkFailed?: boolean;
+    skipped?: boolean;
+    skipReason?: string;
+  }>,
+  targetAgents: AgentType[],
+  isGlobal: boolean
+): string[] {
+  const { universal, symlinked } = splitAgentsByCanonical(targetAgents, isGlobal);
+
+  // Track symlinked agents that succeeded vs fell back to copy, excluding skipped project dirs
+  const symlinkedAgents = results
+    .filter((r) => !r.symlinkFailed && !r.skipped && !universal.includes(r.agent))
+    .map((r) => r.agent);
+  const copiedAgents = results.filter((r) => r.symlinkFailed && !r.skipped).map((r) => r.agent);
+  const skippedAgents = results
+    .filter(
+      (r) => r.skipped && r.skipReason === MISSING_AGENT_PROJECT_DIR && symlinked.includes(r.agent)
+    )
+    .map((r) => r.agent);
+
+  return formatLabeledLines([
+    [pc.green('universal:'), universal],
+    [pc.dim('symlinked:'), symlinkedAgents],
+    [pc.yellow('copied:'), copiedAgents],
+    [pc.yellow('skipped:'), skippedAgents, SKIPPED_DIR_SUFFIX],
+  ]);
 }
-export function logAutoSelectedSkills(entries: AutoRow[]): void {
-  if (entries.length !== 1) return void p.log.info(`Installing all ${entries.length} skills`);
+
+export function logAutoSelectedSkills(
+  entries: Array<{ label: string; description?: string }>
+): void {
+  if (entries.length !== 1) {
+    p.log.info(`Installing all ${entries.length} skills`);
+    return;
+  }
   p.log.info(`Skill: ${pc.cyan(entries[0]!.label)}`);
   if (entries[0]!.description) p.log.message(pc.dim(entries[0]!.description));
 }
-export function showSkillList(entries: ListRow[], outro: string) {
+
+export interface SkillListEntry {
+  label: string;
+  description: string;
+  extra?: string;
+  pluginName?: string;
+}
+
+export function showSkillList(entries: SkillListEntry[], outroMessage: string): void {
   console.log();
   p.log.step(pc.bold('Available Skills'));
-  const show = (list: ListRow[]) => {
-    for (const s of list) {
-      p.log.message(`  ${pc.cyan(s.label)}`);
-      p.log.message(`    ${pc.dim(s.description)}`);
-      if (s.extra) p.log.message(`    ${pc.dim(s.extra)}`);
+
+  const printEntries = (list: SkillListEntry[]) => {
+    for (const entry of list) {
+      p.log.message(`  ${pc.cyan(entry.label)}`);
+      p.log.message(`    ${pc.dim(entry.description)}`);
+      if (entry.extra) p.log.message(`    ${pc.dim(entry.extra)}`);
     }
   };
+
   const { groups, ungrouped } = groupByPlugin(entries);
-  for (const [title, g] of groups) {
+  for (const [title, group] of groups) {
     console.log(pc.bold(title));
-    show(g);
+    printEntries(group);
     console.log();
   }
-  if (ungrouped.length) {
-    if (groups.length) console.log(pc.bold('General'));
-    show(ungrouped);
+  if (ungrouped.length > 0) {
+    if (groups.length > 0) console.log(pc.bold('General'));
+    printEntries(ungrouped);
   }
   console.log();
-  p.outro(outro);
+  p.outro(outroMessage);
 }
-export function startUpdateNotice(global: boolean, list: Named[]) {
+
+/**
+ * Start checking whether the other skills in the scope being installed into
+ * have upstream updates. It runs while the install does; the skills being
+ * installed are left out because their lock entries are about to be rewritten.
+ */
+export function startUpdateNotice(
+  isGlobal: boolean,
+  installingSkills: Array<{ name: string; installName?: string }>
+): Promise<string | null> {
   if (isQuiet()) return Promise.resolve(null);
-  const exclude = list.flatMap((s) => [s.name, s.installName ?? s.name]);
-  return getUpdateNotice(global, { exclude }).catch(() => null);
+  const exclude = installingSkills.flatMap((skill) => [
+    skill.name,
+    skill.installName ?? skill.name,
+  ]);
+  return getUpdateNotice(isGlobal, { exclude }).catch(() => null);
 }
-export async function printUpdateNotice(pending: Notice): Promise<void> {
-  const notice = await pending;
+
+export async function printUpdateNotice(pendingNotice: Promise<string | null>): Promise<void> {
+  const notice = await pendingNotice;
   if (notice) p.log.info(notice);
 }
-export function groupByPlugin<T extends { pluginName?: string }>(items: T[]) {
+
+/** Split items into titled plugin groups (sorted by plugin name) and the ungrouped rest. */
+export function groupByPlugin<T extends { pluginName?: string }>(
+  items: T[]
+): { groups: Array<[string, T[]]>; ungrouped: T[] } {
   const grouped: Record<string, T[]> = {};
   const ungrouped: T[] = [];
-  for (const item of items)
-    (item.pluginName ? (grouped[item.pluginName] ??= []) : ungrouped).push(item);
-  const keys = Object.keys(grouped).sort();
-  return { groups: keys.map((n): [string, T[]] => [kebabToTitle(n), grouped[n]!]), ungrouped };
+  for (const item of items) {
+    if (item.pluginName) {
+      (grouped[item.pluginName] ??= []).push(item);
+    } else {
+      ungrouped.push(item);
+    }
+  }
+  const sortedPluginNames = Object.keys(grouped).sort();
+  return {
+    groups: sortedPluginNames.map((pluginName): [string, T[]] => [
+      kebabToTitle(pluginName),
+      grouped[pluginName]!,
+    ]),
+    ungrouped,
+  };
 }
-type WithPlug = { pluginName?: string };
-export function pushByPlugin<T extends WithPlug>(
+
+/** Render items under a bold header per plugin group; the ungrouped rest goes under "General". */
+export function pushByPlugin<T extends { pluginName?: string }>(
   lines: string[],
   items: T[],
-  fn: (x: T[]) => void
-) {
+  renderGroup: (group: T[]) => void
+): void {
   const { groups, ungrouped } = groupByPlugin(items);
   for (const [title, group] of groups) {
     lines.push('', pc.bold(title));
-    fn(group);
+    renderGroup(group);
   }
-  if (ungrouped.length) {
-    if (groups.length) lines.push('', pc.bold('General'));
-    fn(ungrouped);
+  if (ungrouped.length > 0) {
+    if (groups.length > 0) lines.push('', pc.bold('General'));
+    renderGroup(ungrouped);
   }
 }
-export function reportInstallResults(results: RepRow[], list: A[], global: boolean, cwd: string) {
-  const ok = results.filter((r) => r.success);
-  const failed = results.filter((r) => !r.success);
-  if (ok.length) {
-    const bySkill = Map.groupBy(ok, (r) => r.skill);
-    const lines: string[] = [];
-    const firsts = [...bySkill.values()].map((l) => l[0]!);
-    pushByPlugin(lines, firsts, (entries) => {
-      for (const f of entries) {
-        const sr = bySkill.get(f.skill)!;
-        const lbl = f.canonicalPath ? shortenPath(f.canonicalPath, cwd) : f.skill;
-        if (f.mode === 'copy') lines.push(...buildCopyResultLines(f.skill, sr, cwd));
-        else lines.push(`${pc.green('✓')} ${lbl}`, ...buildResultLines(sr, list, global));
+
+export type InstallResultRow = Omit<TargetInstallResult, 'agentType'>;
+
+/** Print the "Installed N skills" note and any failures; failures set a non-zero exit code. */
+export function reportInstallResults(
+  results: InstallResultRow[],
+  targetAgents: AgentType[],
+  isGlobal: boolean,
+  cwd: string
+): void {
+  const successful = results.filter((result) => result.success);
+  const failed = results.filter((result) => !result.success);
+
+  if (successful.length > 0) {
+    const bySkill = Map.groupBy(successful, (result) => result.skill);
+    const resultLines: string[] = [];
+    // One entry per skill (its first result) drives plugin grouping.
+    const representativeResults = [...bySkill.values()].map((skillResults) => skillResults[0]!);
+
+    pushByPlugin(resultLines, representativeResults, (entries) => {
+      for (const firstResult of entries) {
+        const skillResults = bySkill.get(firstResult.skill)!;
+        if (firstResult.mode === 'copy') {
+          // Copy mode: show skill name and list all agent paths
+          resultLines.push(...buildCopyResultLines(firstResult.skill, skillResults, cwd));
+        } else {
+          // Symlink mode: show canonical path and universal/symlinked agents
+          const displayPath = firstResult.canonicalPath
+            ? shortenPath(firstResult.canonicalPath, cwd)
+            : firstResult.skill;
+          resultLines.push(
+            `${pc.green('✓')} ${displayPath}`,
+            ...buildResultLines(skillResults, targetAgents, isGlobal)
+          );
+        }
       }
     });
+
     const title = pc.green(`Installed ${bySkill.size} skill${bySkill.size !== 1 ? 's' : ''}`);
-    p.note(lines.join('\n'), title);
-    const symFails = ok.filter((r) => r.mode === 'symlink' && r.symlinkFailed);
-    if (symFails.length) {
-      p.log.warn(pc.yellow(`Symlinks failed for: ${formatList(symFails.map((r) => r.agent))}`));
-      const tip =
-        '  Files were copied instead. On Windows, enable Developer Mode for symlink support.';
-      diagnosticDetail(pc.dim(tip));
+    p.note(resultLines.join('\n'), title);
+
+    // Show symlink failure warning (only for symlink mode)
+    const symlinkFailures = successful.filter(
+      (result) => result.mode === 'symlink' && result.symlinkFailed
+    );
+    if (symlinkFailures.length > 0) {
+      p.log.warn(
+        pc.yellow(`Symlinks failed for: ${formatList(symlinkFailures.map((r) => r.agent))}`)
+      );
+      diagnosticDetail(
+        pc.dim(
+          '  Files were copied instead. On Windows, enable Developer Mode for symlink support.'
+        )
+      );
     }
   }
-  if (failed.length) {
+
+  if (failed.length > 0) {
     logInfo();
     p.log.error(pc.red(`Failed to install ${failed.length}`));
-    for (const r of failed)
-      diagnosticDetail(`  ${pc.red('✗')} ${r.skill} → ${r.agent}: ${pc.dim(r.error)}`);
+    for (const result of failed) {
+      diagnosticDetail(
+        `  ${pc.red('✗')} ${result.skill} → ${result.agent}: ${pc.dim(result.error)}`
+      );
+    }
     process.exitCode = 1;
   }
 }
-export async function printDone(updateNotice: Notice): Promise<void> {
+
+/** Print the pending update notice and the closing "Done!" line. */
+export async function printDone(updateNotice: Promise<string | null>): Promise<void> {
   await printUpdateNotice(updateNotice);
   logInfo();
   p.outro(DONE_OUTRO);
 }
+
 export async function finishAddInstall(
-  r: RepRow[],
-  a: A[],
-  g: boolean,
+  results: InstallResultRow[],
+  targetAgents: AgentType[],
+  isGlobal: boolean,
   cwd: string,
-  cc: CCMap,
-  n: Notice
-) {
-  reportInstallResults(r, a, g, cwd);
-  warnCategoryConflicts(cc);
-  await printDone(n);
+  categoryConflicts: CategoryConflictMap,
+  updateNotice: Promise<string | null>
+): Promise<void> {
+  reportInstallResults(results, targetAgents, isGlobal, cwd);
+  warnCategoryConflicts(categoryConflicts);
+  await printDone(updateNotice);
 }
-export function logGitignoreResult(r: GiRes, dryRun = false) {
-  const bad = `Skipped updating ${pc.cyan('.gitignore')}: found ${gi.GITIGNORE_START_MARKER} without matching ${gi.GITIGNORE_END_MARKER}`;
-  if (r.status === 'malformed') return void p.log.warn(bad);
-  if (r.status !== 'created' && r.status !== 'updated') return;
-  const parts: string[] = [];
-  if (r.added.length) parts.push(`+${r.added.length}`);
-  if (r.removed.length) parts.push(`-${r.removed.length}`);
-  const verbs = dryRun ? ['Would create', 'Would update'] : ['Created', 'Updated'];
-  const suf = parts.length ? ` ${pc.dim(`(${parts.join(', ')})`)}` : '';
-  p.log.info(`${verbs[+(r.status !== 'created')]} ${pc.cyan('.gitignore')}${suf}`);
+
+export function logGitignoreResult(
+  result: { status: string; added: string[]; removed: string[] },
+  dryRun = false
+): void {
+  if (result.status === 'malformed') {
+    p.log.warn(
+      `Skipped updating ${pc.cyan('.gitignore')}: found ${GITIGNORE_START_MARKER} without matching ${GITIGNORE_END_MARKER}`
+    );
+    return;
+  }
+  if (result.status !== 'created' && result.status !== 'updated') return;
+
+  const summaryParts: string[] = [];
+  if (result.added.length > 0) summaryParts.push(`+${result.added.length}`);
+  if (result.removed.length > 0) summaryParts.push(`-${result.removed.length}`);
+
+  const verb =
+    result.status === 'created'
+      ? dryRun
+        ? 'Would create'
+        : 'Created'
+      : dryRun
+        ? 'Would update'
+        : 'Updated';
+  const suffix = summaryParts.length > 0 ? ` ${pc.dim(`(${summaryParts.join(', ')})`)}` : '';
+  p.log.info(`${verb} ${pc.cyan('.gitignore')}${suffix}`);
 }
-export async function applyAddGitignore(cwd: string, written: readonly string[]): Promise<void> {
+
+/** Add project-scoped installed paths to `.gitignore` when `skills add --gitignore` is used. */
+export async function applyAddGitignore(
+  cwd: string,
+  writtenPaths: readonly string[]
+): Promise<void> {
   try {
-    const paths = await gi.collectInstalledPathsForGitignore(cwd, written);
-    if (paths.length) logGitignoreResult(await gi.addPathsToGitignore({ cwd, paths }));
-  } catch (e) {
-    p.log.warn(`Could not update .gitignore: ${e instanceof Error ? e.message : String(e)}`);
+    const paths = await collectInstalledPathsForGitignore(cwd, writtenPaths);
+    if (paths.length > 0) {
+      logGitignoreResult(await addPathsToGitignore({ cwd, paths }));
+    }
+  } catch (error) {
+    p.log.warn(
+      `Could not update .gitignore: ${error instanceof Error ? error.message : String(error)}`
+    );
   }
 }
-export function applyResultsGitignore(cwd: string, ok: readonly GiRow[]) {
-  const pick = (r: GiRow) =>
-    r.skipped ? (r.canonicalPath ? [r.canonicalPath] : []) : [r.canonicalPath, r.path];
-  const paths = ok.flatMap(pick).filter((x): x is string => Boolean(x));
-  return applyAddGitignore(cwd, paths);
+
+export function applyResultsGitignore(
+  cwd: string,
+  successfulResults: ReadonlyArray<{ skipped?: boolean; canonicalPath?: string; path: string }>
+): Promise<void> {
+  const writtenPaths = successfulResults
+    .flatMap((result) =>
+      result.skipped
+        ? result.canonicalPath
+          ? [result.canonicalPath]
+          : []
+        : [result.canonicalPath, result.path]
+    )
+    .filter((entry): entry is string => Boolean(entry));
+  return applyAddGitignore(cwd, writtenPaths);
 }

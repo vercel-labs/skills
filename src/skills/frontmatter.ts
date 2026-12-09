@@ -1,23 +1,47 @@
 import { parse as parseYaml, stringify } from 'yaml';
+import { matchFrontmatter, tryFastParseSimpleYaml } from './frontmatter-fast.ts';
 
-export function parseFrontmatter(raw: string): { data: Record<string, unknown>; content: string } {
-  const m = raw.match(/^\uFEFF?---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
-  return m
-    ? { data: (parseYaml(m[1]!) as Record<string, unknown>) ?? {}, content: m[2] ?? '' }
-    : { data: {}, content: raw };
+/**
+ * Minimal frontmatter parser. Only supports YAML (the `---` delimiter).
+ * Does NOT support `---js` / `---javascript` to avoid eval()-based RCE
+ * that exists in gray-matter's built-in JS engine.
+ */
+export function parseFrontmatter(raw: string): {
+  data: Record<string, unknown>;
+  content: string;
+} {
+  const matched = matchFrontmatter(raw);
+  if (!matched) return { data: {}, content: raw };
+  const fast = tryFastParseSimpleYaml(matched.yamlBody);
+  if (fast !== null) return { data: fast, content: matched.content };
+  const data = (parseYaml(matched.yamlBody) as Record<string, unknown>) ?? {};
+  return { data, content: matched.content };
 }
+
 export function setFrontmatterName(raw: string, name: string): string {
-  const m = raw.match(/^(\uFEFF?---(\r?\n))([\s\S]*?)(\r?\n---(?:\r?\n|$))/);
-  if (!m) return raw;
-  const [whole, open, eol, body, close] = m as unknown as [string, string, string, string, string];
-  const nameLine = stringify({ name }).trimEnd(),
-    lines = body.split(/\r?\n/),
-    i = lines.findIndex((l) => /^name\s*:/.test(l));
-  if (i === -1) lines.unshift(nameLine);
-  else {
-    let end = i + 1;
-    while (end < lines.length && /^[ \t]/.test(lines[end]!)) end++;
-    lines.splice(i, end - i, nameLine);
+  const match = raw.match(/^(\uFEFF?---(\r?\n))([\s\S]*?)(\r?\n---(?:\r?\n|$))/);
+  if (!match) return raw;
+
+  const [fullMatch, openDelimiter, eol, yamlBody, closeDelimiter] = match as unknown as [
+    string,
+    string,
+    string,
+    string,
+    string,
+  ];
+  const nameLine = stringify({ name }).trimEnd();
+  const lines = yamlBody.split(/\r?\n/);
+  const nameIndex = lines.findIndex((line) => /^name\s*:/.test(line));
+
+  if (nameIndex === -1) {
+    lines.unshift(nameLine);
+  } else {
+    let endIndex = nameIndex + 1;
+    while (endIndex < lines.length && /^[ \t]/.test(lines[endIndex]!)) {
+      endIndex++;
+    }
+    lines.splice(nameIndex, endIndex - nameIndex, nameLine);
   }
-  return open + lines.join(eol) + close + raw.slice(whole.length);
+
+  return openDelimiter + lines.join(eol) + closeDelimiter + raw.slice(fullMatch.length);
 }

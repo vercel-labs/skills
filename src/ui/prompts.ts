@@ -4,8 +4,16 @@ import { pc } from './color.ts';
 
 const quietMode = new AsyncLocalStorage<boolean>();
 const noop = () => {};
-export const withQuietOutput = <T>(fn: () => Promise<T>): Promise<T> => quietMode.run(true, fn);
-export const isQuiet = (): boolean => quietMode.getStore() === true;
+
+/** Run one CLI command with informational output disabled, without changing API calls. */
+export function withQuietOutput<T>(fn: () => Promise<T>): Promise<T> {
+  return quietMode.run(true, fn);
+}
+
+export function isQuiet(): boolean {
+  return quietMode.getStore() === true;
+}
+
 export const silentSpinner = {
   start: noop,
   stop: noop,
@@ -14,53 +22,102 @@ export const silentSpinner = {
   isCancelled: false,
 };
 
-const callLoud =
-  <A extends unknown[]>(get: () => (...args: A) => void) =>
-  (...args: A): void => {
-    if (!isQuiet()) get()(...args);
+function suppressWhenQuiet<Args extends unknown[]>(
+  getFn: () => (...args: Args) => void
+): (...args: Args) => void {
+  return (...args: Args) => {
+    if (!isQuiet()) {
+      getFn()(...args);
+    }
   };
-const callStderrWhenQuiet =
-  <F extends (...args: any[]) => void>(get: () => F) =>
-  (...args: Parameters<F>): void =>
-    isQuiet() ? get()(args[0], { ...args[1], output: process.stderr }) : get()(...args);
+}
 
+function stderrWhenQuiet<Fn extends (...args: any[]) => void>(
+  getFn: () => Fn
+): (...args: Parameters<Fn>) => void {
+  return (...args: Parameters<Fn>) => {
+    if (isQuiet()) {
+      getFn()(args[0], { ...args[1], output: process.stderr });
+    } else {
+      getFn()(...args);
+    }
+  };
+}
+
+/** Informational output is suppressed in quiet mode; prompts and diagnostics remain visible. */
 export const p = {
   ...prompts,
-  intro: callLoud(() => prompts.intro),
-  outro: callLoud(() => prompts.outro),
-  cancel: callStderrWhenQuiet(() => prompts.cancel),
-  note: callLoud(() => prompts.note),
+  intro: suppressWhenQuiet(() => prompts.intro),
+  outro: suppressWhenQuiet(() => prompts.outro),
+  cancel: stderrWhenQuiet(() => prompts.cancel),
+  note: suppressWhenQuiet(() => prompts.note),
   spinner: (...args: Parameters<typeof prompts.spinner>) =>
     isQuiet() ? silentSpinner : prompts.spinner(...args),
   log: {
     ...prompts.log,
-    info: callLoud(() => prompts.log.info),
-    message: callLoud(() => prompts.log.message),
-    step: callLoud(() => prompts.log.step),
-    success: callLoud(() => prompts.log.success),
-    warn: callStderrWhenQuiet(() => prompts.log.warn),
-    error: callStderrWhenQuiet(() => prompts.log.error),
+    info: suppressWhenQuiet(() => prompts.log.info),
+    message: suppressWhenQuiet(() => prompts.log.message),
+    step: suppressWhenQuiet(() => prompts.log.step),
+    success: suppressWhenQuiet(() => prompts.log.success),
+    warn: stderrWhenQuiet(() => prompts.log.warn),
+    error: stderrWhenQuiet(() => prompts.log.error),
   },
 };
 
-export const logInfo = (...args: Parameters<typeof console.log>): void => {
-  if (!isQuiet()) console.log(...args);
-};
-export const errorOutro = (msg: string): void =>
-  isQuiet() ? console.error(msg) : prompts.outro(msg);
-export const diagnosticDetail = (msg: string): void =>
-  isQuiet() ? prompts.log.message(msg, { output: process.stderr }) : prompts.log.message(msg);
-export const confirmationNote = (msg: string, title: string, required: boolean): void => {
-  if (!isQuiet() || required) prompts.note(msg, title);
-};
-export const securityNote = (msg: string, title: string): void =>
-  isQuiet() ? prompts.note(msg, title, { output: process.stderr }) : prompts.note(msg, title);
-export function confirmationLines(title: string, lines: string[]): void {
-  if (isQuiet()) return console.error([title, ...lines].join('\n'));
-  prompts.log.info(title);
-  for (const line of lines) prompts.log.message(line);
+export function logInfo(...args: Parameters<typeof console.log>): void {
+  if (!isQuiet()) {
+    console.log(...args);
+  }
 }
-export const agentDetectedNote = (agentName: string, action: 'installing' | 'removing'): void =>
+
+export function errorOutro(message: string): void {
+  if (isQuiet()) {
+    console.error(message);
+  } else {
+    prompts.outro(message);
+  }
+}
+
+/** Print follow-up detail for an error or warning; routed to stderr in quiet mode. */
+export function diagnosticDetail(message: string): void {
+  if (isQuiet()) {
+    prompts.log.message(message, { output: process.stderr });
+  } else {
+    prompts.log.message(message);
+  }
+}
+
+/** Show safety-relevant context when quiet mode still requires confirmation. */
+export function confirmationNote(message: string, title: string, required: boolean): void {
+  if (!isQuiet() || required) {
+    prompts.note(message, title);
+  }
+}
+
+/** Audit results remain visible in quiet mode because they may include risks. */
+export function securityNote(message: string, title: string): void {
+  if (isQuiet()) {
+    prompts.note(message, title, { output: process.stderr });
+  } else {
+    prompts.note(message, title);
+  }
+}
+
+/** Preserve removal targets before asking for confirmation in quiet mode. */
+export function confirmationLines(title: string, lines: string[]): void {
+  if (isQuiet()) {
+    console.error([title, ...lines].join('\n'));
+    return;
+  }
+  prompts.log.info(title);
+  for (const line of lines) {
+    prompts.log.message(line);
+  }
+}
+
+/** Tell the user an AI agent was detected, so the command runs without prompts. */
+export function agentDetectedNote(agentName: string, action: 'installing' | 'removing'): void {
   p.log.info(
     `${pc.bgCyan(pc.black(pc.bold(` ${agentName} `)))} Agent detected — ${action} non-interactively`
   );
+}

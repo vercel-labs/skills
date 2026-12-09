@@ -5,121 +5,232 @@ import { join } from 'path';
 import { promisify } from 'util';
 import { stripTerminalEscapes } from '../skills/sanitize.ts';
 
-const CLI_PATH = join(import.meta.dirname, '..', 'cli.ts');
+const DEFAULT_CLI_PATH = join(import.meta.dirname, '..', 'cli.ts');
 const execFileAsync = promisify(execFile);
-const LOGO_RE = /███|╔|╚/;
-const splitSet = (s: string) => new Set(s.split(' '));
-const CLI_TEST_ENV_PASSTHROUGH = splitSet(
-  'PATH PATHEXT SYSTEMROOT COMSPEC WINDIR HOME USERPROFILE HOMEDRIVE HOMEPATH APPDATA LOCALAPPDATA TMPDIR TEMP TMP LANG LC_ALL TERM TZ SHELL USER USERNAME'
-);
-const AMBIENT_AGENT_ENV_VARS = splitSet(
-  'AI_AGENT ANTIGRAVITY_AGENT AUGMENT_AGENT CLAUDE_CODE CLAUDE_CODE_IS_COWORK CLAUDECODE CODEX_CI CODEX_SANDBOX CODEX_THREAD_ID COPILOT_ALLOW_ALL COPILOT_GITHUB_TOKEN COPILOT_MODEL CURSOR_AGENT CURSOR_EXTENSION_HOST_ROLE CURSOR_TRACE_ID GEMINI_CLI REPL_ID CI GITHUB_ACTIONS GITLAB_CI CIRCLECI TRAVIS BUILDKITE JENKINS_URL TEAMCITY_VERSION'
-);
-const AMBIENT_AGENT_ENV_PREFIX = /^(OPENCODE|CLAUDE|CODEX|CURSOR|COPILOT)/i;
-const HOME_SUBDIRS =
-  'XDG_CONFIG_HOME=.config XDG_DATA_HOME=.local/share XDG_STATE_HOME=.local/state XDG_CACHE_HOME=.cache APPDATA=AppData/Roaming LOCALAPPDATA=AppData/Local CODEX_HOME=.codex CLAUDE_CONFIG_DIR=.claude VIBE_HOME=.vibe HERMES_HOME=.hermes AUTOHAND_HOME=.autohand GROK_HOME=.grok SARVAM_HOME=.sarvam FLATPAK_XDG_CONFIG_HOME=.var/app'
-    .split(' ')
-    .map((e) => e.split('=') as [string, string]);
+const LOGO_PATTERN = /███|╔|╚/;
 
-export const ambientAgentEnvKeys = (env: NodeJS.ProcessEnv = process.env): string[] =>
-  Object.keys(env).filter(
-    (n) => AMBIENT_AGENT_ENV_VARS.has(n.toUpperCase()) || AMBIENT_AGENT_ENV_PREFIX.test(n)
-  );
-export const createCliTestEnvironment = (
+interface CliResult {
+  stdout: string;
+  stderr: string;
+  exitCode: number;
+}
+
+function getCliPath(): string {
+  return process.env.SKILLS_TEST_CLI_PATH || DEFAULT_CLI_PATH;
+}
+
+function withTestCompileCache(
+  testEnv: NodeJS.ProcessEnv,
   overrides?: Record<string, string>
-): NodeJS.ProcessEnv => ({
-  ...Object.fromEntries(
-    Object.entries(process.env).filter(([k]) => CLI_TEST_ENV_PASSTHROUGH.has(k.toUpperCase()))
-  ),
-  ...overrides,
-});
-export const stripAnsi = (str: string): string => stripTerminalEscapes(str);
-export const hasLogo = (str: string): boolean => LOGO_RE.test(str);
-export const stripLogo = (str: string): string =>
-  str
+): NodeJS.ProcessEnv {
+  const compileCache = process.env.SKILLS_TEST_COMPILE_CACHE;
+  if (compileCache && !overrides?.NODE_COMPILE_CACHE && !overrides?.NODE_DISABLE_COMPILE_CACHE) {
+    return { ...testEnv, NODE_COMPILE_CACHE: compileCache };
+  }
+  return testEnv;
+}
+
+// CLI subprocesses only inherit OS/runtime essentials. Everything else (agent markers, CI flags,
+// proxies, tokens, XDG and agent home overrides) is dropped so tests behave the same in any
+// shell, agent session or CI. Pass per-test variables through `overrides`. E2E tests keep their
+// own, network-aware allowlist in e2e/env.ts.
+const CLI_TEST_ENV_PASSTHROUGH = new Set(
+  [
+    'PATH',
+    'Path',
+    'PATHEXT',
+    'SystemRoot',
+    'ComSpec',
+    'WINDIR',
+    'HOME',
+    'USERPROFILE',
+    'HOMEDRIVE',
+    'HOMEPATH',
+    'APPDATA',
+    'LOCALAPPDATA',
+    'TMPDIR',
+    'TEMP',
+    'TMP',
+    'LANG',
+    'LC_ALL',
+    'TERM',
+    'TZ',
+    'SHELL',
+    'USER',
+    'USERNAME',
+  ].map((name) => name.toUpperCase())
+);
+
+// Variables that make in-process code detect an agent session or a CI run. For tests that do not
+// spawn the CLI and therefore cannot rely on the allowlist above.
+const AMBIENT_AGENT_ENV_VARS = new Set([
+  'AI_AGENT',
+  'ANTIGRAVITY_AGENT',
+  'AUGMENT_AGENT',
+  'CLAUDE_CODE',
+  'CLAUDE_CODE_IS_COWORK',
+  'CLAUDECODE',
+  'CODEX_CI',
+  'CODEX_SANDBOX',
+  'CODEX_THREAD_ID',
+  'COPILOT_ALLOW_ALL',
+  'COPILOT_GITHUB_TOKEN',
+  'COPILOT_MODEL',
+  'CURSOR_AGENT',
+  'CURSOR_EXTENSION_HOST_ROLE',
+  'CURSOR_TRACE_ID',
+  'GEMINI_CLI',
+  'REPL_ID',
+  'CI',
+  'GITHUB_ACTIONS',
+  'GITLAB_CI',
+  'CIRCLECI',
+  'TRAVIS',
+  'BUILDKITE',
+  'JENKINS_URL',
+  'TEAMCITY_VERSION',
+]);
+const AMBIENT_AGENT_ENV_PREFIX = /^(OPENCODE|CLAUDE|CODEX|CURSOR|COPILOT)/i;
+
+/** Names in `env` that mark the surrounding agent session or CI run. */
+export function ambientAgentEnvKeys(env: NodeJS.ProcessEnv = process.env): string[] {
+  return Object.keys(env).filter(
+    (name) => AMBIENT_AGENT_ENV_VARS.has(name.toUpperCase()) || AMBIENT_AGENT_ENV_PREFIX.test(name)
+  );
+}
+
+export function createCliTestEnvironment(overrides?: Record<string, string>): NodeJS.ProcessEnv {
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(([name]) => CLI_TEST_ENV_PASSTHROUGH.has(name.toUpperCase()))
+  );
+
+  return { ...env, ...overrides };
+}
+
+export function stripAnsi(str: string): string {
+  return stripTerminalEscapes(str);
+}
+
+export function stripLogo(str: string): string {
+  return str
     .split('\n')
-    .filter((l) => !LOGO_RE.test(l))
+    .filter((line) => !LOGO_PATTERN.test(line))
     .join('\n')
     .replace(/^\n+/, '');
-export const createTestHomeEnvironment = (home: string): Record<string, string> => ({
-  HOME: home,
-  USERPROFILE: home,
-  ...Object.fromEntries(HOME_SUBDIRS.map(([k, p]) => [k, join(home, ...p.split('/'))])),
-  DISABLE_TELEMETRY: '1',
-});
+}
 
-function createIsolatedTestEnvironment(overrides?: Record<string, string>) {
-  const temporaryHome = mkdtempSync(join(tmpdir(), 'skills-cli-test-home-'));
-  const home = overrides?.HOME || overrides?.USERPROFILE || temporaryHome;
+export function hasLogo(str: string): boolean {
+  return LOGO_PATTERN.test(str);
+}
+
+export function createTestHomeEnvironment(home: string): Record<string, string> {
   return {
-    temporaryHome,
-    env: { ...createCliTestEnvironment(), ...createTestHomeEnvironment(home), ...overrides },
+    HOME: home,
+    USERPROFILE: home,
+    XDG_CONFIG_HOME: join(home, '.config'),
+    XDG_DATA_HOME: join(home, '.local', 'share'),
+    XDG_STATE_HOME: join(home, '.local', 'state'),
+    XDG_CACHE_HOME: join(home, '.cache'),
+    APPDATA: join(home, 'AppData', 'Roaming'),
+    LOCALAPPDATA: join(home, 'AppData', 'Local'),
+    CODEX_HOME: join(home, '.codex'),
+    CLAUDE_CONFIG_DIR: join(home, '.claude'),
+    VIBE_HOME: join(home, '.vibe'),
+    HERMES_HOME: join(home, '.hermes'),
+    AUTOHAND_HOME: join(home, '.autohand'),
+    GROK_HOME: join(home, '.grok'),
+    SARVAM_HOME: join(home, '.sarvam'),
+    FLATPAK_XDG_CONFIG_HOME: join(home, '.var', 'app'),
+    DISABLE_TELEMETRY: '1',
   };
 }
 
-type CliResult = { stdout: string; stderr: string; exitCode: number };
+function createIsolatedTestEnvironment(overrides?: Record<string, string>): {
+  env: NodeJS.ProcessEnv;
+  temporaryHome: string;
+} {
+  const temporaryHome = mkdtempSync(join(tmpdir(), 'skills-cli-test-home-'));
+  const home = overrides?.HOME || overrides?.USERPROFILE || temporaryHome;
+
+  return {
+    temporaryHome,
+    env: {
+      ...createCliTestEnvironment(),
+      ...createTestHomeEnvironment(home),
+      ...overrides,
+    },
+  };
+}
 
 export function runCli(
   args: string[],
   cwd?: string,
   env?: Record<string, string>,
-  timeout = 30000,
+  timeout?: number,
   input?: string
 ): CliResult {
   const { env: testEnv, temporaryHome } = createIsolatedTestEnvironment(env);
+
   try {
-    const r = spawnSync(process.execPath, [CLI_PATH, ...args], {
+    const result = spawnSync(process.execPath, [getCliPath(), ...args], {
       encoding: 'utf-8',
       cwd,
       input,
       stdio: ['pipe', 'pipe', 'pipe'],
-      env: testEnv,
-      timeout,
+      env: withTestCompileCache(testEnv, env),
+      timeout: timeout ?? 30000,
     });
     return {
-      stdout: stripAnsi(r.stdout || ''),
-      stderr: stripAnsi(r.stderr || ''),
-      exitCode: r.status ?? 1,
+      stdout: stripAnsi(result.stdout || ''),
+      stderr: stripAnsi(result.stderr || ''),
+      exitCode: result.status ?? 1,
     };
   } finally {
     rmSync(temporaryHome, { recursive: true, force: true });
   }
 }
 
+/** Run the CLI without blocking the event loop, for tests with local servers. */
 export async function runCliAsync(
   args: string[],
   cwd?: string,
   env?: Record<string, string>,
-  timeout = 30000
+  timeout?: number
 ): Promise<CliResult> {
   const { env: testEnv, temporaryHome } = createIsolatedTestEnvironment(env);
+
   try {
-    const r = await execFileAsync(process.execPath, [CLI_PATH, ...args], {
-      encoding: 'utf-8',
-      cwd,
-      env: testEnv,
-      timeout,
-    });
-    return { stdout: stripAnsi(r.stdout), stderr: stripAnsi(r.stderr), exitCode: 0 };
-  } catch (error) {
-    const f = error as { stdout?: string; stderr?: string; code?: number | string };
-    return {
-      stdout: stripAnsi(f.stdout ?? ''),
-      stderr: stripAnsi(f.stderr ?? ''),
-      exitCode: typeof f.code === 'number' ? f.code : 1,
-    };
+    try {
+      const result = await execFileAsync(process.execPath, [getCliPath(), ...args], {
+        encoding: 'utf-8',
+        cwd,
+        env: withTestCompileCache(testEnv, env),
+        timeout: timeout ?? 30000,
+      });
+      return { stdout: stripAnsi(result.stdout), stderr: stripAnsi(result.stderr), exitCode: 0 };
+    } catch (error) {
+      const failure = error as { stdout?: string; stderr?: string; code?: number | string };
+      return {
+        stdout: stripAnsi(failure.stdout ?? ''),
+        stderr: stripAnsi(failure.stderr ?? ''),
+        exitCode: typeof failure.code === 'number' ? failure.code : 1,
+      };
+    }
   } finally {
     rmSync(temporaryHome, { recursive: true, force: true });
   }
 }
 
-export const runCliOutput = (args: string[], cwd?: string): string => {
-  const r = runCli(args, cwd);
-  return r.stdout || r.stderr;
-};
-export const runCliWithInput = (
+export function runCliOutput(args: string[], cwd?: string): string {
+  const result = runCli(args, cwd);
+  return result.stdout || result.stderr;
+}
+
+export function runCliWithInput(
   args: string[],
   input: string,
   cwd?: string,
   env?: Record<string, string>
-): CliResult => runCli(args, cwd, env, undefined, input + '\n');
+): CliResult {
+  return runCli(args, cwd, env, undefined, input + '\n');
+}

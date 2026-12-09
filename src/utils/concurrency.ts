@@ -1,10 +1,22 @@
 const DEFAULT_FETCH_CONCURRENCY = 4;
+const DEFAULT_HTTP_CONCURRENCY = 10;
 
-export function fetchConcurrency(): number {
+function parseConcurrencyEnv(): number | null {
   const parsed = Number.parseInt(process.env.SKILLS_CLONE_CONCURRENCY ?? '', 10);
-  return Number.isInteger(parsed) && parsed > 0 ? parsed : DEFAULT_FETCH_CONCURRENCY;
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
 }
 
+/** How many sources may clone or download at once; override with SKILLS_CLONE_CONCURRENCY. */
+export function fetchConcurrency(): number {
+  return parseConcurrencyEnv() ?? DEFAULT_FETCH_CONCURRENCY;
+}
+
+/** How many lightweight HTTP API calls (e.g. GitHub Trees, audits) may run at once. */
+export function httpConcurrency(): number {
+  return parseConcurrencyEnv() ?? DEFAULT_HTTP_CONCURRENCY;
+}
+
+/** Map `items` through `fn` with at most `limit` in flight; results keep input order. */
 export async function mapConcurrent<T, R>(
   items: readonly T[],
   fn: (item: T) => Promise<R>,
@@ -14,8 +26,8 @@ export async function mapConcurrent<T, R>(
   let next = 0;
   const worker = async () => {
     while (next < items.length) {
-      const i = next++;
-      results[i] = await fn(items[i]!);
+      const index = next++;
+      results[index] = await fn(items[index]!);
     }
   };
   await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));

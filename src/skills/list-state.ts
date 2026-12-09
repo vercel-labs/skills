@@ -2,9 +2,16 @@ import type { InstalledSkill } from '../agents/installer.ts';
 import { getLockedSkillState } from '../lock/local.ts';
 import { sanitizeName } from './sanitize.ts';
 
-type K<S extends string> = S extends `${infer A} ${infer B}` ? A | K<B> : S;
-export type ListLockEntry = Record<'source' | 'sourceType', string> &
-  Partial<Record<K<'sourceUrl ref commit pluginName computedHash skillName'>, string>>;
+export interface ListLockEntry {
+  source: string;
+  sourceType: string;
+  sourceUrl?: string;
+  ref?: string;
+  commit?: string;
+  pluginName?: string;
+  computedHash?: string;
+  skillName?: string;
+}
 
 export async function getSkillListState(
   installed: InstalledSkill[],
@@ -12,31 +19,42 @@ export async function getSkillListState(
   cwd: string,
   filterByAgent: boolean
 ) {
-  const entries = Object.entries(locked).filter(
-    ([, e]) => typeof e?.source === 'string' && typeof e.sourceType === 'string'
+  const validEntries = Object.entries(locked).filter(
+    ([, entry]) => typeof entry?.source === 'string' && typeof entry.sourceType === 'string'
   );
-  const byName = new Map(entries);
-  const bySan = new Map(entries.map(([n, e]) => [sanitizeName(n), e]));
-  const getLockEntry = (name: string) => byName.get(name) ?? bySan.get(sanitizeName(name));
-  const present = new Set(installed.map((s) => sanitizeName(s.name)));
-  const missing = filterByAgent ? [] : entries.filter(([n]) => !present.has(sanitizeName(n)));
+  const byName = new Map(validEntries);
+  const bySanitizedName = new Map(validEntries.map(([name, entry]) => [sanitizeName(name), entry]));
+
+  const getLockEntry = (name: string) =>
+    byName.get(name) ?? bySanitizedName.get(sanitizeName(name));
+
+  const installedNames = new Set(installed.map((skill) => sanitizeName(skill.name)));
+  const missing = filterByAgent
+    ? []
+    : validEntries.filter(([name]) => !installedNames.has(sanitizeName(name)));
+
   const statuses = new Map(
     await Promise.all(
-      installed.map(async (s) => {
-        const e = getLockEntry(s.name);
-        if (!e) return [s, 'untracked'] as const;
-        const mod =
-          s.scope === 'project' &&
-          e.computedHash !== undefined &&
+      installed.map(async (skill) => {
+        const lockEntry = getLockEntry(skill.name);
+        if (!lockEntry) return [skill, 'untracked'] as const;
+        const isModified =
+          skill.scope === 'project' &&
+          lockEntry.computedHash !== undefined &&
           (await getLockedSkillState(
-            s.name,
-            { computedHash: e.computedHash },
+            skill.name,
+            { computedHash: lockEntry.computedHash },
             cwd,
-            s.canonicalPath
+            skill.canonicalPath
           )) === 'modified';
-        return [s, mod ? 'modified' : 'tracked'] as const;
+        return [skill, isModified ? 'modified' : 'tracked'] as const;
       })
     )
   );
-  return { getLockEntry, missing, statusOf: (skill: InstalledSkill) => statuses.get(skill)! };
+
+  return {
+    getLockEntry,
+    missing,
+    statusOf: (skill: InstalledSkill) => statuses.get(skill)!,
+  };
 }

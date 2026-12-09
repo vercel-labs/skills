@@ -1,168 +1,529 @@
 #!/usr/bin/env node
+
 import { readFileSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
-import { runAdd, parseAddOptions } from './commands/add/add.ts';
-import { initTelemetry } from './commands/add/pipeline.ts';
-import { runConfig } from './commands/config.ts';
-import { loadCliConfig } from './config/cli.ts';
-import { diagnostics as D, formatError } from './diagnostics.ts';
-import { runFind, parseFindOptions } from './commands/find.ts';
-import { runInit, parseInitOptions } from './commands/init.ts';
-import { runInstallFromLock, parseInstallOptions } from './commands/install.ts';
-import { runList } from './commands/list.ts';
-import { removeCommand, parseRemoveOptions } from './commands/remove.ts';
-import { runSync, parseSyncOptions } from './commands/sync.ts';
-import { flushTelemetry } from './utils/telemetry.ts';
-import { isRunningInAgent } from './agents/detect.ts';
-import { runUpdate } from './commands/update/update.ts';
-import { runUse, parseUseOptions } from './commands/use.ts';
 import { BOLD, DIM, GRAYS, RESET, TEXT } from './ui/color.ts';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-let VERSION = '0.0.0';
-try {
-  VERSION = JSON.parse(readFileSync(join(__dirname, '..', 'package.json'), 'utf-8')).version;
-} catch {}
-initTelemetry(VERSION);
-const LOGO =
-  '███████╗██╗  ██╗██╗██╗     ██╗     ███████╗\n██╔════╝██║ ██╔╝██║██║     ██║     ██╔════╝\n███████╗█████╔╝ ██║██║     ██║     ███████╗\n╚════██║██╔═██╗ ██║██║     ██║     ╚════██║\n███████║██║  ██╗██║███████╗███████╗███████║\n╚══════╝╚═╝  ╚═╝╚═╝╚══════╝╚══════╝╚══════╝';
-const showLogo = () => {
-  console.log();
-  LOGO.split('\n').forEach((l, i) => console.log(`${GRAYS[i]}${l}${RESET}`));
-};
-const sec = (t: string, body: string, w = 23) =>
-  `${BOLD}${t}:${RESET}\n` +
-  body
-    .split('\n')
-    .map((r) => {
-      const i = r.indexOf('|');
-      return i < 0 ? `  ${r}` : `  ${r.slice(0, i).padEnd(w)}${r.slice(i + 1)}`;
-    })
-    .join('\n');
+
+function getVersion(): string {
+  try {
+    const pkgPath = join(__dirname, '..', 'package.json');
+    const pkg = JSON.parse(readFileSync(pkgPath, 'utf-8'));
+    return pkg.version;
+  } catch {
+    return '0.0.0';
+  }
+}
+
+let flushTelemetryFn: (() => Promise<void>) | undefined;
+
+async function ensureTelemetry(): Promise<void> {
+  if (flushTelemetryFn) return;
+  const telemetry = await import('./utils/telemetry.ts');
+  telemetry.setVersion(getVersion());
+  flushTelemetryFn = telemetry.flushTelemetry;
+}
+
+const LOGO_LINES = [
+  '███████╗██╗  ██╗██╗██╗     ██╗     ███████╗',
+  '██╔════╝██║ ██╔╝██║██║     ██║     ██╔════╝',
+  '███████╗█████╔╝ ██║██║     ██║     ███████╗',
+  '╚════██║██╔═██╗ ██║██║     ██║     ╚════██║',
+  '███████║██║  ██╗██║███████╗███████╗███████║',
+  '╚══════╝╚═╝  ╚═╝╚═╝╚══════╝╚══════╝╚══════╝',
+];
+
 const FOOTER = `Discover more skills at ${TEXT}https://skills.sh/${RESET}\n`;
-const ALIAS: Record<string, string> = Object.fromEntries(
-  'search:find,f:find,s:find,a:add,i:install,rm:remove,r:remove,experimental_sync:sync,ls:list,upgrade:update,-h:--help,-v:--version'
-    .split(',')
-    .map((p) => p.split(':'))
-);
+
+const COMMAND_ALIASES: Record<string, string> = {
+  search: 'find',
+  f: 'find',
+  s: 'find',
+  a: 'add',
+  i: 'install',
+  rm: 'remove',
+  r: 'remove',
+  experimental_sync: 'sync',
+  ls: 'list',
+  upgrade: 'update',
+  '-h': '--help',
+  '-v': '--version',
+};
+
+function showLogo(): void {
+  console.log();
+  LOGO_LINES.forEach((line, index) => {
+    console.log(`${GRAYS[index]}${line}${RESET}`);
+  });
+}
+
+type HelpRow = readonly [label: string, description: string] | string;
+
+function formatSection(title: string, rows: readonly HelpRow[], columnWidth = 23): string {
+  const formattedRows = rows.map((row) =>
+    typeof row === 'string' ? `  ${row}` : `  ${row[0].padEnd(columnWidth)}${row[1]}`
+  );
+  return `${BOLD}${title}:${RESET}\n${formattedRows.join('\n')}`;
+}
+
 function showBanner(): void {
-  const rows =
-    'add|<package>|8|Add a new skill\nuse|<package>@<skill>|1|Use a skill without installing\nremove||15|Remove installed skills\nlist||17|List installed skills\nfind|[query]|9|Search for skills\n\nupdate||15|Update installed skills\n\ninstall||14|Restore from skills-lock.json\ninit|[name]|10|Create a new skill\nsync||17|Sync skills from node_modules\nconfig||15|View and edit YAML configuration';
+  const bannerCommands: Array<readonly [command: string, arg: string, description: string] | null> =
+    [
+      ['add', '<package>', 'Add a new skill'],
+      ['use', '<package>@<skill>', 'Use a skill without installing'],
+      ['remove', '', 'Remove installed skills'],
+      ['list', '', 'List installed skills'],
+      ['find', '[query]', 'Search for skills'],
+      null,
+      ['update', '', 'Update installed skills'],
+      null,
+      ['install', '', 'Restore from skills-lock.json'],
+      ['init', '[name]', 'Create a new skill'],
+      ['sync', '', 'Sync skills from node_modules'],
+      ['config', '', 'View and edit YAML configuration'],
+    ];
+
   showLogo();
-  const body = rows.split('\n').map((r) => {
-    if (!r) return '';
-    const [cmd, arg, pad, desc] = r.split('|');
-    return `  ${DIM}$${RESET} ${TEXT}npx skills ${cmd}${arg ? ` ${DIM}${arg}` : ''}${RESET}${' '.repeat(Number(pad))}${DIM}${desc}${RESET}`;
+  const body = bannerCommands.map((entry) => {
+    if (!entry) return '';
+    const [command, arg, description] = entry;
+    const labelLength = command.length + (arg ? arg.length + 1 : 0);
+    const padding = ' '.repeat(Math.max(1, 21 - labelLength));
+    const argText = arg ? ` ${DIM}${arg}` : '';
+    return `  ${DIM}$${RESET} ${TEXT}npx skills ${command}${argText}${RESET}${padding}${DIM}${description}${RESET}`;
   });
-  const out = `\n${DIM}The open agent skills ecosystem${RESET}\n\n${body.join('\n')}\n\n${DIM}try:${RESET} npx skills add vercel-labs/agent-skills\n\n${FOOTER}`;
-  console.log(out);
+  console.log(
+    `\n${DIM}The open agent skills ecosystem${RESET}\n\n${body.join('\n')}\n\n${DIM}try:${RESET} npx skills add vercel-labs/agent-skills\n\n${FOOTER}`
+  );
 }
+
 function showHelp(): void {
-  const exRaw =
-    'skills add vercel-labs/agent-skills\nskills use vercel-labs/agent-skills@vercel-optimize | claude\nskills use vercel-labs/agent-skills --skill vercel-optimize --agent claude-code\nskills add vercel-labs/agent-skills -g\nskills add vercel-labs/agent-skills --agent claude-code cursor\nskills add vercel-labs/agent-skills --skill pr-review commit\nskills add vercel-labs/agent-skills --json -y\tJSON output\nskills remove\tinteractive remove\nskills remove web-design\tremove by name\nskills rm --global frontend-design\nskills list\tlist project skills\nskills ls -g\tlist global skills\nskills ls -a claude-code\tfilter by agent\nskills ls --json\tJSON output\nskills find\tinteractive search\nskills find typescript\tsearch by keyword\nskills find react --owner vercel\tsearch within an owner\nskills update\nskills update my-skill\tupdate a single skill\nskills update -g\tupdate global skills only\nskills install\trestore from skills-lock.json\nskills init my-skill\nskills sync\tsync from node_modules\nskills sync -y\tsync without prompts\nskills config\tshow effective configuration\nskills config set -g scope global\tset global default scope';
-  const exRows = exRaw.split('\n').map((l) => l.split('\t') as [string, string?]);
-  const w = Math.max(...exRows.filter(([, d]) => d).map(([c]) => c.length));
-  const fmtEx = ([c, d]: [string, string?]) =>
-    `  ${DIM}$${RESET} ${c}${d ? `${' '.repeat(w - c.length + 2)}${DIM}# ${d}${RESET}` : ''}`;
-  const raw =
-    "Manage Skills~21\nadd <package>|Add a skill package (alias: a)\n                     e.g. vercel-labs/agent-skills\n                          notion\n                          https://notion.so/<skill-page>\n                          https://github.com/vercel-labs/agent-skills\nuse <package>@<skill>\n                     Generate a prompt for using one skill without installing it\nremove [skills]|Remove installed skills\nlist, ls|List installed skills\nfind [query]|Search for skills interactively\n\nFind Options\n--owner <owner>|Search only repositories from a GitHub owner\n\nUpdates~21\nupdate [skills...]|Update skills to latest versions (alias: upgrade)\n\nUpdate Options\n-g, --global|Update global skills only\n-p, --project|Update project skills only\n-y, --yes|Skip scope prompt (auto-detect: project if in a project, else global)\n--source <source>|Only check or update skills from this lock source\n--prune|Remove verified project skills deleted upstream\n--discover|Install new skills from tracked Git sources\n--bypass-audit|Skip skills.sh security audit checks\n\nProject~21\ninstall|Restore skills from skills-lock.json (alias: i)\n                     With a package, works like add\ninit [name]|Initialize a skill (creates <name>/SKILL.md or ./SKILL.md)\nsync|Sync skills from node_modules into agent directories\nconfig [subcommand]|View, edit, and validate local/global YAML configuration\n\nInstall Options\n-a, --agent <agents>|Link to these agents (default: last selected, else detected)\n--dry-run|Show what would be restored without installing anything\n--frozen-lockfile|Fail instead of changing skills-lock.json (default in CI)\n--no-frozen-lockfile|Allow skills-lock.json to change in CI\n--force|Reinstall skills that are already installed\n\nAdd Options\n-g, --global|Install skill globally (user-level) instead of project-level\n-p, --project|Install skill to the current project (overrides scope: global)\n-a, --agent <agents>|Specify agents to install to (use '*' for all agents)\n-s, --skill <skills>|Specify skill names or glob patterns (use '*' for all skills)\n-l, --list|List available skills in the repository without installing\n-y, --yes|Skip confirmation prompts\n--copy|Copy files instead of symlinking to agent directories\n--symlink|Symlink to agent directories (overrides mode: copy)\n--rename <name>|Install the one selected skill under a new name\n--metadata <json>|Attach valid JSON to the install telemetry event\n--subagent <names>|Install to Eve subagents (use 'root' for the root agent)\n--all|Shorthand for --skill '*' --agent '*' -y\n--full-depth|Search all subdirectories even when a root SKILL.md exists\n--no-full-depth|Disable full-depth discovery (overrides fullDepth: true)\n--no-lockfile|Skip writing skills-lock.json or the global lock file\n--no-telemetry|Disable telemetry for this invocation\n--no-config|Ignore local and global YAML config files\n--json|Output results as JSON (machine-readable, no ANSI codes)\n-q, --quiet|Suppress informational output\n--audit|Run skills.sh security audit checks (overrides audit: false)\n--bypass-audit|Skip skills.sh security audit checks\n--gitignore|Add project-scoped installed skill paths to .gitignore\n--no-gitignore|Do not modify .gitignore (overrides gitignore: always)\n\nUse Options\n-s, --skill <skill>|Specify the skill to use\n-a, --agent <agent>|Start one supported agent interactively\n--full-depth|Search all subdirectories even when a root SKILL.md exists\n--bypass-audit|Skip skills.sh security audit checks\n\nRemove Options\n-g, --global|Remove from global scope\n-a, --agent <agents>|Remove from specific agents (omit to clean all agent links)\n-s, --skill <skills>|Specify skills to remove (use '*' for all skills)\n-y, --yes|Skip confirmation prompts\n-q, --quiet|Suppress informational output\n--all|Remove every installed skill (-y implied). Do not combine with named skills.\n\nSync Options\n-a, --agent <agents>|Specify agents to install to (use '*' for all agents)\n-y, --yes|Skip confirmation prompts\n--copy|Copy skills instead of linking them to node_modules\n--dry-run|Show what would change without changing anything\n--no-cleanup|Keep skills whose package no longer ships them\n--no-remote|Skip git sources listed in package.json skills fields\n--frozen-lockfile|Fail instead of changing skills-lock.json (default in CI)\n--no-frozen-lockfile|Allow skills-lock.json to change in CI\n--gitignore [mode]|Manage .gitignore for synced skills: auto, always, never (default: auto)\n--no-gitignore|Do not modify .gitignore\n-r, --recursive|Also sync the dependencies of each workspace package\n--include <patterns>|Only sync matching packages (<pkg>) or skills (<pkg>#<skill>)\n--exclude <patterns>|Skip matching packages (<pkg>) or skills (<pkg>#<skill>)\n\nList Options\n-g, --global|List global skills (default: project)\n-a, --agent <agents>|Filter by specific agents\n--json|Output as JSON (machine-readable, no ANSI codes)\n\nOptions~18\n--help, -h|Show this help message\n--version, -v|Show version number";
-  const parts = raw.split('\n\n').map((b) => {
-    const nl = b.indexOf('\n');
-    const [t, sw] = b.slice(0, nl).split('~');
-    return sec(t!, b.slice(nl + 1), sw ? Number(sw) : 23);
-  });
-  parts[8] = `${parts[8]}\n  \n${parts.splice(9, 1)[0]}`;
-  const out = `\n${BOLD}Usage:${RESET} skills <command> [options]\n\n${parts.join('\n\n')}\n\n${BOLD}Examples:${RESET}\n${exRows.map(fmtEx).join('\n')}\n\n${FOOTER}`;
-  console.log(out);
-}
-function showRemoveHelp(): void {
-  const exRaw =
-    "skills remove|27|interactive selection\nskills remove my-skill|19|remove specific skill\nskills remove skill1 skill2 -y|11|remove multiple skills\nskills remove --global my-skill|10|remove from global scope\nskills rm --agent claude-code my-skill|3|remove from specific agent\nskills remove --all|22|remove all skills\nskills remove --skill '*' -a cursor|6|remove all skills from cursor";
-  const ex = exRaw
-    .split('\n')
-    .map((l) => {
-      const [c, p, d] = l.split('|');
-      return `  ${DIM}$${RESET} ${c}${' '.repeat(Number(p))}${DIM}# ${d}${RESET}`;
+  const examples: Array<readonly [command: string, description?: string]> = [
+    ['skills add vercel-labs/agent-skills'],
+    ['skills use vercel-labs/agent-skills@vercel-optimize | claude'],
+    ['skills use vercel-labs/agent-skills --skill vercel-optimize --agent claude-code'],
+    ['skills add vercel-labs/agent-skills -g'],
+    ['skills add vercel-labs/agent-skills --agent claude-code cursor'],
+    ['skills add vercel-labs/agent-skills --skill pr-review commit'],
+    ['skills add vercel-labs/agent-skills --json -y', 'JSON output'],
+    ['skills remove', 'interactive remove'],
+    ['skills remove web-design', 'remove by name'],
+    ['skills rm --global frontend-design'],
+    ['skills list', 'list project skills'],
+    ['skills ls -g', 'list global skills'],
+    ['skills ls -a claude-code', 'filter by agent'],
+    ['skills ls --json', 'JSON output'],
+    ['skills find', 'interactive search'],
+    ['skills find typescript', 'search by keyword'],
+    ['skills find react --owner vercel', 'search within an owner'],
+    ['skills update'],
+    ['skills update my-skill', 'update a single skill'],
+    ['skills update -g', 'update global skills only'],
+    ['skills install', 'restore from skills-lock.json'],
+    ['skills init my-skill'],
+    ['skills sync', 'sync from node_modules'],
+    ['skills sync -y', 'sync without prompts'],
+    ['skills config', 'show effective configuration'],
+    ['skills config set -g scope global', 'set global default scope'],
+  ];
+
+  const exampleWidth = Math.max(
+    ...examples.filter(([, description]) => description).map(([command]) => command.length)
+  );
+  const formattedExamples = examples
+    .map(([command, description]) => {
+      const comment = description
+        ? `${' '.repeat(exampleWidth - command.length + 2)}${DIM}# ${description}${RESET}`
+        : '';
+      return `  ${DIM}$${RESET} ${command}${comment}`;
     })
     .join('\n');
-  const opts =
-    "-g, --global|Remove from global scope (~/) instead of project scope\n-a, --agent|Remove from specific agents (omit to clean all agent links)\n-s, --skill|Specify skills to remove (use '*' for all skills)\n-y, --yes|Skip confirmation prompts\n-q, --quiet|Suppress informational output\n--all|Remove every installed skill (-y implied). Do not combine with named skills.";
-  const out = `\n${BOLD}Usage:${RESET} skills remove [skills...] [options]\n\n${BOLD}Description:${RESET}\n  Remove installed skills from agents. If no skill names are provided,\n  an interactive selection menu will be shown.\n\n${sec('Arguments', 'skills|Optional skill names to remove (space-separated)', 18)}\n\n${sec('Options', opts, 19)}\n\n${BOLD}Examples:${RESET}\n${ex}\n\n${FOOTER}`;
-  console.log(out);
+
+  const sections = [
+    formatSection(
+      'Manage Skills',
+      [
+        ['add <package>', 'Add a skill package (alias: a)'],
+        '                     e.g. vercel-labs/agent-skills',
+        '                          notion',
+        '                          https://notion.so/<skill-page>',
+        '                          https://github.com/vercel-labs/agent-skills',
+        'use <package>@<skill>',
+        '                     Generate a prompt for using one skill without installing it',
+        ['remove [skills]', 'Remove installed skills'],
+        ['list, ls', 'List installed skills'],
+        ['find [query]', 'Search for skills interactively'],
+      ],
+      21
+    ),
+    formatSection('Find Options', [
+      ['--owner <owner>', 'Search only repositories from a GitHub owner'],
+    ]),
+    formatSection(
+      'Updates',
+      [['update [skills...]', 'Update skills to latest versions (alias: upgrade)']],
+      21
+    ),
+    formatSection('Update Options', [
+      ['-g, --global', 'Update global skills only'],
+      ['-p, --project', 'Update project skills only'],
+      ['-y, --yes', 'Skip scope prompt (auto-detect: project if in a project, else global)'],
+      ['--source <source>', 'Only check or update skills from this lock source'],
+      ['--prune', 'Remove verified project skills deleted upstream'],
+      ['--discover', 'Install new skills from tracked Git sources'],
+      ['--bypass-audit', 'Skip skills.sh security audit checks'],
+    ]),
+    formatSection(
+      'Project',
+      [
+        ['install', 'Restore skills from skills-lock.json (alias: i)'],
+        '                     With a package, works like add',
+        ['init [name]', 'Initialize a skill (creates <name>/SKILL.md or ./SKILL.md)'],
+        ['sync', 'Sync skills from node_modules into agent directories'],
+        ['config [subcommand]', 'View, edit, and validate local/global YAML configuration'],
+      ],
+      21
+    ),
+    formatSection('Install Options', [
+      ['-a, --agent <agents>', 'Link to these agents (default: last selected, else detected)'],
+      ['--dry-run', 'Show what would be restored without installing anything'],
+      ['--frozen-lockfile', 'Fail instead of changing skills-lock.json (default in CI)'],
+      ['--no-frozen-lockfile', 'Allow skills-lock.json to change in CI'],
+      ['--force', 'Reinstall skills that are already installed'],
+    ]),
+    formatSection('Add Options', [
+      ['-g, --global', 'Install skill globally (user-level) instead of project-level'],
+      ['-p, --project', 'Install skill to the current project (overrides scope: global)'],
+      ['-a, --agent <agents>', "Specify agents to install to (use '*' for all agents)"],
+      ['-s, --skill <skills>', "Specify skill names or glob patterns (use '*' for all skills)"],
+      ['-l, --list', 'List available skills in the repository without installing'],
+      ['-y, --yes', 'Skip confirmation prompts'],
+      ['--copy', 'Copy files instead of symlinking to agent directories'],
+      ['--symlink', 'Symlink to agent directories (overrides mode: copy)'],
+      ['--rename <name>', 'Install the one selected skill under a new name'],
+      ['--metadata <json>', 'Attach valid JSON to the install telemetry event'],
+      ['--subagent <names>', "Install to Eve subagents (use 'root' for the root agent)"],
+      ['--all', "Shorthand for --skill '*' --agent '*' -y"],
+      ['--full-depth', 'Search all subdirectories even when a root SKILL.md exists'],
+      ['--no-full-depth', 'Disable full-depth discovery (overrides fullDepth: true)'],
+      ['--no-lockfile', 'Skip writing skills-lock.json or the global lock file'],
+      ['--no-telemetry', 'Disable telemetry for this invocation'],
+      ['--no-config', 'Ignore local and global YAML config files'],
+      ['--json', 'Output results as JSON (machine-readable, no ANSI codes)'],
+      ['-q, --quiet', 'Suppress informational output'],
+      ['--audit', 'Run skills.sh security audit checks (overrides audit: false)'],
+      ['--bypass-audit', 'Skip skills.sh security audit checks'],
+      ['--gitignore', 'Add project-scoped installed skill paths to .gitignore'],
+      ['--no-gitignore', 'Do not modify .gitignore (overrides gitignore: always)'],
+    ]),
+    formatSection('Use Options', [
+      ['-s, --skill <skill>', 'Specify the skill to use'],
+      ['-a, --agent <agent>', 'Start one supported agent interactively'],
+      ['--full-depth', 'Search all subdirectories even when a root SKILL.md exists'],
+      ['--bypass-audit', 'Skip skills.sh security audit checks'],
+    ]),
+    `${formatSection('Remove Options', [
+      ['-g, --global', 'Remove from global scope'],
+      ['-a, --agent <agents>', 'Remove from specific agents (omit to clean all agent links)'],
+      ['-s, --skill <skills>', "Specify skills to remove (use '*' for all skills)"],
+      ['-y, --yes', 'Skip confirmation prompts'],
+      ['-q, --quiet', 'Suppress informational output'],
+      ['--all', 'Remove every installed skill (-y implied). Do not combine with named skills.'],
+    ])}\n  \n${formatSection('Sync Options', [
+      ['-a, --agent <agents>', "Specify agents to install to (use '*' for all agents)"],
+      ['-y, --yes', 'Skip confirmation prompts'],
+      ['--copy', 'Copy skills instead of linking them to node_modules'],
+      ['--dry-run', 'Show what would change without changing anything'],
+      ['--no-cleanup', 'Keep skills whose package no longer ships them'],
+      ['--no-remote', 'Skip git sources listed in package.json skills fields'],
+      ['--frozen-lockfile', 'Fail instead of changing skills-lock.json (default in CI)'],
+      ['--no-frozen-lockfile', 'Allow skills-lock.json to change in CI'],
+      [
+        '--gitignore [mode]',
+        'Manage .gitignore for synced skills: auto, always, never (default: auto)',
+      ],
+      ['--no-gitignore', 'Do not modify .gitignore'],
+      ['-r, --recursive', 'Also sync the dependencies of each workspace package'],
+      ['--include <patterns>', 'Only sync matching packages (<pkg>) or skills (<pkg>#<skill>)'],
+      ['--exclude <patterns>', 'Skip matching packages (<pkg>) or skills (<pkg>#<skill>)'],
+    ])}`,
+    formatSection('List Options', [
+      ['-g, --global', 'List global skills (default: project)'],
+      ['-a, --agent <agents>', 'Filter by specific agents'],
+      ['--json', 'Output as JSON (machine-readable, no ANSI codes)'],
+    ]),
+    formatSection(
+      'Options',
+      [
+        ['--help, -h', 'Show this help message'],
+        ['--version, -v', 'Show version number'],
+      ],
+      18
+    ),
+  ];
+
+  console.log(
+    `\n${BOLD}Usage:${RESET} skills <command> [options]\n\n${sections.join('\n\n')}\n\n${BOLD}Examples:${RESET}\n${formattedExamples}\n\n${FOOTER}`
+  );
 }
+
+function showRemoveHelp(): void {
+  const examples: Array<readonly [command: string, padding: number, description: string]> = [
+    ['skills remove', 27, 'interactive selection'],
+    ['skills remove my-skill', 19, 'remove specific skill'],
+    ['skills remove skill1 skill2 -y', 11, 'remove multiple skills'],
+    ['skills remove --global my-skill', 10, 'remove from global scope'],
+    ['skills rm --agent claude-code my-skill', 3, 'remove from specific agent'],
+    ['skills remove --all', 22, 'remove all skills'],
+    ["skills remove --skill '*' -a cursor", 6, 'remove all skills from cursor'],
+  ];
+
+  const formattedExamples = examples
+    .map(
+      ([command, padding, description]) =>
+        `  ${DIM}$${RESET} ${command}${' '.repeat(padding)}${DIM}# ${description}${RESET}`
+    )
+    .join('\n');
+
+  const argumentsSection = formatSection(
+    'Arguments',
+    [['skills', 'Optional skill names to remove (space-separated)']],
+    18
+  );
+  const optionsSection = formatSection(
+    'Options',
+    [
+      ['-g, --global', 'Remove from global scope (~/) instead of project scope'],
+      ['-a, --agent', 'Remove from specific agents (omit to clean all agent links)'],
+      ['-s, --skill', "Specify skills to remove (use '*' for all skills)"],
+      ['-y, --yes', 'Skip confirmation prompts'],
+      ['-q, --quiet', 'Suppress informational output'],
+      ['--all', 'Remove every installed skill (-y implied). Do not combine with named skills.'],
+    ],
+    19
+  );
+
+  console.log(
+    `\n${BOLD}Usage:${RESET} skills remove [skills...] [options]\n\n${BOLD}Description:${RESET}\n  Remove installed skills from agents. If no skill names are provided,\n  an interactive selection menu will be shown.\n\n${argumentsSection}\n\n${optionsSection}\n\n${BOLD}Examples:${RESET}\n${formattedExamples}\n\n${FOOTER}`
+  );
+}
+
+// ============================================
+// Main
+// ============================================
+
 async function main(): Promise<void> {
-  const [args, inAgent] = [process.argv.slice(2), await isRunningInAgent()];
-  if (!args.length) return void (!inAgent && showBanner());
-  const [command, ...rest] = args as [string, ...string[]];
-  const cmd = ALIAS[command] ?? command;
-  const wantHelp = rest.includes('--help') || rest.includes('-h');
-  if (cmd !== '--help' && cmd !== '--version' && wantHelp) {
-    return cmd === 'remove'
-      ? showRemoveHelp()
-      : cmd === 'config'
-        ? runConfig(['--help'])
-        : showHelp();
-  }
-  const cfg = (o?: { noConfig?: boolean; noTelemetry?: boolean; audit?: boolean }) =>
-    loadCliConfig(
-      rest,
-      o && { noConfig: o.noConfig, noTelemetry: o.noTelemetry, auditOverride: o.audit }
-    ).then((r) => r.config);
-  const logo = () => !inAgent && showLogo();
-  const restore = async () => {
-    const { options } = parseInstallOptions(rest);
-    const config = await cfg(options);
-    (logo(), await runInstallFromLock(rest, config, options));
-  };
-  if (cmd === 'config') return runConfig(rest);
-  if (cmd === 'find') {
-    const p = parseFindOptions(rest);
-    if (!p.errors.length) (await loadCliConfig(rest), logo(), !inAgent && console.log());
-    return runFind(rest, p);
-  }
-  if (cmd === 'init') {
-    const p = parseInitOptions(rest);
-    return (logo(), console.log(), runInit(rest, p));
-  }
-  if (cmd === 'experimental_install') return restore();
-  if (cmd === 'install' || cmd === 'add') {
-    const { source, options, errors } = parseAddOptions(rest);
-    if (cmd === 'install' && !source.length) return restore();
-    if (errors.length) {
-      errors.forEach((e) => console.error(`Error: ${formatError(e)}`));
-      return (options.json && console.log('[]'), void (process.exitCode = 1));
+  const args = process.argv.slice(2);
+
+  if (args.length === 0) {
+    const { isRunningInAgent } = await import('./agents/detect.ts');
+    if (!(await isRunningInAgent())) {
+      showBanner();
     }
-    if (!options.json && !options.quiet) logo();
-    return runAdd(source, { ...options, config: await cfg(options) });
+    return;
   }
-  if (cmd === 'use') {
-    const r = parseUseOptions(rest);
-    return runUse(r.source, { ...r.options, config: await cfg(r.options) }, r.errors);
+
+  const rawCommand = args[0]!;
+  const restArgs = args.slice(1);
+  const command = COMMAND_ALIASES[rawCommand] ?? rawCommand;
+
+  if (command === '--version') {
+    console.log(getVersion());
+    return;
   }
-  if (cmd === 'remove') {
-    const r = parseRemoveOptions(rest);
-    return removeCommand(r.skills, { ...r.options, config: await cfg(r.options) });
+
+  if (command === '--help') {
+    showHelp();
+    return;
   }
-  if (cmd === 'sync') {
-    const { options } = parseSyncOptions(rest);
-    const config = await cfg(options);
-    return (logo(), runSync(rest, { ...options, config }));
+
+  // Subcommand --help / -h must short-circuit before dispatch so that running
+  // e.g. `skills update --help` prints help instead of executing the update
+  // flow. Without this pre-check, every subcommand handler that doesn't
+  // inspect `--help` itself ends up running its side-effecting work.
+  if (restArgs.includes('--help') || restArgs.includes('-h')) {
+    if (command === 'remove') {
+      showRemoveHelp();
+    } else if (command === 'config') {
+      const { runConfig } = await import('./commands/config.ts');
+      await runConfig(['--help']);
+    } else {
+      showHelp();
+    }
+    return;
   }
-  if (cmd === 'list') return runList(rest, await cfg());
-  if (cmd === 'check' || cmd === 'update') {
-    const audit = rest.includes('--audit') || (rest.includes('--bypass-audit') ? false : undefined);
-    return runUpdate(rest, cmd === 'check' ? 'check' : 'update', await cfg({ audit }));
+
+  if (command === 'list') {
+    const [{ runList }, { loadCliConfig }] = await Promise.all([
+      import('./commands/list.ts'),
+      import('./config/cli.ts'),
+    ]);
+    const { config } = await loadCliConfig(restArgs);
+    await runList(restArgs, config);
+    return;
   }
-  if (cmd === '--help') return showHelp();
-  if (cmd === '--version') return console.log(VERSION);
-  console.log(formatError(D.SKILLS_UNKNOWN_COMMAND({ command })));
-  process.exitCode = 1;
+
+  if (command === 'config') {
+    const { runConfig } = await import('./commands/config.ts');
+    await runConfig(restArgs);
+    return;
+  }
+
+  const [{ isRunningInAgent }] = await Promise.all([
+    import('./agents/detect.ts'),
+    ensureTelemetry(),
+  ]);
+  const inAgent = await isRunningInAgent();
+
+  const restoreFromLock = async () => {
+    const [{ runInstallFromLock, parseInstallOptions }, { loadCliConfig }] = await Promise.all([
+      import('./commands/install.ts'),
+      import('./config/cli.ts'),
+    ]);
+    const { options } = parseInstallOptions(restArgs);
+    const { config } = await loadCliConfig(restArgs, {
+      noConfig: options.noConfig,
+      noTelemetry: options.noTelemetry,
+    });
+    if (!inAgent) showLogo();
+    await runInstallFromLock(restArgs, config, options);
+  };
+
+  switch (command) {
+    case 'find': {
+      const [{ runFind, parseFindOptions }, { loadCliConfig }] = await Promise.all([
+        import('./commands/find.ts'),
+        import('./config/cli.ts'),
+      ]);
+      const parsedFind = parseFindOptions(restArgs);
+      if (parsedFind.errors.length === 0) {
+        await loadCliConfig(restArgs);
+        if (!inAgent) {
+          showLogo();
+          console.log();
+        }
+      }
+      await runFind(restArgs, parsedFind);
+      break;
+    }
+    case 'init': {
+      const { runInit, parseInitOptions } = await import('./commands/init.ts');
+      const initOptions = parseInitOptions(restArgs);
+      if (!inAgent) showLogo();
+      console.log();
+      runInit(restArgs, initOptions);
+      break;
+    }
+    // Pre-1.9 name, kept as a compatibility alias
+    case 'experimental_install': {
+      await restoreFromLock();
+      break;
+    }
+    case 'install':
+    case 'add': {
+      const [{ runAdd, parseAddOptions }, { loadCliConfig }] = await Promise.all([
+        import('./commands/add/add.ts'),
+        import('./config/cli.ts'),
+      ]);
+      const { source, options, errors } = parseAddOptions(restArgs);
+      // `skills install` with no source restores skills-lock.json, like `npm install`
+      if (command === 'install' && source.length === 0) {
+        await restoreFromLock();
+        break;
+      }
+      if (errors.length > 0) {
+        const { formatError } = await import('./diagnostics.ts');
+        for (const error of errors) console.error(`Error: ${formatError(error)}`);
+        // JSON mode promises exactly one JSON value on stdout, even here
+        if (options.json) console.log('[]');
+        process.exitCode = 1;
+        break;
+      }
+      // JSON mode must keep stdout parseable — no logo
+      if (!inAgent && !options.json && !options.quiet) showLogo();
+      const { config } = await loadCliConfig(restArgs, {
+        noConfig: options.noConfig,
+        noTelemetry: options.noTelemetry,
+        auditOverride: options.audit,
+      });
+      await runAdd(source, { ...options, config });
+      break;
+    }
+    case 'use': {
+      const [{ runUse, parseUseOptions }, { loadCliConfig }] = await Promise.all([
+        import('./commands/use.ts'),
+        import('./config/cli.ts'),
+      ]);
+      const { source, options, errors } = parseUseOptions(restArgs);
+      const { config } = await loadCliConfig(restArgs, {
+        noConfig: options.noConfig,
+        auditOverride: options.audit,
+      });
+      await runUse(source, { ...options, config }, errors);
+      break;
+    }
+    case 'remove': {
+      const [{ removeCommand, parseRemoveOptions }, { loadCliConfig }] = await Promise.all([
+        import('./commands/remove.ts'),
+        import('./config/cli.ts'),
+      ]);
+      const { skills, options } = parseRemoveOptions(restArgs);
+      const { config } = await loadCliConfig(restArgs, {
+        noConfig: options.noConfig,
+        noTelemetry: options.noTelemetry,
+      });
+      await removeCommand(skills, { ...options, config });
+      break;
+    }
+    case 'sync': {
+      const [{ runSync, parseSyncOptions }, { loadCliConfig }] = await Promise.all([
+        import('./commands/sync.ts'),
+        import('./config/cli.ts'),
+      ]);
+      const { options } = parseSyncOptions(restArgs);
+      const { config } = await loadCliConfig(restArgs, {
+        noConfig: options.noConfig,
+        noTelemetry: options.noTelemetry,
+      });
+      if (!inAgent) showLogo();
+      await runSync(restArgs, { ...options, config });
+      break;
+    }
+    case 'check':
+    case 'update': {
+      const [{ runUpdate }, { loadCliConfig }] = await Promise.all([
+        import('./commands/update/update.ts'),
+        import('./config/cli.ts'),
+      ]);
+      const auditOverride = restArgs.includes('--audit')
+        ? true
+        : restArgs.includes('--bypass-audit')
+          ? false
+          : undefined;
+      const { config } = await loadCliConfig(restArgs, { auditOverride });
+      await runUpdate(restArgs, command === 'check' ? 'check' : 'update', config);
+      break;
+    }
+    default: {
+      const { diagnostics, formatError } = await import('./diagnostics.ts');
+      console.log(formatError(diagnostics.SKILLS_UNKNOWN_COMMAND({ command: rawCommand })));
+      process.exitCode = 1;
+    }
+  }
 }
+
+// Exit by draining the event loop rather than process.exit(): on Windows,
+// forcing exit while a telemetry fetch's socket teardown is still in flight
+// aborts the process with a libuv UV_HANDLE_CLOSING assertion.
 main()
-  .catch((e: unknown) => {
-    if (!D.is(e)) throw e;
-    console.error(`Error: ${formatError(e)}`);
+  .catch(async (error: unknown) => {
+    const { diagnostics, formatError } = await import('./diagnostics.ts');
+    if (!diagnostics.is(error)) {
+      throw error;
+    }
+    console.error(`Error: ${formatError(error)}`);
     process.exitCode = 1;
   })
-  .finally(() => flushTelemetry());
+  .finally(() => flushTelemetryFn?.());
