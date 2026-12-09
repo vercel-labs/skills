@@ -59,14 +59,12 @@ export async function runList(args: string[], config?: SkillsConfig): Promise<vo
   const options = parseListOptions(args);
 
   // Default to project (or global when configured), overridden by -g / -p
-  const scope = options.global !== undefined ? options.global : config?.scope === 'global';
+  const isGlobal = options.global ?? config?.scope === 'global';
 
-  // Validate agent filter if provided
   let agentFilter: AgentType[] | undefined;
   if (options.agent && options.agent.length > 0) {
     const validAgents = Object.keys(agents);
-    const invalidAgents = options.agent.filter((a) => !validAgents.includes(a));
-
+    const invalidAgents = options.agent.filter((agent) => !validAgents.includes(agent));
     if (invalidAgents.length > 0) {
       console.log(
         formatError(
@@ -75,18 +73,12 @@ export async function runList(args: string[], config?: SkillsConfig): Promise<vo
       );
       process.exit(1);
     }
-
     agentFilter = options.agent as AgentType[];
   }
 
-  const installedSkills = await listInstalledSkills({
-    global: scope,
-    agentFilter,
-  });
-
+  const installedSkills = await listInstalledSkills({ global: isGlobal, agentFilter });
   const cwd = process.cwd();
-  // Fetch lock entries to get source and plugin grouping info for the selected scope.
-  const lockedSkills = await readLockOrWarn(scope ? readSkillLock : () => readLocalLock(cwd));
+  const lockedSkills = await readLockOrWarn(isGlobal ? readSkillLock : () => readLocalLock(cwd));
   const {
     getLockEntry,
     missing: missingSkills,
@@ -95,114 +87,89 @@ export async function runList(args: string[], config?: SkillsConfig): Promise<vo
 
   // JSON output mode: structured, no ANSI, untruncated agent lists
   if (options.json) {
-    const jsonOutput = installedSkills.map((skill) => {
-      const lockEntry = getLockEntry(skill.name);
-      return {
-        name: skill.name,
-        path: skill.canonicalPath,
-        scope: skill.scope,
-        agents: skill.agents.map((a) => agents[a].displayName),
-        source: lockEntry?.source ?? null,
-        sourceUrl: lockEntry?.sourceUrl ?? null,
-        sourceType: lockEntry?.sourceType ?? null,
-        renamedFrom: lockEntry?.skillName ?? null,
-        status: statusOf(skill),
-      };
+    const formatJsonRow = (base: object, entry: ListLockEntry | undefined, status: string) => ({
+      ...base,
+      source: entry?.source ?? null,
+      sourceUrl: entry?.sourceUrl ?? null,
+      sourceType: entry?.sourceType ?? null,
+      renamedFrom: entry?.skillName ?? null,
+      status,
     });
-    const missingOutput = missingSkills.map(([name, lockEntry]) => ({
-      name,
-      path: null,
-      scope: scope ? 'global' : 'project',
-      agents: [],
-      source: lockEntry.source,
-      sourceUrl: lockEntry.sourceUrl ?? null,
-      sourceType: lockEntry.sourceType,
-      renamedFrom: lockEntry.skillName ?? null,
-      status: 'missing',
-    }));
-    console.log(JSON.stringify([...jsonOutput, ...missingOutput], null, 2));
-    return;
-  }
-
-  const scopeLabel = scope ? 'Global' : 'Project';
-
-  if (installedSkills.length === 0 && missingSkills.length === 0) {
-    if (options.json) {
-      console.log('[]');
-      return;
-    }
-    console.log(`${DIM}No ${scopeLabel.toLowerCase()} skills found.${RESET}`);
-    if (scope) {
-      console.log(`${DIM}Try listing project skills without -g${RESET}`);
-    } else {
-      console.log(`${DIM}Try listing global skills with -g${RESET}`);
-    }
-    return;
-  }
-
-  function printSkill(
-    skill: InstalledSkill,
-    indent: boolean = false,
-    maxNameLength: number = 0,
-    maxPathLength: number = 0
-  ): void {
-    const prefix = indent ? '  ' : '';
-    const shortPath = shortenPath(skill.canonicalPath, cwd);
-    const agentNames = skill.agents.map((a) => agents[a].displayName);
-    const agentInfo =
-      skill.agents.length > 0 ? formatList(agentNames) : `${YELLOW}not linked${RESET}`;
-
-    // Pad skill name and path for alignment
-    const paddedName = sanitizeMetadata(skill.name).padEnd(maxNameLength);
-    const paddedPath = shortPath.padEnd(maxPathLength);
-
-    // Determine source from lock file
-    const lockEntry = getLockEntry(skill.name);
-    const source = lockEntry?.source ?? null;
-    const sourceLabel = source
-      ? sanitizeMetadata(source) + renamedLabel(lockEntry)
-      : `${YELLOW}untracked${RESET}`;
-    const modifiedLabel =
-      statusOf(skill) === 'modified'
-        ? `  ${YELLOW}modified${RESET} ${DIM}(differs from the lock)${RESET}`
-        : '';
-
-    console.log(`${prefix}${CYAN}${paddedName}${RESET} ${DIM}${paddedPath}${RESET}`);
-    console.log(
-      `${prefix}  ${DIM}Agents:${RESET} ${agentInfo}  ${DIM}Source:${RESET} ${sourceLabel}${modifiedLabel}`
+    const scopeName = isGlobal ? 'global' : 'project';
+    const installedRows = installedSkills.map((skill) =>
+      formatJsonRow(
+        {
+          name: skill.name,
+          path: skill.canonicalPath,
+          scope: skill.scope,
+          agents: skill.agents.map((agent) => agents[agent].displayName),
+        },
+        getLockEntry(skill.name),
+        statusOf(skill)
+      )
     );
+    const missingRows = missingSkills.map(([name, entry]) =>
+      formatJsonRow({ name, path: null, scope: scopeName, agents: [] }, entry, 'missing')
+    );
+    console.log(JSON.stringify([...installedRows, ...missingRows], null, 2));
+    return;
   }
 
-  console.log(`${BOLD}${scopeLabel} Skills${RESET}`);
-  console.log();
-
-  // Group skills by plugin
-  const groupedSkills: Record<string, InstalledSkill[]> = Object.create(null);
-  const ungroupedSkills: InstalledSkill[] = [];
-
-  for (const skill of installedSkills) {
-    const lockEntry = getLockEntry(skill.name);
-    if (lockEntry?.pluginName) {
-      const group = lockEntry.pluginName;
-      if (!groupedSkills[group]) {
-        groupedSkills[group] = [];
-      }
-      groupedSkills[group].push(skill);
-    } else {
-      ungroupedSkills.push(skill);
-    }
+  const scopeLabel = isGlobal ? 'Global' : 'Project';
+  if (installedSkills.length === 0 && missingSkills.length === 0) {
+    const hint = isGlobal ? 'project skills without -g' : 'global skills with -g';
+    console.log(
+      `${DIM}No ${scopeLabel.toLowerCase()} skills found.${RESET}\n${DIM}Try listing ${hint}${RESET}`
+    );
+    return;
   }
 
   /** Print skills aligned to the longest name and path among them. */
   const printSkills = (skills: InstalledSkill[], indent: boolean) => {
-    const maxNameLength = Math.max(0, ...skills.map((s) => sanitizeMetadata(s.name).length));
+    const prefix = indent ? '  ' : '';
+    const maxNameLength = Math.max(
+      0,
+      ...skills.map((skill) => sanitizeMetadata(skill.name).length)
+    );
     const maxPathLength = Math.max(
       0,
-      ...skills.map((s) => shortenPath(s.canonicalPath, cwd).length)
+      ...skills.map((skill) => shortenPath(skill.canonicalPath, cwd).length)
     );
-    for (const skill of skills) printSkill(skill, indent, maxNameLength, maxPathLength);
+
+    for (const skill of skills) {
+      const lockEntry = getLockEntry(skill.name);
+      const agentInfo =
+        skill.agents.length > 0
+          ? formatList(skill.agents.map((agent) => agents[agent].displayName))
+          : `${YELLOW}not linked${RESET}`;
+      const sourceLabel = lockEntry?.source
+        ? sanitizeMetadata(lockEntry.source) + renamedLabel(lockEntry)
+        : `${YELLOW}untracked${RESET}`;
+      const modifiedLabel =
+        statusOf(skill) === 'modified'
+          ? `  ${YELLOW}modified${RESET} ${DIM}(differs from the lock)${RESET}`
+          : '';
+      const paddedName = sanitizeMetadata(skill.name).padEnd(maxNameLength);
+      const paddedPath = shortenPath(skill.canonicalPath, cwd).padEnd(maxPathLength);
+      console.log(
+        `${prefix}${CYAN}${paddedName}${RESET} ${DIM}${paddedPath}${RESET}\n${prefix}  ${DIM}Agents:${RESET} ${agentInfo}  ${DIM}Source:${RESET} ${sourceLabel}${modifiedLabel}`
+      );
+    }
     console.log();
   };
+
+  console.log(`${BOLD}${scopeLabel} Skills${RESET}\n`);
+
+  const groupedSkills: Record<string, InstalledSkill[]> = Object.create(null);
+  const ungroupedSkills: InstalledSkill[] = [];
+  for (const skill of installedSkills) {
+    const pluginName = getLockEntry(skill.name)?.pluginName;
+    if (pluginName) {
+      (groupedSkills[pluginName] ??= []).push(skill);
+    } else {
+      ungroupedSkills.push(skill);
+    }
+  }
 
   // Groups sorted alphabetically, then the ungrouped rest; a flat list when nothing is grouped.
   const sortedGroups = Object.keys(groupedSkills).sort();
