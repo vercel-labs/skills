@@ -2,219 +2,123 @@ import { lstatSync, readFileSync, readdirSync } from 'fs';
 import { lstat, realpath } from 'fs/promises';
 import { dirname, isAbsolute, join, sep } from 'path';
 import { agents, getEveSubagents } from '../../agents/definitions.ts';
-import {
-  cloneRepo,
-  cleanupTempDir,
-  getHeadCommit,
-  isCommitSha,
-  isGitPathMissing,
-} from '../../sources/git.ts';
-import {
-  getCanonicalPath,
-  getInstallPath,
-  getEveSubagentSkillsDir,
-} from '../../agents/installer.ts';
-import {
-  computeSkillFolderHash,
-  readLocalLock,
-  type LocalSkillLockEntry,
-} from '../../lock/local.ts';
-import { sanitizeName } from '../../skills/sanitize.ts';
+import * as git from '../../sources/git.ts';
+import * as inst from '../../agents/installer.ts';
+import * as lLock from '../../lock/local.ts';
+import { sanitizeName as sn } from '../../skills/sanitize.ts';
 import { isExcluded } from '../../skills/hash.ts';
 import type { AgentType } from '../../types.ts';
 import { buildLocalCloneSource } from './source.ts';
-
-const PRUNE_LOCK_FIELDS = [
-  'source',
-  'sourceUrl',
-  'sourceType',
-  'ref',
-  'skillPath',
-  'skillName',
-  'computedHash',
-  'commit',
-] as const;
-
-export type PruneLockEntry = Partial<Pick<LocalSkillLockEntry, (typeof PRUNE_LOCK_FIELDS)[number]>>;
-
-function isWithin(root: string, path: string): boolean {
-  return path === root || path.startsWith(root + sep);
+type F1 = 'source' | 'sourceUrl' | 'sourceType' | 'ref';
+type F2 = 'skillPath' | 'skillName' | 'computedHash' | 'commit';
+export type PruneLockEntry = Partial<Pick<lLock.LocalSkillLockEntry, F1 | F2>>;
+type PLock = Record<string, PruneLockEntry>;
+const FIELDS = 'source sourceUrl sourceType ref skillPath skillName computedHash commit'.split(
+  ' '
+) as (F1 | F2)[];
+const within = (r: string, p: string) => p === r || p.startsWith(r + sep);
+const mode = (s: { mode: number }) => s.mode & 0o7777;
+const tryStat = (p: string) =>
+  lstat(p).catch((e) => ((e as NodeJS.ErrnoException).code === 'ENOENT' ? null : undefined));
+const real = (p: string) => realpath(p).catch(() => null);
+const rd = (p: string) => readdirSync(p, { withFileTypes: true });
+function matchesCopy(ref: string, d: string): boolean {
+  if (mode(lstatSync(ref)) !== mode(lstatSync(d))) return false;
+  const src = rd(ref).filter((e) => !isExcluded(e.name, e.isDirectory()));
+  const dst = rd(d);
+  if (src.length !== dst.length) return false;
+  const names = new Set(dst.map((e) => e.name));
+  return src.every((e) => {
+    if (!names.has(e.name)) return false;
+    const [sp, ip] = [join(ref, e.name), join(d, e.name)];
+    const [ss, is] = [lstatSync(sp), lstatSync(ip)];
+    if (ss.isDirectory() && is.isDirectory()) return matchesCopy(sp, ip);
+    const sameM = ss.isFile() && is.isFile() && mode(ss) === mode(is);
+    return sameM && readFileSync(sp).equals(readFileSync(ip));
+  });
 }
-
-/** Compare exact bytes and modes; lock hashes normalize or omit some content. */
-function matchesInstalledCopy(reference: string, installed: string): boolean {
-  if ((lstatSync(reference).mode & 0o7777) !== (lstatSync(installed).mode & 0o7777)) return false;
-  const sourceEntries = readdirSync(reference, { withFileTypes: true }).filter(
-    (entry) => !isExcluded(entry.name, entry.isDirectory())
-  );
-  const installedEntries = readdirSync(installed, { withFileTypes: true });
-  if (sourceEntries.length !== installedEntries.length) return false;
-  const names = new Set(installedEntries.map((entry) => entry.name));
-  for (const entry of sourceEntries) {
-    if (!names.has(entry.name)) return false;
-    const sourcePath = join(reference, entry.name);
-    const installedPath = join(installed, entry.name);
-    const sourceStats = lstatSync(sourcePath);
-    const installedStats = lstatSync(installedPath);
-    if (sourceStats.isDirectory() && installedStats.isDirectory()) {
-      if (!matchesInstalledCopy(sourcePath, installedPath)) return false;
-    } else if (sourceStats.isFile() && installedStats.isFile()) {
-      if (
-        (sourceStats.mode & 0o7777) !== (installedStats.mode & 0o7777) ||
-        !readFileSync(sourcePath).equals(readFileSync(installedPath))
-      )
-        return false;
-    } else {
-      // Symlinks, special files, and type changes require manual review.
-      return false;
-    }
-  }
-  return true;
-}
-
-/** Refuse to follow source symlinks or mistake an invalid SKILL.md for a deletion. */
-async function upstreamPathIsMissing(checkout: string, skillPath: string): Promise<boolean> {
-  if (isAbsolute(skillPath)) return false;
-  const parts = skillPath.split(/[\\/]/).filter(Boolean);
-  if (parts.some((part) => part === '.' || part === '..')) return false;
-  let path = checkout;
+async function upstreamMissing(co: string, sp: string) {
+  const parts = sp.split(/[\\/]/).filter(Boolean);
+  if (isAbsolute(sp) || parts.some((p) => p === '.' || p === '..')) return false;
+  let cur = co;
   for (const part of parts) {
-    path = join(path, part);
-    try {
-      const stats = await lstat(path);
-      if (stats.isSymbolicLink()) return false;
-    } catch (error) {
-      return (
-        (error as NodeJS.ErrnoException).code === 'ENOENT' &&
-        isGitPathMissing(checkout, parts.join('/'))
-      );
-    }
+    const st = await tryStat((cur = join(cur, part)));
+    if (st === undefined || st?.isSymbolicLink()) return false;
+    if (st === null) return git.isGitPathMissing(co, parts.join('/'));
   }
   return false;
 }
-
-/** Verify every path removeCommand could delete against the original Git checkout. */
-export async function pruneSkipReason(
-  name: string,
-  isGlobal: boolean,
-  lockSkills?: Record<string, PruneLockEntry>,
-  currentCheckout?: string
-): Promise<string | null> {
-  if (isGlobal) return 'the global lock does not contain a portable installed-content hash';
-  if (!currentCheckout) return 'this source has no Git checkout to verify';
+export async function pruneSkipReason(name: string, g: boolean, locks?: PLock, co?: string) {
+  if (g) return 'the global lock does not contain a portable installed-content hash';
+  if (!co) return 'this source has no Git checkout to verify';
   if (name === '*') return 'the installed name is reserved by the remove command';
-  const entry = lockSkills?.[name];
-  if (!entry?.computedHash) return 'no trusted installed-content hash is available';
-  if (entry.sourceType === 'local' || entry.sourceType === 'node_modules') {
-    return 'the skill comes from a local source';
-  }
-  if (!entry.source || !entry.skillPath || !entry.commit || !isCommitSha(entry.commit)) {
+  const e = locks?.[name];
+  if (!e?.computedHash) return 'no trusted installed-content hash is available';
+  const t = e.sourceType;
+  if (t === 'local' || t === 'node_modules') return 'the skill comes from a local source';
+  const { source, skillPath: sp, commit: c } = e;
+  if (!(source && sp && c && git.isCommitSha(c)))
     return 'the original source, path, or commit is unavailable';
-  }
-  if (entry.skillName && entry.skillName !== name) return 'the installed skill was renamed';
-  const cloneSource = buildLocalCloneSource({ ...entry, source: entry.source });
-  if (!cloneSource || !(await upstreamPathIsMissing(currentCheckout, entry.skillPath))) {
+  if (e.skillName && e.skillName !== name) return 'the installed skill was renamed';
+  const cs = buildLocalCloneSource({ ...e, source });
+  if (!cs || !(await upstreamMissing(co, sp)))
     return 'the current source path cannot be verified as deleted';
-  }
-
-  let original: string;
+  const orig = await git.cloneRepo(cs, c).catch(() => null);
+  if (!orig) return 'the original installed commit cannot be retrieved';
   try {
-    original = await cloneRepo(cloneSource, entry.commit);
-  } catch {
-    return 'the original installed commit cannot be retrieved';
-  }
-  try {
-    if ((await getHeadCommit(original))?.toLowerCase() !== entry.commit.toLowerCase()) {
-      return 'the original installed commit cannot be verified';
-    }
-    const reference = join(original, dirname(entry.skillPath));
-    if (
-      !isWithin(await realpath(original), await realpath(reference)) ||
-      !(await lstat(reference)).isDirectory() ||
-      (await computeSkillFolderHash(reference)) !== entry.computedHash
-    )
-      return 'the original installed contents cannot be verified';
-
+    const hd = (await git.getHeadCommit(orig))?.toLowerCase();
+    if (hd !== c.toLowerCase()) return 'the original installed commit cannot be verified';
+    const ref = join(orig, dirname(sp));
+    const okR =
+      within(await realpath(orig), await realpath(ref)) && (await lstat(ref)).isDirectory();
+    const sameH = okR && (await lLock.computeSkillFolderHash(ref)) === e.computedHash;
+    if (!sameH) return 'the original installed contents cannot be verified';
     const cwd = await realpath(process.cwd());
-    const currentEntries = (await readLocalLock(cwd)).skills;
-    const current = currentEntries[name];
-    const folderName = sanitizeName(name);
-    if (!current || PRUNE_LOCK_FIELDS.some((field) => current[field] !== entry[field])) {
-      return 'the lock entry changed during update';
-    }
-    if (
-      Object.keys(currentEntries).some((key) => key !== name && sanitizeName(key) === folderName)
-    ) {
+    const all = (await lLock.readLocalLock(cwd)).skills;
+    const [cur, dir] = [all[name], sn(name)];
+    if (!cur || FIELDS.some((f) => cur[f] !== e[f])) return 'the lock entry changed during update';
+    if (Object.keys(all).some((k) => k !== name && sn(k) === dir))
       return 'another lock entry uses the same install name';
+    const [gOpt, cn] = [{ global: true, cwd }, inst.getCanonicalPath(name, { cwd })];
+    const [paths, gPaths] = [new Set([cn]), new Set([inst.getCanonicalPath(name, gOpt)])];
+    const eveDir = (s: string) => join(inst.getEveSubagentSkillsDir(s, cwd), dir);
+    for (const id of Object.keys(agents) as AgentType[]) {
+      const a = agents[id];
+      paths.add(inst.getInstallPath(name, id, { cwd })).add(join(cwd, a.skillsDir, dir));
+      const gd = a.globalSkillsDir;
+      if (gd) gPaths.add(inst.getInstallPath(name, id, gOpt)).add(join(gd, dir));
+      if (id === 'eve') getEveSubagents(cwd).forEach((s) => paths.add(eveDir(s)));
     }
-    const canonical = getCanonicalPath(name, { cwd });
-    const paths = new Set<string>([canonical]);
-    const globalPaths = new Set<string>([getCanonicalPath(name, { global: true, cwd })]);
-    for (const [id, agent] of Object.entries(agents) as Array<
-      [AgentType, (typeof agents)[AgentType]]
-    >) {
-      paths.add(getInstallPath(name, id, { cwd }));
-      paths.add(join(cwd, agent.skillsDir, folderName));
-      if (agent.globalSkillsDir) {
-        globalPaths.add(getInstallPath(name, id, { global: true, cwd }));
-        globalPaths.add(join(agent.globalSkillsDir, folderName));
-      }
-      if (id === 'eve') {
-        for (const subagent of getEveSubagents(cwd)) {
-          paths.add(join(getEveSubagentSkillsDir(subagent, cwd), folderName));
-        }
-      }
+    const inspect = async (p: string) => {
+      const st = await tryStat(p);
+      return st ? { st, res: join(await realpath(dirname(p)), dir), tgt: await real(p) } : st;
+    };
+    const [gRes, gTgt] = [new Set<string>(), new Set<string>()];
+    for (const gp of gPaths) {
+      const x = await inspect(gp);
+      if (x === undefined) return 'a global install path cannot be inspected';
+      if (!x) continue;
+      if (!x.tgt) return 'a global install path cannot be resolved';
+      (gRes.add(x.res), gTgt.add(x.tgt));
     }
-
-    const resolvedGlobalPaths = new Set<string>();
-    const globalTargets = new Set<string>();
-    for (const globalPath of globalPaths) {
-      try {
-        await lstat(globalPath);
-        resolvedGlobalPaths.add(join(await realpath(dirname(globalPath)), folderName));
-        const target = await realpath(globalPath).catch(() => null);
-        if (!target) return 'a global install path cannot be resolved';
-        globalTargets.add(target);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-          return 'a global install path cannot be inspected';
-        }
-      }
-    }
-
-    for (const path of paths) {
-      let stats;
-      try {
-        stats = await lstat(path);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
-        return 'an install path cannot be inspected';
-      }
-      const resolvedPath = join(await realpath(dirname(path)), folderName);
-      const target = await realpath(path).catch(() => null);
-      if (resolvedGlobalPaths.has(resolvedPath) || (target && globalTargets.has(target))) {
-        return 'an install path is shared with global skills';
-      }
-      if (!isWithin(cwd, resolvedPath)) {
-        return 'an install path resolves outside the project';
-      }
-      if (stats.isSymbolicLink()) {
-        if (path === canonical) return 'the canonical skill is a symlink';
-        const canonicalTarget = await realpath(canonical).catch(() => null);
-        if (!target || target !== canonicalTarget) {
+    for (const p of paths) {
+      const x = await inspect(p);
+      if (x === undefined) return 'an install path cannot be inspected';
+      if (!x) continue;
+      const sh = gRes.has(x.res) || (!!x.tgt && gTgt.has(x.tgt));
+      if (sh) return 'an install path is shared with global skills';
+      if (!within(cwd, x.res)) return 'an install path resolves outside the project';
+      if (x.st.isSymbolicLink()) {
+        if (p === cn) return 'the canonical skill is a symlink';
+        if (!x.tgt || x.tgt !== (await real(cn)))
           return 'an agent link does not point to the canonical skill';
-        }
-        continue;
-      }
-      if (!stats.isDirectory()) return 'an install path is not a directory';
-      if (!matchesInstalledCopy(reference, path)) {
-        return 'it has local changes or cannot be verified';
-      }
+      } else if (!x.st.isDirectory()) return 'an install path is not a directory';
+      else if (!matchesCopy(ref, p)) return 'it has local changes or cannot be verified';
     }
     return null;
   } catch {
     return 'the installed or original contents cannot be inspected';
   } finally {
-    await cleanupTempDir(original);
+    await git.cleanupTempDir(orig);
   }
 }
