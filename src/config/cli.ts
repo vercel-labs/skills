@@ -1,5 +1,5 @@
 import type { SkillsConfig } from '../api/types.ts';
-import { setAuditPolicy } from '../security/audit.ts';
+import { setAuditPolicy } from '../security/audit-policy.ts';
 import { setTelemetryEnabled } from '../utils/telemetry.ts';
 import { loadConfigLayers, type LoadedConfigInternal } from './loader.ts';
 import { normalizeAuditFields } from './schema.ts';
