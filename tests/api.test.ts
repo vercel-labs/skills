@@ -1235,4 +1235,64 @@ describe('git sources', { timeout: 30000 }, () => {
       'SKILLS_INVALID_OPTION_VALUE'
     );
   });
+
+  it('never reads YAML config files implicitly, and composes cleanly with loadConfig()', async () => {
+    writeFileSync(
+      join(cwd, 'skills.config.yaml'),
+      'mode: copy\nlockfile: false\nagents:\n  include: [claude-code]\n  default: [claude-code]\n'
+    );
+
+    // Operational APIs ignore disk config unless the caller passes it explicitly.
+    const implicit = await api.installSkills(source, {
+      cwd,
+      skills: ['alpha'],
+      agents: ['cursor'],
+    });
+    expect(implicit.installed).toHaveLength(1);
+    expect(existsSync(join(cwd, 'skills-lock.json'))).toBe(true);
+
+    // Opt-in loadConfig() reads the YAML file and composes cleanly into installSkills().
+    rmSync(join(cwd, 'skills-lock.json'), { force: true });
+    const { config, sources } = await api.loadConfig({ cwd, global: false, env: false });
+    expect(sources.local).toBe(join(cwd, 'skills.config.yaml'));
+
+    const explicit = await api.installSkills(source, {
+      cwd,
+      skills: ['beta'],
+      config,
+    });
+    expect(explicit.installed.map((t) => t.agent)).toEqual(['claude-code']);
+    expect(explicit.installed[0]!.mode).toBe('copy');
+    expect(existsSync(join(cwd, 'skills-lock.json'))).toBe(false);
+  });
+
+  it('updates .gitignore when gitignore is set to always via option or config', async () => {
+    // Default ('auto') does not create .gitignore during installSkills()
+    await api.installSkills(source, { cwd, skills: ['alpha'], agents: ['universal'] });
+    expect(existsSync(join(cwd, '.gitignore'))).toBe(false);
+
+    // Direct option `gitignore: 'always'` updates .gitignore
+    await api.installSkills(source, {
+      cwd,
+      skills: ['alpha'],
+      agents: ['claude-code', 'universal'],
+      gitignore: 'always',
+    });
+    expect(readFileSync(join(cwd, '.gitignore'), 'utf-8')).toBe(
+      '# skills:start\n/.agents/skills/alpha\n/.claude/skills/alpha\n# skills:end\n'
+    );
+
+    // Loaded config `gitignore: always` composes cleanly too
+    writeFileSync(join(cwd, 'skills.config.yaml'), 'gitignore: always\n');
+    const { config } = await api.loadConfig({ cwd, global: false, env: false });
+    await api.installSkills(source, {
+      cwd,
+      skills: ['beta'],
+      agents: ['universal'],
+      config,
+    });
+    expect(readFileSync(join(cwd, '.gitignore'), 'utf-8')).toBe(
+      '# skills:start\n/.agents/skills/alpha\n/.agents/skills/beta\n/.claude/skills/alpha\n# skills:end\n'
+    );
+  });
 });

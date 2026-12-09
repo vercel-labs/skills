@@ -1988,6 +1988,309 @@ describe('Update Cleanup Unit Tests', () => {
       expect(add.installFetched).not.toHaveBeenCalled();
     });
   });
+
+  describe('tips for --prune and --discover', () => {
+    it('prints a --prune tip when deleted project skills are skipped in non-interactive mode', async () => {
+      const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+      await promptDeletions(
+        'owner/repo',
+        ['skill-b'],
+        false,
+        { yes: true },
+        undefined,
+        '/tmp/repo'
+      );
+      const output = stripAnsi(logSpy.mock.calls.flat().join('\n'));
+      expect(output).toContain('npx skills update -p --prune');
+      logSpy.mockRestore();
+    });
+
+    it('prints a --prune tip when interactive deletion is declined for project skills', async () => {
+      const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+      vi.mocked(p.confirm).mockResolvedValue(false);
+      await promptDeletions('owner/repo', ['skill-b'], false, {}, undefined, '/tmp/repo');
+      const output = stripAnsi(logSpy.mock.calls.flat().join('\n'));
+      expect(output).toContain('npx skills update -p --prune');
+      logSpy.mockRestore();
+    });
+
+    it('does not print a --prune tip when interactive deletion is confirmed', async () => {
+      const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+      vi.mocked(p.confirm).mockResolvedValue(true);
+      await promptDeletions('owner/repo', ['skill-b'], false, {}, undefined, '/tmp/repo');
+      const output = stripAnsi(logSpy.mock.calls.flat().join('\n'));
+      expect(output).not.toContain('--prune');
+      logSpy.mockRestore();
+    });
+
+    it('does not print a --prune tip for global or non-Git deleted skills', async () => {
+      const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+      await promptDeletions('owner/repo', ['skill-b'], true, { yes: true });
+      await promptDeletions('https://skills.example.com', ['skill-b'], false, { yes: true });
+      const output = stripAnsi(logSpy.mock.calls.flat().join('\n'));
+      expect(output).not.toContain('--prune');
+      logSpy.mockRestore();
+    });
+
+    it('prints a --discover tip when a global GitHub repo tree contains new skills', async () => {
+      vi.mocked(skillLock.readSkillLock).mockResolvedValue({
+        version: 3,
+        skills: {
+          'skill-a': {
+            source: 'owner/repo',
+            skillPath: 'skills/skill-a/SKILL.md',
+            sourceType: 'github',
+            skillFolderHash: 'same',
+            installedAt: '',
+            updatedAt: '',
+          },
+        },
+      });
+      vi.mocked(blob.fetchRepoTree).mockResolvedValue({
+        sha: 'rootsha',
+        branch: 'main',
+        tree: [
+          { path: 'skills/skill-a/SKILL.md', type: 'blob', sha: 'sha1' },
+          { path: 'skills/skill-b/SKILL.md', type: 'blob', sha: 'sha2' },
+        ],
+      });
+      vi.mocked(blob.findSkillMdPaths).mockReturnValue([
+        'skills/skill-a/SKILL.md',
+        'skills/skill-b/SKILL.md',
+      ]);
+      vi.mocked(blob.getSkillFolderHashFromTree).mockReturnValue('same');
+
+      const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+      await updateGlobalSkills({ yes: true });
+      const output = stripAnsi(logSpy.mock.calls.flat().join('\n'));
+      expect(output).toContain('1 new skill available from owner/repo: skill-b');
+      expect(output).toContain('npx skills update -g --discover');
+      logSpy.mockRestore();
+    });
+
+    it('truncates long lists of new skills in the --discover tip', async () => {
+      const extraNames = ['s1', 's2', 's3', 's4', 's5', 's6', 's7'];
+      vi.mocked(skillLock.readSkillLock).mockResolvedValue({
+        version: 3,
+        skills: {
+          'skill-a': {
+            source: 'owner/repo',
+            skillPath: 'skills/skill-a/SKILL.md',
+            sourceType: 'github',
+            skillFolderHash: 'same',
+            installedAt: '',
+            updatedAt: '',
+          },
+        },
+      });
+      vi.mocked(blob.fetchRepoTree).mockResolvedValue({
+        sha: 'rootsha',
+        branch: 'main',
+        tree: [
+          { path: 'skills/skill-a/SKILL.md', type: 'blob', sha: 'sha1' },
+          ...extraNames.map((n) => ({
+            path: `skills/${n}/SKILL.md`,
+            type: 'blob' as const,
+            sha: `sha-${n}`,
+          })),
+        ],
+      });
+      vi.mocked(blob.findSkillMdPaths).mockReturnValue([
+        'skills/skill-a/SKILL.md',
+        ...extraNames.map((n) => `skills/${n}/SKILL.md`),
+      ]);
+      vi.mocked(blob.getSkillFolderHashFromTree).mockReturnValue('same');
+
+      const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+      await updateGlobalSkills({ yes: true });
+      const output = stripAnsi(logSpy.mock.calls.flat().join('\n'));
+      expect(output).toContain(
+        '7 new skills available from owner/repo: s1, s2, s3, s4, s5, and 2 more'
+      );
+      expect(output).toContain('npx skills update -g --discover');
+      logSpy.mockRestore();
+    });
+
+    it('ignores repo-installed project skills and locked mirrors in GitHub tree --discover tips', async () => {
+      vi.mocked(skillLock.readSkillLock).mockResolvedValue({
+        version: 3,
+        skills: {
+          'my-alias': {
+            source: 'owner/repo',
+            skillName: 'skill-a',
+            skillPath: 'skills/orig-a/SKILL.md',
+            sourceType: 'github',
+            skillFolderHash: 'same',
+            installedAt: '',
+            updatedAt: '',
+          },
+        },
+      });
+      vi.mocked(blob.fetchRepoTree).mockResolvedValue({
+        sha: 'rootsha',
+        branch: 'main',
+        tree: [
+          { path: 'skills-lock.json', type: 'blob', sha: 'locksha' },
+          { path: 'skills/orig-a/SKILL.md', type: 'blob', sha: 'sha1' },
+          { path: '.claude/skills/orig-a/SKILL.md', type: 'blob', sha: 'sha2' },
+          { path: '.agents/skills/dep-skill/SKILL.md', type: 'blob', sha: 'sha3' },
+        ],
+      });
+      vi.mocked(blob.findSkillMdPaths).mockReturnValue([
+        'skills/orig-a/SKILL.md',
+        '.claude/skills/orig-a/SKILL.md',
+        '.agents/skills/dep-skill/SKILL.md',
+      ]);
+      vi.mocked(blob.getSkillFolderHashFromTree).mockReturnValue('same');
+
+      const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+      await updateGlobalSkills({ yes: true });
+      const output = stripAnsi(logSpy.mock.calls.flat().join('\n'));
+      expect(output).not.toContain('--discover');
+      logSpy.mockRestore();
+    });
+
+    it('prints a --discover tip when a project Git repo contains new skills', async () => {
+      vi.mocked(localLock.readLocalLock).mockResolvedValue({
+        version: 2,
+        skills: {
+          'skill-a': {
+            source: 'owner/repo',
+            skillPath: 'skills/skill-a/SKILL.md',
+            sourceType: 'github',
+            computedHash: 'same',
+          },
+        },
+      });
+      vi.mocked(git.cloneRepo).mockResolvedValue('/tmp/repo');
+      vi.mocked(skills.discoverSkills).mockResolvedValue([
+        { name: 'skill-a', path: '/tmp/repo/skills/skill-a', description: 'A', rawContent: '' },
+        { name: 'skill-b', path: '/tmp/repo/skills/skill-b', description: 'B', rawContent: '' },
+      ]);
+      vi.mocked(localLock.computeSkillFolderHash).mockResolvedValue('same');
+
+      const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+      await updateProjectSkills({ yes: true });
+      const output = stripAnsi(logSpy.mock.calls.flat().join('\n'));
+      expect(output).toContain('1 new skill available from owner/repo: skill-b');
+      expect(output).toContain('npx skills update -p --discover');
+      logSpy.mockRestore();
+    });
+
+    it('skips cloning project repos when getRemoteHeadCommit matches all pinned commits', async () => {
+      const pinnedCommit = 'a'.repeat(40);
+      vi.mocked(localLock.readLocalLock).mockResolvedValue({
+        version: 2,
+        skills: {
+          'skill-a': {
+            source: 'owner/repo',
+            sourceType: 'github',
+            skillPath: 'skills/skill-a/SKILL.md',
+            computedHash: 'same',
+            commit: pinnedCommit,
+          },
+        },
+      });
+      vi.mocked(installer.listInstalledSkills).mockResolvedValue([
+        {
+          name: 'skill-a',
+          description: 'A',
+          path: '/project/.agents/skills/skill-a',
+          canonicalPath: '/project/.agents/skills/skill-a',
+          scope: 'project',
+          agents: ['cursor'],
+        },
+      ]);
+      vi.mocked(localLock.getLockedSkillState).mockResolvedValue('tracked');
+      vi.mocked(git.getRemoteHeadCommit).mockResolvedValue(pinnedCommit);
+
+      const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+      await updateProjectSkills({ yes: true });
+      const output = stripAnsi(logSpy.mock.calls.flat().join('\n'));
+      logSpy.mockRestore();
+
+      expect(git.getRemoteHeadCommit).toHaveBeenCalledWith(
+        'https://github.com/owner/repo.git',
+        undefined
+      );
+      expect(git.cloneRepo).not.toHaveBeenCalled();
+      expect(output).toContain('All project skills are up to date');
+    });
+
+    it('clones project repo when locked computedHash differs from installed files even if commit matches', async () => {
+      const pinnedCommit = 'c'.repeat(40);
+      vi.mocked(localLock.readLocalLock).mockResolvedValue({
+        version: 2,
+        skills: {
+          'skill-a': {
+            source: 'owner/repo',
+            sourceType: 'github',
+            skillPath: 'skills/skill-a/SKILL.md',
+            computedHash: '0'.repeat(64),
+            commit: pinnedCommit,
+          },
+        },
+      });
+      vi.mocked(installer.listInstalledSkills).mockResolvedValue([
+        {
+          name: 'skill-a',
+          description: 'A',
+          path: '/project/.agents/skills/skill-a',
+          canonicalPath: '/project/.agents/skills/skill-a',
+          scope: 'project',
+          agents: ['cursor'],
+        },
+      ]);
+      vi.mocked(localLock.getLockedSkillState).mockResolvedValue('modified');
+      vi.mocked(git.getRemoteHeadCommit).mockResolvedValue(pinnedCommit);
+      vi.mocked(git.cloneRepo).mockResolvedValue('/tmp/repo');
+      vi.mocked(skills.discoverSkills).mockResolvedValue([
+        { name: 'skill-a', path: '/tmp/repo/skills/skill-a', description: 'A', rawContent: '' },
+      ]);
+      vi.mocked(localLock.computeSkillFolderHash).mockResolvedValue('real-upstream-hash');
+
+      await updateProjectSkills({ yes: true });
+
+      expect(git.cloneRepo).toHaveBeenCalledTimes(1);
+    });
+
+    it('still clones when --discover is passed even if getRemoteHeadCommit matches', async () => {
+      const pinnedCommit = 'b'.repeat(40);
+      vi.mocked(localLock.readLocalLock).mockResolvedValue({
+        version: 2,
+        skills: {
+          'skill-a': {
+            source: 'owner/repo',
+            sourceType: 'github',
+            skillPath: 'skills/skill-a/SKILL.md',
+            computedHash: 'same',
+            commit: pinnedCommit,
+          },
+        },
+      });
+      vi.mocked(installer.listInstalledSkills).mockResolvedValue([
+        {
+          name: 'skill-a',
+          description: 'A',
+          path: '/project/.agents/skills/skill-a',
+          canonicalPath: '/project/.agents/skills/skill-a',
+          scope: 'project',
+          agents: ['cursor'],
+        },
+      ]);
+      vi.mocked(git.getRemoteHeadCommit).mockResolvedValue(pinnedCommit);
+      vi.mocked(git.cloneRepo).mockResolvedValue('/tmp/repo');
+      vi.mocked(skills.discoverSkills).mockResolvedValue([
+        { name: 'skill-a', path: '/tmp/repo/skills/skill-a', description: 'A', rawContent: '' },
+      ]);
+      vi.mocked(localLock.computeSkillFolderHash).mockResolvedValue('same');
+
+      await updateProjectSkills({ yes: true, discover: true });
+
+      expect(git.getRemoteHeadCommit).not.toHaveBeenCalled();
+      expect(git.cloneRepo).toHaveBeenCalledTimes(1);
+    });
+  });
 });
 
 describe('parseUpdateOptions', () => {

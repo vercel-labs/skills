@@ -110,8 +110,7 @@ export interface AgentConfig {
   /**
    * Whether a universal agent reads the canonical ~/.agents/skills directory for
    * global installs. Defaults to true. Set to false for an agent that uses
-   * .agents/skills in a project but reads only its own globalSkillsDir, so global
-   * installs link (or copy) into globalSkillsDir like a non-universal agent.
+   * .agents/skills in a project but reads only its own globalSkillsDir.
    */
   globalReadsCanonical?: boolean;
   /** Whether automatic project installs may create this agent's missing skills root. */
