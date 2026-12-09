@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { rmSync } from 'fs';
 import { devNull } from 'os';
+import { resolve } from 'path';
 
 const simpleGitMock = vi.hoisted(() => vi.fn());
 const execFileMock = vi.hoisted(() => vi.fn());
@@ -212,6 +213,28 @@ describe('git clone fallbacks', () => {
     expect(submoduleClient.env).toHaveBeenCalledWith(
       expect.objectContaining({ GIT_ALLOW_PROTOCOL: 'https:http:ssh:git' })
     );
+  });
+
+  it('resolves relative path-bearing Git env vars against the caller cwd', async () => {
+    vi.stubEnv('GIT_EXEC_PATH', '.githooks');
+    vi.stubEnv('GIT_TEMPLATE_DIR', 'templates');
+    vi.stubEnv('GIT_CONFIG_GLOBAL', '.gitconfig');
+    vi.stubEnv('GIT_CONFIG_SYSTEM', '');
+    const client = createGitClientMock(vi.fn().mockResolvedValue(undefined));
+    const submoduleClient = createGitClientMock(vi.fn());
+    simpleGitMock.mockReturnValueOnce(client).mockReturnValueOnce(submoduleClient);
+
+    const tempDir = await cloneRepo('https://gitlab.com/acme/skills.git');
+    createdDirs.push(tempDir);
+
+    const expected = expect.objectContaining({
+      GIT_EXEC_PATH: resolve('.githooks'),
+      GIT_TEMPLATE_DIR: resolve('templates'),
+      GIT_CONFIG_GLOBAL: resolve('.gitconfig'),
+      GIT_CONFIG_SYSTEM: '',
+    });
+    expect(client.env).toHaveBeenCalledWith(expected);
+    expect(submoduleClient.env).toHaveBeenCalledWith(expected);
   });
 
   it.each([

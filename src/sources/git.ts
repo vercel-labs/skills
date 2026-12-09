@@ -234,12 +234,16 @@ function createGitClient(extraEnv?: NodeJS.ProcessEnv) {
     // environment; the clone URL and ref can never reach them (they are
     // validated and follow a `--` separator).
     //   Filter: the hard-coded `filter.lfs.*` overrides above.
+    //   HooksPath, FsMonitor: the hard-coded `NO_REPO_EXECUTABLES` overrides above.
     //   SshCommand: the hard-coded GIT_SSH_COMMAND SSH fallback.
     //   AskPass, Editor, Pager, GitProxy, CredentialHelper, ConfigEnvCount,
     //   ConfigPaths: inherited environment (credentials, proxies, ...).
     //   UrlRewrite, ProtocolOverride: only so caller-controlled GIT_CONFIG_*
     //   values such as `url.<base>.insteadOf` and `protocol.file.allow` keep
     //   working. Clone URLs and refs can never set them.
+    //   parseEnv(env): enables any additional flag required by the caller's own
+    //   sanitized environment (e.g. Exec, TemplateDir) while leaving them
+    //   disabled when unset.
     // Calling `.env()` below replaces simple-git's normally inherited process
     // environment. Preserve that existing Git behavior for credentials,
     // configuration, SSH, proxies, editors, pagers, and related tooling. These

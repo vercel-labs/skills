@@ -116,4 +116,22 @@ describe('cloneRepo with Git variables from the caller environment', () => {
       expect(existsSync(marker)).toBe(false);
     }
   );
+
+  it.skipIf(process.platform === 'win32')(
+    'never runs executables from the cloned repository under a relative GIT_EXEC_PATH',
+    async () => {
+      const marker = join(root, 'exec-path-ran');
+      const source = await createRepo(root, 'source', {
+        'SKILL.md': 'demo',
+        '.githooks/git-submodule': `#!/bin/sh\ntouch "${marker}"\n`,
+      });
+      git(source.dir, 'add', '--chmod=+x', '.githooks/git-submodule');
+      git(source.dir, 'commit', '-qm', 'exec-path payload');
+      vi.stubEnv('GIT_EXEC_PATH', '.githooks');
+
+      await clone(source.url);
+
+      expect(existsSync(marker)).toBe(false);
+    }
+  );
 });

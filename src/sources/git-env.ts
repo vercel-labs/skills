@@ -1,7 +1,17 @@
 import { execFileSync } from 'child_process';
 import { devNull } from 'os';
+import { isAbsolute, resolve } from 'path';
 
 const CALLER_CONFIG_VARS = ['GIT_CONFIG_PARAMETERS', 'GIT_CONFIG_COUNT'];
+// Path-bearing Git variables are resolved relative to the caller's cwd before
+// switching cwd into a cloned repository, so a relative value (such as
+// `GIT_EXEC_PATH=.githooks`) can never resolve inside an untrusted clone.
+const CALLER_PATH_VARS = new Set([
+  'GIT_EXEC_PATH',
+  'GIT_TEMPLATE_DIR',
+  'GIT_CONFIG_GLOBAL',
+  'GIT_CONFIG_SYSTEM',
+]);
 
 const FALLBACK_REPO_LOCAL_VARS = new Set([
   'GIT_ALTERNATE_OBJECT_DIRECTORIES',
@@ -40,9 +50,13 @@ function getRepoLocalVars(): ReadonlySet<string> {
 
 export function gitEnvForOtherRepo(): NodeJS.ProcessEnv {
   const vars = getRepoLocalVars();
-  return Object.fromEntries(
-    Object.entries(process.env).filter(([name]) => !vars.has(envKey(name)))
-  );
+  const env: NodeJS.ProcessEnv = {};
+  for (const [name, value] of Object.entries(process.env)) {
+    const key = envKey(name);
+    if (vars.has(key)) continue;
+    env[name] = value && CALLER_PATH_VARS.has(key) && !isAbsolute(value) ? resolve(value) : value;
+  }
+  return env;
 }
 
 export const NO_REPO_EXECUTABLES = [`core.hooksPath=${devNull}`, 'core.fsmonitor=false'];
