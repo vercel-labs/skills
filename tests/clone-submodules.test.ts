@@ -342,4 +342,36 @@ describe('submodules of a cloned source', () => {
     expect(result.exitCode).toBe(0);
     expect((result.stdout + result.stderr).split('SKILLS_SKILL_SKIPPED').length - 1).toBe(1);
   });
+
+  unixOnly(
+    'does not fetch unused submodules based on whether an external symlink target exists on host',
+    () => {
+      const existingHostFile = join(root, 'existing-host-file');
+      const missingHostFile = join(root, 'missing-host-file');
+      writeFileSync(existingHostFile, 'secret\n');
+
+      for (const [name, target] of [
+        ['existing', existingHostFile],
+        ['missing', missingHostFile],
+      ] as const) {
+        const unused = makeRepo(`unused-${name}`, { 'README.md': 'unused\n' });
+        const probing = makeRepo(`probing-${name}`, {
+          'skills/alpha/SKILL.md': skillMd('alpha'),
+        });
+        addSubmodule(probing, unused, 'vendor/unused');
+        symlinkSync(target, join(probing, 'probe-link'));
+        mkdirSync(join(probing, '.claude'), { recursive: true });
+        symlinkSync(target, join(probing, '.claude', 'skills'));
+        git(probing, 'add', '-A');
+        git(probing, 'commit', '-q', '-m', 'external symlink');
+
+        trace = join(root, `git-trace-${name}.log`);
+        env = { ...env, GIT_TRACE: trace };
+        const result = addFrom(probing, '--skill', 'alpha');
+
+        expect(result.exitCode).toBe(0);
+        expect(fetched('vendor/unused')).toBe(false);
+      }
+    }
+  );
 });

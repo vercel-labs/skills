@@ -1,7 +1,7 @@
 import { p, isQuiet, silentSpinner, diagnosticDetail } from '../../ui/prompts.ts';
 import { pc } from '../../ui/color.ts';
-import { sep, join, dirname, basename, relative, isAbsolute } from 'path';
-import { lstat, realpath, stat } from 'fs/promises';
+import { sep, join, dirname, relative, isAbsolute } from 'path';
+import { lstat, readlink, realpath } from 'fs/promises';
 import { getOwnerRepo, parseOwnerRepo, isRepoPrivate } from '../../sources/parser.ts';
 import { stripTerminalEscapes } from '../../skills/sanitize.ts';
 import type { Diagnostic } from 'nostics';
@@ -372,7 +372,10 @@ export async function resolveSkills(
         const fetchedSearched = await fetch(
           await searchedSubmodules(repoDir, searchPath, submodules)
         );
-        if (fetchedSearched && !(await hasBrokenLink(repoDir, symlinks))) {
+        if (
+          fetchedSearched &&
+          !(await hasUnfetchedSubmoduleLink(repoDir, symlinks, submodules, fetched))
+        ) {
           const warnings: Diagnostic<unknown>[] = [];
           const searched = await withWarnings(
             (warning) => warnings.push(warning),
@@ -1226,32 +1229,88 @@ function isInside(path: string, dir: string): boolean {
   return rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
 }
 
-async function hasBrokenLink(repoDir: string, symlinks: string[]): Promise<boolean> {
-  for (const path of symlinks) {
-    try {
-      await stat(join(repoDir, path));
-    } catch {
-      return true;
+type RepoPathResolution =
+  | { kind: 'inside'; path: string }
+  | { kind: 'submodule' }
+  | { kind: 'outside' }
+  | { kind: 'cycle' };
+
+/**
+ * Resolve a repo-relative path strictly within `realRepoDir` without probing
+ * symlink targets outside the clone. Returns `'submodule'` when resolution
+ * enters any unfetched submodule path, `'outside'` if any symlink escapes the
+ * clone, and `'inside'` otherwise.
+ */
+async function resolveRepoPath(
+  realRepoDir: string,
+  relPath: string,
+  unfetchedSubmodules: ReadonlySet<string>
+): Promise<RepoPathResolution> {
+  const queue = relPath.split(/[\\/]/).filter((part) => part && part !== '.');
+  const resolved: string[] = [];
+  let symlinkHops = 0;
+
+  while (queue.length > 0) {
+    const part = queue.shift()!;
+    if (part === '.') continue;
+    if (part === '..') {
+      if (resolved.length === 0) return { kind: 'outside' };
+      resolved.pop();
+      continue;
+    }
+    resolved.push(part);
+    const currentRel = resolved.join('/');
+    if (unfetchedSubmodules.has(currentRel)) {
+      return { kind: 'submodule' };
+    }
+    const currentAbs = join(realRepoDir, ...resolved);
+    const entry = await lstat(currentAbs).catch(() => null);
+    if (!entry) {
+      // Missing path inside the clone: check remaining segments lexically only.
+      while (queue.length > 0) {
+        const next = queue.shift()!;
+        if (next === '.') continue;
+        if (next === '..') {
+          if (resolved.length === 0) return { kind: 'outside' };
+          resolved.pop();
+          continue;
+        }
+        resolved.push(next);
+        if (unfetchedSubmodules.has(resolved.join('/'))) {
+          return { kind: 'submodule' };
+        }
+      }
+      return { kind: 'inside', path: join(realRepoDir, ...resolved) };
+    }
+    if (entry.isSymbolicLink()) {
+      symlinkHops++;
+      if (symlinkHops > 40) return { kind: 'cycle' };
+      const target = await readlink(currentAbs).catch(() => null);
+      if (!target || isAbsolute(target) || /^[a-z]:[\\/]/i.test(target)) {
+        return { kind: 'outside' };
+      }
+      resolved.pop();
+      queue.unshift(...target.split(/[\\/]/).filter((p) => p && p !== '.'));
     }
   }
-  return false;
+
+  return { kind: 'inside', path: join(realRepoDir, ...resolved) };
 }
 
-async function resolvePath(path: string): Promise<string | null> {
-  try {
-    return await realpath(path);
-  } catch {
-    const exists = await lstat(path).then(
-      () => true,
-      () => false
-    );
-    const parent = dirname(path);
-    if (exists || parent === path) {
-      return null;
-    }
-    const realParent = await resolvePath(parent);
-    return realParent === null ? null : join(realParent, basename(path));
+async function hasUnfetchedSubmoduleLink(
+  repoDir: string,
+  symlinks: string[],
+  submodules: string[],
+  fetched: ReadonlySet<string>
+): Promise<boolean> {
+  const unfetched = new Set(submodules.filter((path) => !fetched.has(path)));
+  if (unfetched.size === 0 || symlinks.length === 0) return false;
+  const realRepoDir = await realpath(repoDir);
+  for (const path of symlinks) {
+    const result = await resolveRepoPath(realRepoDir, path, unfetched);
+    if (result.kind === 'submodule') return true;
   }
+  return false;
 }
 
 async function searchedSubmodules(
@@ -1260,13 +1319,17 @@ async function searchedSubmodules(
   submodules: string[]
 ): Promise<string[]> {
   const realRepoDir = await realpath(repoDir);
+  const submoduleSet = new Set(submodules);
   const searchDirs: SkillSearchDir[] = [];
   for (const { dir, depth } of await getSkillSearchDirs(searchPath)) {
-    const realDir = await resolvePath(dir);
-    if (realDir === null) {
+    if (!isInside(dir, repoDir)) continue;
+    const result = await resolveRepoPath(realRepoDir, relative(repoDir, dir), submoduleSet);
+    if (result.kind === 'submodule') {
       return submodules;
     }
-    searchDirs.push({ dir: realDir, depth });
+    if (result.kind === 'inside') {
+      searchDirs.push({ dir: result.path, depth });
+    }
   }
   return submodules.filter((path) => {
     const submodule = join(realRepoDir, path);
