@@ -18,6 +18,31 @@ function normalizeSkillPath(path: string): string {
 }
 
 /**
+ * Match a locked `skillPath` against the blob paths in a GitHub repository tree.
+ * Prefers an exact match; if none exists, falls back to a unique case-insensitive
+ * match so locks recorded with different casing (e.g. `SKILL.md` vs `skill.md`)
+ * still resolve and can self-heal without forcing a full clone. Returns null when
+ * no match exists or multiple case-variants make the match ambiguous.
+ */
+export function resolveTreeSkillPath(
+  treePaths: ReadonlySet<string>,
+  skillPath: string
+): string | null {
+  const normalized = normalizeSkillPath(skillPath);
+  if (treePaths.has(normalized)) return normalized;
+
+  const targetLower = normalized.toLowerCase();
+  let match: string | null = null;
+  for (const candidate of treePaths) {
+    if (candidate.toLowerCase() === targetLower) {
+      if (match !== null) return null;
+      match = candidate;
+    }
+  }
+  return match;
+}
+
+/**
  * Resolve locked skills against their currently discovered locations.
  *
  * An exact locked path wins, even when same-name mirrors exist elsewhere in
@@ -31,14 +56,23 @@ export function resolveSkillLocations(
   lockSkills: Record<string, { skillPath?: string; skillName?: string }>,
   discovered: DiscoveredSkillLocation[]
 ): SkillLocationResolution {
-  const discoveredPaths = new Set(discovered.map((skill) => normalizeSkillPath(skill.skillPath)));
+  const discoveredPaths = new Set<string>();
+  const pathsByLowerPath = new Map<string, Set<string>>();
   const pathsByName = new Map<string, Set<string>>();
 
   for (const skill of discovered) {
-    const key = normalizeSkillName(skill.name);
-    const paths = pathsByName.get(key) ?? new Set<string>();
-    paths.add(normalizeSkillPath(skill.skillPath));
-    pathsByName.set(key, paths);
+    const normalizedPath = normalizeSkillPath(skill.skillPath);
+    const nameKey = normalizeSkillName(skill.name);
+    discoveredPaths.add(normalizedPath);
+
+    const lowerPath = normalizedPath.toLowerCase();
+    const casePaths = pathsByLowerPath.get(lowerPath) ?? new Set<string>();
+    casePaths.add(normalizedPath);
+    pathsByLowerPath.set(lowerPath, casePaths);
+
+    const paths = pathsByName.get(nameKey) ?? new Set<string>();
+    paths.add(normalizedPath);
+    pathsByName.set(nameKey, paths);
   }
 
   const deletedSkills: string[] = [];
@@ -46,27 +80,29 @@ export function resolveSkillLocations(
   const resolvedPaths = new Map<string, string>();
 
   for (const name of lockedSkillNames) {
-    const lockedPath = lockSkills[name]?.skillPath;
-    if (!lockedPath) continue;
+    const entry = lockSkills[name];
+    if (!entry?.skillPath) continue;
 
     // A renamed skill is found by the name its source uses.
-    const sourceName = lockSkills[name]?.skillName ?? name;
-    const normalizedLockedPath = normalizeSkillPath(lockedPath);
+    const sourceName = entry.skillName ?? name;
+    const normalizedLockedPath = normalizeSkillPath(entry.skillPath);
     if (discoveredPaths.has(normalizedLockedPath)) {
       resolvedPaths.set(name, normalizedLockedPath);
       continue;
     }
 
-    const candidates = [...(pathsByName.get(normalizeSkillName(sourceName)) ?? [])];
-    if (candidates.length > 1) {
-      ambiguousSkills.push(name);
-      continue;
-    }
-
-    if (candidates.length === 1) {
-      resolvedPaths.set(name, candidates[0]!);
-    } else {
+    // Locks written before skill discovery preserved on-disk casing can differ
+    // from the repo only in casing; match by case-insensitive path before
+    // falling back to name-based relocation.
+    const candidates =
+      pathsByLowerPath.get(normalizedLockedPath.toLowerCase()) ??
+      pathsByName.get(normalizeSkillName(sourceName));
+    if (!candidates || candidates.size === 0) {
       deletedSkills.push(name);
+    } else if (candidates.size > 1) {
+      ambiguousSkills.push(name);
+    } else {
+      resolvedPaths.set(name, [...candidates][0]!);
     }
   }
 

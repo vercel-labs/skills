@@ -1,26 +1,24 @@
-import { readFile, readdir } from 'fs/promises';
 import { createHash } from 'crypto';
 import { existsSync } from 'fs';
+import { readdir, readFile } from 'fs/promises';
 import { isAbsolute, join, relative, resolve, sep } from 'path';
 import { isDeepStrictEqual } from 'util';
 import { diagnostics } from '../diagnostics.ts';
-import { computeSkillFolderHash } from '../skills/hash.ts';
+import { computeSkillFileHash, computeSkillFolderHash } from '../skills/hash.ts';
 import { sanitizeName } from '../skills/sanitize.ts';
 import { AGENTS_DIR, SKILLS_SUBDIR } from '../utils/constants.ts';
 import { readLockFile, withFileLock, writeLockFile } from './file.ts';
 
-export { computeSkillFolderHash };
+export { computeSkillFileHash, computeSkillFolderHash };
 
 const LOCAL_LOCK_FILE = 'skills-lock.json';
 /** v2: computedHash is the portable hash from skills/hash.ts. v1 used a locale-dependent one. */
 const CURRENT_VERSION = 2;
 
 /**
- * Represents a single skill entry in the local (project) lock file.
- *
- * Intentionally minimal and timestamp-free to minimize merge conflicts.
- * Two branches adding different skills produce non-overlapping JSON keys
- * that git can auto-merge cleanly.
+ * A single skill entry in the local (project) lock file.
+ * Intentionally minimal and timestamp-free so parallel branches adding
+ * different skills produce non-overlapping JSON keys that git can auto-merge.
  */
 export interface LocalSkillLockEntry {
   /** Where the skill came from: npm package name, owner/repo, local path, etc. */
@@ -31,71 +29,45 @@ export interface LocalSkillLockEntry {
   ref?: string;
   /**
    * Git commit the skill was installed from. A restore fetches this commit
-   * instead of the tip of `ref`, so an upstream change cannot break it;
-   * `update` moves it forward. Unset for non-Git sources and older locks.
+   * instead of the tip of `ref`; `update` moves it forward.
    */
   commit?: string;
   /** The provider/source type (e.g., "github", "node_modules", "local") */
   sourceType: string;
-  /**
-   * Path to the skill's SKILL.md within the source repo (e.g., "skills/pdf/SKILL.md").
-   * Required to re-install only this skill on update — without it, an update would
-   * refetch every skill in the source repo. For node_modules sources it is relative
-   * to the package root. Optional for backward compatibility with lock files written
-   * before this field existed, and omitted for local paths.
-   */
+  /** Path to the skill's SKILL.md within the source repo or package root. */
   skillPath?: string;
-  /**
-   * Name of the skill in its source, when it is installed under another name
-   * (`add --rename`); the lock key is the installed name. Omitted otherwise.
-   */
+  /** Name of the skill in its source when installed under another name (`add --rename`). */
   skillName?: string;
   /** Version of the npm package that shipped the skill (node_modules sources only). */
   version?: string;
   /** Package whose package.json `skills` field requested the skill; `.` is the project. */
   via?: string;
   /**
-   * SHA-256 of the files the installer writes for the skill (see
-   * `computeSkillFolderHash`), so it can be checked against `.agents/skills/<name>`.
-   * Empty when a v1 lock was migrated and the installed skill was absent or no
-   * longer matched the v1 hash: there is nothing trusted to verify against.
+   * SHA-256 of the files the installer writes for the skill (`computeSkillFolderHash`).
+   * Empty when a v1 lock was migrated and disk could not be verified against the v1 hash.
    */
   computedHash: string;
   /**
-   * Eve subagent targets this skill was installed into, so `update` can
-   * restore the same placement. Each entry is an Eve subagent directory name;
-   * the empty string `''` denotes the root agent (`agent/skills`). Omitted for
-   * non-Eve installs and for plain Eve root installs (treated as `['']`).
+   * Narrows the hash to the root SKILL.md for blob installs that intentionally
+   * exclude the rest of a root-level repository. Omitted means the whole skill
+   * folder is hashed.
    */
+  computedHashScope?: 'skill-file';
+  /** Eve subagent targets this skill was installed into (`''` denotes the root agent). */
   subagents?: string[];
-  /**
-   * Hash of the copy sync wrote to `agent/skills/<name>`. It differs from
-   * computedHash because Eve rewrites SKILL.md frontmatter on install, and lets
-   * sync recognize an untouched Eve copy when it prunes the skill.
-   */
+  /** Hash of the copy sync wrote to `agent/skills/<name>` (differs because Eve rewrites frontmatter). */
   eveHash?: string;
   wellKnownDigest?: string;
   /** Set when the user chose copies over symlinks, so `update` reinstalls copies. */
   installMode?: 'copy';
 }
 
-/**
- * The structure of the local (project-scoped) skill lock file.
- * This file is meant to be checked into version control.
- *
- * Skills are sorted alphabetically by name when written to produce
- * deterministic output and minimize merge conflicts.
- */
+/** Project-scoped lock file (`skills-lock.json`), written with sorted keys for clean diffs. */
 export interface LocalSkillLockFile {
-  /** Schema version for future migrations */
   version: number;
-  /** Map of skill name to its lock entry (sorted alphabetically) */
   skills: Record<string, LocalSkillLockEntry>;
 }
 
-/**
- * Get the path to the local skill lock file for a project.
- */
 export function getLocalLockPath(cwd?: string): string {
   return join(cwd || process.cwd(), LOCAL_LOCK_FILE);
 }
@@ -107,9 +79,18 @@ export function getInstalledSkillDir(skillName: string, cwd?: string): string {
 
 function readRawLocalLock(lockPath: string): Promise<LocalSkillLockFile> {
   return readLockFile<LocalSkillLockFile>(lockPath, {
-    empty: createEmptyLocalLock,
+    empty: () => ({ version: CURRENT_VERSION, skills: {} }),
     invalid: diagnostics.SKILLS_INVALID_LOCAL_LOCK,
   });
+}
+
+function withLocalLock<T>(
+  cwd: string | undefined,
+  fn: (lockDir: string, lockPath: string) => Promise<T>
+): Promise<T> {
+  const lockDir = cwd || process.cwd();
+  const lockPath = getLocalLockPath(lockDir);
+  return withFileLock(lockPath, diagnostics.SKILLS_LOCAL_LOCK_BUSY, () => fn(lockDir, lockPath));
 }
 
 /** Pin commits against the lock as written, including paths from other platforms. */
@@ -126,15 +107,9 @@ export async function readLocalLockForPinning(cwd?: string): Promise<LocalSkillL
 }
 
 /**
- * Read the local skill lock file.
- * Returns an empty lock when the file does not exist; throws
- * SKILLS_INVALID_LOCAL_LOCK when it exists but cannot be used (merge conflict
- * markers, a missing `skills` map, or a schema version this CLI does not know),
- * since treating such a file as empty would let the next write drop every entry.
- *
- * A v1 lock is migrated to v2 without network access: each computedHash is
- * recomputed from the installed skill, or left empty when it is not installed.
- * With `persistMigration` the migrated lock is written back.
+ * Read the local skill lock file, migrating v1 entries to v2 without network access.
+ * Disk is trusted during migration only when it still matches the locked v1 hash;
+ * otherwise `computedHash` is left empty so frozen installs fail and normal installs refetch.
  */
 export async function readLocalLock(
   cwd?: string,
@@ -142,7 +117,6 @@ export async function readLocalLock(
 ): Promise<LocalSkillLockFile> {
   const lockDir = cwd || process.cwd();
   const lockPath = getLocalLockPath(lockDir);
-
   const parsed = await readRawLocalLock(lockPath);
 
   if (parsed.version !== CURRENT_VERSION && parsed.version !== 1) {
@@ -161,10 +135,18 @@ export async function readLocalLock(
   if (parsed.version === 1) {
     await Promise.all(
       Object.entries(parsed.skills).map(async ([name, entry]) => {
-        entry.computedHash = await migrateComputedHash(
-          getInstalledSkillDir(name, lockDir),
-          entry.computedHash
-        );
+        const skillDir = getInstalledSkillDir(name, lockDir);
+        if (!entry.computedHash || !(await hasSkillMdEntry(skillDir))) {
+          entry.computedHash = '';
+          return;
+        }
+        try {
+          const legacyHash = await computeLegacySkillFolderHash(skillDir);
+          entry.computedHash =
+            legacyHash === entry.computedHash ? await computeSkillFolderHash(skillDir) : '';
+        } catch {
+          entry.computedHash = '';
+        }
       })
     );
     parsed.version = CURRENT_VERSION;
@@ -174,25 +156,17 @@ export async function readLocalLock(
   return parsed;
 }
 
-/**
- * The v2 hash for a v1 entry. Disk is trusted only when it still matches the
- * locked v1 hash; otherwise the entry gets no hash, so a frozen install fails
- * and a normal install fetches the skill again instead of trusting edited files.
- */
-async function migrateComputedHash(dir: string, v1Hash: string): Promise<string> {
-  if (!v1Hash || !existsSync(join(dir, 'SKILL.md'))) return '';
-  try {
-    if ((await computeLegacySkillFolderHash(dir)) !== v1Hash) return '';
-    return await computeSkillFolderHash(dir);
-  } catch {
-    return '';
-  }
+async function hasSkillMdEntry(dir: string): Promise<boolean> {
+  if (existsSync(join(dir, 'SKILL.md'))) return true;
+  const entries = await readdir(dir).catch(() => []);
+  const match = entries.find((name) => name.toLowerCase() === 'skill.md');
+  return match !== undefined && existsSync(join(dir, match));
 }
 
 /**
  * The v1 computedHash, kept only to verify entries when migrating a v1 lock:
- * regular files except under .git/ and node_modules/, sorted with
- * localeCompare, each as path then content with no framing.
+ * regular files except under `.git/` and `node_modules/`, sorted with
+ * `localeCompare`, hashed as path then content with no framing.
  */
 export async function computeLegacySkillFolderHash(skillDir: string): Promise<string> {
   const files: Array<{ relativePath: string; content: Buffer }> = [];
@@ -213,6 +187,7 @@ export async function computeLegacySkillFolderHash(skillDir: string): Promise<st
   };
   await collect(skillDir);
   files.sort((a, b) => a.relativePath.localeCompare(b.relativePath));
+
   const hash = createHash('sha256');
   for (const file of files) {
     hash.update(file.relativePath);
@@ -222,26 +197,36 @@ export async function computeLegacySkillFolderHash(skillDir: string): Promise<st
 }
 
 /**
- * How the installed copy of a locked skill compares with its lock entry:
- * `missing` without a SKILL.md, `modified` when the files no longer hash to
- * computedHash or there is no hash to check them against, otherwise `tracked`.
+ * Compare an installed skill against its lock entry: `missing` without SKILL.md,
+ * `modified` when the files no longer hash to `computedHash` or no hash exists,
+ * otherwise `tracked`.
  */
 export async function getLockedSkillState(
   skillName: string,
   entry: Pick<LocalSkillLockEntry, 'computedHash'>,
   cwd?: string,
-  /** Where the skill is installed, when not `.agents/skills/<name>`. */
   dir: string = getInstalledSkillDir(skillName, cwd)
 ): Promise<'tracked' | 'missing' | 'modified'> {
-  if (!existsSync(join(dir, 'SKILL.md'))) return 'missing';
-  // No hash means the files could not be verified when a v1 lock was migrated
+  if (!(await hasSkillMdEntry(dir))) return 'missing';
+  // Empty hash means disk could not be verified when a v1 lock was migrated.
   if (!entry.computedHash) return 'modified';
   const hash = await computeSkillFolderHash(dir).catch(() => null);
   return hash === entry.computedHash ? 'tracked' : 'modified';
 }
 
-function withLocalLock<T>(lockPath: string, fn: () => Promise<T>): Promise<T> {
-  return withFileLock(lockPath, diagnostics.SKILLS_LOCAL_LOCK_BUSY, fn);
+function getPortableLocalSource(source: string, lockDir: string): string {
+  const absoluteSource = isAbsolute(source) ? source : resolve(lockDir, source);
+  const relativeSource = relative(lockDir, absoluteSource);
+
+  // Different Windows drives cannot be represented as a relative path.
+  if (isAbsolute(relativeSource)) {
+    return absoluteSource.split(sep).join('/');
+  }
+
+  const portableSource = relativeSource.split(sep).join('/');
+  if (!portableSource) return '.';
+  if (portableSource === '..' || portableSource.startsWith('../')) return portableSource;
+  return `./${portableSource}`;
 }
 
 async function writeLocalLockUnlocked(
@@ -260,45 +245,50 @@ async function writeLocalLockUnlocked(
   await writeLockFile(lockPath, { version: lock.version, skills });
 }
 
-/**
- * Write the local skill lock file.
- * Keys are sorted at every level for deterministic output.
- */
 export async function writeLocalLock(lock: LocalSkillLockFile, cwd?: string): Promise<void> {
-  const lockDir = cwd || process.cwd();
-  const lockPath = getLocalLockPath(lockDir);
-  await withLocalLock(lockPath, () => writeLocalLockUnlocked(lock, lockDir, lockPath));
+  await withLocalLock(cwd, (lockDir, lockPath) => writeLocalLockUnlocked(lock, lockDir, lockPath));
 }
 
-function getPortableLocalSource(source: string, lockDir: string): string {
-  const absoluteSource = isAbsolute(source) ? source : resolve(lockDir, source);
-  const relativeSource = relative(lockDir, absoluteSource);
-
-  // Different Windows drives cannot be represented by a relative path.
-  if (isAbsolute(relativeSource)) {
-    return absoluteSource.split(sep).join('/');
-  }
-
-  const portableSource = relativeSource.split(sep).join('/');
-  if (!portableSource) return '.';
-  if (portableSource === '..' || portableSource.startsWith('../')) return portableSource;
-  return `./${portableSource}`;
-}
-
-/**
- * Add or update a skill entry in the local lock file.
- */
 export async function addSkillToLocalLock(
   skillName: string,
   entry: LocalSkillLockEntry,
   cwd?: string
 ): Promise<void> {
-  const lockDir = cwd || process.cwd();
-  const lockPath = getLocalLockPath(lockDir);
-  await withLocalLock(lockPath, async () => {
+  await addSkillsToLocalLock([{ name: skillName, entry }], cwd);
+}
+
+/**
+ * Add or update multiple skill entries in the local lock file in one lock acquisition and write.
+ */
+export async function addSkillsToLocalLock(
+  entries: ReadonlyArray<{ name: string; entry: LocalSkillLockEntry }>,
+  cwd?: string
+): Promise<void> {
+  if (entries.length === 0) return;
+  await withLocalLock(cwd, async (lockDir, lockPath) => {
     const lock = await readLocalLock(lockDir);
-    lock.skills = { ...lock.skills, [skillName]: entry };
+    const updatedSkills = { ...lock.skills };
+    for (const { name, entry } of entries) {
+      // Define as an own property so untrusted skill names like "__proto__" cannot mutate Object.prototype.
+      Object.defineProperty(updatedSkills, name, {
+        value: entry,
+        writable: true,
+        enumerable: true,
+        configurable: true,
+      });
+    }
+    lock.skills = updatedSkills;
     await writeLocalLockUnlocked(lock, lockDir, lockPath);
+  });
+}
+
+export async function removeSkillFromLocalLock(skillName: string, cwd?: string): Promise<boolean> {
+  return withLocalLock(cwd, async (lockDir, lockPath) => {
+    const lock = await readLocalLock(lockDir);
+    if (!Object.hasOwn(lock.skills, skillName)) return false;
+    delete lock.skills[skillName];
+    await writeLocalLockUnlocked(lock, lockDir, lockPath);
+    return true;
   });
 }
 
@@ -308,18 +298,17 @@ export async function pinLocalSkillCommits(
   cwd?: string
 ): Promise<number> {
   if (pins.length === 0) return 0;
-  const lockPath = getLocalLockPath(cwd);
-  return withLocalLock(lockPath, async () => {
+  return withLocalLock(cwd, async (_lockDir, lockPath) => {
     const lock = await readLocalLockForPinning(cwd);
-    let pinned = 0;
+    let pinnedCount = 0;
     for (const { name, entry, commit } of pins) {
       const current = lock.skills[name];
       if (!current || current.commit || !isDeepStrictEqual(current, entry)) continue;
       lock.skills[name] = { ...current, commit };
-      pinned++;
+      pinnedCount++;
     }
-    if (pinned > 0) await writeLockFile(lockPath, lock);
-    return pinned;
+    if (pinnedCount > 0) await writeLockFile(lockPath, lock);
+    return pinnedCount;
   });
 }
 
@@ -352,30 +341,4 @@ export function frozenLockfileError(changes: string[]): string {
     ...changes.map((change) => `  ${change}`),
     'Run again with --no-frozen-lockfile to update it.',
   ].join('\n');
-}
-
-/**
- * Remove a skill from the local lock file.
- */
-export async function removeSkillFromLocalLock(skillName: string, cwd?: string): Promise<boolean> {
-  const lockDir = cwd || process.cwd();
-  const lockPath = getLocalLockPath(lockDir);
-  return withLocalLock(lockPath, async () => {
-    const lock = await readLocalLock(lockDir);
-
-    if (!Object.hasOwn(lock.skills, skillName)) {
-      return false;
-    }
-
-    delete lock.skills[skillName];
-    await writeLocalLockUnlocked(lock, lockDir, lockPath);
-    return true;
-  });
-}
-
-function createEmptyLocalLock(): LocalSkillLockFile {
-  return {
-    version: CURRENT_VERSION,
-    skills: {},
-  };
 }

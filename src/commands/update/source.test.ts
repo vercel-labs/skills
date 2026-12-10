@@ -330,6 +330,31 @@ describe('update-source', () => {
       ).toBe('skills/skill-a');
     });
 
+    it('strips lowercase and mixed-case skill.md filenames when deriving subpaths', () => {
+      expect(
+        buildUpdateInstallSource({
+          source: 'owner/repo',
+          sourceType: 'github',
+          skillPath: 'logs-support/skill.md',
+        })
+      ).toBe('owner/repo/logs-support');
+      expect(
+        buildUpdateInstallSource({
+          source: 'owner/repo',
+          sourceType: 'github',
+          skillPath: 'skill.md',
+        })
+      ).toBe('owner/repo');
+      expect(
+        lockedSubpathForUpdate({
+          source: 'owner/repo',
+          sourceUrl: 'https://gitea.example.com/owner/repo.git',
+          sourceType: 'git',
+          skillPath: 'skills/skill-a/Skill.md',
+        })
+      ).toBe('skills/skill-a');
+    });
+
     it('returns undefined for a skill at the repository root', () => {
       expect(
         lockedSubpathForUpdate({
@@ -361,6 +386,28 @@ describe('buildGitHubCompareUrl', () => {
     expect(buildGitHubCompareUrl(repo, oldCommit, newCommit)).toBe(
       `https://github.com/example/skills/compare/${oldCommit}..${newCommit}`
     );
+  });
+
+  it.each([
+    'git@github.com:example/skills.git',
+    'ssh://git@github.com/example/skills.git',
+    'ssh://git@github.com:22/example/skills.git',
+    'ssh://git@ssh.github.com:443/example/skills.git',
+  ])('links updates installed from %s', (source) => {
+    expect(buildGitHubCompareUrl(source, oldCommit, newCommit)).toBe(
+      `https://github.com/example/skills/compare/${oldCommit}..${newCommit}`
+    );
+  });
+
+  it.each([
+    'git@gitlab.com:example/skills.git',
+    'ssh://git@github.example.com/example/skills.git',
+    'ssh://git@github.com:2222/example/skills.git',
+    'https://github.com/example/skills.git?token=secret',
+    'https://github.com/example/skills.git#main',
+    'example/skills',
+  ])('does not invent public GitHub links for %s', (source) => {
+    expect(buildGitHubCompareUrl(source, oldCommit, newCommit)).toBeUndefined();
   });
 
   it('omits links without distinct commits or a GitHub repository URL', () => {

@@ -1,5 +1,6 @@
 import { homedir } from 'os';
 import { sep } from 'path';
+import { sanitizeMetadata } from '../skills/sanitize.ts';
 
 /**
  * Shortens a path for display: replaces homedir with ~ and cwd with .
@@ -21,15 +22,17 @@ export function formatList(items: string[], maxShow: number = 5): string {
   if (items.length <= maxShow) {
     return items.join(', ');
   }
-  const shown = items.slice(0, maxShow);
-  const remaining = items.length - maxShow;
-  return `${shown.join(', ')} +${remaining} more`;
+  return `${items.slice(0, maxShow).join(', ')} +${items.length - maxShow} more`;
 }
 
-/** "kebab-case" -> "Kebab Case", for plugin group headers. */
+/**
+ * "kebab-case" -> "Kebab Case", for plugin group headers.
+ * Plugin names come from manifests in installed repositories, so strip
+ * terminal escapes before they reach the terminal.
+ */
 export function kebabToTitle(name: string): string {
-  return name
+  return sanitizeMetadata(name)
     .split('-')
-    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
     .join(' ');
 }

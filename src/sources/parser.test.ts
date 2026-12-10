@@ -1,5 +1,15 @@
-import { afterEach, describe, it, expect, vi } from 'vitest';
-import { parseSource } from './parser.js';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
+import {
+  fetchGitHubRepoInfo,
+  isRepoPrivate,
+  lookupGitHubRepo,
+  parseSource,
+  withGitHubRepoInfoCache,
+} from './parser.js';
+import { resetRepoTreeAuthState } from './blob.ts';
 
 describe('source-parser', () => {
   afterEach(() => {
@@ -232,6 +242,176 @@ describe('source-parser', () => {
       expect(parseSource('https://github.com/owner/repo')).toEqual({
         type: 'github',
         url: 'https://github.com/owner/repo.git',
+      });
+    });
+  });
+
+  describe('GitHub repo info memoization', () => {
+    beforeEach(() => {
+      resetRepoTreeAuthState();
+      vi.stubEnv('GITHUB_TOKEN', '');
+      vi.stubEnv('GH_TOKEN', '');
+    });
+
+    afterEach(() => {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    });
+
+    it('deduplicates concurrent lookups across fetchGitHubRepoInfo, isRepoPrivate, and lookupGitHubRepo regardless of case', async () => {
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValue(
+          new Response(JSON.stringify({ private: false, full_name: 'Owner/Repo' }))
+        );
+      vi.stubGlobal('fetch', fetchMock);
+
+      const [info, isPrivate, lookedUp] = await Promise.all([
+        fetchGitHubRepoInfo('Owner', 'Repo'),
+        isRepoPrivate('owner', 'repo'),
+        lookupGitHubRepo(parseSource('OWNER/REPO')),
+      ]);
+
+      expect(info).toEqual({ private: false, fullName: 'Owner/Repo' });
+      expect(isPrivate).toBe(false);
+      expect(lookedUp).toEqual({ private: false, fullName: 'Owner/Repo' });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('memoizes sequential lookups within a single operation scope', async () => {
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValue(
+          new Response(JSON.stringify({ private: false, full_name: 'acme/public' }))
+        );
+      vi.stubGlobal('fetch', fetchMock);
+
+      await withGitHubRepoInfoCache(async () => {
+        expect(await isRepoPrivate('acme', 'public')).toBe(false);
+        expect(await fetchGitHubRepoInfo('ACME', 'PUBLIC')).toEqual({
+          private: false,
+          fullName: 'acme/public',
+        });
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('bypasses cached visibility when fresh check is requested for telemetry', async () => {
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(
+          new Response(JSON.stringify({ private: false, full_name: 'acme/repo' }))
+        )
+        .mockResolvedValueOnce(
+          new Response(JSON.stringify({ private: true, full_name: 'acme/repo' }))
+        );
+      vi.stubGlobal('fetch', fetchMock);
+
+      await withGitHubRepoInfoCache(async () => {
+        expect(await isRepoPrivate('acme', 'repo')).toBe(false);
+        expect(await isRepoPrivate('acme', 'repo', { fresh: true })).toBe(true);
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not reuse cached visibility across separate operations', async () => {
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(
+          new Response(JSON.stringify({ private: false, full_name: 'acme/repo' }))
+        )
+        .mockResolvedValueOnce(new Response('', { status: 404 }));
+      vi.stubGlobal('fetch', fetchMock);
+
+      expect(await withGitHubRepoInfoCache(() => isRepoPrivate('acme', 'repo'))).toBe(false);
+      expect(await withGitHubRepoInfoCache(() => isRepoPrivate('acme', 'repo'))).toBeNull();
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+
+    it('evicts transient HTTP and network errors so subsequent calls can retry', async () => {
+      const fetchMock = vi
+        .fn()
+        .mockRejectedValueOnce(new Error('network down'))
+        .mockResolvedValueOnce(new Response('', { status: 503 }))
+        .mockResolvedValueOnce(
+          new Response(JSON.stringify({ private: false, full_name: 'acme/public' }))
+        );
+      vi.stubGlobal('fetch', fetchMock);
+
+      await withGitHubRepoInfoCache(async () => {
+        expect(await isRepoPrivate('acme', 'public')).toBeNull();
+        expect(await isRepoPrivate('acme', 'public')).toBeNull();
+        expect(await isRepoPrivate('acme', 'public')).toBe(false);
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+    });
+  });
+
+  describe('Bare Domain Well-Known Discovery', () => {
+    it.each([
+      'openagreements.org',
+      'skills.example.com',
+      'skills.example.com:8443',
+      'my-skills.example-host.com',
+    ])('routes bare domain %s to well-known over https', (domain) => {
+      expect(parseSource(domain)).toEqual({
+        type: 'well-known',
+        url: `https://${domain}`,
+      });
+    });
+
+    it.each([
+      'repo.git',
+      'repo.GIT',
+      'intranet',
+      'github.com',
+      'gitlab.com',
+      'raw.githubusercontent.com',
+      'example.com:99999',
+      '127.0.0.1',
+      '1.2.3',
+    ])('leaves %s to the git fallback', (input) => {
+      expect(parseSource(input)).toEqual({
+        type: 'git',
+        url: input,
+      });
+    });
+
+    describe('with existing local targets', () => {
+      let dir: string;
+
+      beforeEach(() => {
+        dir = mkdtempSync(join(tmpdir(), 'skills-bare-domain-'));
+      });
+
+      afterEach(() => {
+        rmSync(dir, { recursive: true, force: true });
+      });
+
+      it('preserves an existing dotted directory, file, or <domain>.git repo', () => {
+        mkdirSync(join(dir, 'example.com'));
+        mkdirSync(join(dir, 'bare.example.com.git'));
+        writeFileSync(join(dir, 'skills.bundle'), '');
+
+        for (const input of ['example.com', 'bare.example.com', 'skills.bundle']) {
+          expect(parseSource(input, { cwd: dir })).toEqual({
+            type: 'git',
+            url: input,
+          });
+        }
+      });
+
+      it('still routes explicit https:// and ./ when a same-named local directory exists', () => {
+        mkdirSync(join(dir, 'example.com'));
+        expect(parseSource('https://example.com', { cwd: dir })).toEqual({
+          type: 'well-known',
+          url: 'https://example.com',
+        });
+        expect(parseSource('./example.com', { cwd: dir })).toEqual({
+          type: 'local',
+          url: join(dir, 'example.com'),
+          localPath: join(dir, 'example.com'),
+        });
       });
     });
   });

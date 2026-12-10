@@ -1,6 +1,6 @@
-import { constants, existsSync, lstatSync, readdirSync, realpathSync } from 'fs';
+import { constants, existsSync, lstatSync, readdirSync, realpathSync, type Dirent } from 'fs';
 import { access } from 'fs/promises';
-import { basename, join, dirname, relative, sep } from 'path';
+import { basename, dirname, join, relative, sep } from 'path';
 import * as p from '@clack/prompts';
 
 import {
@@ -16,6 +16,7 @@ import {
   readLocalLock,
   getLockedSkillState,
   addSkillToLocalLock,
+  addSkillsToLocalLock,
   pinLocalSkillCommits,
   readLocalLockForPinning,
   type LocalSkillLockEntry,
@@ -30,7 +31,13 @@ import {
   shouldUseFullDepthForUpdate,
   lockedSubpathForUpdate,
 } from './source.ts';
-import { cloneRepo, cleanupTempDir, getGitTreeHash, getHeadCommit } from '../../sources/git.ts';
+import {
+  cloneRepo,
+  cleanupTempDir,
+  getGitTreeHash,
+  getHeadCommit,
+  getRemoteHeadCommit,
+} from '../../sources/git.ts';
 import {
   discoverSkills,
   filterSkills,
@@ -44,13 +51,14 @@ import {
   getSkillFolderHashFromTree,
   type RepoTree,
 } from '../../sources/blob.ts';
-import { mapConcurrent } from '../../utils/concurrency.ts';
+import { httpConcurrency, mapConcurrent } from '../../utils/concurrency.ts';
 import { parseSource } from '../../sources/parser.ts';
 import {
   buildInstallTargets,
   defaultInstallMode,
   nonInteractiveTargetAgents,
   skipAgentsWithoutGlobalDir,
+  type InstallTarget,
 } from '../add/targets.ts';
 import {
   downloadSkillPath,
@@ -74,11 +82,12 @@ import {
 } from '../../security/audit.ts';
 import {
   resolveSkillLocations,
+  resolveTreeSkillPath,
   type DiscoveredSkillLocation,
   type SkillLocationResolution,
 } from './relocation.ts';
 import { getCanonicalPath, getInstallPath, listInstalledSkills } from '../../agents/installer.ts';
-import { parseCliArgs, throwFirstError } from '../args.ts';
+import { verifyCliArgs } from '../args.ts';
 import {
   wellKnownProvider,
   computeWellKnownSkillDigest,
@@ -95,59 +104,432 @@ import {
   isUniversalAgent,
 } from '../../agents/definitions.ts';
 import type { AgentType, ParsedSource, Skill } from '../../types.ts';
+import type { SkillsConfig } from '../../api/types.ts';
 import { BOLD, CLEAR_LINE, DIM, RESET, TEXT } from '../../ui/color.ts';
 import { pruneSkipReason, type PruneLockEntry } from './prune.ts';
 
+type AnyLockEntry = SkillLockEntry | LocalSkillLockEntry;
+type LockMap<V = AnyLockEntry> = Record<string, V>;
+type FetchedSource = Awaited<ReturnType<typeof fetchSources>>[number];
+type PlacementResolver = (
+  name: string | undefined,
+  subagents?: string[],
+  installMode?: 'copy'
+) => Promise<InstallPlacement>;
+type LockedItem<E = AnyLockEntry> = { name: string; entry: E };
+type LegacyProjectSkill = LockedItem<LocalSkillLockEntry> & { source: string };
+type UpdateCounts = { successCount: number; failCount: number };
+type InstallOutcome = { ok: boolean; failed: string[]; error?: string };
+
+interface UpdateContext {
+  isGlobal: boolean;
+  options: UpdateCheckOptions;
+  counts: UpdateCounts;
+  onDisk: Set<string>;
+  placementFor: PlacementResolver;
+  locks: LockMap;
+}
+
+interface ClonedSourceContext {
+  tempDir: string;
+  firstEntry: AnyLockEntry;
+  source: string;
+  discovered: Skill[];
+  locations: DiscoveredSkillLocation[];
+  resolution: SkillLocationResolution;
+  cloneSource?: string;
+  commit?: string;
+}
+
+/** The network half of a source check; `tempDir` is the caller's to clean up. */
+type SourceCheckout =
+  | { kind: 'tree'; tree: RepoTree; treePaths: Set<string> }
+  | { kind: 'clone'; tempDir: string; note?: string; cloneSource?: string }
+  | { kind: 'unchanged' }
+  | { kind: 'error'; reason: 'missing-source-url' | 'fetch-failed' };
+
+/** A locked direct download (raw SKILL.md, archive, Notion) and the hash it was installed at. */
+interface DownloadUpdateItem {
+  /** Installed name (the lock key). */
+  name: string;
+  entry: AnyLockEntry;
+  hash: string;
+}
+
+type RecordDownloadUpdate = (
+  item: DownloadUpdateItem,
+  skillPath: string,
+  hash: string
+) => Promise<void>;
+
+const COMMIT_SHA_RE = /^[0-9a-f]{40}$/i;
+const MAX_NEW_SKILL_NAMES = 5;
+
+function logDim(message: string): void {
+  console.log(`${DIM}${message}${RESET}`);
+}
+
+function logText(message: string): void {
+  console.log(`${TEXT}${message}${RESET}`);
+}
+
 function printFetching(sourceCount: number): void {
   if (sourceCount === 0) return;
-  console.log(`${DIM}Fetching ${sourceCount} source${sourceCount === 1 ? '' : 's'}…${RESET}`);
+  logDim(`Fetching ${sourceCount} source${sourceCount === 1 ? '' : 's'}…`);
+}
+
+function printCheckingSource(source: string): void {
+  process.stdout.write(`${CLEAR_LINE}${DIM}Checking skills from source: ${source}${RESET}\n`);
+}
+
+function isGitSourceType(sourceType: string): boolean {
+  return sourceType === 'github' || sourceType === 'gitlab' || sourceType === 'git';
+}
+
+function isEnoent(error: unknown): boolean {
+  return (error as NodeJS.ErrnoException).code === 'ENOENT';
+}
+
+/** The name a lock item's skill has in its source. */
+function sourceNameOf(item: { name: string; skillName?: string }): string {
+  return item.skillName ?? item.name;
+}
+
+/** `skill` as the lock item installed it: under the item's name when it was renamed. */
+function asLockedSkill<T extends Skill>(skill: T, name: string, skillName?: string): T {
+  return skillName ? renameSkill(skill, name) : skill;
+}
+
+function warnSkillSkipped(name: string, reason: string): void {
+  warn(diagnostics.SKILLS_SKILL_SKIPPED({ path: sanitizeMetadata(name), reason }));
+}
+
+function subagentsOf(entry: AnyLockEntry, isGlobal: boolean): string[] | undefined {
+  return !isGlobal && 'subagents' in entry ? entry.subagents : undefined;
+}
+
+function trackedGitSourceKey(entry: AnyLockEntry): string {
+  return `${entry.sourceType}\n${entry.sourceUrl || entry.source}\n${entry.ref ?? ''}`;
+}
+
+function appendToMapList<T>(map: Map<string, T[]>, key: string, value: T): void {
+  const existing = map.get(key);
+  if (existing) existing.push(value);
+  else map.set(key, [value]);
+}
+
+function addToMapSet(map: Map<string, Set<string>>, key: string, value: string): void {
+  const existing = map.get(key);
+  if (existing) {
+    existing.add(value);
+  } else {
+    map.set(key, new Set([value]));
+  }
+}
+
+function groupBy<T>(items: T[], keyOf: (item: T) => string): Map<string, T[]> {
+  const grouped = new Map<string, T[]>();
+  for (const item of items) {
+    appendToMapList(grouped, keyOf(item), item);
+  }
+  return grouped;
+}
+
+function countNormalizedSkillNames(skills: Skill[]): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const skill of skills) {
+    const key = sanitizeName(skill.name);
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  return counts;
+}
+
+/** Repo-relative `SKILL.md` path, with forward slashes, as the lock records it. */
+function repoSkillMdPath(root: string, skillDir: string, skillMdFile = 'SKILL.md'): string {
+  return join(relative(root, skillDir), skillMdFile).split(sep).join('/');
+}
+
+function cloneSkillLocations(tempDir: string, skills: Skill[]): DiscoveredSkillLocation[] {
+  return skills.map((skill) => ({
+    name: skill.name,
+    skillPath: repoSkillMdPath(tempDir, skill.path, skill.skillMdFile),
+  }));
+}
+
+function targetOutcome(results: TargetInstallResult[]): { ok: boolean; failed: string[] } {
+  return {
+    ok: results.some((result) => result.success),
+    failed: results
+      .filter((result) => !result.success)
+      .map((result) => `${result.agent}: ${result.error}`),
+  };
+}
+
+async function readScopeLock(isGlobal: boolean): Promise<LockMap> {
+  return isGlobal ? (await readSkillLock()).skills : (await readLocalLock()).skills;
+}
+
+/** Skills present on disk in a scope; a locked skill missing here is reinstalled. */
+async function installedSkillNames(isGlobal: boolean): Promise<Set<string>> {
+  return new Set((await listInstalledSkills({ global: isGlobal })).map((skill) => skill.name));
+}
+
+function withTempDir<T>(tempDir: string, action: () => Promise<T>): Promise<T> {
+  return action().finally(() => cleanupTempDir(tempDir));
+}
+
+/** Returns the resolved path, `''` on ENOENT, or `null` when it cannot be inspected. */
+function tryRealpathSync(targetPath: string): string | null {
+  try {
+    return realpathSync(targetPath);
+  } catch (error) {
+    return isEnoent(error) ? '' : null;
+  }
+}
+
+function isWithinRoot(realRoot: string, resolvedPath: string): boolean {
+  const prefix = realRoot.endsWith(sep) ? realRoot : realRoot + sep;
+  return resolvedPath === realRoot || resolvedPath.startsWith(prefix);
+}
+
+function isRealpathWithin(realRoot: string, targetPath: string): boolean {
+  const resolved = tryRealpathSync(targetPath);
+  return Boolean(resolved) && isWithinRoot(realRoot, resolved!);
+}
+
+/** Whether a skill directory and its SKILL.md both resolve inside the clone. */
+function isSkillWithin(realRoot: string, skillDir: string, skillMdFile = 'SKILL.md'): boolean {
+  return (
+    isRealpathWithin(realRoot, skillDir) && isRealpathWithin(realRoot, join(skillDir, skillMdFile))
+  );
+}
+
+function isPathOccupied(targetPath: string): boolean {
+  try {
+    lstatSync(targetPath);
+    return true;
+  } catch (error) {
+    return !isEnoent(error);
+  }
+}
+
+/** Resolve the nearest existing parent before writing into a project. */
+function hasProjectParent(targetPath: string, projectRoot: string): boolean {
+  for (let parent = dirname(targetPath); ; parent = dirname(parent)) {
+    const resolved = tryRealpathSync(parent);
+    if (resolved) return isWithinRoot(projectRoot, resolved);
+    // A dangling symlink must not be treated as an absent directory.
+    if (resolved === null || isPathOccupied(parent) || dirname(parent) === parent) return false;
+  }
 }
 
 /**
- * Where a reinstalled skill goes: what `add -y` would pick, with Eve fanned
- * out over the subagents recorded at install time (`''` is the root agent)
- * and the install mode the user chose. A global update does not prioritize Eve
- * and skips agents without a global directory when another target can take it.
+ * Return the resolved path of `targetPath` when it exists and, in project scope
+ * (`projectRoot` given), both `targetPath` and its parent stay strictly inside
+ * `projectRoot`.
  */
-function placementResolver(
-  global: boolean
-): (subagents?: string[], installMode?: 'copy') => Promise<InstallPlacement> {
+function resolveContainedPath(targetPath: string, projectRoot?: string): string | null {
+  const realTarget = tryRealpathSync(targetPath);
+  if (!realTarget) return null;
+  if (!projectRoot) return realTarget;
+  const realParent = tryRealpathSync(dirname(targetPath));
+  const isChild = (p: string) => p !== projectRoot && isWithinRoot(projectRoot, p);
+  return realParent && isChild(realParent) && isChild(realTarget) ? realTarget : null;
+}
+
+function findSkillMdFileSync(dir: string): string | null {
+  const exact = join(dir, 'SKILL.md');
+  if (existsSync(exact)) return exact;
+  try {
+    const match = readdirSync(dir)
+      .filter((name) => name.toLowerCase() === 'skill.md')
+      .sort()[0];
+    return match ? join(dir, match) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Return the real path of an existing copied skill directory: a non-symlink
+ * directory containing a non-symlink `SKILL.md` file, contained inside
+ * `projectRoot` when checking project scope.
+ */
+function resolveExistingCopy(path: string, projectRoot?: string): string | null {
+  try {
+    if (!lstatSync(path).isDirectory()) return null;
+    const real = resolveContainedPath(path, projectRoot);
+    const skillMdPath = real ? findSkillMdFileSync(real) : null;
+    return real && skillMdPath && lstatSync(skillMdPath).isFile() ? real : null;
+  } catch {
+    return null;
+  }
+}
+
+function hasEveSkill(name: string, subagent: string | undefined, projectRoot: string): boolean {
+  const path = getInstallPath(name, 'eve', { global: false, eveSubagent: subagent });
+  if (resolveExistingCopy(path, projectRoot) !== null) return true;
+  const flatPath = `${path}.md`;
+  try {
+    return lstatSync(flatPath).isFile() && resolveContainedPath(flatPath, projectRoot) !== null;
+  } catch {
+    return false;
+  }
+}
+
+function hasCanonicalInstall(name: string, global: boolean, projectRoot?: string): boolean {
+  const canonicalPath = getCanonicalPath(name, { global });
+  if (!existsSync(canonicalPath)) return false;
+  const skillMdPath = findSkillMdFileSync(canonicalPath);
+  if (!skillMdPath || !existsSync(skillMdPath)) return false;
+  if (global) return true;
+  return (
+    Boolean(projectRoot) &&
+    resolveContainedPath(canonicalPath, projectRoot) !== null &&
+    resolveContainedPath(skillMdPath, projectRoot) !== null
+  );
+}
+
+/**
+ * Agent folders that hold a real copy of `name` (deduplicated by real path),
+ * including Eve's root or recorded subagent folders in project scope.
+ */
+function existingCopies(
+  name: string,
+  global: boolean,
+  eveTargets: InstallTarget[] | undefined,
+  projectRoot?: string
+): InstallTarget[] {
+  if (!global && !projectRoot) return [];
+  const seen = new Set<string>();
+  const targets: InstallTarget[] = [];
+  for (const agent of Object.keys(agents) as AgentType[]) {
+    if (agent === 'eve') continue;
+    if (global && agents[agent].globalSkillsDir === undefined) continue;
+    const real = resolveExistingCopy(getInstallPath(name, agent, { global }), projectRoot);
+    if (!real || seen.has(real)) continue;
+    seen.add(real);
+    targets.push({ agent });
+  }
+  if (projectRoot) {
+    if (eveTargets) {
+      if (
+        targets.length > 0 ||
+        eveTargets.some((t) => hasEveSkill(name, t.subagent, projectRoot))
+      ) {
+        targets.push(...eveTargets);
+      }
+    } else if (hasEveSkill(name, undefined, projectRoot)) {
+      targets.push({ agent: 'eve' });
+    }
+  }
+  return targets;
+}
+
+/**
+ * Where an updated skill goes, keyed by its installed name (the lock key). An
+ * installed skill is refreshed where it already is: the canonical folder, which
+ * its agent links already point at (plus any independent Eve copy), or the
+ * agent folders that hold a copy. Only a skill missing from disk is placed like
+ * `add -y`. Eve fans out over the subagents recorded at install time (`''` is
+ * the root agent).
+ */
+function placementResolver(global: boolean): PlacementResolver {
   let agentsPromise: Promise<AgentType[]> | undefined;
-  return async (subagents, installMode) => {
+  return async (name, subagents, installMode) => {
+    const projectRoot = global ? undefined : tryRealpathSync(process.cwd()) || undefined;
+    const hasSubagents = !global && !!subagents?.length;
+    const eveSubagents = hasSubagents
+      ? subagents.map((s) => (s === '' ? undefined : s))
+      : [undefined];
+    const toTargets = (agentTypes: AgentType[]) => buildInstallTargets(agentTypes, eveSubagents);
+    const createMissingAgentRoot = (agent: AgentType) => hasSubagents && agent === 'eve';
+    const filterProjectTargets = (
+      targets: InstallTarget[],
+      mode: InstallPlacement['mode']
+    ): InstallTarget[] => {
+      if (global || name === undefined) return targets;
+      if (!projectRoot) return [];
+      if (
+        mode !== 'copy' &&
+        !hasProjectParent(getCanonicalPath(name, { global: false }), projectRoot)
+      ) {
+        return [];
+      }
+      return targets.filter((t) =>
+        hasProjectParent(
+          getInstallPath(name, t.agent, { global: false, eveSubagent: t.subagent }),
+          projectRoot
+        )
+      );
+    };
+
+    if (name !== undefined) {
+      if (installMode !== 'copy' && hasCanonicalInstall(name, global, projectRoot)) {
+        const includeEve =
+          hasSubagents || (projectRoot !== undefined && hasEveSkill(name, undefined, projectRoot));
+        const targets = filterProjectTargets(
+          toTargets(includeEve ? ['universal', 'eve'] : ['universal']),
+          'symlink'
+        );
+        return { global, targets, mode: 'symlink', createMissingAgentRoot };
+      }
+      // Explicit `--copy` and default-copy installs (which omit `installMode` and
+      // have no canonical `.agents/skills/<name>` dir) refresh existing copies in place.
+      const eveTargets = hasSubagents
+        ? filterProjectTargets(toTargets(['eve']), 'copy')
+        : undefined;
+      const targets = existingCopies(name, global, eveTargets, projectRoot);
+      if (targets.length > 0) {
+        return { global, targets, mode: 'copy', createMissingAgentRoot };
+      }
+    }
+
     agentsPromise ??= nonInteractiveTargetAgents(undefined, { preferEve: !global }).then(
       (detected) => skipAgentsWithoutGlobalDir(detected, { global })
     );
     let targetAgents = await agentsPromise;
-    const hasSubagents = !global && !!subagents?.length;
     if (hasSubagents && !targetAgents.includes('eve')) targetAgents = [...targetAgents, 'eve'];
-    const targets = buildInstallTargets(
-      targetAgents,
-      hasSubagents ? subagents.map((s) => (s === '' ? undefined : s)) : [undefined]
-    );
+    const rawTargets = toTargets(targetAgents);
+    const mode = installMode ?? defaultInstallMode(rawTargets, global);
+    const targets = filterProjectTargets(rawTargets, mode);
     return {
       global,
       targets,
-      mode: installMode ?? defaultInstallMode(targets, global),
-      createMissingAgentRoot: (agent) => hasSubagents && agent === 'eve',
+      mode,
+      createMissingAgentRoot,
     };
   };
 }
 
-/** Print per-target failures and the skill's verdict; true when at least one target took it. */
-function reportInstall(
-  name: string,
-  outcome: { ok: boolean; failed: string[]; error?: string }
-): boolean {
+/** Print per-target failures and the skill's verdict, updating the running counts. */
+function reportInstall(counts: UpdateCounts, name: string, outcome: InstallOutcome): void {
   const safeName = sanitizeMetadata(name);
-  for (const failure of outcome.failed) console.log(`  ${DIM}✗ ${failure}${RESET}`);
+  for (const failure of outcome.failed) {
+    console.log(`  ${DIM}✗ ${failure}${RESET}`);
+  }
   if (outcome.ok && !outcome.error) {
     console.log(`  ${TEXT}✓${RESET} Updated ${safeName}`);
-    return true;
+    counts.successCount++;
+  } else {
+    const detail = outcome.error ? `: ${outcome.error}` : '';
+    console.log(`  ${DIM}✗ Failed to update ${safeName}${detail}${RESET}`);
+    counts.failCount++;
   }
-  console.log(
-    `  ${DIM}✗ Failed to update ${safeName}${outcome.error ? `: ${outcome.error}` : ''}${RESET}`
-  );
-  return false;
+}
+
+async function installFetchedSkill(
+  source: FetchedSource,
+  name: string,
+  skillName: string | undefined,
+  placement: InstallPlacement
+) {
+  logText(`Updating ${sanitizeMetadata(name)}…`);
+  return installFetched(source, {
+    skills: [skillName ?? name],
+    placement,
+    select: async (skills) => skills.map((skill) => asLockedSkill(skill, name, skillName)),
+  });
 }
 
 /**
@@ -171,68 +553,21 @@ async function approveFlagged(
   return true;
 }
 
-/** Skills present on disk in a scope; a locked skill missing here is reinstalled. */
-async function installedSkillNames(global: boolean): Promise<Set<string>> {
-  return new Set((await listInstalledSkills({ global })).map((skill) => skill.name));
+function auditSkills(
+  sources: Array<{ parsed: ParsedSource; skills: Skill[] }>,
+  options: UpdateCheckOptions
+): Promise<Map<Skill, FlaggedSkillAudit>> {
+  if (options.bypassAudit || sources.length === 0) return Promise.resolve(new Map());
+  return findFlaggedAudits(sources);
 }
 
 /**
- * The clone's skills with their repo-relative SKILL.md paths, for resolving
- * locked paths against. Discovery walks a bounded depth, so each locked
- * folder is checked as well: a skill still there is current, not relocated
- * to a same-name folder discovery did reach.
+ * Public GitHub lock entries use owner/repo shorthand to preserve the exact
+ * skill subpath. Pin that shorthand to github.com so an ambient GH_HOST for a
+ * GitHub Enterprise account cannot redirect an existing public installation.
  */
-async function discoverCloneSkills(
-  tempDir: string,
-  lockedPaths: Array<string | undefined>
-): Promise<{ skills: Skill[]; locations: DiscoveredSkillLocation[] }> {
-  const skills = await discoverSkills(tempDir, undefined, {
-    fullDepth: true,
-    includeDuplicateNames: true,
-    knownSkillDirs: lockedPaths.flatMap((path) => (path ? [dirname(path)] : [])),
-  });
-  // A SKILL.md linked to a host file would lend its local name and metadata to
-  // the update and to the audit request that follows it.
-  const realRoot = realpathSync(tempDir);
-  const contained = skills.filter((skill) => isSkillWithin(realRoot, skill.path));
-  return { skills: contained, locations: cloneSkillLocations(tempDir, contained) };
-}
-
-function cloneSkillLocations(tempDir: string, skills: Skill[]): DiscoveredSkillLocation[] {
-  return skills.map((skill) => ({
-    name: skill.name,
-    skillPath: join(relative(tempDir, skill.path), 'SKILL.md').split(sep).join('/'),
-  }));
-}
-
-function targetOutcome(results: TargetInstallResult[]): { ok: boolean; failed: string[] } {
-  return {
-    ok: results.some((r) => r.success),
-    failed: results.filter((r) => !r.success).map((r) => `${r.agent}: ${r.error}`),
-  };
-}
-
-/** Resolve the nearest existing parent before writing into a project. */
-function hasProjectParent(path: string, project: string): boolean {
-  let parent = dirname(path);
-  while (true) {
-    try {
-      const resolved = realpathSync(parent);
-      return resolved === project || resolved.startsWith(project + sep);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return false;
-      try {
-        // A dangling symlink must not be treated as an absent directory.
-        lstatSync(parent);
-        return false;
-      } catch (statError) {
-        if ((statError as NodeJS.ErrnoException).code !== 'ENOENT') return false;
-      }
-      const next = dirname(parent);
-      if (next === parent) return false;
-      parent = next;
-    }
-  }
+function parseUpdateSource(installUrl: string, sourceType: string): ParsedSource {
+  return parseSource(installUrl, sourceType === 'github' ? { githubHost: 'github.com' } : {});
 }
 
 // ============================================
@@ -250,6 +585,14 @@ export interface UpdateCheckOptions {
   discover?: boolean;
   /** Skip skills.sh security audit checks. */
   bypassAudit?: boolean;
+  /** Force skills.sh security audit checks (overrides `audit: false` in config). */
+  audit?: boolean;
+  /** Disable telemetry for this invocation (`--no-telemetry`). */
+  noTelemetry?: boolean;
+  /** Ignore local and global config files (`--no-config`). */
+  noConfig?: boolean;
+  /** Resolved CLI config from YAML files and curated env vars. */
+  config?: SkillsConfig;
   /** Only look at entries from this lock source. */
   source?: string;
   /** Optional skill name(s) to filter on (positional args) */
@@ -258,30 +601,19 @@ export interface UpdateCheckOptions {
   reportOutdated?: (name: string, compareUrl?: string) => void;
 }
 
-/**
- * Public GitHub lock entries use owner/repo shorthand to preserve the exact
- * skill subpath. Pin that shorthand to github.com so an ambient GH_HOST for a
- * GitHub Enterprise account cannot redirect an existing public installation.
- */
-function parseUpdateSource(installUrl: string, sourceType: string) {
-  return parseSource(installUrl, sourceType === 'github' ? { githubHost: 'github.com' } : {});
-}
-
 export function parseUpdateOptions(args: string[]): UpdateCheckOptions {
-  const { values, positionals, unknown, errors } = parseCliArgs(args, {
+  const { values, positionals } = verifyCliArgs(args, {
     global: { type: 'boolean', short: 'g' },
     project: { type: 'boolean', short: 'p' },
     yes: { type: 'boolean', short: 'y' },
     prune: { type: 'boolean' },
     discover: { type: 'boolean' },
     'bypass-audit': { type: 'boolean' },
-    source: { type: 'string', value: 'a skill source' },
+    audit: { type: 'boolean' },
+    'no-telemetry': { type: 'boolean' },
+    'no-config': { type: 'boolean' },
+    source: { type: 'string', value: 'a skill source', single: true },
   });
-  for (const option of unknown) errors.push(diagnostics.SKILLS_UNKNOWN_OPTION({ option }));
-  throwFirstError(errors);
-  if (values.source && values.source.length > 1) {
-    throw diagnostics.SKILLS_DUPLICATE_OPTION({ option: '--source' });
-  }
   const options: UpdateCheckOptions = {};
   if (values.global) options.global = true;
   if (values.project) options.project = true;
@@ -289,7 +621,10 @@ export function parseUpdateOptions(args: string[]): UpdateCheckOptions {
   if (values.prune) options.prune = true;
   if (values.discover) options.discover = true;
   if (values['bypass-audit']) options.bypassAudit = true;
-  if (values.source?.[0]) options.source = values.source[0];
+  if (values.audit) options.audit = true;
+  if (values['no-telemetry']) options.noTelemetry = true;
+  if (values['no-config']) options.noConfig = true;
+  if (values.source) options.source = values.source;
   if (positionals.length > 0) options.skills = positionals;
   return options;
 }
@@ -302,51 +637,30 @@ export function parseUpdateOptions(args: string[]): UpdateCheckOptions {
  */
 export function hasProjectSkills(cwd?: string): boolean {
   const dir = cwd || process.cwd();
-
-  // Check 1: skills-lock.json exists
-  const lockPath = join(dir, 'skills-lock.json');
-  if (existsSync(lockPath)) {
-    return true;
-  }
-
-  // Check 2: .agents/skills/ has at least one skill
+  if (existsSync(join(dir, 'skills-lock.json'))) return true;
   const skillsDir = join(dir, '.agents', 'skills');
+  const hasSkillMd = (entry: Dirent) =>
+    entry.isDirectory() && existsSync(join(skillsDir, entry.name, 'SKILL.md'));
   try {
-    const entries = readdirSync(skillsDir, { withFileTypes: true });
-    for (const entry of entries) {
-      if (entry.isDirectory()) {
-        const skillMd = join(skillsDir, entry.name, 'SKILL.md');
-        if (existsSync(skillMd)) {
-          return true;
-        }
-      }
-    }
+    return readdirSync(skillsDir, { withFileTypes: true }).some(hasSkillMd);
   } catch {
-    // Directory doesn't exist
+    return false;
   }
-
-  return false;
 }
 
 /**
  * Determine the update/check scope via interactive prompt or auto-detection.
  */
 export async function resolveUpdateScope(options: UpdateCheckOptions): Promise<UpdateScope> {
-  if (options.skills && options.skills.length > 0) {
+  if (options.skills?.length) {
     if (options.global) return 'global';
     if (options.project) return 'project';
     return 'both';
   }
-
-  if (options.global && options.project) {
-    return 'both';
-  }
-  if (options.global) {
-    return 'global';
-  }
-  if (options.project) {
-    return 'project';
-  }
+  if (options.global && options.project) return 'both';
+  if (options.global) return 'global';
+  if (options.project) return 'project';
+  if (options.config?.scope) return options.config.scope;
 
   if (options.yes || !process.stdin.isTTY) {
     return hasProjectSkills() ? 'project' : 'global';
@@ -382,9 +696,9 @@ export async function resolveUpdateScope(options: UpdateCheckOptions): Promise<U
 }
 
 export function matchesSkillFilter(name: string, filter?: string[]): boolean {
-  if (!filter || filter.length === 0) return true;
+  if (!filter?.length) return true;
   const lower = name.toLowerCase();
-  return filter.some((f) => f.toLowerCase() === lower);
+  return filter.some((pattern) => pattern.toLowerCase() === lower);
 }
 
 export interface SkippedSkill {
@@ -396,80 +710,44 @@ export interface SkippedSkill {
 }
 
 export function getSkipReason(entry: SkillLockEntry): string {
-  if (entry.sourceType === 'local') {
-    return 'Local path';
-  }
-  if (entry.sourceType === 'git') {
-    return 'Git URL';
-  }
-  if (entry.sourceType === 'well-known') {
-    return 'Well-known skill';
-  }
+  if (entry.sourceType === 'local') return 'Local path';
+  if (entry.sourceType === 'git') return 'Git URL';
+  if (entry.sourceType === 'well-known') return 'Well-known skill';
   // Checked first: a migrated pre-v3 entry has no hash but is not a private repo.
-  if (!entry.skillPath) {
-    return 'No skill path recorded';
-  }
-  if (!entry.skillFolderHash) {
-    return 'Private or deleted repo';
-  }
+  if (!entry.skillPath) return 'No skill path recorded';
+  if (!entry.skillFolderHash) return 'Private or deleted repo';
   return 'No version tracking';
 }
 
 export function getInstallSource(skill: SkippedSkill): string {
-  let url = skill.sourceUrl;
-  if (skill.sourceType === 'well-known') {
-    const idx = url.indexOf('/.well-known/');
-    if (idx !== -1) {
-      url = url.slice(0, idx);
-    }
-  }
+  const url =
+    skill.sourceType === 'well-known'
+      ? skill.sourceUrl.split('/.well-known/')[0]!
+      : skill.sourceUrl;
   return formatSourceInput(url, skill.ref);
 }
 
 export function printSkippedSkills(skipped: SkippedSkill[]): void {
   if (skipped.length === 0) return;
   console.log();
-  console.log(`${DIM}${skipped.length} skill(s) cannot be checked automatically:${RESET}`);
-
-  const grouped = new Map<string, SkippedSkill[]>();
-  for (const skill of skipped) {
-    const source = getInstallSource(skill);
-    const existing = grouped.get(source) || [];
-    existing.push(skill);
-    grouped.set(source, existing);
-  }
-
-  for (const [source, skills] of grouped) {
-    if (skills.length === 1) {
-      const skill = skills[0]!;
-      console.log(
-        `  ${TEXT}•${RESET} ${sanitizeMetadata(skill.name)} ${DIM}(${skill.reason})${RESET}`
-      );
-    } else {
-      const reason = skills[0]!.reason;
-      const names = skills.map((s) => sanitizeMetadata(s.name)).join(', ');
-      console.log(`  ${TEXT}•${RESET} ${names} ${DIM}(${reason})${RESET}`);
-    }
+  logDim(`${skipped.length} skill(s) cannot be checked automatically:`);
+  for (const [source, skills] of groupBy(skipped, getInstallSource)) {
+    const names = skills.map((skill) => sanitizeMetadata(skill.name)).join(', ');
+    console.log(`  ${TEXT}•${RESET} ${names} ${DIM}(${skills[0]!.reason})${RESET}`);
     console.log(`    ${DIM}To update: ${TEXT}npx skills add ${source} -g -y${RESET}`);
   }
 }
 
 function getProjectSkillsForUpdate(
-  lockedSkills: Record<string, LocalSkillLockEntry>,
+  lockedSkills: LockMap<LocalSkillLockEntry>,
   options: UpdateCheckOptions
-) {
-  const skills: Array<{ name: string; source: string; entry: LocalSkillLockEntry }> = [];
-
-  for (const [name, entry] of Object.entries(lockedSkills)) {
-    if (!matchesSkillFilter(name, options.skills)) continue;
-    if (entry.sourceType === 'node_modules' || entry.sourceType === 'local') {
-      continue;
-    }
-    if (!matchesUpdateSource(entry, options.source)) continue;
-    skills.push({ name, source: entry.sourceUrl || entry.source, entry });
-  }
-
-  return skills;
+): LegacyProjectSkill[] {
+  return Object.entries(lockedSkills).flatMap(([name, entry]) => {
+    if (entry.sourceType === 'node_modules' || entry.sourceType === 'local') return [];
+    if (!matchesSkillFilter(name, options.skills)) return [];
+    if (!matchesUpdateSource(entry, options.source)) return [];
+    return [{ name, source: entry.sourceUrl || entry.source, entry }];
+  });
 }
 
 function printPruneTip(): void {
@@ -505,44 +783,44 @@ export async function promptDeletions(
   console.log(
     `${DIM}Warning:${RESET} The following skills from ${DIM}${source}${RESET} appear to have been deleted upstream:`
   );
-  for (const s of deletedSkills) {
-    console.log(`  ${DIM}•${RESET} ${s}`);
+  for (const skillName of deletedSkills) {
+    console.log(`  ${DIM}•${RESET} ${skillName}`);
   }
 
-  const isNonInteractive = options.yes || !process.stdin.isTTY;
+  const removeSkill = (name: string, strict = false) => {
+    console.log(`${DIM}Removing${RESET} ${strict ? sanitizeMetadata(name) : name}…`);
+    return removeCommand([name], {
+      yes: true,
+      global: isGlobal,
+      ...(strict && { failOnAgentError: true }),
+    });
+  };
 
   if (options.prune) {
     for (const name of deletedSkills) {
       const reason = await pruneSkipReason(name, isGlobal, lockSkills, currentCheckout);
       if (reason) {
-        warn(
-          diagnostics.SKILLS_SKILL_SKIPPED({
-            path: sanitizeMetadata(name),
-            reason: `cannot prune: ${reason}`,
-          })
-        );
-        continue;
+        warnSkillSkipped(name, `cannot prune: ${reason}`);
+      } else {
+        await removeSkill(name, true);
       }
-      console.log(`${DIM}Removing${RESET} ${sanitizeMetadata(name)}…`);
-      await removeCommand([name], { yes: true, global: isGlobal, failOnAgentError: true });
     }
     return;
   }
 
-  if (isNonInteractive) {
-    console.log(`${DIM}Skipping deletion in non-interactive mode.${RESET}`);
+  if (options.yes || !process.stdin.isTTY) {
+    logDim('Skipping deletion in non-interactive mode.');
     if (!isGlobal && currentCheckout) printPruneTip();
     return;
   }
 
   const confirmed = await p.confirm({
-    message: `Would you like to remove the local copies of these deleted skills?`,
+    message: 'Would you like to remove the local copies of these deleted skills?',
   });
 
   if (confirmed && !p.isCancel(confirmed)) {
-    for (const s of deletedSkills) {
-      console.log(`${DIM}Removing${RESET} ${s}…`);
-      await removeCommand([s], { yes: true, global: isGlobal });
+    for (const skillName of deletedSkills) {
+      await removeSkill(skillName);
     }
   } else if (!p.isCancel(confirmed) && !isGlobal && currentCheckout) {
     printPruneTip();
@@ -588,16 +866,7 @@ export interface WellKnownUpdateItem {
   skillName?: string;
   digest: string;
   subagents?: string[];
-}
-
-/** The name a lock item's skill has in its source. */
-function sourceNameOf(item: { name: string; skillName?: string }): string {
-  return item.skillName ?? item.name;
-}
-
-/** `skill` as the lock item installed it: under the item's name when it was renamed. */
-function asLocked<T extends Skill>(skill: T, item: { name: string; skillName?: string }): T {
-  return item.skillName ? renameSkill(skill, item.name) : skill;
+  installMode?: 'copy';
 }
 
 export type WellKnownCheckResult =
@@ -616,18 +885,27 @@ export async function checkWellKnownForUpdates(
   lockedNames: ReadonlySet<string> = new Set(items.map(sourceNameOf)),
   namesByArtifactUrl?: ReadonlyMap<string, ReadonlySet<string>>
 ): Promise<WellKnownCheckResult> {
-  let indexResult: Awaited<ReturnType<typeof wellKnownProvider.fetchIndex>>;
-  try {
-    indexResult = await wellKnownProvider.fetchIndex(baseUrl, { updateCheck: true });
-  } catch {
-    return { status: 'error' };
-  }
+  const indexResult = await wellKnownProvider
+    .fetchIndex(baseUrl, { updateCheck: true })
+    .catch(() => null);
   if (!indexResult) return { status: 'error' };
 
   const byName = new Map(indexResult.entries.map((entry) => [entry.name, entry]));
-  const removedSkills = items
-    .filter((item) => !byName.has(sourceNameOf(item)))
-    .map((item) => item.name);
+  const removedSkills: string[] = [];
+  const changedSkills: string[] = [];
+  const needsContentCheck: WellKnownUpdateItem[] = [];
+
+  for (const item of items) {
+    const entry = byName.get(sourceNameOf(item));
+    if (!entry) {
+      removedSkills.push(item.name);
+    } else if (entry.version !== '0.2.0') {
+      needsContentCheck.push(item);
+    } else if (!item.digest || entry.digest !== item.digest) {
+      changedSkills.push(item.name);
+    }
+  }
+
   const newSkills = indexResult.entries
     .filter(
       (entry) =>
@@ -635,46 +913,34 @@ export async function checkWellKnownForUpdates(
         !namesByArtifactUrl?.get(wellKnownEntrySourceUrl(entry))?.has(entry.name)
     )
     .map((entry) => entry.name);
-  const changedSkills: string[] = [];
-  const needsContentCheck: WellKnownUpdateItem[] = [];
-
-  for (const item of items) {
-    const entry = byName.get(sourceNameOf(item));
-    if (!entry) continue;
-    if (entry.version === '0.2.0') {
-      if (!item.digest || entry.digest !== item.digest) {
-        changedSkills.push(item.name);
-      }
-    } else {
-      needsContentCheck.push(item);
-    }
-  }
 
   if (needsContentCheck.length > 0) {
     const tracked = new Set(needsContentCheck.map(sourceNameOf));
     // An incomplete download says nothing about upstream changes, so skip the skill.
     const incomplete = new Set<string>();
-    const skills = (
-      await Promise.all(
-        indexResult.entries
-          .filter((entry) => tracked.has(entry.name))
-          .map((entry) =>
-            wellKnownProvider.fetchSkillByEntry(entry).catch((error) => {
-              if (diagnostics.SKILLS_WELLKNOWN_FILE_FETCH_FAILED.is(error)) {
-                incomplete.add(entry.name);
-              }
-              return null;
-            })
-          )
-      )
-    ).filter((skill): skill is NonNullable<typeof skill> => skill !== null);
+    const fetchedEntries = await Promise.all(
+      indexResult.entries
+        .filter((entry) => tracked.has(entry.name))
+        .map((entry) =>
+          wellKnownProvider.fetchSkillByEntry(entry).catch((error) => {
+            if (diagnostics.SKILLS_WELLKNOWN_FILE_FETCH_FAILED.is(error)) {
+              incomplete.add(entry.name);
+            }
+            return null;
+          })
+        )
+    );
+    const skills = fetchedEntries.filter(
+      (skill): skill is NonNullable<typeof skill> => skill !== null
+    );
     if (skills.length === 0) return { status: 'error' };
     const digests = new Map(
       skills.map((skill) => [skill.installName, computeWellKnownSkillDigest(skill)])
     );
     for (const item of needsContentCheck) {
-      if (incomplete.has(sourceNameOf(item))) continue;
-      const digest = digests.get(sourceNameOf(item));
+      const sourceName = sourceNameOf(item);
+      if (incomplete.has(sourceName)) continue;
+      const digest = digests.get(sourceName);
       if (!digest || !item.digest || digest !== item.digest) {
         changedSkills.push(item.name);
       }
@@ -687,7 +953,7 @@ export async function checkWellKnownForUpdates(
   return { status: 'changed', changedSkills, removedSkills, newSkills };
 }
 
-function printNewSkills(baseUrl: string, newSkills: string[], isGlobal: boolean): void {
+function printNewWellKnownSkills(baseUrl: string, newSkills: string[], isGlobal: boolean): void {
   if (newSkills.length === 0) return;
   const names = newSkills.map(sanitizeMetadata);
   console.log(
@@ -702,12 +968,11 @@ export async function processWellKnownUpdates(
   groups: Map<string, WellKnownUpdateItem[]>,
   isGlobal: boolean,
   options: UpdateCheckOptions,
-  lockedSkills: Record<string, SkillLockEntry | LocalSkillLockEntry> = {}
+  lockedSkills: LockMap = {}
 ): Promise<{ successCount: number; failCount: number; changed: boolean }> {
-  let successCount = 0;
-  let failCount = 0;
+  const counts = { successCount: 0, failCount: 0 };
   let changed = false;
-  if (groups.size === 0) return { successCount, failCount, changed };
+  if (groups.size === 0) return { ...counts, changed };
 
   const entries = [...groups];
   const collectionKey = (url: string) => {
@@ -718,25 +983,16 @@ export async function processWellKnownUpdates(
   const namesByArtifactUrl = new Map<string, Set<string>>();
   for (const [name, entry] of Object.entries(lockedSkills)) {
     if (entry?.sourceType !== 'well-known') continue;
-
     const sourceName = entry.skillName ?? name;
     const collectionUrl = isGlobal
       ? 'sourceBaseUrl' in entry
         ? entry.sourceBaseUrl
         : undefined
       : entry.sourceUrl;
-    if (collectionUrl) {
-      const key = collectionKey(collectionUrl);
-      const names = lockedNames.get(key) ?? new Set<string>();
-      names.add(sourceName);
-      lockedNames.set(key, names);
-    }
-    if (isGlobal && entry.sourceUrl) {
-      const names = namesByArtifactUrl.get(entry.sourceUrl) ?? new Set<string>();
-      names.add(sourceName);
-      namesByArtifactUrl.set(entry.sourceUrl, names);
-    }
+    if (collectionUrl) addToMapSet(lockedNames, collectionKey(collectionUrl), sourceName);
+    if (isGlobal && entry.sourceUrl) addToMapSet(namesByArtifactUrl, entry.sourceUrl, sourceName);
   }
+
   printFetching(entries.length);
   const results = await mapConcurrent(entries, ([baseUrl, items]) =>
     checkWellKnownForUpdates(
@@ -747,98 +1003,80 @@ export async function processWellKnownUpdates(
     )
   );
 
-  const pending: Array<{ baseUrl: string; items: WellKnownUpdateItem[]; changedSkills: string[] }> =
-    [];
+  const pending: Array<{
+    baseUrl: string;
+    itemByName: Map<string, WellKnownUpdateItem>;
+    changedSkills: string[];
+  }> = [];
+
   for (const [index, [baseUrl, items]] of entries.entries()) {
-    process.stdout.write(`${CLEAR_LINE}${DIM}Checking skills from source: ${baseUrl}${RESET}\n`);
-
+    printCheckingSource(baseUrl);
     const result = results[index]!;
-
     if (result.status === 'error') {
       console.log(`  ${DIM}✗ Failed to check skills from ${baseUrl}${RESET}`);
       continue;
     }
-
     if (result.status === 'current') {
-      printNewSkills(baseUrl, result.newSkills, isGlobal);
+      printNewWellKnownSkills(baseUrl, result.newSkills, isGlobal);
       continue;
     }
 
     changed = true;
-
     await promptDeletions(baseUrl, result.removedSkills, isGlobal, options);
-    printNewSkills(baseUrl, result.newSkills, isGlobal);
+    printNewWellKnownSkills(baseUrl, result.newSkills, isGlobal);
+    if (result.changedSkills.length === 0) continue;
 
-    if (result.changedSkills.length > 0) {
-      if (options.reportOutdated) {
-        for (const name of result.changedSkills) options.reportOutdated(name);
-      } else {
-        pending.push({ baseUrl, items, changedSkills: result.changedSkills });
-      }
+    if (options.reportOutdated) {
+      for (const name of result.changedSkills) options.reportOutdated(name);
+    } else {
+      pending.push({
+        baseUrl,
+        itemByName: new Map(items.map((item) => [item.name, item])),
+        changedSkills: result.changedSkills,
+      });
     }
   }
 
   const fetched = await fetchSources(
-    pending.map(({ baseUrl, items, changedSkills }) => {
-      const itemByName = new Map(items.map((item) => [item.name, item]));
-      return {
-        parsed: parseSource(baseUrl),
-        skills: changedSkills.map((name) => {
-          const item = itemByName.get(name);
-          return item ? sourceNameOf(item) : name;
-        }),
-      };
-    })
+    pending.map(({ baseUrl, itemByName, changedSkills }) => ({
+      parsed: parseSource(baseUrl),
+      skills: changedSkills.map((name) => {
+        const item = itemByName.get(name);
+        return item ? sourceNameOf(item) : name;
+      }),
+    }))
   );
   const placementFor = placementResolver(isGlobal);
 
-  for (const [index, { baseUrl, items, changedSkills }] of pending.entries()) {
+  for (const [index, { baseUrl, itemByName, changedSkills }] of pending.entries()) {
     const source = fetched[index]!;
-    const itemByName = new Map(items.map((item) => [item.name, item]));
-    // One install per skill: each may record different Eve subagents.
-    for (const name of changedSkills) {
-      console.log(`${TEXT}Updating ${sanitizeMetadata(name)}…${RESET}`);
-      const item: WellKnownUpdateItem = itemByName.get(name) ?? { name, digest: '' };
-      const outcome = await installFetched(source, {
-        skills: [sourceNameOf(item)],
-        placement: await placementFor(isGlobal ? undefined : item.subagents),
-        select: async (skills) => skills.map((skill) => asLocked(skill, item)),
-      });
-      if (isGlobal) await recordGlobalWellKnownLock(baseUrl, outcome.installed);
-      else await recordProjectLock(source, outcome.installed);
-      if (reportInstall(name, { ok: outcome.installed.length > 0, ...outcome })) successCount++;
-      else failCount++;
+    try {
+      // One install per skill: each may record different Eve subagents.
+      for (const name of changedSkills) {
+        const item: WellKnownUpdateItem = itemByName.get(name) ?? { name, digest: '' };
+        const placement = await placementFor(
+          item.name,
+          isGlobal ? undefined : item.subagents,
+          item.installMode
+        );
+        const outcome = await installFetchedSkill(source, item.name, item.skillName, placement);
+        if (isGlobal) {
+          await recordGlobalWellKnownLock(baseUrl, outcome.installed, {
+            installMode: item.installMode,
+          });
+        } else {
+          await recordProjectLock(source, outcome.installed, undefined, {
+            installMode: item.installMode,
+          });
+        }
+        reportInstall(counts, name, { ok: outcome.installed.length > 0, ...outcome });
+      }
+    } finally {
+      await releaseSource(source);
     }
-    await releaseSource(source);
   }
 
-  return { successCount, failCount, changed };
-}
-
-/** A locked direct download (raw SKILL.md, archive, Notion) and the hash it was installed at. */
-interface DownloadUpdateItem {
-  /** Installed name (the lock key). */
-  name: string;
-  /** Name of the skill in the download, when installed with `--rename`. */
-  skillName?: string;
-  /** URL that fetches the download again. */
-  url: string;
-  skillPath?: string;
-  hash: string;
-  subagents?: string[];
-  installMode?: 'copy';
-}
-
-/**
- * The skill in a fresh download that a lock entry points at: the one with its
- * name, preferring the locked SKILL.md path when several share the name.
- */
-function findDownloadedSkill(resolved: ResolvedSkills, item: DownloadUpdateItem) {
-  const named = resolved.skills.filter((skill) => skill.name === sourceNameOf(item));
-  return (
-    named.find((skill) => downloadSkillPath(resolved.rootDir!, skill.path) === item.skillPath) ??
-    named[0]
-  );
+  return { ...counts, changed };
 }
 
 /**
@@ -849,20 +1087,17 @@ async function processDownloadUpdates(
   items: DownloadUpdateItem[],
   isGlobal: boolean,
   options: UpdateCheckOptions,
-  record: (item: DownloadUpdateItem, skillPath: string, hash: string) => Promise<void>
+  record: RecordDownloadUpdate
 ): Promise<{ successCount: number; failCount: number; upToDateCount: number }> {
-  let successCount = 0;
-  let failCount = 0;
+  const counts = { successCount: 0, failCount: 0 };
   let upToDateCount = 0;
-  if (items.length === 0) return { successCount, failCount, upToDateCount };
+  if (items.length === 0) return { ...counts, upToDateCount };
 
-  const byUrl = new Map<string, DownloadUpdateItem[]>();
-  for (const item of items) byUrl.set(item.url, [...(byUrl.get(item.url) ?? []), item]);
-  const groups = [...byUrl];
+  const groups = [...groupBy(items, (item) => item.entry.sourceUrl!)];
   const fetched = await fetchSources(
     groups.map(([url, group]) => ({
       parsed: { type: 'download' as const, url },
-      skills: group.map(sourceNameOf),
+      skills: group.map((item) => item.entry.skillName ?? item.name),
       fullDepth: true,
     }))
   );
@@ -871,73 +1106,72 @@ async function processDownloadUpdates(
 
   for (const [index, [url, group]] of groups.entries()) {
     const source = fetched[index]!;
-    process.stdout.write(`${CLEAR_LINE}${DIM}Checking skills from source: ${url}${RESET}\n`);
+    printCheckingSource(url);
     if (!source.resolved) {
-      failCount += group.length;
+      counts.failCount += group.length;
       console.log(`  ${DIM}✗ Failed to check skills from ${url}: ${source.error}${RESET}`);
       continue;
     }
+
+    const resolved = source.resolved;
+    const rootDir = resolved.rootDir!;
     try {
       for (const item of group) {
-        const skill = findDownloadedSkill(source.resolved, item);
+        const { name, entry } = item;
+        // Prefer the locked SKILL.md path when several skills in the download share a name.
+        const named = resolved.skills.filter((skill) => skill.name === (entry.skillName ?? name));
+        const skill =
+          named.find(
+            (candidate) =>
+              downloadSkillPath(rootDir, candidate.path, candidate.skillMdFile) === entry.skillPath
+          ) ?? named[0];
         if (!skill) {
-          failCount++;
-          console.log(
-            `  ${DIM}✗ ${sanitizeMetadata(item.name)} is no longer in this download${RESET}`
-          );
+          counts.failCount++;
+          console.log(`  ${DIM}✗ ${sanitizeMetadata(name)} is no longer in this download${RESET}`);
           continue;
         }
-        const hash = await sourceSkillHash(asLocked(skill, item));
-        if (hash === item.hash && onDisk.has(item.name)) {
+        const locked = asLockedSkill(skill, name, entry.skillName);
+        const hash = await sourceSkillHash(locked);
+        if (hash === item.hash && onDisk.has(name)) {
           upToDateCount++;
           continue;
         }
         if (options.reportOutdated) {
-          options.reportOutdated(item.name);
+          options.reportOutdated(name);
           continue;
         }
-
-        console.log(`${TEXT}Updating ${sanitizeMetadata(item.name)}…${RESET}`);
-        const results = await installToTargets(
-          source.resolved,
-          [asLocked(skill, item)],
-          await placementFor(isGlobal ? undefined : item.subagents, item.installMode)
-        );
-        const outcome = targetOutcome(results);
+        logText(`Updating ${sanitizeMetadata(name)}…`);
+        const placement = await placementFor(name, subagentsOf(entry, isGlobal), entry.installMode);
+        const outcome = targetOutcome(await installToTargets(resolved, [locked], placement));
         if (outcome.ok) {
-          await record(item, downloadSkillPath(source.resolved.rootDir!, skill.path), hash);
+          await record(item, downloadSkillPath(rootDir, skill.path, skill.skillMdFile), hash);
         }
-        if (reportInstall(item.name, outcome)) successCount++;
-        else failCount++;
+        reportInstall(counts, name, outcome);
       }
     } finally {
       await releaseSource(source);
     }
   }
 
-  return { successCount, failCount, upToDateCount };
-}
-
-const MAX_NEW_SKILL_NAMES = 5;
-
-function trackedGitSourceKey(entry: LocalSkillLockEntry | SkillLockEntry): string {
-  return `${entry.sourceType}\n${entry.sourceUrl || entry.source}\n${entry.ref ?? ''}`;
+  return { ...counts, upToDateCount };
 }
 
 function trackedSourceNewSkillContext(
-  entry: LocalSkillLockEntry | SkillLockEntry,
-  locks: Record<string, LocalSkillLockEntry | SkillLockEntry>,
-  resolvedPaths: Iterable<string>,
-  global: boolean,
-  matchSource: (other: LocalSkillLockEntry | SkillLockEntry) => boolean = (other) =>
-    trackedGitSourceKey(other) === trackedGitSourceKey(entry)
+  entry: AnyLockEntry,
+  locks: LockMap,
+  isGlobal: boolean,
+  resolvedPaths?: Iterable<string>
 ) {
+  const matchSource = (other: AnyLockEntry) =>
+    resolvedPaths
+      ? trackedGitSourceKey(other) === trackedGitSourceKey(entry)
+      : other.source === entry.source && other.ref === entry.ref;
   const sourceEntries = Object.entries(locks).filter(([, value]) => matchSource(value));
   const placements = new Set(
     sourceEntries.map(([, value]) =>
       JSON.stringify([
         value.installMode ?? 'default',
-        global ? [] : [...('subagents' in value ? (value.subagents ?? []) : [])].sort(),
+        isGlobal ? [] : [...(subagentsOf(value, false) ?? [])].sort(),
       ])
     )
   );
@@ -947,7 +1181,7 @@ function trackedSourceNewSkillContext(
     ...sourceEntries.map(([name, value]) => sanitizeName(value.skillName ?? name)),
   ]);
   const lockedSourcePaths = new Set([
-    ...resolvedPaths,
+    ...(resolvedPaths ?? []),
     ...sourceEntries.flatMap(([, { skillPath }]) =>
       skillPath ? [skillPath.replaceAll('\\', '/')] : []
     ),
@@ -957,696 +1191,273 @@ function trackedSourceNewSkillContext(
 
 function printNewGitSkillsTip(source: string, newSkills: string[], isGlobal: boolean): void {
   if (newSkills.length === 0) return;
-  const count = newSkills.length;
-  const label = count === 1 ? '1 new skill available' : `${count} new skills available`;
-  const sanitized = newSkills.map(sanitizeMetadata).filter(Boolean);
-  const namesSuffix =
-    sanitized.length === 0
-      ? ''
-      : sanitized.length <= MAX_NEW_SKILL_NAMES
-        ? ` ${sanitized.join(', ')}`
-        : ` ${sanitized.slice(0, MAX_NEW_SKILL_NAMES).join(', ')}, and ${sanitized.length - MAX_NEW_SKILL_NAMES} more`;
-  const colon = namesSuffix ? ':' : '';
+  const names = newSkills.map(sanitizeMetadata).filter(Boolean);
+  const shown = names.slice(0, MAX_NEW_SKILL_NAMES);
+  const extra = names.length - shown.length;
+  const listed =
+    shown.length === 0 ? '' : ` ${shown.join(', ')}${extra > 0 ? `, and ${extra} more` : ''}`;
   const scopeFlag = isGlobal ? '-g' : '-p';
   const indent = isGlobal ? '  ' : '';
+  const label =
+    newSkills.length === 1 ? '1 new skill available' : `${newSkills.length} new skills available`;
   if (!isGlobal) console.log();
   console.log(
-    `${indent}${DIM}${label} from ${sanitizeMetadata(source)}${colon}${RESET}${namesSuffix}`
+    `${indent}${DIM}${label} from ${sanitizeMetadata(source)}${listed ? ':' : ''}${RESET}${listed}`
   );
   console.log(
     `${indent}  ${DIM}Tip: To install new skills, run${RESET} ${TEXT}npx skills update ${scopeFlag} --discover${RESET}`
   );
 }
 
-/** New skills in a cloned Git source that `--discover` could install. */
-async function findNewGitSkills(
-  tempDir: string,
-  entry: LocalSkillLockEntry | SkillLockEntry,
-  locks: Record<string, LocalSkillLockEntry | SkillLockEntry>,
-  resolvedPaths: Iterable<string>,
-  onDisk: ReadonlySet<string>,
-  global: boolean
-): Promise<string[]> {
-  if (!['github', 'gitlab', 'git'].includes(entry.sourceType)) return [];
-  const { placements, lockedNames, lockedSourcePaths } = trackedSourceNewSkillContext(
-    entry,
-    locks,
-    resolvedPaths,
-    global
-  );
-  if (placements.size > 1) return [];
-  const candidates =
-    (await withWarnings(undefined, () =>
-      discoverSkills(tempDir, undefined, { includeDuplicateNames: true })
-    ).catch(() => [])) ?? [];
-  if (candidates.length === 0) return [];
-
-  const counts = new Map<string, number>();
-  for (const skill of candidates) {
-    const key = sanitizeName(skill.name);
-    counts.set(key, (counts.get(key) ?? 0) + 1);
-  }
-  const onDiskNames = new Set([...onDisk].map(sanitizeName));
-  const root = realpathSync(tempDir);
-  const found: string[] = [];
-  for (const skill of candidates) {
-    const name = sanitizeName(skill.name);
-    const skillPath = join(relative(tempDir, skill.path), 'SKILL.md').split(sep).join('/');
-    if (
-      isInternalSkill(skill.metadata) ||
-      lockedNames.has(name) ||
-      lockedSourcePaths.has(skillPath) ||
-      onDiskNames.has(name) ||
-      counts.get(name) !== 1 ||
-      !isSkillWithin(root, skill.path)
-    ) {
-      continue;
-    }
-    found.push(skill.name);
-  }
-  return found;
-}
-
 /** New skills in a GitHub repo tree that `--discover` could install. */
 function findNewGitHubTreeSkills(
   tree: RepoTree,
   entry: SkillLockEntry,
-  locks: Record<string, SkillLockEntry>,
+  locks: LockMap<SkillLockEntry>,
   onDisk: ReadonlySet<string>
 ): string[] {
   const { placements, lockedNames, lockedSourcePaths } = trackedSourceNewSkillContext(
     entry,
     locks,
-    [],
-    true,
-    (other) => other.source === entry.source && other.ref === entry.ref
+    true
   );
   if (placements.size > 1) return [];
-  const treeSkillPaths = findSkillMdPaths(tree) ?? [];
-  if (treeSkillPaths.length === 0) return [];
+  const skillPaths = findSkillMdPaths(tree);
+  if (skillPaths.length === 0) return [];
 
-  const lowerLockedPaths = new Set([...lockedSourcePaths].map((path) => path.toLowerCase()));
-  const lockedFolderNames = new Set(
-    [...lockedSourcePaths].flatMap((path) => {
+  const lockedPaths = new Set([...lockedSourcePaths].map((path) => path.toLowerCase()));
+  // Match discoverSkills() without --full-depth: a root SKILL.md hides nested skills.
+  // The tree has no frontmatter, so the tip can only count that unnamed skill.
+  if (skillPaths.some((path) => path.toLowerCase() === 'skill.md')) {
+    return lockedPaths.has('skill.md') ? [] : [''];
+  }
+
+  // Folder names stand in for frontmatter names, which this path does not fetch.
+  const knownNames = new Set<string>([
+    ...lockedNames,
+    ...[...onDisk].map(sanitizeName),
+    ...[...lockedSourcePaths].flatMap((path) => {
       const dir = dirname(path);
       return dir === '.' ? [] : [sanitizeName(basename(dir))];
-    })
-  );
-  const onDiskNames = new Set([...onDisk].map(sanitizeName));
+    }),
+  ]);
   const hasProjectLock = tree.tree.some(
     (item) => item.type === 'blob' && item.path === 'skills-lock.json'
   );
-  // Match discoverSkills() without --full-depth: a root SKILL.md hides nested skills.
-  const rootSkill = treeSkillPaths.find((path) => path.toLowerCase() === 'skill.md');
-  if (rootSkill) {
-    return lowerLockedPaths.has('skill.md') ? [] : [''];
-  }
-
   const found: string[] = [];
-  const seen = new Set<string>();
-  for (const skillPath of treeSkillPaths) {
+  for (const skillPath of skillPaths) {
     const normalized = skillPath.replaceAll('\\', '/');
-    if (lowerLockedPaths.has(normalized.toLowerCase())) continue;
+    if (lockedPaths.has(normalized.toLowerCase())) continue;
     if (
       hasProjectLock &&
       AGENT_PROJECT_SKILL_DIRS.some((dir) => normalized.startsWith(`${dir}/`))
     ) {
       continue;
     }
-    const dir = dirname(normalized);
-    const folderName = dir === '.' ? '' : basename(dir);
-    const sanitized = folderName ? sanitizeName(folderName) : '';
-    if (
-      sanitized &&
-      (lockedNames.has(sanitized) || lockedFolderNames.has(sanitized) || onDiskNames.has(sanitized))
-    ) {
-      continue;
-    }
-    if (sanitized && seen.has(sanitized)) continue;
-    if (sanitized) seen.add(sanitized);
-    found.push(folderName);
+    const name = basename(dirname(normalized));
+    const key = sanitizeName(name);
+    if (knownNames.has(key)) continue;
+    knownNames.add(key);
+    found.push(name);
   }
   return found;
 }
 
-/** Install genuinely new names without replacing any existing target or lock entry. */
-async function installNewGitSkills(
-  discovered: Skill[],
-  tempDir: string,
-  entry: LocalSkillLockEntry | SkillLockEntry,
-  resolvedPaths: Iterable<string>,
-  global: boolean,
-  commit: string | undefined
-): Promise<{ successCount: number; failCount: number }> {
-  let successCount = 0;
-  let failCount = 0;
-  if (!['github', 'gitlab', 'git'].includes(entry.sourceType)) return { successCount, failCount };
-  const locks: Record<string, LocalSkillLockEntry | SkillLockEntry> = global
-    ? (await readSkillLock()).skills
-    : (await readLocalLock()).skills;
+/**
+ * Find (or with `--discover`, install) genuinely new skills in a cloned Git source
+ * without replacing any existing target or lock entry. Returns true when a tip was printed.
+ */
+async function handleNewGitSkills(
+  context: UpdateContext,
+  clone: ClonedSourceContext
+): Promise<boolean> {
+  const { isGlobal, options, counts, onDisk } = context;
+  const { tempDir, firstEntry, source, discovered, resolution, commit } = clone;
+  if (!isGitSourceType(firstEntry.sourceType)) return false;
+
+  const locks = options.discover ? await readScopeLock(isGlobal) : context.locks;
   const { placements, lockedNames, lockedSourcePaths } = trackedSourceNewSkillContext(
-    entry,
+    firstEntry,
     locks,
-    resolvedPaths,
-    global
+    isGlobal,
+    resolution.resolvedPaths.values()
   );
-  const counts = new Map<string, number>();
-  for (const skill of discovered) {
-    const key = sanitizeName(skill.name);
-    counts.set(key, (counts.get(key) ?? 0) + 1);
-  }
+  if (!options.discover && placements.size > 1) return false;
+
   // Reuse the ordinary add search for new installs. The wider update scan is
   // needed for relocations and name collisions, including skills outside that search.
-  const candidates = await discoverSkills(tempDir, undefined, { includeDuplicateNames: true });
-  const root = realpathSync(tempDir);
-  const project = realpathSync(process.cwd());
-  const resolved: ResolvedSkills = { skills: candidates, tempDir, blobResult: null };
-  const placement = await placementResolver(global)(
-    global ? undefined : 'subagents' in entry ? entry.subagents : undefined,
-    entry.installMode
+  // A tip scan must not fail the update or warn about unrelated files.
+  const scan = () => discoverSkills(tempDir, undefined, { includeDuplicateNames: true });
+  const candidates = options.discover
+    ? await scan()
+    : await withWarnings(undefined, scan).catch(() => []);
+  const realRoot = realpathSync(tempDir);
+  const unseenCandidates = candidates.filter(
+    (skill) =>
+      !isInternalSkill(skill.metadata) &&
+      !lockedNames.has(sanitizeName(skill.name)) &&
+      !lockedSourcePaths.has(repoSkillMdPath(tempDir, skill.path, skill.skillMdFile))
   );
 
-  for (const skill of candidates) {
-    const name = sanitizeName(skill.name);
-    const skillPath = join(relative(tempDir, skill.path), 'SKILL.md').split(sep).join('/');
-    if (
-      isInternalSkill(skill.metadata) ||
-      lockedNames.has(name) ||
-      lockedSourcePaths.has(skillPath)
-    )
-      continue;
+  if (!options.discover) {
+    const candidateCounts = countNormalizedSkillNames(candidates);
+    const onDiskNames = new Set([...onDisk].map(sanitizeName));
+    const found = unseenCandidates
+      .filter((skill) => {
+        const key = sanitizeName(skill.name);
+        return (
+          !onDiskNames.has(key) &&
+          candidateCounts.get(key) === 1 &&
+          isSkillWithin(realRoot, skill.path, skill.skillMdFile)
+        );
+      })
+      .map((skill) => skill.name);
+    printNewGitSkillsTip(source, found, isGlobal);
+    return found.length > 0;
+  }
+
+  const newCommit =
+    commit ?? (isGlobal ? ((await getHeadCommit(tempDir)) ?? undefined) : undefined);
+  const discoveredCounts = countNormalizedSkillNames(discovered);
+  const cwd = process.cwd();
+  const projectRoot = realpathSync(cwd);
+  const subagents = subagentsOf(firstEntry, isGlobal);
+  const resolved: ResolvedSkills = { skills: candidates, tempDir, blobResult: null };
+  const placement = await placementResolver(isGlobal)(undefined, subagents, firstEntry.installMode);
+
+  for (const skill of unseenCandidates) {
+    const sanitizedName = sanitizeName(skill.name);
+    const skillPath = repoSkillMdPath(tempDir, skill.path, skill.skillMdFile);
+
     if (placements.size > 1) {
-      warn(
-        diagnostics.SKILLS_SKILL_SKIPPED({
-          path: sanitizeMetadata(skill.name),
-          reason: 'tracked skills from this source have different install placements',
-        })
+      warnSkillSkipped(
+        skill.name,
+        'tracked skills from this source have different install placements'
       );
       continue;
     }
-    if (counts.get(name) !== 1) {
-      warn(
-        diagnostics.SKILLS_SKILL_SKIPPED({
-          path: sanitizeMetadata(skill.name),
-          reason: 'multiple discovered skills have the same install name',
-        })
-      );
+    if (discoveredCounts.get(sanitizedName) !== 1) {
+      warnSkillSkipped(skill.name, 'multiple discovered skills have the same install name');
       continue;
     }
-    if (!isSkillWithin(root, skill.path)) {
-      warn(
-        diagnostics.SKILLS_SKILL_SKIPPED({
-          path: sanitizeMetadata(skill.name),
-          reason: 'the source resolves outside the repository',
-        })
-      );
+    if (!isSkillWithin(realRoot, skill.path, skill.skillMdFile)) {
+      warnSkillSkipped(skill.name, 'the source resolves outside the repository');
       continue;
     }
-    const canonical = getCanonicalPath(skill.name, { global });
-    const paths = new Set<string>([canonical]);
-    const writePaths = new Set<string>([canonical]);
+
+    const canonicalPath = getCanonicalPath(skill.name, { global: isGlobal });
+    const writePaths = [
+      canonicalPath,
+      ...placement.targets.map((target) =>
+        getInstallPath(skill.name, target.agent, { global: isGlobal, eveSubagent: target.subagent })
+      ),
+    ];
+    const checkPaths = new Set<string>(writePaths);
     // A name already used by another agent should not become a second,
     // unrelated installation just because that agent is not selected today.
     for (const config of Object.values(agents)) {
-      const dir = global ? config.globalSkillsDir : join(process.cwd(), config.skillsDir);
-      if (dir) paths.add(join(dir, name));
+      const skillsDir = isGlobal ? config.globalSkillsDir : join(cwd, config.skillsDir);
+      if (skillsDir) checkPaths.add(join(skillsDir, sanitizedName));
     }
-    if (!global) {
+    if (!isGlobal) {
       for (const subagent of getEveSubagents()) {
-        paths.add(getInstallPath(skill.name, 'eve', { eveSubagent: subagent }));
+        checkPaths.add(getInstallPath(skill.name, 'eve', { eveSubagent: subagent }));
       }
     }
-    for (const target of placement.targets) {
-      const targetPath = getInstallPath(skill.name, target.agent, {
-        global,
-        eveSubagent: target.subagent,
-      });
-      paths.add(targetPath);
-      writePaths.add(targetPath);
-    }
-    if (!global && [...writePaths].some((path) => !hasProjectParent(path, project))) {
-      warn(
-        diagnostics.SKILLS_SKILL_SKIPPED({
-          path: sanitizeMetadata(skill.name),
-          reason: 'an install path resolves outside the project or cannot be inspected',
-        })
+
+    if (!isGlobal && writePaths.some((targetPath) => !hasProjectParent(targetPath, projectRoot))) {
+      warnSkillSkipped(
+        skill.name,
+        'an install path resolves outside the project or cannot be inspected'
       );
       continue;
     }
-    const occupied = [...paths].some((path) => {
-      try {
-        lstatSync(path);
-        return true;
-      } catch (error) {
-        return (error as NodeJS.ErrnoException).code !== 'ENOENT';
-      }
-    });
-    if (occupied) {
-      warn(
-        diagnostics.SKILLS_SKILL_SKIPPED({
-          path: sanitizeMetadata(skill.name),
-          reason: 'an install path already exists',
-        })
-      );
+    if ([...checkPaths].some(isPathOccupied)) {
+      warnSkillSkipped(skill.name, 'an install path already exists');
       continue;
     }
+
+    const useGitTreeHash = isGlobal && firstEntry.sourceType === 'github';
     const folderHash = await (
-      global && entry.sourceType === 'github'
-        ? getGitTreeHash(tempDir, skillPath)
-        : sourceSkillHash(skill)
+      useGitTreeHash ? getGitTreeHash(tempDir, skillPath) : sourceSkillHash(skill)
     ).catch(() => null);
     if (!folderHash) {
-      warn(
-        diagnostics.SKILLS_SKILL_SKIPPED({
-          path: sanitizeMetadata(skill.name),
-          reason: 'the source content cannot be verified',
-        })
-      );
+      warnSkillSkipped(skill.name, 'the source content cannot be verified');
       continue;
     }
+
     try {
       // A discovery cannot retry over its own untracked files. Check the lock
       // before installing, and record the skill only after a successful copy.
-      await access(global ? getSkillLockPath() : getLocalLockPath(), constants.W_OK);
-      const results = await installToTargets(resolved, [skill], placement);
-      const outcome = targetOutcome(results);
+      await access(isGlobal ? getSkillLockPath() : getLocalLockPath(), constants.W_OK);
+      const outcome = targetOutcome(await installToTargets(resolved, [skill], placement));
       for (const failure of outcome.failed) {
-        warn(
-          diagnostics.SKILLS_SKILL_SKIPPED({
-            path: sanitizeMetadata(skill.name),
-            reason: sanitizeMetadata(failure),
-          })
-        );
+        warnSkillSkipped(skill.name, sanitizeMetadata(failure));
       }
       if (!outcome.ok) {
-        failCount++;
+        counts.failCount++;
         continue;
       }
-      if (global) {
-        const globalEntry = entry as SkillLockEntry;
+
+      const commonFields = {
+        source: firstEntry.source,
+        sourceType: firstEntry.sourceType,
+        sourceUrl: firstEntry.sourceUrl,
+        ref: firstEntry.ref,
+        commit: newCommit,
+        skillPath,
+        ...(firstEntry.installMode && { installMode: firstEntry.installMode }),
+      };
+      if (isGlobal) {
         await addSkillToLock(skill.name, {
-          source: globalEntry.source,
-          sourceType: globalEntry.sourceType,
-          sourceUrl: globalEntry.sourceUrl,
-          ref: globalEntry.ref,
-          commit,
-          skillPath,
+          ...commonFields,
+          sourceUrl: firstEntry.sourceUrl!,
           skillFolderHash: folderHash,
           pluginName: skill.pluginName && sanitizeMetadata(skill.pluginName),
-          ...(globalEntry.installMode && { installMode: globalEntry.installMode }),
         });
       } else {
-        const localEntry = entry as LocalSkillLockEntry;
         await addSkillToLocalLock(skill.name, {
-          source: localEntry.source,
-          sourceType: localEntry.sourceType,
-          sourceUrl: localEntry.sourceUrl,
-          ref: localEntry.ref,
-          commit,
-          skillPath,
+          ...commonFields,
           computedHash: folderHash,
-          ...(localEntry.installMode && { installMode: localEntry.installMode }),
-          ...(localEntry.subagents && { subagents: localEntry.subagents }),
+          ...(subagents && { subagents }),
         });
       }
       console.log(`  ${TEXT}✓${RESET} Installed new skill ${sanitizeMetadata(skill.name)}`);
-      successCount++;
+      counts.successCount++;
     } catch (error) {
-      warn(
-        diagnostics.SKILLS_SKILL_SKIPPED({
-          path: sanitizeMetadata(skill.name),
-          reason: `installation or lock update failed: ${sanitizeMetadata(String(error))}`,
-        })
+      warnSkillSkipped(
+        skill.name,
+        `installation or lock update failed: ${sanitizeMetadata(String(error))}`
       );
-      failCount++;
+      counts.failCount++;
     }
   }
-  return { successCount, failCount };
-}
 
-/** The network half of a source check; `tempDir` is the caller's to clean up. */
-type SourceCheckout = { tree: RepoTree } | { tempDir: string; note?: string } | { error: true };
+  return false;
+}
 
 /**
- * GitHub sources are checked through the Trees API unless a locked skill path
- * no longer exists there (a rename), in which case the repo is cloned to
- * relocate it. Other sources are always cloned.
+ * The clone's skills with their repo-relative SKILL.md paths, for resolving
+ * locked paths against. Discovery walks a bounded depth, so each locked
+ * folder is checked as well: a skill still there is current, not relocated
+ * to a same-name folder discovery did reach.
  */
-async function fetchGlobalSource(
-  entry: SkillLockEntry,
-  lockedSkillPaths: Array<string | undefined>,
-  discover = false
-): Promise<SourceCheckout> {
-  let note: string | undefined;
-  try {
-    if (entry.sourceType === 'github' && !discover) {
-      const tree = await fetchRepoTree(entry.source, entry.ref, getGitHubToken);
-      if (tree) {
-        const treePaths = new Set(tree.tree.filter((e) => e.type === 'blob').map((e) => e.path));
-        if (lockedSkillPaths.every((path) => !path || treePaths.has(path))) return { tree };
-        note = 'Skill paths changed; resolving via Git clone';
-      } else {
-        note = 'GitHub API unavailable; checking via Git clone';
-      }
-    }
-    return { tempDir: await cloneRepo(entry.sourceUrl || entry.source, entry.ref), note };
-  } catch {
-    return { error: true };
-  }
-}
-
-export async function updateGlobalSkills(
-  options: UpdateCheckOptions = {}
-): Promise<{ successCount: number; failCount: number; checkedCount: number }> {
-  const lock = await readSkillLock();
-  const skillNames = Object.keys(lock.skills);
-  let successCount = 0;
-  let failCount = 0;
-
-  if (skillNames.length === 0) {
-    if (!options.skills && !options.source) {
-      console.log(`${DIM}No global skills tracked in lock file.${RESET}`);
-      console.log(`${DIM}Install skills with${RESET} ${TEXT}npx skills add <package> -g${RESET}`);
-    }
-    return { successCount, failCount, checkedCount: 0 };
-  }
-
-  const updates: Array<{
-    name: string;
-    entry: SkillLockEntry;
-    /** Upstream hash of the skill folder, recorded once the reinstall succeeds. */
-    skillFolderHash: string;
-  }> = [];
-  const skipped: SkippedSkill[] = [];
-  const checkable: Array<{ name: string; entry: SkillLockEntry }> = [];
-  const wellKnownGroups = new Map<string, WellKnownUpdateItem[]>();
-  const downloadItems: DownloadUpdateItem[] = [];
-
-  for (const skillName of skillNames) {
-    if (!matchesSkillFilter(skillName, options.skills)) continue;
-
-    const entry = lock.skills[skillName];
-    if (!entry || !matchesUpdateSource(entry, options.source)) continue;
-
-    if (entry.sourceType === 'well-known' && entry.sourceBaseUrl && entry.wellKnownDigest) {
-      const group = wellKnownGroups.get(entry.sourceBaseUrl) || [];
-      group.push({ name: skillName, skillName: entry.skillName, digest: entry.wellKnownDigest });
-      wellKnownGroups.set(entry.sourceBaseUrl, group);
-      continue;
-    }
-
-    if (entry.sourceType === 'download' && entry.sourceUrl) {
-      downloadItems.push({
-        name: skillName,
-        skillName: entry.skillName,
-        url: entry.sourceUrl,
-        skillPath: entry.skillPath,
-        hash: entry.skillFolderHash,
-        installMode: entry.installMode,
-      });
-      continue;
-    }
-
-    // A missing hash marks an entry migrated from an older lock. Git sources
-    // can still be checked from their skill path, and the reinstall fills the
-    // hash in. Other source types have no way to recover it.
-    const gitSource = ['github', 'gitlab', 'git'].includes(entry.sourceType);
-    if (!entry.skillPath || (!entry.skillFolderHash && !gitSource)) {
-      skipped.push({
-        name: skillName,
-        reason: getSkipReason(entry),
-        sourceUrl: entry.sourceUrl,
-        sourceType: entry.sourceType,
-        ref: entry.ref,
-      });
-      continue;
-    }
-
-    checkable.push({ name: skillName, entry });
-  }
-
-  const wellKnownCount = Array.from(wellKnownGroups.values()).reduce(
-    (sum, items) => sum + items.length,
-    0
-  );
-  const {
-    successCount: wkSuccessCount,
-    failCount: wkFailCount,
-    changed: wkChanged,
-  } = await processWellKnownUpdates(wellKnownGroups, true, options, lock.skills);
-  successCount += wkSuccessCount;
-  failCount += wkFailCount;
-
-  const downloads = await processDownloadUpdates(
-    downloadItems,
-    true,
-    options,
-    (item, skillPath, skillFolderHash) =>
-      addSkillToLock(item.name, { ...lock.skills[item.name]!, skillPath, skillFolderHash })
-  );
-  successCount += downloads.successCount;
-  failCount += downloads.failCount;
-  // Remote sources other than git: well-known indexes and direct downloads.
-  const otherCount = wellKnownCount + downloadItems.length;
-  const otherChanged = wkChanged || downloads.upToDateCount < downloadItems.length;
-
-  // Key by source AND ref: two skills from the same repo pinned to different
-  // refs must each be checked against their own ref's tree. Grouping by source
-  // alone checks the whole group against the first entry's ref, which falsely
-  // reports the other-ref skills as deleted upstream (and then removes them).
-  const bySource = new Map<string, typeof checkable>();
-  const globalSourceKey = (entry: SkillLockEntry) =>
-    options.discover ? trackedGitSourceKey(entry) : `${entry.source}\n${entry.ref ?? ''}`;
-  for (const item of checkable) {
-    const key = globalSourceKey(item.entry);
-    const existing = bySource.get(key) || [];
-    existing.push(item);
-    bySource.set(key, existing);
-  }
-
-  const lockedNamesFor = (first: SkillLockEntry) =>
-    Object.entries(lock.skills)
-      .filter(([_, entry]) => globalSourceKey(entry) === globalSourceKey(first))
-      .map(([name, _]) => name);
-
-  const onDisk = await installedSkillNames(true);
-  const groups = [...bySource.values()];
-  printFetching(groups.length);
-  const checkouts = await mapConcurrent(groups, (itemsForSource) => {
-    const firstEntry = itemsForSource[0]!.entry;
-    return fetchGlobalSource(
-      firstEntry,
-      lockedNamesFor(firstEntry).map((name) => lock.skills[name]?.skillPath),
-      options.discover
-    );
+async function discoverCloneSkills(
+  tempDir: string,
+  lockedPaths: Array<string | undefined>
+): Promise<{ skills: Skill[]; locations: DiscoveredSkillLocation[] }> {
+  const skills = await discoverSkills(tempDir, undefined, {
+    fullDepth: true,
+    includeDuplicateNames: true,
+    knownSkillDirs: lockedPaths.flatMap((skillPath) => (skillPath ? [dirname(skillPath)] : [])),
   });
-
-  for (const [index, itemsForSource] of groups.entries()) {
-    const firstEntry = itemsForSource[0]!.entry;
-    const source = firstEntry.source;
-    const isGitHubSource = firstEntry.sourceType === 'github';
-    const checkout = checkouts[index]!;
-
-    process.stdout.write(`${CLEAR_LINE}${DIM}Checking skills from source: ${source}${RESET}\n`);
-
-    if ('error' in checkout) {
-      console.log(`  ${DIM}✗ Failed to check skills from ${source}${RESET}`);
-      continue;
-    }
-
-    if ('tree' in checkout) {
-      for (const { name: skillName, entry } of itemsForSource) {
-        const latestHash = getSkillFolderHashFromTree(checkout.tree, entry.skillPath!);
-        if (latestHash && (latestHash !== entry.skillFolderHash || !onDisk.has(skillName))) {
-          updates.push({ name: skillName, entry, skillFolderHash: latestHash });
-        }
-      }
-      if (!options.discover) {
-        const newSkills = findNewGitHubTreeSkills(checkout.tree, firstEntry, lock.skills, onDisk);
-        printNewGitSkillsTip(source, newSkills, true);
-      }
-      continue;
-    }
-
-    const { tempDir, note } = checkout;
-    if (note) console.log(`  ${DIM}${note}${RESET}`);
-
-    try {
-      const { skills: discovered, locations: discoveredLocations } = await discoverCloneSkills(
-        tempDir,
-        lockedNamesFor(firstEntry).map((name) => lock.skills[name]?.skillPath)
-      );
-
-      const resolution = await checkAndPromptForDeletions(
-        source,
-        lockedNamesFor(firstEntry),
-        lock.skills,
-        true,
-        options,
-        discoveredLocations
-      );
-
-      if (options.discover) {
-        const added = await installNewGitSkills(
-          discovered,
-          tempDir,
-          firstEntry,
-          resolution.resolvedPaths.values(),
-          true,
-          (await getHeadCommit(tempDir)) ?? undefined
-        );
-        successCount += added.successCount;
-        failCount += added.failCount;
-      } else {
-        const newSkills = await findNewGitSkills(
-          tempDir,
-          firstEntry,
-          lock.skills,
-          resolution.resolvedPaths.values(),
-          onDisk,
-          true
-        );
-        printNewGitSkillsTip(source, newSkills, true);
-      }
-
-      const deletedSkillSet = new Set(resolution.deletedSkills);
-
-      for (const { name: skillName, entry } of itemsForSource) {
-        if (deletedSkillSet.has(skillName)) continue;
-
-        const skillPath = resolution.resolvedPaths.get(skillName);
-        if (!skillPath) continue;
-
-        const usesGitTreeHash =
-          isGitHubSource &&
-          (!entry.skillFolderHash || /^[0-9a-f]{40}$/i.test(entry.skillFolderHash));
-        const latestHash = usesGitTreeHash
-          ? await getGitTreeHash(tempDir, skillPath)
-          : await computeSkillFolderHash(join(tempDir, dirname(skillPath)));
-        const relocated = skillPath !== entry.skillPath;
-        if (
-          relocated ||
-          (latestHash && (latestHash !== entry.skillFolderHash || !onDisk.has(skillName)))
-        ) {
-          updates.push({
-            name: skillName,
-            entry: { ...entry, skillPath },
-            skillFolderHash: latestHash ?? '',
-          });
-        }
-      }
-    } catch (error) {
-      console.log(`  ${DIM}✗ Failed to check skills from ${source}${RESET}`);
-    } finally {
-      await cleanupTempDir(tempDir);
-    }
-  }
-
-  if (checkable.length > 0) {
-    process.stdout.write(CLEAR_LINE);
-  }
-
-  const checkedCount = checkable.length + skipped.length + otherCount;
-
-  if (checkable.length === 0 && skipped.length === 0 && otherCount === 0) {
-    if (!options.skills && !options.source) {
-      console.log(`${DIM}No global skills to check.${RESET}`);
-    }
-    return { successCount, failCount, checkedCount: 0 };
-  }
-
-  if (updates.length === 0) {
-    if (!otherChanged && skipped.length === 0) {
-      console.log(`${TEXT}✓ All global skills are up to date${RESET}`);
-    }
-    printSkippedSkills(skipped);
-    return { successCount, failCount, checkedCount };
-  }
-
-  if (options.reportOutdated) {
-    for (const { name } of updates) options.reportOutdated(name);
-    printSkippedSkills(skipped);
-    return { successCount, failCount, checkedCount };
-  }
-
-  console.log(`${TEXT}Found ${updates.length} global update(s)${RESET}`);
-  console.log();
-
-  // Each update is fetched on its own (its skill folder as the subpath), as
-  // `add` would, so eligible GitHub repos take the blob fast path.
-  const installable = updates.flatMap((update) => {
-    const installUrl = buildUpdateInstallSource(update.entry);
-    if (installUrl) return [{ ...update, installUrl }];
-    failCount++;
-    console.log(
-      `  ${DIM}✗ Cannot update ${sanitizeMetadata(update.name)}: lock file is missing sourceUrl for this generic Git source${RESET}`
-    );
-    return [];
-  });
-  const fetched = await fetchSources(
-    installable.map(({ entry, name, installUrl }) => {
-      const parsed = parseUpdateSource(installUrl, entry.sourceType);
-      const lockedSubpath = lockedSubpathForUpdate(entry);
-      return {
-        parsed: lockedSubpath ? { ...parsed, subpath: lockedSubpath } : parsed,
-        skills: [entry.skillName ?? name],
-        fullDepth: shouldUseFullDepthForUpdate(entry),
-      };
-    })
+  // A SKILL.md linked to a host file would lend its local name and metadata to
+  // the update and to the audit request that follows it.
+  const realRoot = realpathSync(tempDir);
+  const contained = skills.filter((skill) =>
+    isSkillWithin(realRoot, skill.path, skill.skillMdFile)
   );
-  const placementFor = placementResolver(true);
-  // Check every update against the security audits before installing any.
-  const toInstall = installable.map(({ name, entry }, index) =>
-    filterSkills(fetched[index]!.resolved?.skills ?? [], [entry.skillName ?? name]).map((skill) =>
-      asLocked(skill, { name, skillName: entry.skillName })
-    )
-  );
-  const flagged = options.bypassAudit
-    ? new Map<Skill, FlaggedSkillAudit>()
-    : await findFlaggedAudits(
-        toInstall.map((skills, index) => ({ parsed: fetched[index]!.parsed, skills }))
-      );
-
-  for (const [index, { name, entry, skillFolderHash }] of installable.entries()) {
-    const source = fetched[index]!;
-    if (!(await approveFlagged(toInstall[index]!, flagged, options))) {
-      await releaseSource(source);
-      continue;
-    }
-    console.log(`${TEXT}Updating ${sanitizeMetadata(name)}…${RESET}`);
-    const outcome = await installFetched(source, {
-      skills: [entry.skillName ?? name],
-      placement: await placementFor(undefined, entry.installMode),
-      select: async (skills) =>
-        skills.map((skill) => asLocked(skill, { name, skillName: entry.skillName })),
-    });
-    await releaseSource(source);
-    if (outcome.installed.length > 0) {
-      // Drop a stale commit when the new one is unknown
-      await addSkillToLock(name, { ...entry, skillFolderHash, commit: source.resolved?.commit });
-    }
-    if (reportInstall(name, { ok: outcome.installed.length > 0, ...outcome })) successCount++;
-    else failCount++;
-  }
-
-  printSkippedSkills(skipped);
-  return { successCount, failCount, checkedCount };
-}
-
-function isRealpathWithin(realRoot: string, path: string): boolean {
-  try {
-    const real = realpathSync(path);
-    return real === realRoot || real.startsWith(realRoot + sep);
-  } catch {
-    return false;
-  }
-}
-
-/** Whether a skill directory and its SKILL.md both resolve inside the clone. */
-function isSkillWithin(realRoot: string, skillDir: string): boolean {
-  return (
-    isRealpathWithin(realRoot, skillDir) && isRealpathWithin(realRoot, join(skillDir, 'SKILL.md'))
-  );
+  return { skills: contained, locations: cloneSkillLocations(tempDir, contained) };
 }
 
 /** Select from this checkout by the same subpath and requested name as a frozen restore. */
@@ -1658,7 +1469,7 @@ async function findRestorableProjectSkill(
 ): Promise<Skill | undefined> {
   if (!entry.skillPath || !isSubpathSafe(tempDir, entry.skillPath)) return;
   const skillMdPath = join(tempDir, entry.skillPath);
-  if (!isSkillWithin(realpathSync(tempDir), dirname(skillMdPath))) return;
+  if (!isSkillWithin(realpathSync(tempDir), dirname(skillMdPath), basename(skillMdPath))) return;
 
   const source = buildLocalUpdateSource({ ...entry, ref: commit });
   if (!source) return;
@@ -1680,9 +1491,10 @@ async function findRestorableProjectSkill(
   if (
     selected.length === 1 &&
     match?.name === sourceName &&
-    join(match.path, 'SKILL.md') === skillMdPath
-  )
+    join(match.path, match.skillMdFile ?? 'SKILL.md') === skillMdPath
+  ) {
     return match;
+  }
 }
 
 async function readLockedSkills(
@@ -1690,22 +1502,37 @@ async function readLockedSkills(
   lockSkills: Record<string, { skillPath?: string }>,
   names: string[]
 ): Promise<Skill[] | null> {
-  const skills: Skill[] = [];
   const realRoot = realpathSync(tempDir);
+  const validatedPaths: string[] = [];
   for (const name of names) {
     const skillPath = lockSkills[name]?.skillPath;
     if (!skillPath || !isSubpathSafe(tempDir, skillPath)) return null;
-    const skillMdPath = join(tempDir, skillPath);
+    let skillMdPath = join(tempDir, skillPath);
     if (!existsSync(skillMdPath)) return null;
+    // On case-insensitive filesystems, existsSync matches `skill.md` via `SKILL.md`.
+    // Resolve the actual filename casing when the directory is readable so the lock heals.
+    try {
+      const dir = dirname(skillMdPath);
+      const expected = basename(skillMdPath);
+      const entries = readdirSync(dir);
+      if (!entries.includes(expected)) {
+        const lower = expected.toLowerCase();
+        const matches = entries.filter((entry) => entry.toLowerCase() === lower);
+        if (matches.length !== 1) return null;
+        skillMdPath = join(dir, matches[0]!);
+      }
+    } catch {
+      // Directory unreadable or mocked in unit tests; proceed with skillMdPath.
+    }
     // The lexical check above does not see symlinks; a linked skill directory
     // or SKILL.md could point at host files outside the clone.
-    if (!isSkillWithin(realRoot, dirname(skillMdPath))) return null;
-    // An unparseable locked skill may have moved; let full discovery decide.
-    const skill = await parseSkillMd(skillMdPath);
-    if (!skill) return null;
-    skills.push(skill);
+    if (!isSkillWithin(realRoot, dirname(skillMdPath), basename(skillMdPath))) return null;
+    validatedPaths.push(skillMdPath);
   }
-  return skills;
+  // An unparseable locked skill may have moved; let full discovery decide.
+  const parsed = await Promise.all(validatedPaths.map((skillMdPath) => parseSkillMd(skillMdPath)));
+  if (parsed.some((skill) => !skill)) return null;
+  return parsed as Skill[];
 }
 
 /**
@@ -1721,39 +1548,29 @@ export async function pinProjectSkillCommits(names: string[], cwd: string): Prom
   const lock = await readLocalLockForPinning(cwd);
   const entries = getProjectSkillsForUpdate(lock.skills, { skills: names }).filter(
     ({ entry }) =>
-      ['github', 'gitlab', 'git'].includes(entry.sourceType) &&
-      entry.skillPath &&
-      entry.computedHash &&
-      !entry.commit
+      isGitSourceType(entry.sourceType) && entry.skillPath && entry.computedHash && !entry.commit
   );
-  const groups = new Map<string, typeof entries>();
-  for (const item of entries) {
-    const key = trackedGitSourceKey(item.entry);
-    const group = groups.get(key) ?? [];
-    group.push(item);
-    groups.set(key, group);
-  }
   if (entries.length === 0) return 0;
+
   const installedAt = new Map<string, Set<string>>();
   await listInstalledSkills({
     global: false,
     cwd,
-    onSkillDirectory: (path, name = basename(path)) => {
-      for (const key of [sanitizeName(basename(path)), sanitizeName(name)]) {
-        const paths = installedAt.get(key) ?? new Set<string>();
-        paths.add(path);
-        installedAt.set(key, paths);
+    onSkillDirectory: (skillDir, name = basename(skillDir)) => {
+      for (const key of [sanitizeName(basename(skillDir)), sanitizeName(name)]) {
+        addToMapSet(installedAt, key, skillDir);
       }
     },
   });
 
-  const groupsOfPins = await mapConcurrent([...groups.values()], async (group) => {
-    const first = group[0]!.entry;
-    const url = buildLocalCloneSource(first);
+  const groups = [...groupBy(entries, (item) => trackedGitSourceKey(item.entry)).values()];
+  const groupsOfPins = await mapConcurrent(groups, async (group) => {
+    const firstEntry = group[0]!.entry;
+    const cloneUrl = buildLocalCloneSource(firstEntry);
     // Pinning is best effort: a source that cannot be fetched stays unpinned
-    const tempDir = url ? await cloneRepo(url, first.ref).catch(() => null) : null;
+    const tempDir = cloneUrl ? await cloneRepo(cloneUrl, firstEntry.ref).catch(() => null) : null;
     if (!tempDir) return [];
-    try {
+    return withTempDir(tempDir, async () => {
       const commit = await getHeadCommit(tempDir);
       if (!commit) return [];
       const pins: Array<{ name: string; entry: LocalSkillLockEntry; commit: string }> = [];
@@ -1761,342 +1578,698 @@ export async function pinProjectSkillCommits(names: string[], cwd: string): Prom
         const paths = installedAt.get(sanitizeName(name));
         if (!paths) continue;
         const states = await Promise.all(
-          Array.from(paths, (path) => getLockedSkillState(name, entry, cwd, path))
+          Array.from(paths, (installPath) => getLockedSkillState(name, entry, cwd, installPath))
         );
         if (states.some((state) => state !== 'tracked')) continue;
         const skill = await findRestorableProjectSkill(tempDir, name, entry, commit);
         if (!skill) continue;
-        const hash = await sourceSkillHash(
-          asLocked(skill, { name, skillName: entry.skillName })
-        ).catch(() => null);
+        const hash = await sourceSkillHash(asLockedSkill(skill, name, entry.skillName)).catch(
+          () => null
+        );
         if (hash === entry.computedHash) pins.push({ name, entry, commit });
       }
       return pins;
-    } finally {
-      await cleanupTempDir(tempDir);
-    }
+    });
   });
 
   return pinLocalSkillCommits(groupsOfPins.flat(), cwd);
 }
 
-export async function updateProjectSkills(
-  options: UpdateCheckOptions = {}
-): Promise<{ successCount: number; failCount: number; foundCount: number }> {
-  const { skills: lockedSkills } = await readLocalLock();
-  const projectSkills = getProjectSkillsForUpdate(lockedSkills, options);
-  let successCount = 0;
-  let failCount = 0;
+/**
+ * GitHub sources are checked through the Trees API unless a locked skill path
+ * no longer exists there (a rename), in which case the repo is cloned to
+ * relocate it. Other sources are always cloned.
+ */
+async function fetchGlobalSource(
+  entry: SkillLockEntry,
+  lockedSkillPaths: Array<string | undefined>,
+  discover = false
+): Promise<SourceCheckout> {
+  let note: string | undefined;
+  try {
+    if (entry.sourceType === 'github' && !discover) {
+      const tree = await fetchRepoTree(entry.source, entry.ref, getGitHubToken);
+      if (tree) {
+        const treePaths = new Set(
+          tree.tree.filter((item) => item.type === 'blob').map((item) => item.path)
+        );
+        if (
+          lockedSkillPaths.every(
+            (skillPath) => !skillPath || resolveTreeSkillPath(treePaths, skillPath) !== null
+          )
+        ) {
+          return { kind: 'tree', tree, treePaths };
+        }
+        note = 'Skill paths changed; resolving via Git clone';
+      } else {
+        note = 'GitHub API unavailable; checking via Git clone';
+      }
+    }
+    const tempDir = await cloneRepo(entry.sourceUrl || entry.source, entry.ref);
+    return { kind: 'clone', tempDir, note };
+  } catch {
+    return { kind: 'error', reason: 'fetch-failed' };
+  }
+}
 
-  if (projectSkills.length === 0) {
+async function applyProjectClone(
+  context: UpdateContext,
+  clone: ClonedSourceContext,
+  items: LockedItem<LocalSkillLockEntry>[]
+): Promise<number> {
+  const { options, counts, onDisk, placementFor } = context;
+  const { tempDir, discovered, locations, resolution, cloneSource, commit } = clone;
+  const deleted = new Set(resolution.deletedSkills);
+  const skillAt = new Map(discovered.map((skill, index) => [locations[index]!.skillPath, skill]));
+  const resolved: ResolvedSkills = { skills: discovered, tempDir, blobResult: null };
+
+  const hashedSkills = await Promise.all(
+    items.map(async (item) => {
+      if (deleted.has(item.name)) return null;
+      const skillPath = resolution.resolvedPaths.get(item.name);
+      const current = skillPath && skillAt.get(skillPath);
+      if (!skillPath || !current) return null;
+
+      // Hash the clone the same way `add` records computedHash, so an
+      // unchanged skill is not reinstalled. Root blob installs only record
+      // SKILL.md, so compare just that file for them.
+      const locked = asLockedSkill(current, item.name, item.entry.skillName);
+      const skillFileScope = item.entry.computedHashScope === 'skill-file';
+      const lockedHash = await sourceSkillHash(
+        locked,
+        skillFileScope ? basename(skillPath) : undefined
+      ).catch(() => null);
+      return { item, skillPath, locked, skillFileScope, lockedHash };
+    })
+  );
+
+  const pending: Array<{
+    item: LockedItem<LocalSkillLockEntry>;
+    skillPath: string;
+    locked: Skill;
+    computedHash: string | null;
+  }> = [];
+  const pinsToWrite: Array<{ name: string; entry: LocalSkillLockEntry }> = [];
+  let upToDateCount = 0;
+
+  for (const hashed of hashedSkills) {
+    if (!hashed) continue;
+    const { item, skillPath, locked, skillFileScope, lockedHash } = hashed;
+    const changed = skillPath !== item.entry.skillPath || lockedHash !== item.entry.computedHash;
+
+    if (!changed && onDisk.has(item.name)) {
+      upToDateCount++;
+      // Pin a lock written before commits were recorded, so restores stop following the branch
+      if (
+        commit &&
+        !item.entry.commit &&
+        !options.reportOutdated &&
+        (await findRestorableProjectSkill(tempDir, item.name, item.entry, commit))
+      ) {
+        pinsToWrite.push({ name: item.name, entry: { ...item.entry, commit } });
+      }
+      continue;
+    }
+
+    if (options.reportOutdated) {
+      const compareUrl = changed
+        ? buildGitHubCompareUrl(cloneSource!, item.entry.commit, commit)
+        : undefined;
+      options.reportOutdated(item.name, compareUrl);
+      continue;
+    }
+
+    pending.push({
+      item,
+      skillPath,
+      locked,
+      computedHash: skillFileScope ? null : lockedHash,
+    });
+  }
+
+  if (pinsToWrite.length > 0) {
+    await addSkillsToLocalLock(pinsToWrite);
+  }
+
+  // Check every update against the security audits before installing any.
+  const auditInputs =
+    pending.length > 0
+      ? [{ parsed: parseSource(cloneSource!), skills: pending.map(({ locked }) => locked) }]
+      : [];
+  const flagged = await auditSkills(auditInputs, options);
+
+  for (const { item, skillPath, locked, computedHash: initialHash } of pending) {
+    if (!(await approveFlagged([locked], flagged, options))) continue;
+    logText(`Updating ${sanitizeMetadata(item.name)}…`);
+    const placement = await placementFor(item.name, item.entry.subagents, item.entry.installMode);
+    const outcome = targetOutcome(await installToTargets(resolved, [locked], placement));
+    if (outcome.ok) {
+      // The reinstall copies the whole cloned folder, so record its folder
+      // hash and drop any narrower scope from a previous blob install.
+      const computedHash =
+        item.entry.computedHashScope === 'skill-file'
+          ? await sourceSkillHash(locked).catch(() => null)
+          : initialHash;
+      if (computedHash) {
+        const { computedHashScope: _scope, ...entry } = item.entry;
+        await addSkillToLocalLock(item.name, {
+          ...entry,
+          skillPath,
+          computedHash,
+          // Drop a stale commit when the new one cannot be read
+          commit,
+        });
+      }
+    }
+    reportInstall(counts, item.name, outcome);
+  }
+
+  return upToDateCount;
+}
+
+async function applyGlobalUpdates(
+  context: UpdateContext,
+  updates: Array<{ name: string; entry: SkillLockEntry; skillFolderHash: string }>
+): Promise<void> {
+  const { options, counts, placementFor } = context;
+  logText(`Found ${updates.length} global update(s)`);
+  console.log();
+
+  // Each update is fetched on its own (its skill folder as the subpath), as
+  // `add` would, so eligible GitHub repos take the blob fast path.
+  const installable = updates.flatMap((update) => {
+    const installUrl = buildUpdateInstallSource(update.entry);
+    if (installUrl) return [{ ...update, installUrl }];
+    counts.failCount++;
+    console.log(
+      `  ${DIM}✗ Cannot update ${sanitizeMetadata(update.name)}: lock file is missing sourceUrl for this generic Git source${RESET}`
+    );
+    return [];
+  });
+
+  const fetched = await fetchSources(
+    installable.map(({ entry, name, installUrl }) => {
+      const parsed = parseUpdateSource(installUrl, entry.sourceType);
+      const lockedSubpath = lockedSubpathForUpdate(entry);
+      return {
+        parsed: lockedSubpath ? { ...parsed, subpath: lockedSubpath } : parsed,
+        skills: [entry.skillName ?? name],
+        fullDepth: shouldUseFullDepthForUpdate(entry),
+      };
+    })
+  );
+
+  // Check every update against the security audits before installing any.
+  const toInstall = installable.map(({ name, entry }, index) =>
+    filterSkills(fetched[index]!.resolved?.skills ?? [], [entry.skillName ?? name]).map((skill) =>
+      asLockedSkill(skill, name, entry.skillName)
+    )
+  );
+  const flagged = await auditSkills(
+    toInstall.map((skills, index) => ({ parsed: fetched[index]!.parsed, skills })),
+    options
+  );
+
+  for (const [index, { name, entry, skillFolderHash }] of installable.entries()) {
+    const source = fetched[index]!;
+    if (!(await approveFlagged(toInstall[index]!, flagged, options))) {
+      await releaseSource(source);
+      continue;
+    }
+    const placement = await placementFor(name, undefined, entry.installMode);
+    const outcome = await installFetchedSkill(source, name, entry.skillName, placement);
+    await releaseSource(source);
+    if (outcome.installed.length > 0) {
+      // Drop a stale commit when the new one is unknown
+      await addSkillToLock(name, { ...entry, skillFolderHash, commit: source.resolved?.commit });
+    }
+    reportInstall(counts, name, { ok: outcome.installed.length > 0, ...outcome });
+  }
+}
+
+/**
+ * Fast path: when not discovering new skills, check remote HEAD via `git ls-remote`
+ * for project groups whose locked skills all share a pinned 40-char commit and exist
+ * on disk. If the remote tip still matches that commit, skip cloning completely.
+ */
+async function findUnchangedProjectGroups(
+  groups: Array<{
+    items: LockedItem[];
+    allLockedForSource: string[];
+    cloneSource: string | null;
+  }>,
+  currentLocks: LockMap,
+  onDisk: ReadonlySet<string>,
+  cwd: string
+): Promise<Set<number>> {
+  const unchangedGroups = new Set<number>();
+  await mapConcurrent(
+    groups.map((group, index) => ({ group, index })),
+    async ({ group, index }) => {
+      const { items, allLockedForSource, cloneSource } = group;
+      if (cloneSource === null) return;
+      const pinnedCommit = items[0]!.entry.commit;
+      if (!pinnedCommit || !COMMIT_SHA_RE.test(pinnedCommit)) return;
+      const normalizedPin = pinnedCommit.toLowerCase();
+      const allLockedMatchPin = allLockedForSource.every(
+        (name) => currentLocks[name]?.commit?.toLowerCase() === normalizedPin
+      );
+      if (!allLockedMatchPin) return;
+      const allReadyOnDisk = items.every(
+        ({ name, entry }) =>
+          Boolean((entry as LocalSkillLockEntry).computedHash) && onDisk.has(name)
+      );
+      if (!allReadyOnDisk) return;
+
+      // Also verify installed copies still match their locked computedHash;
+      // if skills-lock.json has a stale/edited hash (or local files differ),
+      // clone and compare against upstream as usual.
+      const states = await Promise.all(
+        items.map(({ name, entry }) => getLockedSkillState(name, entry as LocalSkillLockEntry, cwd))
+      );
+      if (states.some((state) => state !== 'tracked')) return;
+
+      const remoteCommit = await getRemoteHeadCommit(cloneSource, items[0]!.entry.ref);
+      if (remoteCommit && remoteCommit === normalizedPin) {
+        unchangedGroups.add(index);
+      }
+    },
+    httpConcurrency()
+  );
+  return unchangedGroups;
+}
+
+async function updateScopeSkills(
+  isGlobal: boolean,
+  options: UpdateCheckOptions = {}
+): Promise<{ successCount: number; failCount: number; count: number }> {
+  const allLocked = await readScopeLock(isGlobal);
+  const counts: UpdateCounts = { successCount: 0, failCount: 0 };
+
+  const selected: Array<LockedItem & { source: string }> = isGlobal
+    ? Object.entries(allLocked).flatMap(([name, entry]) =>
+        entry &&
+        matchesSkillFilter(name, options.skills) &&
+        matchesUpdateSource(entry, options.source)
+          ? [{ name, source: entry.source, entry }]
+          : []
+      )
+    : getProjectSkillsForUpdate(allLocked as LockMap<LocalSkillLockEntry>, options);
+
+  if (isGlobal ? Object.keys(allLocked).length === 0 : selected.length === 0) {
     if (!options.skills && !options.source) {
-      console.log(`${DIM}No project skills to update.${RESET}`);
+      logDim(isGlobal ? 'No global skills tracked in lock file.' : 'No project skills to update.');
+      const prefix = isGlobal ? '' : 'project ';
+      const flag = isGlobal ? ' -g' : '';
       console.log(
-        `${DIM}Install project skills with${RESET} ${TEXT}npx skills add <package>${RESET}`
+        `${DIM}Install ${prefix}skills with${RESET} ${TEXT}npx skills add <package>${flag}${RESET}`
       );
     }
-    return { successCount, failCount, foundCount: 0 };
+    return { ...counts, count: 0 };
   }
 
   const wellKnownGroups = new Map<string, WellKnownUpdateItem[]>();
-  const nonWellKnown: typeof projectSkills = [];
   const downloadItems: DownloadUpdateItem[] = [];
-  for (const skill of projectSkills) {
-    const { entry } = skill;
-    if (entry.sourceType === 'download' && entry.sourceUrl) {
-      downloadItems.push({
-        name: skill.name,
-        skillName: entry.skillName,
-        url: entry.sourceUrl,
-        skillPath: entry.skillPath,
-        hash: entry.computedHash,
-        subagents: entry.subagents,
-        installMode: entry.installMode,
-      });
-    } else if (entry.sourceType === 'well-known' && entry.sourceUrl && entry.wellKnownDigest) {
-      const group = wellKnownGroups.get(entry.sourceUrl) || [];
-      group.push({
-        name: skill.name,
+  const gitItems: LockedItem[] = [];
+  const skipped: SkippedSkill[] = [];
+  const legacy: LegacyProjectSkill[] = [];
+
+  for (const item of selected) {
+    const { name, entry } = item;
+    const wellKnownUrl = isGlobal ? (entry as SkillLockEntry).sourceBaseUrl : entry.sourceUrl;
+    const hash = isGlobal
+      ? (entry as SkillLockEntry).skillFolderHash
+      : (entry as LocalSkillLockEntry).computedHash;
+
+    if (entry.sourceType === 'well-known' && wellKnownUrl && entry.wellKnownDigest) {
+      appendToMapList(wellKnownGroups, wellKnownUrl, {
+        name,
         skillName: entry.skillName,
         digest: entry.wellKnownDigest,
-        subagents: entry.subagents,
+        subagents: subagentsOf(entry, isGlobal),
+        installMode: entry.installMode,
       });
-      wellKnownGroups.set(entry.sourceUrl, group);
+    } else if (entry.sourceType === 'download' && entry.sourceUrl) {
+      downloadItems.push({ name, entry, hash });
+    } else if (isGlobal && (!entry.skillPath || (!hash && !isGitSourceType(entry.sourceType)))) {
+      // A missing hash marks an entry migrated from an older lock. Git sources
+      // can still be checked from their skill path, and the reinstall fills the
+      // hash in. Other source types have no way to recover it.
+      const globalEntry = entry as SkillLockEntry;
+      skipped.push({
+        name,
+        reason: getSkipReason(globalEntry),
+        sourceUrl: globalEntry.sourceUrl,
+        sourceType: entry.sourceType,
+        ref: entry.ref,
+      });
+    } else if (!isGlobal && !entry.skillPath) {
+      legacy.push(item as LegacyProjectSkill);
     } else {
-      nonWellKnown.push(skill);
+      gitItems.push({ name, entry });
     }
   }
-  const wellKnownCount = Array.from(wellKnownGroups.values()).reduce(
+
+  const wellKnownCount = [...wellKnownGroups.values()].reduce(
     (sum, items) => sum + items.length,
     0
   );
-
-  const updatable = nonWellKnown.filter((s) => s.entry.skillPath);
-  const legacy = nonWellKnown.filter((s) => !s.entry.skillPath);
-
-  if (updatable.length === 0 && wellKnownCount === 0 && downloadItems.length === 0) {
-    console.log(`${DIM}No project skills can be updated in place.${RESET}`);
-    printLegacyProjectSkills(legacy);
-    return { successCount, failCount, foundCount: projectSkills.length };
-  }
-
   const cwd = process.cwd();
-  const targetAgentNames: string[] = [];
-  let hasUniversal = false;
 
-  for (const [type, config] of Object.entries(agents)) {
-    if (isUniversalAgent(type as AgentType)) {
-      if (!hasUniversal && existsSync(join(cwd, '.agents'))) {
-        hasUniversal = true;
-      }
-    } else {
-      const agentRoot = config.skillsDir.split('/')[0]!;
-      if (existsSync(join(cwd, agentRoot))) {
-        targetAgentNames.push(config.displayName);
-      }
+  if (!isGlobal) {
+    if (gitItems.length === 0 && wellKnownCount === 0 && downloadItems.length === 0) {
+      logDim('No project skills can be updated in place.');
+      printLegacyProjectSkills(legacy);
+      return { ...counts, count: selected.length };
     }
+    const targetParts = Object.entries(agents)
+      .filter(
+        ([agentType, config]) =>
+          !isUniversalAgent(agentType as AgentType) &&
+          existsSync(join(cwd, config.skillsDir.split('/')[0]!))
+      )
+      .map(([, config]) => config.displayName);
+    if (existsSync(join(cwd, '.agents'))) targetParts.unshift('Universal');
+    if (targetParts.length > 0) logText(`Updating for: ${targetParts.join(', ')}`);
+    logText(`Checking ${gitItems.length + wellKnownCount + downloadItems.length} skill(s)…`);
+    console.log();
   }
 
-  const targetParts: string[] = [];
-  if (hasUniversal) targetParts.push('Universal');
-  targetParts.push(...targetAgentNames);
-
-  if (targetParts.length > 0) {
-    console.log(`${TEXT}Updating for: ${targetParts.join(', ')}${RESET}`);
-  }
-
-  console.log(
-    `${TEXT}Checking ${updatable.length + wellKnownCount + downloadItems.length} skill(s)…${RESET}`
-  );
-  console.log();
-
-  const { successCount: wkSuccessCount, failCount: wkFailCount } = await processWellKnownUpdates(
+  const wellKnownResult = await processWellKnownUpdates(
     wellKnownGroups,
-    false,
+    isGlobal,
     options,
-    lockedSkills
+    allLocked
   );
-  successCount += wkSuccessCount;
-  failCount += wkFailCount;
-
-  const entryOf = new Map(projectSkills.map((skill) => [skill.name, skill.entry]));
-  const downloads = await processDownloadUpdates(
+  const recordDownload: RecordDownloadUpdate = (item, skillPath, hash) =>
+    isGlobal
+      ? addSkillToLock(item.name, {
+          ...(item.entry as SkillLockEntry),
+          skillPath,
+          skillFolderHash: hash,
+        })
+      : addSkillToLocalLock(item.name, {
+          ...(item.entry as LocalSkillLockEntry),
+          skillPath,
+          computedHash: hash,
+        });
+  const downloadResult = await processDownloadUpdates(
     downloadItems,
-    false,
+    isGlobal,
     options,
-    (item, skillPath, computedHash) =>
-      addSkillToLocalLock(item.name, { ...entryOf.get(item.name)!, skillPath, computedHash })
+    recordDownload
   );
-  successCount += downloads.successCount;
-  failCount += downloads.failCount;
+  counts.successCount += wellKnownResult.successCount + downloadResult.successCount;
+  counts.failCount += wellKnownResult.failCount + downloadResult.failCount;
 
-  // Key by source AND ref (see updateGlobalSkills) so skills from one repo
-  // pinned to different refs are each checked against their own ref's tree.
-  const bySource = new Map<string, typeof updatable>();
-  const projectSourceKey = (entry: LocalSkillLockEntry) =>
+  const currentLocks: LockMap = isGlobal ? allLocked : (await readLocalLock()).skills;
+  const onDisk = await installedSkillNames(isGlobal);
+  const context: UpdateContext = {
+    isGlobal,
+    options,
+    counts,
+    onDisk,
+    placementFor: placementResolver(isGlobal),
+    locks: currentLocks,
+  };
+
+  // Key by source AND ref: two skills from the same repo pinned to different
+  // refs must each be checked against their own ref's tree. Grouping by source
+  // alone checks the whole group against the first entry's ref, which falsely
+  // reports the other-ref skills as deleted upstream (and then removes them).
+  const sourceKeyOf = (entry: AnyLockEntry) =>
     options.discover
       ? trackedGitSourceKey(entry)
-      : `${entry.sourceUrl || entry.source}\n${entry.ref ?? ''}`;
-  for (const skill of updatable) {
-    const key = projectSourceKey(skill.entry);
-    const existing = bySource.get(key) || [];
-    existing.push(skill);
-    bySource.set(key, existing);
-  }
+      : `${isGlobal ? entry.source : entry.sourceUrl || entry.source}\n${entry.ref ?? ''}`;
 
-  const localLock = await readLocalLock();
-  const onDisk = await installedSkillNames(false);
-  const placementFor = placementResolver(false);
-  let upToDateCount = downloads.upToDateCount;
-  let printedSourceNotice = false;
+  const groups = [...groupBy(gitItems, (item) => sourceKeyOf(item.entry)).values()].map((items) => {
+    const firstEntry = items[0]!.entry;
+    const allLockedForSource = Object.entries(currentLocks)
+      .filter(([, entry]) => sourceKeyOf(entry) === sourceKeyOf(firstEntry))
+      .map(([name]) => name);
+    return {
+      items,
+      allLockedForSource,
+      cloneSource: isGlobal ? null : buildLocalCloneSource(firstEntry),
+    };
+  });
 
-  const groups = [...bySource.values()].map((skillsForSource) => ({
-    skillsForSource,
-    cloneSource: buildLocalCloneSource(skillsForSource[0]!.entry),
-  }));
-  printFetching(groups.filter((group) => group.cloneSource !== null).length);
-  // Clone dir per group; null when the source is unresolvable or the clone failed.
-  const clones = await mapConcurrent(groups, ({ skillsForSource, cloneSource }) =>
-    cloneSource === null
-      ? Promise.resolve(null)
-      : cloneRepo(cloneSource, skillsForSource[0]!.entry.ref).catch(() => null)
+  const unchangedProjectGroups =
+    !isGlobal && !options.discover
+      ? await findUnchangedProjectGroups(groups, currentLocks, onDisk, cwd)
+      : new Set<number>();
+
+  const fetchCount = isGlobal
+    ? groups.length
+    : groups.filter(
+        (group, index) => group.cloneSource !== null && !unchangedProjectGroups.has(index)
+      ).length;
+  printFetching(fetchCount);
+
+  const allGitHubApiChecks =
+    isGlobal &&
+    !options.discover &&
+    groups.every(({ items }) => items[0]!.entry.sourceType === 'github');
+
+  const checkouts: SourceCheckout[] = await mapConcurrent(
+    groups.map((group, index) => ({ group, index })),
+    async ({ group, index }): Promise<SourceCheckout> => {
+      const { items, allLockedForSource, cloneSource } = group;
+      const firstEntry = items[0]!.entry;
+      if (isGlobal) {
+        return fetchGlobalSource(
+          firstEntry as SkillLockEntry,
+          allLockedForSource.map((name) => currentLocks[name]?.skillPath),
+          options.discover
+        );
+      }
+      if (unchangedProjectGroups.has(index)) return { kind: 'unchanged' };
+      if (cloneSource === null) return { kind: 'error', reason: 'missing-source-url' };
+      const tempDir = await cloneRepo(cloneSource, firstEntry.ref).catch(() => null);
+      return tempDir === null
+        ? { kind: 'error', reason: 'fetch-failed' }
+        : { kind: 'clone', tempDir, cloneSource };
+    },
+    allGitHubApiChecks ? httpConcurrency() : undefined
   );
 
-  for (const [index, { skillsForSource, cloneSource }] of groups.entries()) {
-    const firstEntry = skillsForSource[0]!.entry;
-    const source = firstEntry.sourceUrl || firstEntry.source;
-    const allLockedForSource = Object.entries(localLock.skills)
-      .filter(([_, entry]) => projectSourceKey(entry) === projectSourceKey(firstEntry))
-      .map(([name, _]) => name);
+  const globalUpdates: Array<{ name: string; entry: SkillLockEntry; skillFolderHash: string }> = [];
+  let upToDateCount = downloadResult.upToDateCount;
+  let printedSourceNotice = false;
 
-    const tempDir = clones[index]!;
-
-    if (cloneSource === null) {
-      failCount += skillsForSource.length;
-      console.log(
-        `${DIM}✗ Cannot update ${source}: skills-lock.json is missing sourceUrl for this generic Git source${RESET}`
-      );
+  for (const [index, { items, allLockedForSource }] of groups.entries()) {
+    const checkout = checkouts[index]!;
+    if (checkout.kind === 'unchanged') {
+      upToDateCount += items.length;
       continue;
     }
 
-    if (tempDir === null) {
-      failCount += skillsForSource.length;
-      console.log(`${DIM}✗ Failed to check for deleted skills from ${source}${RESET}`);
+    const firstEntry = items[0]!.entry;
+    const source = isGlobal ? firstEntry.source : firstEntry.sourceUrl || firstEntry.source;
+    if (isGlobal) printCheckingSource(source);
+
+    if (checkout.kind === 'error') {
+      if (isGlobal) {
+        console.log(`  ${DIM}✗ Failed to check skills from ${source}${RESET}`);
+      } else {
+        counts.failCount += items.length;
+        const message =
+          checkout.reason === 'missing-source-url'
+            ? `✗ Cannot update ${source}: skills-lock.json is missing sourceUrl for this generic Git source`
+            : `✗ Failed to check for deleted skills from ${source}`;
+        logDim(message);
+      }
       continue;
     }
+
+    if (checkout.kind === 'tree') {
+      for (const { name, entry } of items as LockedItem<SkillLockEntry>[]) {
+        const resolvedPath =
+          resolveTreeSkillPath(checkout.treePaths, entry.skillPath!) ?? entry.skillPath!;
+        const casingHealed = resolvedPath !== entry.skillPath;
+        const latestHash = getSkillFolderHashFromTree(checkout.tree, resolvedPath);
+        if (latestHash && (latestHash !== entry.skillFolderHash || !onDisk.has(name))) {
+          globalUpdates.push({
+            name,
+            entry: casingHealed ? { ...entry, skillPath: resolvedPath } : entry,
+            skillFolderHash: latestHash,
+          });
+        } else if (latestHash && casingHealed && !options.reportOutdated) {
+          await addSkillToLock(name, { ...entry, skillPath: resolvedPath });
+        }
+      }
+      if (!options.discover) {
+        const newSkills = findNewGitHubTreeSkills(
+          checkout.tree,
+          firstEntry as SkillLockEntry,
+          currentLocks as LockMap<SkillLockEntry>,
+          onDisk
+        );
+        printNewGitSkillsTip(source, newSkills, true);
+      }
+      continue;
+    }
+
+    const { tempDir, note, cloneSource } = checkout;
+    if (note) console.log(`  ${DIM}${note}${RESET}`);
 
     let checked = false;
-    try {
-      // Every lock entry for the source must be readable at its locked path:
-      // deletion checks resolve all of them, including skills filtered out of
-      // this run. Otherwise full discovery finds relocations and deletions.
-      // Discovery needs every skill in the clone to find new ones.
-      const locked = options.discover
-        ? null
-        : await readLockedSkills(tempDir, localLock.skills, allLockedForSource);
-      const { skills: discovered, locations: discoveredLocations } = locked
-        ? { skills: locked, locations: cloneSkillLocations(tempDir, locked) }
-        : await discoverCloneSkills(
-            tempDir,
-            allLockedForSource.map((name) => localLock.skills[name]?.skillPath)
-          );
+    await withTempDir(tempDir, async () => {
+      try {
+        // Every lock entry for the source must be readable at its locked path:
+        // deletion checks resolve all of them, including skills filtered out of
+        // this run. Otherwise full discovery finds relocations and deletions.
+        // Discovery needs every skill in the clone to find new ones.
+        const locked =
+          !isGlobal && !options.discover
+            ? await readLockedSkills(tempDir, currentLocks, allLockedForSource)
+            : null;
+        const { skills: discovered, locations: discoveredLocations } = locked
+          ? { skills: locked, locations: cloneSkillLocations(tempDir, locked) }
+          : await discoverCloneSkills(
+              tempDir,
+              allLockedForSource.map((name) => currentLocks[name]?.skillPath)
+            );
 
-      const resolution = await checkAndPromptForDeletions(
-        source,
-        allLockedForSource,
-        localLock.skills,
-        false,
-        options,
-        discoveredLocations,
-        tempDir
-      );
-      checked = true;
-      if (resolution.deletedSkills.length > 0 || resolution.ambiguousSkills.length > 0) {
-        printedSourceNotice = true;
-      }
-      const deleted = new Set(resolution.deletedSkills);
-      const skillAt = new Map(discovered.map((s, i) => [discoveredLocations[i]!.skillPath, s]));
-      const resolved: ResolvedSkills = { skills: discovered, tempDir, blobResult: null };
-      const commit = (await getHeadCommit(tempDir)) ?? undefined;
-      if (options.discover) {
-        const added = await installNewGitSkills(
+        const resolution = await checkAndPromptForDeletions(
+          source,
+          allLockedForSource,
+          currentLocks,
+          isGlobal,
+          options,
+          discoveredLocations,
+          isGlobal ? undefined : tempDir
+        );
+        checked = true;
+        if (
+          !isGlobal &&
+          (resolution.deletedSkills.length > 0 || resolution.ambiguousSkills.length > 0)
+        ) {
+          printedSourceNotice = true;
+        }
+
+        const commit = isGlobal ? undefined : ((await getHeadCommit(tempDir)) ?? undefined);
+        const cloneContext: ClonedSourceContext = {
+          tempDir,
+          firstEntry,
+          source,
           discovered,
-          tempDir,
-          firstEntry,
-          resolution.resolvedPaths.values(),
-          false,
-          commit
-        );
-        successCount += added.successCount;
-        failCount += added.failCount;
-      } else {
-        const newSkills = await findNewGitSkills(
-          tempDir,
-          firstEntry,
-          localLock.skills,
-          resolution.resolvedPaths.values(),
-          onDisk,
-          false
-        );
-        if (newSkills.length > 0) printedSourceNotice = true;
-        printNewGitSkillsTip(source, newSkills, false);
-      }
-
-      const pending: Array<{
-        skill: (typeof skillsForSource)[number];
-        skillPath: string;
-        locked: Skill;
-        computedHash: string | null;
-      }> = [];
-      for (const skill of skillsForSource) {
-        if (deleted.has(skill.name)) continue;
-        const skillPath = resolution.resolvedPaths.get(skill.name);
-        const current = skillPath && skillAt.get(skillPath);
-        if (!skillPath || !current) continue;
-
-        // Hash the clone the same way `add` records computedHash, so an
-        // unchanged skill is not reinstalled.
-        const locked = asLocked(current, { name: skill.name, skillName: skill.entry.skillName });
-        const computedHash = await sourceSkillHash(locked).catch(() => null);
-        const changed =
-          skillPath !== skill.entry.skillPath || computedHash !== skill.entry.computedHash;
-        if (!changed && onDisk.has(skill.name)) {
-          upToDateCount++;
-          // Pin a lock written before commits were recorded, so restores stop following the branch
-          if (
-            commit &&
-            !skill.entry.commit &&
-            !options.reportOutdated &&
-            (await findRestorableProjectSkill(tempDir, skill.name, skill.entry, commit))
-          ) {
-            await addSkillToLocalLock(skill.name, { ...skill.entry, commit });
-          }
-          continue;
+          locations: discoveredLocations,
+          resolution,
+          cloneSource,
+          commit,
+        };
+        if (await handleNewGitSkills(context, cloneContext)) {
+          printedSourceNotice = true;
         }
-        if (options.reportOutdated) {
-          options.reportOutdated(
-            skill.name,
-            changed ? buildGitHubCompareUrl(cloneSource, skill.entry.commit, commit) : undefined
+
+        if (!isGlobal) {
+          upToDateCount += await applyProjectClone(
+            context,
+            cloneContext,
+            items as LockedItem<LocalSkillLockEntry>[]
           );
-          continue;
+          return;
         }
-        pending.push({ skill, skillPath, locked, computedHash });
-      }
 
-      // Check every update against the security audits before installing any.
-      const flagged =
-        options.bypassAudit || pending.length === 0
-          ? new Map<Skill, FlaggedSkillAudit>()
-          : await findFlaggedAudits([
-              {
-                parsed: parseSource(cloneSource),
-                skills: pending.map(({ locked }) => locked),
-              },
-            ]);
-      for (const { skill, skillPath, locked, computedHash } of pending) {
-        if (!(await approveFlagged([locked], flagged, options))) continue;
-        console.log(`${TEXT}Updating ${sanitizeMetadata(skill.name)}…${RESET}`);
-        const results = await installToTargets(
-          resolved,
-          [locked],
-          await placementFor(skill.entry.subagents, skill.entry.installMode)
+        const deletedSkillSet = new Set(resolution.deletedSkills);
+        const isGitHubSource = firstEntry.sourceType === 'github';
+        const candidateItems = (items as LockedItem<SkillLockEntry>[]).filter(
+          ({ name }) => !deletedSkillSet.has(name)
         );
-        const outcome = targetOutcome(results);
-        if (outcome.ok && computedHash) {
-          await addSkillToLocalLock(skill.name, {
-            ...skill.entry,
-            skillPath,
-            computedHash,
-            // Drop a stale commit when the new one cannot be read
-            commit,
-          });
+        const hashedItems = await Promise.all(
+          candidateItems.map(async ({ name, entry }) => {
+            const skillPath = resolution.resolvedPaths.get(name);
+            if (!skillPath) return null;
+            const usesGitTreeHash =
+              isGitHubSource &&
+              (!entry.skillFolderHash || COMMIT_SHA_RE.test(entry.skillFolderHash));
+            const latestHash = usesGitTreeHash
+              ? await getGitTreeHash(tempDir, skillPath)
+              : await computeSkillFolderHash(join(tempDir, dirname(skillPath)));
+            return { name, entry, skillPath, latestHash };
+          })
+        );
+
+        for (const hashed of hashedItems) {
+          if (!hashed) continue;
+          const { name, entry, skillPath, latestHash } = hashed;
+          const relocated = skillPath !== entry.skillPath;
+          if (
+            relocated ||
+            (latestHash && (latestHash !== entry.skillFolderHash || !onDisk.has(name)))
+          ) {
+            globalUpdates.push({
+              name,
+              entry: { ...entry, skillPath },
+              skillFolderHash: latestHash ?? '',
+            });
+          }
         }
-        if (reportInstall(skill.name, outcome)) successCount++;
-        else failCount++;
+      } catch {
+        if (isGlobal) {
+          console.log(`  ${DIM}✗ Failed to check skills from ${source}${RESET}`);
+        } else {
+          logDim(`✗ Failed to check for deleted skills from ${source}`);
+          if (!checked) counts.failCount += items.length;
+        }
       }
-    } catch {
-      console.log(`${DIM}✗ Failed to check for deleted skills from ${source}${RESET}`);
-      if (!checked) failCount += skillsForSource.length;
-    } finally {
-      await cleanupTempDir(tempDir);
-    }
+    });
   }
 
-  if (upToDateCount > 0) {
-    if (printedSourceNotice) console.log();
-    if (
-      upToDateCount === updatable.length + downloadItems.length &&
-      wkSuccessCount === 0 &&
-      wkFailCount === 0
-    ) {
-      console.log(`${TEXT}✓ All project skills are up to date${RESET}`);
-    } else {
-      console.log(`${DIM}${upToDateCount} project skill(s) already up to date${RESET}`);
+  if (!isGlobal) {
+    if (upToDateCount > 0) {
+      if (printedSourceNotice) console.log();
+      const allUpToDate =
+        upToDateCount === gitItems.length + downloadItems.length &&
+        wellKnownResult.successCount === 0 &&
+        wellKnownResult.failCount === 0;
+      if (allUpToDate) logText('✓ All project skills are up to date');
+      else logDim(`${upToDateCount} project skill(s) already up to date`);
     }
+    printLegacyProjectSkills(legacy);
+    return { ...counts, count: selected.length };
   }
 
-  printLegacyProjectSkills(legacy);
-  return { successCount, failCount, foundCount: projectSkills.length };
+  if (gitItems.length > 0) process.stdout.write(CLEAR_LINE);
+
+  // Remote sources other than git: well-known indexes and direct downloads.
+  const otherCount = wellKnownCount + downloadItems.length;
+  const otherChanged =
+    wellKnownResult.changed || downloadResult.upToDateCount < downloadItems.length;
+  const checkedCount = gitItems.length + skipped.length + otherCount;
+
+  if (checkedCount === 0) {
+    if (!options.skills && !options.source) logDim('No global skills to check.');
+    return { ...counts, count: 0 };
+  }
+
+  if (globalUpdates.length === 0) {
+    if (!otherChanged && skipped.length === 0) {
+      logText('✓ All global skills are up to date');
+    }
+  } else if (options.reportOutdated) {
+    for (const { name } of globalUpdates) options.reportOutdated(name);
+  } else {
+    await applyGlobalUpdates(context, globalUpdates);
+  }
+
+  printSkippedSkills(skipped);
+  return { ...counts, count: checkedCount };
+}
+
+export async function updateGlobalSkills(
+  options: UpdateCheckOptions = {}
+): Promise<{ successCount: number; failCount: number; checkedCount: number }> {
+  const { count: checkedCount, ...counts } = await updateScopeSkills(true, options);
+  return { ...counts, checkedCount };
+}
+
+export async function updateProjectSkills(
+  options: UpdateCheckOptions = {}
+): Promise<{ successCount: number; failCount: number; foundCount: number }> {
+  const { count: foundCount, ...counts } = await updateScopeSkills(false, options);
+  return { ...counts, foundCount };
 }
 
 /**
@@ -2124,18 +2297,16 @@ async function reportModifiedProjectSkills(options: UpdateCheckOptions): Promise
   );
   const modified = entries.filter((_, index) => states[index] === 'modified');
   for (const [name] of modified) {
-    console.log(`${TEXT}✎ ${sanitizeMetadata(name)} has local changes${RESET}`);
+    logText(`✎ ${sanitizeMetadata(name)} has local changes`);
   }
   return modified.length;
 }
 
-export function printLegacyProjectSkills(
-  legacy: Array<{ name: string; source: string; entry: LocalSkillLockEntry }>
-): void {
+export function printLegacyProjectSkills(legacy: LegacyProjectSkill[]): void {
   if (legacy.length === 0) return;
   console.log();
-  console.log(
-    `${DIM}${legacy.length} project skill(s) cannot be updated automatically (installed before skillPath tracking):${RESET}`
+  logDim(
+    `${legacy.length} project skill(s) cannot be updated automatically (installed before skillPath tracking):`
   );
   for (const skill of legacy) {
     const reinstall = buildLocalUpdateSource(skill.entry);
@@ -2152,9 +2323,12 @@ export function printLegacyProjectSkills(
 
 export async function runUpdate(
   args: string[] = [],
-  mode: 'update' | 'check' = 'update'
+  mode: 'update' | 'check' = 'update',
+  config?: SkillsConfig
 ): Promise<void> {
   const options = parseUpdateOptions(args);
+  if (config) options.config = config;
+
   let outdatedCount = 0;
   let modifiedCount = 0;
   if (mode === 'check') {
@@ -2165,40 +2339,35 @@ export async function runUpdate(
     options.yes = true;
     options.reportOutdated = (name, compareUrl) => {
       outdatedCount++;
-      console.log(`${TEXT}↑ ${sanitizeMetadata(name)} has an update${RESET}`);
+      logText(`↑ ${sanitizeMetadata(name)} has an update`);
       if (compareUrl) console.log(`  Repository changes: ${compareUrl}`);
     };
   }
-  const scope = await resolveUpdateScope(options);
 
+  const scope = await resolveUpdateScope(options);
   if (options.skills && mode === 'update') {
-    console.log(`${TEXT}Updating ${options.skills.join(', ')}…${RESET}`);
+    logText(`Updating ${options.skills.join(', ')}…`);
   } else {
-    console.log(`${TEXT}Checking for skill updates…${RESET}`);
+    logText('Checking for skill updates…');
   }
   console.log();
 
   let totalSuccess = 0;
   let totalFail = 0;
   let totalFound = 0;
+  const showScopeHeaders = scope === 'both' && !options.skills;
 
   if (scope === 'global' || scope === 'both') {
-    if (scope === 'both' && !options.skills) {
-      console.log(`${BOLD}Global Skills${RESET}`);
-    }
+    if (showScopeHeaders) console.log(`${BOLD}Global Skills${RESET}`);
     const { successCount, failCount, checkedCount } = await updateGlobalSkills(options);
     totalSuccess += successCount;
     totalFail += failCount;
     totalFound += checkedCount;
-    if (scope === 'both' && !options.skills) {
-      console.log();
-    }
+    if (showScopeHeaders) console.log();
   }
 
   if (scope === 'project' || scope === 'both') {
-    if (scope === 'both' && !options.skills) {
-      console.log(`${BOLD}Project Skills${RESET}`);
-    }
+    if (showScopeHeaders) console.log(`${BOLD}Project Skills${RESET}`);
     const { successCount, failCount, foundCount } = await updateProjectSkills(options);
     totalSuccess += successCount;
     totalFail += failCount;
@@ -2207,9 +2376,9 @@ export async function runUpdate(
   }
 
   if (options.source && totalFound === 0 && modifiedCount === 0) {
-    console.log(`${DIM}No installed skills found for the requested source.${RESET}`);
+    logDim('No installed skills found for the requested source.');
   } else if (!options.source && options.skills && totalFound === 0) {
-    console.log(`${DIM}No installed skills found matching: ${options.skills.join(', ')}${RESET}`);
+    logDim(`No installed skills found matching: ${options.skills.join(', ')}`);
     // Skill names never contain a slash, so this looks like a source.
     const source = options.skills.find((name) => name.includes('/'));
     if (source) {
@@ -2220,11 +2389,9 @@ export async function runUpdate(
   }
 
   console.log();
-  if (totalSuccess > 0) {
-    console.log(`${TEXT}✓ Updated ${totalSuccess} skill(s)${RESET}`);
-  }
+  if (totalSuccess > 0) logText(`✓ Updated ${totalSuccess} skill(s)`);
   if (totalFail > 0) {
-    console.log(`${DIM}Failed to update ${totalFail} skill(s)${RESET}`);
+    logDim(`Failed to update ${totalFail} skill(s)`);
     process.exitCode = 1;
   }
   if (outdatedCount > 0) {
