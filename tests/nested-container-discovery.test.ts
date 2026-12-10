@@ -1,5 +1,5 @@
 /**
- * Tests for bounded depth-2 discovery inside skill container directories.
+ * Tests for bounded depth-3 discovery inside skill container directories.
  *
  * Layouts like `skills/<category>/<skill>/SKILL.md` are common when a repo
  * groups skills by product or category. They should be discovered by
@@ -14,8 +14,8 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdirSync, rmSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
-import { discoverSkills } from '../src/skills.ts';
-import { findSkillMdPaths, type RepoTree, type TreeEntry } from '../src/blob.ts';
+import { discoverSkills } from '../src/skills/discovery.ts';
+import { findSkillMdPaths, type RepoTree, type TreeEntry } from '../src/sources/blob.ts';
 
 function writeSkill(dir: string, name: string): void {
   mkdirSync(dir, { recursive: true });
@@ -34,7 +34,7 @@ function makeTree(paths: string[]): RepoTree {
   return { sha: 'root-sha', branch: 'main', tree: entries };
 }
 
-describe('discoverSkills — bounded depth-2 inside skill container dirs', () => {
+describe('discoverSkills — bounded depth-3 inside skill container dirs', () => {
   let testDir: string;
 
   beforeEach(() => {
@@ -84,6 +84,24 @@ describe('discoverSkills — bounded depth-2 inside skill container dirs', () =>
     expect(skills.map((s) => s.name).sort()).toEqual(['real-skill']);
   });
 
+  it.each([
+    '.augment/skills',
+    'agent/skills',
+    'data/skills',
+    '.tabnine/agent/skills',
+    '.codex/skills',
+  ])('discovers %s alongside standard skills on disk and in a tree', async (agentDir) => {
+    writeSkill(join(testDir, 'skills', 'standard-skill'), 'standard-skill');
+    writeSkill(join(testDir, agentDir, 'agent-skill'), 'agent-skill');
+    const paths = ['skills/standard-skill/SKILL.md', `${agentDir}/agent-skill/SKILL.md`];
+
+    expect((await discoverSkills(testDir)).map((skill) => skill.name).sort()).toEqual([
+      'agent-skill',
+      'standard-skill',
+    ]);
+    expect(findSkillMdPaths(makeTree(paths)).sort()).toEqual(paths.sort());
+  });
+
   it('discovers nested skills under agent-specific container dirs', async () => {
     writeSkill(join(testDir, '.agents', 'skills', 'category', 'agent-skill'), 'agent-skill');
 
@@ -92,28 +110,31 @@ describe('discoverSkills — bounded depth-2 inside skill container dirs', () =>
     expect(skills.map((s) => s.name)).toEqual(['agent-skill']);
   });
 
-  it('ignores project-installed agent skills tracked by skills-lock.json', async () => {
-    writeSkill(join(testDir, '.agents', 'skills', 'installed-skill'), 'installed-skill');
-    writeSkill(join(testDir, 'skills', 'source-skill'), 'source-skill');
-    writeFileSync(
-      join(testDir, 'skills-lock.json'),
-      JSON.stringify({
-        version: 1,
-        skills: {
-          'installed-skill': {
-            source: 'owner/repo',
-            sourceType: 'github',
-            skillPath: 'skills/installed-skill/SKILL.md',
-            computedHash: 'hash',
+  it.each(['.agents/skills', '.augment/skills', 'agent/skills'])(
+    'ignores project-installed skills in %s tracked by skills-lock.json',
+    async (agentDir) => {
+      writeSkill(join(testDir, agentDir, 'installed-skill'), 'installed-skill');
+      writeSkill(join(testDir, 'skills', 'source-skill'), 'source-skill');
+      writeFileSync(
+        join(testDir, 'skills-lock.json'),
+        JSON.stringify({
+          version: 2,
+          skills: {
+            'installed-skill': {
+              source: 'owner/repo',
+              sourceType: 'github',
+              skillPath: 'skills/installed-skill/SKILL.md',
+              computedHash: 'hash',
+            },
           },
-        },
-      })
-    );
+        })
+      );
 
-    const skills = await discoverSkills(testDir);
+      const skills = await discoverSkills(testDir);
 
-    expect(skills.map((s) => s.name)).toEqual(['source-skill']);
-  });
+      expect(skills.map((s) => s.name)).toEqual(['source-skill']);
+    }
+  );
 
   it('does not ignore agent-dir skills without a skills-lock.json entry', async () => {
     writeSkill(join(testDir, '.agents', 'skills', 'agent-skill'), 'agent-skill');
@@ -133,8 +154,11 @@ describe('discoverSkills — bounded depth-2 inside skill container dirs', () =>
     expect(skills.map((s) => s.name)).toEqual(['real-skill']);
   });
 
-  it('still requires --full-depth for skills deeper than two levels in a container', async () => {
-    writeSkill(join(testDir, 'skills', 'level-1', 'level-2', 'deep-skill'), 'deep-skill');
+  it('still requires --full-depth for skills deeper than three levels in a container', async () => {
+    writeSkill(
+      join(testDir, 'skills', 'level-1', 'level-2', 'level-3', 'deep-skill'),
+      'deep-skill'
+    );
     writeSkill(join(testDir, 'skills', 'shallow'), 'shallow-skill');
 
     const defaultSkills = await discoverSkills(testDir);
@@ -155,7 +179,7 @@ describe('discoverSkills — bounded depth-2 inside skill container dirs', () =>
   });
 });
 
-describe('findSkillMdPaths — bounded depth-2 inside skill container prefixes', () => {
+describe('findSkillMdPaths — bounded depth-3 inside skill container prefixes', () => {
   it('returns nested SKILL.md paths under skills/<category>/<skill>/', () => {
     const tree = makeTree([
       'skills/product-a/skill-one/SKILL.md',
@@ -176,6 +200,18 @@ describe('findSkillMdPaths — bounded depth-2 inside skill container prefixes',
     expect(findSkillMdPaths(tree).sort()).toEqual([
       'skills/category/nested-skill/SKILL.md',
       'skills/flat-skill/SKILL.md',
+    ]);
+  });
+
+  it('returns skills nested under two category levels', () => {
+    const tree = makeTree([
+      'skills/core-skills/amazon-bedrock/SKILL.md',
+      'skills/specialized-skills/database-skills/amazon-dynamodb/SKILL.md',
+    ]);
+
+    expect(findSkillMdPaths(tree).sort()).toEqual([
+      'skills/core-skills/amazon-bedrock/SKILL.md',
+      'skills/specialized-skills/database-skills/amazon-dynamodb/SKILL.md',
     ]);
   });
 

@@ -10,7 +10,7 @@ import { describe, it, expect } from 'vitest';
 import { sep } from 'path';
 
 /**
- * Simulates the relativePath calculation from add.ts (cross-platform version)
+ * Simulates the relativePath calculation from add/pipeline.ts (cross-platform version)
  */
 function calculateRelativePath(
   tempDir: string | null,
