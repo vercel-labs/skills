@@ -1,14 +1,16 @@
 import type { SkillsConfig } from '../api/types.ts';
 import { setAuditPolicy } from '../security/audit-policy.ts';
 import { setSubmodulesPolicy } from '../sources/git.ts';
+import { parseWellKnownMaxIndexBytes, setWellKnownMaxIndexBytes } from '../sources/wellknown.ts';
 import { setTelemetryEnabled } from '../utils/telemetry.ts';
 import { loadConfigLayers, type LoadedConfigInternal } from './loader.ts';
 import { normalizeAuditFields } from './schema.ts';
 
 /**
  * Load YAML config layers for a CLI invocation unless `--no-config` is present.
- * Applies `telemetry`, `audit`, and `git.submodules` defaults to the process singletons
- * so every command respects them consistently; explicit CLI flags override afterward.
+ * Applies `telemetry`, `audit`, `git.submodules`, and `wellKnown.maxIndexSize`
+ * defaults to the process singletons so every command respects them
+ * consistently; explicit CLI flags override afterward.
  */
 export async function loadCliConfig(
   args: readonly string[],
@@ -64,4 +66,7 @@ export function applyRuntimeConfig(
   }
 
   setSubmodulesPolicy(config.git?.submodules);
+
+  const maxIndexBytes = parseWellKnownMaxIndexBytes(config.wellKnown?.maxIndexSize);
+  setWellKnownMaxIndexBytes(maxIndexBytes ?? undefined);
 }

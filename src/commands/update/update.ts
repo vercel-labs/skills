@@ -98,7 +98,7 @@ import {
   computeWellKnownSkillDigest,
   wellKnownEntrySourceUrl,
 } from '../../sources/wellknown.ts';
-import { diagnostics, warn, withWarnings } from '../../diagnostics.ts';
+import { diagnostics, formatError, warn, withWarnings } from '../../diagnostics.ts';
 import { removeCommand } from '../remove.ts';
 import { sanitizeMetadata, sanitizeName } from '../../skills/sanitize.ts';
 import { track } from '../../utils/telemetry.ts';
@@ -904,7 +904,7 @@ export interface WellKnownUpdateItem {
 }
 
 export type WellKnownCheckResult =
-  | { status: 'error' }
+  | { status: 'error'; error?: string }
   | { status: 'current'; newSkills: string[] }
   | {
       status: 'changed';
@@ -919,9 +919,14 @@ export async function checkWellKnownForUpdates(
   lockedNames: ReadonlySet<string> = new Set(items.map(sourceNameOf)),
   namesByArtifactUrl?: ReadonlyMap<string, ReadonlySet<string>>
 ): Promise<WellKnownCheckResult> {
-  const indexResult = await wellKnownProvider
-    .fetchIndex(baseUrl, { updateCheck: true })
-    .catch(() => null);
+  let indexResult: Awaited<ReturnType<typeof wellKnownProvider.fetchIndex>>;
+  try {
+    indexResult = await wellKnownProvider.fetchIndex(baseUrl, { updateCheck: true });
+  } catch (error) {
+    return diagnostics.is(error)
+      ? { status: 'error', error: formatError(error) }
+      : { status: 'error' };
+  }
   if (!indexResult) return { status: 'error' };
 
   const byName = new Map(indexResult.entries.map((entry) => [entry.name, entry]));
@@ -1048,6 +1053,9 @@ export async function processWellKnownUpdates(
     const result = results[index]!;
     if (result.status === 'error') {
       console.log(`  ${DIM}✗ Failed to check skills from ${baseUrl}${RESET}`);
+      if (result.error) {
+        console.log(`    ${result.error.replaceAll('\n', '\n    ')}`);
+      }
       continue;
     }
     if (result.status === 'current') {

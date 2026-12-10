@@ -121,6 +121,28 @@
           "description": "Default target agent IDs when none are specified."
         }
       }
+    },
+    "wellKnown": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Well-known discovery endpoint settings.",
+      "properties": {
+        "maxIndexSize": {
+          "oneOf": [
+            {
+              "type": "string",
+              "pattern": "^\\s*(?:\\d+|\\d+(?:\\.\\d+)?\\s*[kKmMgG][iI]?[bB]|\\d+\\s*[bB])\\s*$"
+            },
+            {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 67108864
+            }
+          ],
+          "default": "1MiB",
+          "description": "Maximum well-known index.json size (units B, KB, KiB, MB, MiB, GB, GiB, or positive integer bytes, up to 64MiB)."
+        }
+      }
     }
   }
 }

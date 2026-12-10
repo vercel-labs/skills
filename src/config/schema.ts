@@ -8,9 +8,11 @@ import type {
   InstallMode,
   Scope,
   SkillsConfig,
+  WellKnownConfig,
 } from '../api/types.ts';
 import { diagnostics } from '../diagnostics.ts';
 import { sanitizeMetadata } from '../skills/sanitize.ts';
+import { WELLKNOWN_MAX_INDEX_EXPECTED, parseWellKnownMaxIndexBytes } from '../sources/wellknown.ts';
 
 export type ConfigLayer = 'local' | 'global' | 'file';
 
@@ -35,11 +37,13 @@ export const TOP_LEVEL_CONFIG_KEYS = [
   'symlinks',
   'git',
   'agents',
+  'wellKnown',
 ] as const;
 
 export const AUDIT_SUBKEYS = ['enabled', 'exclude'] as const;
 export const GIT_SUBKEYS = ['submodules'] as const;
 export const AGENTS_SUBKEYS = ['include', 'exclude', 'default'] as const;
+export const WELL_KNOWN_SUBKEYS = ['maxIndexSize'] as const;
 
 /** All dot-path keys accepted by `skills config get / set / unset`. */
 export const CONFIG_KEY_PATHS = [
@@ -60,6 +64,7 @@ export const CONFIG_KEY_PATHS = [
   'agents.include',
   'agents.exclude',
   'agents.default',
+  'wellKnown.maxIndexSize',
 ] as const;
 
 export type ConfigKeyPath = (typeof CONFIG_KEY_PATHS)[number];
@@ -83,6 +88,7 @@ export const DEFAULT_CONFIG_VALUES: Readonly<{
   symlinks: 'follow' | 'reject';
   git: { submodules: 'same-host' | 'all' };
   agents: AgentsConfig;
+  wellKnown: Readonly<{ maxIndexSize: string }>;
 }> = Object.freeze({
   scope: 'project',
   telemetry: true,
@@ -97,6 +103,7 @@ export const DEFAULT_CONFIG_VALUES: Readonly<{
   symlinks: 'follow',
   git: Object.freeze({ submodules: 'same-host' }),
   agents: Object.freeze({}),
+  wellKnown: Object.freeze({ maxIndexSize: '1MiB' }),
 });
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -471,6 +478,48 @@ export function validateRawConfig(
               path,
               key,
               expected: 'a mapping with include, exclude, and/or default agent lists',
+            })
+          );
+        }
+        break;
+
+      case 'wellKnown':
+        if (isPlainObject(value)) {
+          const wellKnownObj: WellKnownConfig = {};
+          const validWellKnownKeys = [...WELL_KNOWN_SUBKEYS];
+          for (const [subKey, subValue] of Object.entries(value)) {
+            if (!validWellKnownKeys.includes(subKey as (typeof WELL_KNOWN_SUBKEYS)[number])) {
+              warnings.push(
+                diagnostics.SKILLS_CONFIG_UNKNOWN_KEY({
+                  path,
+                  key: `wellKnown.${sanitizeMetadata(subKey)}`,
+                  valid: validWellKnownKeys.map((k) => `wellKnown.${k}`),
+                })
+              );
+              continue;
+            }
+            if (parseWellKnownMaxIndexBytes(subValue) !== null) {
+              wellKnownObj.maxIndexSize =
+                typeof subValue === 'string' ? subValue.trim() : (subValue as number);
+            } else {
+              warnings.push(
+                diagnostics.SKILLS_CONFIG_INVALID_VALUE({
+                  path,
+                  key: 'wellKnown.maxIndexSize',
+                  expected: WELLKNOWN_MAX_INDEX_EXPECTED,
+                })
+              );
+            }
+          }
+          if (wellKnownObj.maxIndexSize !== undefined) {
+            config.wellKnown = wellKnownObj;
+          }
+        } else {
+          warnings.push(
+            diagnostics.SKILLS_CONFIG_INVALID_VALUE({
+              path,
+              key,
+              expected: 'a mapping with wellKnown settings (e.g. { maxIndexSize: "8MiB" })',
             })
           );
         }

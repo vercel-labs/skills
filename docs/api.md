@@ -157,6 +157,7 @@ const config: SkillsConfig = {
   duplicates: 'first', // 'first' | 'error'
   symlinks: 'follow', // 'follow' | 'reject'
   git: { submodules: 'same-host' }, // 'same-host' | 'all' (global-only in YAML config)
+  wellKnown: { maxIndexSize: '1MiB' }, // size string or positive integer bytes, up to 64MiB
   telemetry: true,
   agents: {
     include: ['claude-code', 'cursor'], // only these may be targeted

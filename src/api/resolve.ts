@@ -82,6 +82,7 @@ export async function openSource(
     includeInternal: config.includeInternal || skillFilters.length > 0,
     includeDuplicateNames: true,
     submodules: config.git.submodules,
+    maxIndexBytes: config.wellKnown.maxIndexSize,
   });
 
   if (!rawFetched.resolved) {

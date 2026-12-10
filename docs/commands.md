@@ -535,6 +535,7 @@ npx skills config set gitignore always
 npx skills config set exclude 'legacy-*' experimental
 npx skills config set -g audit.exclude acme-org/internal-skills
 npx skills config set agents.default claude-code codex
+npx skills config set wellKnown.maxIndexSize 8MiB
 npx skills config unset mode
 
 # Create a starter file, open in $VISUAL/$EDITOR, print paths, or validate strictly

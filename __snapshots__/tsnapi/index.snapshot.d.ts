@@ -88,6 +88,7 @@ export interface InstallSettings {
   duplicates?: 'first' | 'error';
   symlinks?: 'follow' | 'reject';
   git?: GitConfig;
+  wellKnown?: WellKnownConfig;
 }
 export interface ListOptions extends BaseOptions {
   scope?: Scope | 'all';
@@ -138,6 +139,7 @@ export interface ResolveOptions extends BaseOptions {
   fullDepth?: boolean;
   includeInternal?: boolean;
   git?: GitConfig;
+  wellKnown?: WellKnownConfig;
 }
 export interface SearchOptions extends BaseOptions {
   owner?: string;
@@ -182,6 +184,9 @@ export interface SourceInfo {
   readonly ref?: string;
   readonly commit?: string;
   readonly subpath?: string;
+}
+export interface WellKnownConfig {
+  maxIndexSize?: string | number;
 }
 // #endregion
 
@@ -530,6 +535,13 @@ export declare const diagnostics: Omit<import("nostics").Diagnostics<{
     }) => string;
     readonly fix: "Wait for the rate limit to reset, then retry.";
   };
+  readonly SKILLS_WELLKNOWN_INDEX_TOO_LARGE: {
+    readonly why: (p: {
+      url: string;
+      maxSize: string;
+    }) => string;
+    readonly fix: "Set wellKnown.maxIndexSize to a larger value (for example `skills config set wellKnown.maxIndexSize 8MiB`).";
+  };
   readonly SKILLS_WELLKNOWN_INDEX_NOT_FOUND: {
     readonly why: "No skills found at this URL. Make sure the server has a /.well-known/agent-skills/index.json or /.well-known/skills/index.json file.";
   };
@@ -634,6 +646,17 @@ export declare const diagnostics: Omit<import("nostics").Diagnostics<{
       skill: string;
       flagged: string[];
       url: string;
+    };
+  };
+  readonly SKILLS_AUDIT_SKIPPED: {
+    readonly why: (p: {
+      source: string;
+    }) => string;
+    readonly fix: "Set GITHUB_TOKEN or run gh auth login so GitHub can confirm it";
+    readonly data: (p: {
+      source: string;
+    }) => {
+      source: string;
     };
   };
   readonly SKILLS_CLEANUP_OUTSIDE_TEMP_DIR: {
@@ -913,7 +936,7 @@ export declare const diagnostics: Omit<import("nostics").Diagnostics<{
     }) => string;
   };
 }, readonly import("nostics").AnyDiagnosticReporter[], import("nostics").InferCodesData>, "is"> & {
-  is: (error: unknown) => error is Diagnostic$1<undefined, "SKILLS_ARCHIVE_UNSAFE_PATH"> | Diagnostic$1<undefined, "SKILLS_ARCHIVE_ENCRYPTED_ENTRY"> | Diagnostic$1<undefined, "SKILLS_ARCHIVE_LINK_ENTRY"> | Diagnostic$1<undefined, "SKILLS_ARCHIVE_TOO_MANY_FILES"> | Diagnostic$1<undefined, "SKILLS_ARCHIVE_TOO_LARGE"> | Diagnostic$1<undefined, "SKILLS_UNSUPPORTED_GIT_TRANSPORT"> | Diagnostic$1<undefined, "SKILLS_GIT_CLONE_TIMEOUT"> | Diagnostic$1<undefined, "SKILLS_GIT_AUTH_FAILED"> | Diagnostic$1<undefined, "SKILLS_GIT_SAML_SSO_BLOCKED"> | Diagnostic$1<undefined, "SKILLS_GIT_CLONE_FAILED"> | Diagnostic$1<undefined, "SKILLS_CONFIG_PARSE_ERROR"> | Diagnostic$1<undefined, "SKILLS_CONFIG_UNKNOWN_KEY"> | Diagnostic$1<undefined, "SKILLS_CONFIG_LOCAL_KEY_IGNORED"> | Diagnostic$1<undefined, "SKILLS_CONFIG_INVALID_VALUE"> | Diagnostic$1<undefined, "SKILLS_CONFIG_INVALID_AGENTS"> | Diagnostic$1<undefined, "SKILLS_CONFIG_DUPLICATE_FILE"> | Diagnostic$1<undefined, "SKILLS_CONFIG_KEY_GLOBAL_ONLY"> | Diagnostic$1<undefined, "SKILLS_CONFIG_UNKNOWN_SET_KEY"> | Diagnostic$1<undefined, "SKILLS_CONFIG_FILE_EXISTS"> | Diagnostic$1<undefined, "SKILLS_INVALID_AGENTS"> | Diagnostic$1<undefined, "SKILLS_OPTION_REQUIRES_VALUE"> | Diagnostic$1<undefined, "SKILLS_OPTION_TAKES_NO_VALUE"> | Diagnostic$1<undefined, "SKILLS_UNKNOWN_OPTION"> | Diagnostic$1<undefined, "SKILLS_INVALID_OPTION_VALUE"> | Diagnostic$1<undefined, "SKILLS_DUPLICATE_OPTION"> | Diagnostic$1<undefined, "SKILLS_REMOVE_ALL_WITH_NAMES"> | Diagnostic$1<undefined, "SKILLS_PROMPT_REQUIRES_TTY"> | Diagnostic$1<undefined, "SKILLS_MISSING_ARGUMENT"> | Diagnostic$1<undefined, "SKILLS_MULTIPLE_SOURCES"> | Diagnostic$1<undefined, "SKILLS_UNKNOWN_COMMAND"> | Diagnostic$1<undefined, "SKILLS_REMOVE_GLOBALLY_TRACKED"> | Diagnostic$1<undefined, "SKILLS_REMOVE_UNTRACKED_SKIPPED"> | Diagnostic$1<undefined, "SKILLS_REMOVE_UNMANAGED_DIR_KEPT"> | Diagnostic$1<undefined, "SKILLS_UNSAFE_SUBPATH"> | Diagnostic$1<undefined, "SKILLS_SUBPATH_OUTSIDE_REPO"> | Diagnostic$1<undefined, "SKILLS_NO_MATCHING_SKILLS"> | Diagnostic$1<undefined, "SKILLS_NO_VALID_SKILLS"> | Diagnostic$1<undefined, "SKILLS_MULTIPLE_SKILLS_IN_SOURCE"> | Diagnostic$1<undefined, "SKILLS_RENAME_MULTIPLE_SKILLS"> | Diagnostic$1<undefined, "SKILLS_AMBIGUOUS_SKILL_SELECTOR"> | Diagnostic$1<undefined, "SKILLS_CONFLICTING_SKILL_SELECTORS"> | Diagnostic$1<undefined, "SKILLS_LOCAL_PATH_NOT_FOUND"> | Diagnostic$1<undefined, "SKILLS_WELLKNOWN_SCOPE_NOT_FOUND"> | Diagnostic$1<undefined, "SKILLS_WELLKNOWN_DIGEST_MISMATCH"> | Diagnostic$1<undefined, "SKILLS_WELLKNOWN_FILE_FETCH_FAILED"> | Diagnostic$1<undefined, "SKILLS_WELLKNOWN_INDEX_RATE_LIMITED"> | Diagnostic$1<undefined, "SKILLS_WELLKNOWN_INDEX_NOT_FOUND"> | Diagnostic$1<{
+  is: (error: unknown) => error is Diagnostic$1<undefined, "SKILLS_ARCHIVE_UNSAFE_PATH"> | Diagnostic$1<undefined, "SKILLS_ARCHIVE_ENCRYPTED_ENTRY"> | Diagnostic$1<undefined, "SKILLS_ARCHIVE_LINK_ENTRY"> | Diagnostic$1<undefined, "SKILLS_ARCHIVE_TOO_MANY_FILES"> | Diagnostic$1<undefined, "SKILLS_ARCHIVE_TOO_LARGE"> | Diagnostic$1<undefined, "SKILLS_UNSUPPORTED_GIT_TRANSPORT"> | Diagnostic$1<undefined, "SKILLS_GIT_CLONE_TIMEOUT"> | Diagnostic$1<undefined, "SKILLS_GIT_AUTH_FAILED"> | Diagnostic$1<undefined, "SKILLS_GIT_SAML_SSO_BLOCKED"> | Diagnostic$1<undefined, "SKILLS_GIT_CLONE_FAILED"> | Diagnostic$1<undefined, "SKILLS_CONFIG_PARSE_ERROR"> | Diagnostic$1<undefined, "SKILLS_CONFIG_UNKNOWN_KEY"> | Diagnostic$1<undefined, "SKILLS_CONFIG_LOCAL_KEY_IGNORED"> | Diagnostic$1<undefined, "SKILLS_CONFIG_INVALID_VALUE"> | Diagnostic$1<undefined, "SKILLS_CONFIG_INVALID_AGENTS"> | Diagnostic$1<undefined, "SKILLS_CONFIG_DUPLICATE_FILE"> | Diagnostic$1<undefined, "SKILLS_CONFIG_KEY_GLOBAL_ONLY"> | Diagnostic$1<undefined, "SKILLS_CONFIG_UNKNOWN_SET_KEY"> | Diagnostic$1<undefined, "SKILLS_CONFIG_FILE_EXISTS"> | Diagnostic$1<undefined, "SKILLS_INVALID_AGENTS"> | Diagnostic$1<undefined, "SKILLS_OPTION_REQUIRES_VALUE"> | Diagnostic$1<undefined, "SKILLS_OPTION_TAKES_NO_VALUE"> | Diagnostic$1<undefined, "SKILLS_UNKNOWN_OPTION"> | Diagnostic$1<undefined, "SKILLS_INVALID_OPTION_VALUE"> | Diagnostic$1<undefined, "SKILLS_DUPLICATE_OPTION"> | Diagnostic$1<undefined, "SKILLS_REMOVE_ALL_WITH_NAMES"> | Diagnostic$1<undefined, "SKILLS_PROMPT_REQUIRES_TTY"> | Diagnostic$1<undefined, "SKILLS_MISSING_ARGUMENT"> | Diagnostic$1<undefined, "SKILLS_MULTIPLE_SOURCES"> | Diagnostic$1<undefined, "SKILLS_UNKNOWN_COMMAND"> | Diagnostic$1<undefined, "SKILLS_REMOVE_GLOBALLY_TRACKED"> | Diagnostic$1<undefined, "SKILLS_REMOVE_UNTRACKED_SKIPPED"> | Diagnostic$1<undefined, "SKILLS_REMOVE_UNMANAGED_DIR_KEPT"> | Diagnostic$1<undefined, "SKILLS_UNSAFE_SUBPATH"> | Diagnostic$1<undefined, "SKILLS_SUBPATH_OUTSIDE_REPO"> | Diagnostic$1<undefined, "SKILLS_NO_MATCHING_SKILLS"> | Diagnostic$1<undefined, "SKILLS_NO_VALID_SKILLS"> | Diagnostic$1<undefined, "SKILLS_MULTIPLE_SKILLS_IN_SOURCE"> | Diagnostic$1<undefined, "SKILLS_RENAME_MULTIPLE_SKILLS"> | Diagnostic$1<undefined, "SKILLS_AMBIGUOUS_SKILL_SELECTOR"> | Diagnostic$1<undefined, "SKILLS_CONFLICTING_SKILL_SELECTORS"> | Diagnostic$1<undefined, "SKILLS_LOCAL_PATH_NOT_FOUND"> | Diagnostic$1<undefined, "SKILLS_WELLKNOWN_SCOPE_NOT_FOUND"> | Diagnostic$1<undefined, "SKILLS_WELLKNOWN_DIGEST_MISMATCH"> | Diagnostic$1<undefined, "SKILLS_WELLKNOWN_FILE_FETCH_FAILED"> | Diagnostic$1<undefined, "SKILLS_WELLKNOWN_INDEX_RATE_LIMITED"> | Diagnostic$1<undefined, "SKILLS_WELLKNOWN_INDEX_TOO_LARGE"> | Diagnostic$1<undefined, "SKILLS_WELLKNOWN_INDEX_NOT_FOUND"> | Diagnostic$1<{
     path: string;
   }, "SKILLS_SKILL_SKIPPED"> | Diagnostic$1<undefined, "SKILLS_DOWNLOAD_HTTP_ERROR"> | Diagnostic$1<undefined, "SKILLS_DOWNLOAD_TOO_LARGE"> | Diagnostic$1<undefined, "SKILLS_DOWNLOAD_NO_BODY"> | Diagnostic$1<undefined, "SKILLS_DOWNLOAD_EMPTY"> | Diagnostic$1<undefined, "SKILLS_DOWNLOAD_NOT_A_SKILL"> | Diagnostic$1<undefined, "SKILLS_DOWNLOAD_NOT_LOCKED"> | Diagnostic$1<undefined, "SKILLS_ARCHIVE_INVALID"> | Diagnostic$1<undefined, "SKILLS_ARCHIVE_MULTI_DISK_ZIP"> | Diagnostic$1<undefined, "SKILLS_ARCHIVE_UNSUPPORTED_COMPRESSION"> | Diagnostic$1<undefined, "SKILLS_ARCHIVE_UNSUPPORTED_FORMAT"> | Diagnostic$1<undefined, "SKILLS_ARCHIVE_MISSING_SKILL_MD"> | Diagnostic$1<undefined, "SKILLS_WELLKNOWN_ARCHIVE_UNSAFE_PATH"> | Diagnostic$1<undefined, "SKILLS_WELLKNOWN_ARCHIVE_TOO_LARGE"> | Diagnostic$1<undefined, "SKILLS_WELLKNOWN_ARCHIVE_TOO_MANY_FILES"> | Diagnostic$1<undefined, "SKILLS_UNSAFE_SKILL_NAME"> | Diagnostic$1<{
     path: string;
@@ -922,7 +945,9 @@ export declare const diagnostics: Omit<import("nostics").Diagnostics<{
     skill: string;
     flagged: string[];
     url: string;
-  }, "SKILLS_AUDIT_FLAGGED"> | Diagnostic$1<undefined, "SKILLS_CLEANUP_OUTSIDE_TEMP_DIR"> | Diagnostic$1<{
+  }, "SKILLS_AUDIT_FLAGGED"> | Diagnostic$1<{
+    source: string;
+  }, "SKILLS_AUDIT_SKIPPED"> | Diagnostic$1<undefined, "SKILLS_CLEANUP_OUTSIDE_TEMP_DIR"> | Diagnostic$1<{
     path: string;
   }, "SKILLS_BROKEN_SYMLINK"> | Diagnostic$1<undefined, "SKILLS_LOCK_MISSING_SOURCE_URL"> | Diagnostic$1<undefined, "SKILLS_INVALID_LOCAL_LOCK"> | Diagnostic$1<undefined, "SKILLS_INVALID_GLOBAL_LOCK"> | Diagnostic$1<undefined, "SKILLS_LOCAL_LOCK_BUSY"> | Diagnostic$1<undefined, "SKILLS_GLOBAL_LOCK_BUSY"> | Diagnostic$1<{
     path: string;

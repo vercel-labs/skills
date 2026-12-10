@@ -1,9 +1,15 @@
 import { agents as agentConfigs } from '../agents/definitions.ts';
 import type { AgentType } from '../types.ts';
 import { diagnostics } from '../diagnostics.ts';
+import {
+  DEFAULT_MAX_INDEX_BYTES,
+  WELLKNOWN_MAX_INDEX_EXPECTED,
+  parseWellKnownMaxIndexBytes,
+} from '../sources/wellknown.ts';
 import type {
   AgentsConfig,
   AuditConfig,
+  WellKnownConfig,
   BaseOptions,
   GitConfig,
   GitignoreMode,
@@ -23,6 +29,7 @@ export interface ResolvedConfig {
   fullDepth: boolean;
   includeInternal: boolean;
   exclude: readonly string[];
+  wellKnown: { maxIndexSize: number };
   duplicates: 'first' | 'error';
   symlinks: 'follow' | 'reject';
   git: { submodules: 'same-host' | 'all' };
@@ -122,6 +129,38 @@ function normalizeGitOption(
   };
 }
 
+function assertPlainWellKnown(value: unknown): WellKnownConfig | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw diagnostics.SKILLS_INVALID_OPTION_VALUE({
+      option: 'wellKnown',
+      expected: 'an object ({ maxIndexSize?: string | number })',
+    });
+  }
+  return value as WellKnownConfig;
+}
+
+function normalizeWellKnownOption(
+  optionValue: WellKnownConfig | undefined,
+  configValue: WellKnownConfig | undefined
+): { maxIndexSize: number } {
+  const fromOption = assertPlainWellKnown(optionValue);
+  const fromConfig = assertPlainWellKnown(configValue);
+  const rawMax =
+    fromOption?.maxIndexSize !== undefined ? fromOption.maxIndexSize : fromConfig?.maxIndexSize;
+  if (rawMax === undefined) {
+    return { maxIndexSize: DEFAULT_MAX_INDEX_BYTES };
+  }
+  const bytes = parseWellKnownMaxIndexBytes(rawMax);
+  if (bytes === null) {
+    throw diagnostics.SKILLS_INVALID_OPTION_VALUE({
+      option: 'wellKnown.maxIndexSize',
+      expected: WELLKNOWN_MAX_INDEX_EXPECTED,
+    });
+  }
+  return { maxIndexSize: bytes };
+}
+
 /**
  * Merge settings for one call. Precedence per key: the call's options, then
  * `options.config`, then defaults (`exclude` unions `config.exclude` and
@@ -147,6 +186,7 @@ export function resolveConfig(options: BaseOptions & Overrides = {}): ResolvedCo
     fullDepth: pick('fullDepth') ?? false,
     includeInternal: pick('includeInternal') ?? false,
     exclude: [...new Set([...configExclude, ...optionExclude])],
+    wellKnown: normalizeWellKnownOption(options.wellKnown, config.wellKnown),
     duplicates: pick('duplicates') ?? 'first',
     symlinks: pick('symlinks') ?? 'follow',
     git: normalizeGitOption(options.git, config.git),

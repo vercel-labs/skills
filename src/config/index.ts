@@ -17,6 +17,7 @@ export {
   GIT_SUBKEYS,
   GLOBAL_ONLY_KEYS,
   TOP_LEVEL_CONFIG_KEYS,
+  WELL_KNOWN_SUBKEYS,
   isAuditExcluded,
   normalizeAuditFields,
   validateRawConfig,

@@ -178,6 +178,11 @@ const baseDiagnostics = defineDiagnostics({
         `Well-known skills index at ${p.url} was rate limited (HTTP 429).`,
       fix: 'Wait for the rate limit to reset, then retry.',
     },
+    SKILLS_WELLKNOWN_INDEX_TOO_LARGE: {
+      why: (p: { url: string; maxSize: string }) =>
+        `Well-known skills index at ${p.url} is larger than the ${p.maxSize} limit.`,
+      fix: 'Set wellKnown.maxIndexSize to a larger value (for example `skills config set wellKnown.maxIndexSize 8MiB`).',
+    },
     SKILLS_WELLKNOWN_INDEX_NOT_FOUND: {
       why: 'No skills found at this URL. Make sure the server has a /.well-known/agent-skills/index.json or /.well-known/skills/index.json file.',
     },
@@ -254,6 +259,12 @@ const baseDiagnostics = defineDiagnostics({
         flagged: p.flagged,
         url: p.url,
       }),
+    },
+    SKILLS_AUDIT_SKIPPED: {
+      why: (p: { source: string }) =>
+        `Skipped security assessments for ${p.source}: GitHub did not confirm it is public, often because of a rate limit`,
+      fix: 'Set GITHUB_TOKEN or run gh auth login so GitHub can confirm it',
+      data: (p: { source: string }) => ({ source: p.source }),
     },
     SKILLS_CLEANUP_OUTSIDE_TEMP_DIR: {
       why: 'Attempted to clean up directory outside of temp directory',

@@ -50,6 +50,17 @@ export interface GitConfig {
   submodules?: 'same-host' | 'all';
 }
 
+/** Well-known discovery endpoint settings. */
+export interface WellKnownConfig {
+  /**
+   * Maximum well-known `index.json` response size. Accepts a byte size string
+   * (`B`, `KB`, `KiB`, `MB`, `MiB`, `GB`, `GiB`, e.g. `'8MiB'`, `'512KiB'`) or a
+   * positive integer byte count, up to `64MiB` (`67108864` bytes).
+   * @default '1MiB'
+   */
+  maxIndexSize?: string | number;
+}
+
 /** Where a resolved config value came from. */
 export type ConfigValueSource = 'local' | 'global' | 'env' | 'file' | 'default';
 
@@ -94,6 +105,8 @@ export interface InstallSettings {
   symlinks?: 'follow' | 'reject';
   /** Git clone settings. Global-only in YAML config files. */
   git?: GitConfig;
+  /** Well-known discovery endpoint settings. */
+  wellKnown?: WellKnownConfig;
 }
 
 /** Which agents may be targeted, and which ones to target when a call names none. */
@@ -281,6 +294,8 @@ export interface ResolveOptions extends BaseOptions {
   fullDepth?: boolean;
   includeInternal?: boolean;
   git?: GitConfig;
+  /** Well-known discovery endpoint settings. */
+  wellKnown?: WellKnownConfig;
 }
 
 export interface InstallOptions extends BaseOptions, InstallSettings {
