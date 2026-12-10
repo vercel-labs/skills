@@ -1,8 +1,15 @@
 import { diagnostics } from '../diagnostics.ts';
 import { sanitizeMetadata } from '../skills/sanitize.ts';
 
-const SEARCH_API_BASE = process.env.SKILLS_API_URL || 'https://skills.sh';
+const DEFAULT_SEARCH_API_BASE = 'https://skills.sh';
 const GITHUB_OWNER_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,38})$/i;
+
+export function getSearchApiBase(): string {
+  const base = sanitizeMetadata(process.env.SKILLS_API_URL || '');
+  let end = base.length;
+  while (end > 0 && base.charCodeAt(end - 1) === 47) end--;
+  return base.slice(0, end) || DEFAULT_SEARCH_API_BASE;
+}
 
 // The search API requires every query term to match, so one extra word (e.g.
 // "next bundle analyzer") can hide an otherwise relevant skill. When a
@@ -36,7 +43,7 @@ export async function fetchSearchMatches(
   signal?: AbortSignal
 ): Promise<SearchSkill[]> {
   const params = new URLSearchParams({ q: query, ...(owner ? { owner } : {}) });
-  const response = await fetch(`${SEARCH_API_BASE}/api/search?${params}`, { signal });
+  const response = await fetch(`${getSearchApiBase()}/api/search?${params}`, { signal });
   if (!response.ok) {
     throw diagnostics.SKILLS_SEARCH_FAILED({ detail: `HTTP ${response.status}` });
   }
