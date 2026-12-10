@@ -527,7 +527,13 @@ export async function tryBlobInstall(
 
   // 2. Discover SKILL.md paths, including container dirs declared in skills.sh.json.
   // Checking the tree first avoids an extra request when the repo has no config file.
-  const configPath = `${options.subpath ? `${options.subpath.replace(/\/+$/, '')}/` : ''}${SKILLS_SH_CONFIG_FILE}`;
+  let trimmedSubpath = '';
+  if (options.subpath) {
+    let end = options.subpath.length;
+    while (end > 0 && options.subpath.charCodeAt(end - 1) === 47) end--;
+    trimmedSubpath = options.subpath.slice(0, end);
+  }
+  const configPath = `${trimmedSubpath ? `${trimmedSubpath}/` : ''}${SKILLS_SH_CONFIG_FILE}`;
   const configContent = tree.tree.some(
     (entry) => entry.type === 'blob' && entry.path === configPath
   )
