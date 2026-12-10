@@ -49,14 +49,6 @@ export interface SkillsDirPlugin {
   name: string;
 }
 
-async function hasSkillMd(dir: string): Promise<boolean> {
-  try {
-    return (await stat(join(dir, 'SKILL.md'))).isFile();
-  } catch {
-    return false;
-  }
-}
-
 /**
  * Find the skills-dir plugin that owns a discovered skill.
  *
@@ -81,7 +73,7 @@ export async function findSkillsDirPlugin(
   while (dirname(dir) !== limit) {
     dir = dirname(dir);
     if (!isContainedIn(dir, limit)) return null;
-    if (await hasSkillMd(dir)) return null;
+    if ((await stat(join(dir, 'SKILL.md')).catch(() => null))?.isFile()) return null;
 
     const manifest = await readContainedJson<PluginManifest>(dir, '.claude-plugin/plugin.json');
     if (typeof manifest?.name === 'string' && manifest.name.trim()) {

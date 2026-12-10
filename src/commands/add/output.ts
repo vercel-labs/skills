@@ -100,15 +100,6 @@ export function buildAgentSummaryLines(
   ]);
 }
 
-async function pathExists(path: string): Promise<boolean> {
-  try {
-    await lstat(path);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 /**
  * What installing each skill to each target would run into. Both maps are keyed
  * by skill name, then target key: whether a skill is already installed there
@@ -117,12 +108,12 @@ async function pathExists(path: string): Promise<boolean> {
  * Installing over a category directory (#1723) would delete its nested skills,
  * so the plan records the conflict and skips that target.
  */
-function isSkillObject(item: Skill | SummaryItem | string): item is Skill {
-  return typeof item !== 'string' && 'path' in item && typeof item.path === 'string';
+function installUnitName(item: SummaryItem | Skill, agent: AgentType): string {
+  return 'path' in item ? getSkillInstallUnit(item, agent).name : item.name;
 }
 
 export async function checkInstallPlan(
-  skills: Array<Skill | SummaryItem | string>,
+  skills: Array<SummaryItem | Skill>,
   targets: InstallTarget[],
   isGlobal: boolean,
   mode: InstallMode = 'symlink'
@@ -132,7 +123,7 @@ export async function checkInstallPlan(
 
   await Promise.all(
     skills.map(async (skill) => {
-      const skillName = typeof skill === 'string' ? skill : skill.name;
+      const skillName = skill.name;
       const overwritesForSkill = new Map<string, boolean>();
       const conflictsForSkill = new Map<string, CategoryConflict>();
       overwriteStatus.set(skillName, overwritesForSkill);
@@ -140,20 +131,15 @@ export async function checkInstallPlan(
 
       await Promise.all(
         targets.map(async (target) => {
-          const installName = isSkillObject(skill)
-            ? getSkillInstallUnit(skill, target.agent).name
-            : skillName;
+          const installName = installUnitName(skill, target.agent);
           const targetOpts = { global: isGlobal, eveSubagent: target.subagent };
           const key = targetKey(target);
           const agentInstalled = await isSkillInstalled(installName, target.agent, targetOpts);
           let canonicalInstalled = false;
           if (!agentInstalled && mode !== 'copy') {
             try {
-              const canonical = getCanonicalPath(installName, {
-                ...targetOpts,
-                agent: target.agent,
-              });
-              canonicalInstalled = await pathExists(canonical);
+              await lstat(getCanonicalPath(installName, { ...targetOpts, agent: target.agent }));
+              canonicalInstalled = true;
             } catch {
               canonicalInstalled = false;
             }
@@ -259,9 +245,7 @@ export async function renderInstallSummary(
       // their real path and overwrite status even in multi-target installs.
       const byUnitName = new Map<string, InstallTarget[]>();
       for (const target of targets) {
-        const unitName = isSkillObject(item)
-          ? getSkillInstallUnit(item, target.agent).name
-          : item.name;
+        const unitName = installUnitName(item, target.agent);
         const unitTargets = byUnitName.get(unitName) ?? [];
         unitTargets.push(target);
         byUnitName.set(unitName, unitTargets);

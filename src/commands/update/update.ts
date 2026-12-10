@@ -62,6 +62,7 @@ import {
 } from '../add/targets.ts';
 import {
   downloadSkillPath,
+  findPluginDestinationConflict,
   lockedPluginFields,
   renameSkill,
   sourceSkillHash,
@@ -351,6 +352,16 @@ function applyPluginLockFields<
   return next;
 }
 
+async function hasPluginHashChanged(
+  pluginRoot: string | undefined,
+  expectedHash: string | undefined
+): Promise<boolean> {
+  if (expectedHash === undefined) return false;
+  if (!pluginRoot) return true;
+  const actualHash = await computeSkillFolderHash(pluginRoot).catch(() => null);
+  return actualHash !== expectedHash;
+}
+
 /**
  * Persist and enforce per-target installation destinations during updates.
  *
@@ -376,7 +387,6 @@ async function enforceUpdateDestinations(
   let hasLockedOverride = false;
   const cwd = ctx.placement.cwd || process.cwd();
   const global = ctx.placement.global;
-  const ownSource = trackedGitSourceKey(ctx.entry);
 
   for (const target of ctx.placement.targets) {
     const { agent, subagent } = target;
@@ -387,52 +397,24 @@ async function enforceUpdateDestinations(
     const persistedPluginDest = ctx.entry.targetNames?.[agent]
       ? sanitizeName(ctx.entry.targetNames[agent])
       : undefined;
+    if (persistedPluginDest !== undefined && upstreamDest === persistedPluginDest) continue;
+
     const expectedDest = persistedPluginDest ?? sanitizeName(ctx.lockKey);
-
-    if (persistedPluginDest !== undefined && upstreamDest === persistedPluginDest) {
-      lockedTargets[agent] = persistedPluginDest;
-      hasLockedOverride = true;
-      continue;
-    }
-
     if (upstreamDest !== expectedDest) {
-      const lockConflict = Object.entries(ctx.allLocks).find(([otherKey, otherEntry]) => {
-        if (otherKey === ctx.lockKey) return false;
-        const sameSource = trackedGitSourceKey(otherEntry) === ownSource;
-        const otherDest = otherEntry.targetNames?.[agent]
-          ? sanitizeName(otherEntry.targetNames[agent])
-          : undefined;
-        if (!sameSource) {
-          return sanitizeName(otherKey) === upstreamDest || otherDest === upstreamDest;
-        }
-        return sanitizeName(otherKey) === upstreamDest && otherDest !== upstreamDest;
+      const conflict = findPluginDestinationConflict(upstreamDest, {
+        lockKey: ctx.lockKey,
+        entry: ctx.entry,
+        allLocks: ctx.allLocks,
+        agent,
+        subagent,
+        mode: ctx.placement.mode,
+        global,
+        cwd,
       });
-
-      const ownedBySibling = Object.entries(ctx.allLocks).some(
-        ([otherKey, otherEntry]) =>
-          otherKey !== ctx.lockKey &&
-          trackedGitSourceKey(otherEntry) === ownSource &&
-          otherEntry.targetNames?.[agent] &&
-          sanitizeName(otherEntry.targetNames[agent]) === upstreamDest
-      );
-
-      const agentPath = getInstallPath(upstreamDest, agent, { global, cwd, eveSubagent: subagent });
-      const canonicalPath =
-        ctx.placement.mode !== 'copy'
-          ? getCanonicalPath(upstreamDest, { global, cwd, agent, eveSubagent: subagent })
-          : null;
-      const collidingDiskPath = ownedBySibling
-        ? null
-        : isPathOccupied(agentPath)
-          ? agentPath
-          : canonicalPath && isPathOccupied(canonicalPath)
-            ? canonicalPath
-            : null;
-
-      if (lockConflict || collidingDiskPath) {
-        const conflictDetail = lockConflict
-          ? `already owned by "${sanitizeMetadata(lockConflict[0])}" (${sanitizeMetadata(lockConflict[1].source)})`
-          : `already exists at ${shortenPath(collidingDiskPath!, cwd)}`;
+      if (conflict) {
+        const conflictDetail = conflict.lockedBy
+          ? `already owned by "${sanitizeMetadata(conflict.lockedBy.name)}" (${sanitizeMetadata(conflict.lockedBy.source)})`
+          : `already exists at ${shortenPath(conflict.existingPath!, cwd)}`;
         const reason = `upstream plugin name "${sanitizeMetadata(upstreamDest)}" for ${agents[agent].displayName} conflicts with a destination that is ${conflictDetail}`;
 
         // Require explicit interactive confirmation before overwriting another
@@ -450,20 +432,12 @@ async function enforceUpdateDestinations(
         }
         return { ok: false, reason };
       }
-
-      // No collision: preserve the persisted destination instead of letting
-      // upstream silently move or escalate the install unit.
-      lockedTargets[agent] = persistedPluginDest ?? null;
-      hasLockedOverride = true;
-      continue;
     }
 
-    // Same name as the locked plain skill, but upstream wrapped it in a plugin.
-    // Keep the persisted plain-skill unit during unattended updates.
-    if (persistedPluginDest === undefined) {
-      lockedTargets[agent] = null;
-      hasLockedOverride = true;
-    }
+    // Preserve the persisted destination (or plain-skill unit) instead of
+    // letting upstream silently move or escalate the install unit.
+    lockedTargets[agent] = persistedPluginDest ?? null;
+    hasLockedOverride = true;
   }
 
   return { ok: true, skill: hasLockedOverride ? { ...skill, lockedTargets } : skill };
@@ -1127,12 +1101,10 @@ async function processDownloadUpdates(
         }
         const locked = asLockedSkill(skill, name, entry.skillName);
         const hash = await sourceSkillHash(locked);
-        const currentPluginHash =
-          !locked.renamedFrom && locked.pluginRoot && entry.pluginHash
-            ? await computeSkillFolderHash(locked.pluginRoot).catch(() => null)
-            : undefined;
-        const pluginChanged =
-          entry.pluginHash !== undefined && currentPluginHash !== entry.pluginHash;
+        const pluginChanged = await hasPluginHashChanged(
+          locked.renamedFrom ? undefined : locked.pluginRoot,
+          entry.pluginHash
+        );
         const presentOnDisk = await isLockedSkillOnDisk(name, entry, isGlobal, onDisk);
         if (hash === item.hash && !pluginChanged && presentOnDisk) {
           upToDateCount++;
@@ -1630,12 +1602,7 @@ export async function pinProjectSkillCommits(names: string[], cwd: string): Prom
           () => null
         );
         if (hash !== entry.computedHash) continue;
-        if (entry.pluginHash) {
-          const actualPluginHash = skill.pluginRoot
-            ? await computeSkillFolderHash(skill.pluginRoot).catch(() => null)
-            : null;
-          if (actualPluginHash !== entry.pluginHash) continue;
-        }
+        if (await hasPluginHashChanged(skill.pluginRoot, entry.pluginHash)) continue;
         pins.push({ name, entry, commit });
       }
       return pins;
@@ -1699,14 +1666,15 @@ async function applyProjectClone(
       // Hash the clone the same way `add` records computedHash, so an
       // unchanged skill is not reinstalled.
       const locked = asLockedSkill(current, item.name, item.entry.skillName);
-      const [computedHash, currentPluginHash, presentOnDisk] = await Promise.all([
+      const [computedHash, pluginChanged, presentOnDisk] = await Promise.all([
         sourceSkillHash(locked).catch(() => null),
-        !locked.renamedFrom && locked.pluginRoot && item.entry.pluginHash
-          ? computeSkillFolderHash(locked.pluginRoot).catch(() => null)
-          : Promise.resolve(undefined),
+        hasPluginHashChanged(
+          locked.renamedFrom ? undefined : locked.pluginRoot,
+          item.entry.pluginHash
+        ),
         isLockedSkillOnDisk(item.name, item.entry, false, onDisk),
       ]);
-      return { item, skillPath, locked, computedHash, currentPluginHash, presentOnDisk };
+      return { item, skillPath, locked, computedHash, pluginChanged, presentOnDisk };
     })
   );
 
@@ -1721,9 +1689,7 @@ async function applyProjectClone(
 
   for (const hashed of hashedSkills) {
     if (!hashed) continue;
-    const { item, skillPath, locked, computedHash, currentPluginHash, presentOnDisk } = hashed;
-    const pluginChanged =
-      item.entry.pluginHash !== undefined && currentPluginHash !== item.entry.pluginHash;
+    const { item, skillPath, locked, computedHash, pluginChanged, presentOnDisk } = hashed;
     const changed =
       skillPath !== item.entry.skillPath ||
       computedHash !== item.entry.computedHash ||
@@ -1883,7 +1849,7 @@ async function applyGlobalUpdates(
         name,
         applyPluginLockFields(
           { ...entry, skillFolderHash, commit: source.resolved?.commit },
-          { targetNames: installedEntry.targetNames, pluginHash: installedEntry.pluginHash }
+          installedEntry
         )
       );
     }
@@ -2281,11 +2247,9 @@ async function updateScopeSkills(
                 : computeSkillFolderHash(join(tempDir, dirname(skillPath))),
               isLockedSkillOnDisk(name, entry, true, onDisk),
               entry.pluginHash
-                ? findSkillsDirPlugin(join(tempDir, dirname(skillPath)), tempDir)
-                    .then((plugin) =>
-                      plugin ? computeSkillFolderHash(plugin.root).catch(() => null) : null
-                    )
-                    .then((latestPluginHash) => latestPluginHash !== entry.pluginHash)
+                ? findSkillsDirPlugin(join(tempDir, dirname(skillPath)), tempDir).then((plugin) =>
+                    hasPluginHashChanged(plugin?.root, entry.pluginHash)
+                  )
                 : Promise.resolve(false),
             ]);
             return { name, entry, skillPath, latestHash, presentOnDisk, pluginChanged };

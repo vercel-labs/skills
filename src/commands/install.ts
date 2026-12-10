@@ -1,4 +1,4 @@
-import { existsSync, lstatSync } from 'fs';
+import { existsSync } from 'fs';
 import * as p from '@clack/prompts';
 import { pc } from '../ui/color.ts';
 import {
@@ -8,7 +8,12 @@ import {
   type LocalSkillLockEntry,
   type LocalSkillLockFile,
 } from '../lock/local.ts';
-import { fetchSources, installFromSource, renameSkill } from './add/pipeline.ts';
+import {
+  fetchSources,
+  findPluginDestinationConflict,
+  installFromSource,
+  renameSkill,
+} from './add/pipeline.ts';
 import { verifyCliArgs } from './args.ts';
 import { runSync } from './sync.ts';
 import {
@@ -396,21 +401,6 @@ export async function runInstallFromLock(
   }
 }
 
-function pathExistsLstat(path: string): boolean {
-  try {
-    lstatSync(path);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code !== 'ENOENT';
-  }
-}
-
-function lockSourceKey(
-  entry: Pick<LocalSkillLockEntry, 'sourceType' | 'sourceUrl' | 'source' | 'ref'>
-): string {
-  return `${entry.sourceType}\n${entry.sourceUrl || entry.source}\n${entry.ref ?? ''}`;
-}
-
 /**
  * Enforce persisted per-target destinations during non-frozen restore so an
  * upstream `plugin.json.name` change cannot overwrite another source's skill.
@@ -447,38 +437,21 @@ function enforceRestoreDestinations(
 
     // No plugin destination was previously pinned for this agent: refuse if the
     // upstream plugin name collides with another source or an existing directory.
-    const ownSource = lockSourceKey(entry);
-    const lockConflict = Object.entries(lock.skills).find(([otherKey, otherEntry]) => {
-      if (otherKey === skill.name) return false;
-      const sameSource = lockSourceKey(otherEntry) === ownSource;
-      const otherDest = otherEntry.targetNames?.[agent]
-        ? sanitizeName(otherEntry.targetNames[agent])
-        : undefined;
-      if (!sameSource) {
-        return sanitizeName(otherKey) === upstreamDest || otherDest === upstreamDest;
-      }
-      return sanitizeName(otherKey) === upstreamDest && otherDest !== upstreamDest;
+    const conflict = findPluginDestinationConflict(upstreamDest, {
+      lockKey: skill.name,
+      entry,
+      allLocks: lock.skills,
+      agent,
+      mode,
+      global: false,
+      cwd,
     });
-    if (lockConflict) {
+    if (conflict?.lockedBy) {
       throw new Error(
-        `Cannot restore ${skill.name}: upstream plugin destination "${upstreamDest}" for ${agent} conflicts with locked skill "${lockConflict[0]}" (${lockConflict[1].source})`
+        `Cannot restore ${skill.name}: upstream plugin destination "${upstreamDest}" for ${agent} conflicts with locked skill "${conflict.lockedBy.name}" (${conflict.lockedBy.source})`
       );
     }
-
-    const ownedBySibling = Object.entries(lock.skills).some(
-      ([otherKey, otherEntry]) =>
-        otherKey !== skill.name &&
-        lockSourceKey(otherEntry) === ownSource &&
-        otherEntry.targetNames?.[agent] &&
-        sanitizeName(otherEntry.targetNames[agent]) === upstreamDest
-    );
-    const agentPath = getInstallPath(upstreamDest, agent, { cwd });
-    const canonicalPath = mode !== 'copy' ? getCanonicalPath(upstreamDest, { cwd, agent }) : null;
-    if (
-      !ownedBySibling &&
-      upstreamDest !== sanitizeName(skill.name) &&
-      (pathExistsLstat(agentPath) || (canonicalPath !== null && pathExistsLstat(canonicalPath)))
-    ) {
+    if (conflict?.existingPath && upstreamDest !== sanitizeName(skill.name)) {
       throw new Error(
         `Cannot restore ${skill.name}: upstream plugin destination "${upstreamDest}" for ${agent} already exists on disk`
       );
@@ -539,11 +512,11 @@ async function linkInstalledSkills(
     const entry = lock.skills[name];
     const mode = entry?.installMode === 'copy' ? 'copy' : 'symlink';
     for (const agent of targetAgents) {
-      const targetName = entry?.targetNames?.[agent] ?? name;
-      const isPlugin = Boolean(entry?.targetNames?.[agent]);
+      const pluginTarget = entry?.targetNames?.[agent];
+      const targetName = pluginTarget ?? name;
       const path = getCanonicalPath(targetName, { cwd });
       if (existsSync(getInstallPath(targetName, agent, { cwd }))) continue;
-      const skill: Skill = isPlugin
+      const skill: Skill = pluginTarget
         ? { name, description: '', path, pluginName: targetName, pluginRoot: path }
         : { name, description: '', path };
       const result = await installSkillForAgent(skill, agent, {

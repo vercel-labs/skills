@@ -1,3 +1,4 @@
+import { lstatSync } from 'fs';
 import { p, isQuiet, silentSpinner, diagnosticDetail } from '../../ui/prompts.ts';
 import { pc } from '../../ui/color.ts';
 import { sep, join, dirname, basename, relative, isAbsolute } from 'path';
@@ -15,6 +16,8 @@ import {
 } from '../../skills/discovery.ts';
 import {
   getAgentBaseDir,
+  getCanonicalPath,
+  getInstallPath,
   getSkillInstallUnit,
   installSkillForAgent,
   installBlobSkillForAgent,
@@ -867,11 +870,81 @@ export interface FetchedSource {
   cause?: unknown;
 }
 
-/** A skill at least one target accepted, hashed as the lock files record it. */
 /** Per-target plugin destinations and plugin payload hash recorded in lock files. */
 export interface PluginLockFields {
   targetNames?: Record<string, string>;
   pluginHash?: string;
+}
+
+type LockSourceEntry = Pick<LocalSkillLockEntry, 'sourceType' | 'sourceUrl' | 'source' | 'ref'>;
+
+function lockSourceKey(entry: LockSourceEntry): string {
+  return `${entry.sourceType}\n${entry.sourceUrl || entry.source}\n${entry.ref ?? ''}`;
+}
+
+function isPathOccupied(targetPath: string): boolean {
+  try {
+    lstatSync(targetPath);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== 'ENOENT';
+  }
+}
+
+export interface PluginDestinationConflict {
+  lockedBy?: { name: string; source: string };
+  existingPath?: string;
+}
+
+/**
+ * Check whether installing a skills-dir plugin at `destName` for `agent`
+ * collides with another locked skill or an unrelated existing path on disk.
+ */
+export function findPluginDestinationConflict(
+  destName: string,
+  ctx: {
+    lockKey: string;
+    entry: LockSourceEntry;
+    allLocks: Readonly<Record<string, LockSourceEntry & { targetNames?: Record<string, string> }>>;
+    agent: AgentType;
+    subagent?: string;
+    mode: InstallMode;
+    global: boolean;
+    cwd: string;
+  }
+): PluginDestinationConflict | null {
+  const { lockKey, entry, allLocks, agent, subagent, mode, global, cwd } = ctx;
+  const ownSource = lockSourceKey(entry);
+  let ownedBySibling = false;
+
+  for (const [otherKey, otherEntry] of Object.entries(allLocks)) {
+    if (otherKey === lockKey) continue;
+    const sameSource = lockSourceKey(otherEntry) === ownSource;
+    const otherDest = otherEntry.targetNames?.[agent]
+      ? sanitizeName(otherEntry.targetNames[agent])
+      : undefined;
+    if (!sameSource) {
+      if (sanitizeName(otherKey) === destName || otherDest === destName) {
+        return { lockedBy: { name: otherKey, source: otherEntry.source } };
+      }
+    } else if (otherDest === destName) {
+      ownedBySibling = true;
+    } else if (sanitizeName(otherKey) === destName) {
+      return { lockedBy: { name: otherKey, source: otherEntry.source } };
+    }
+  }
+
+  if (ownedBySibling) return null;
+
+  const agentPath = getInstallPath(destName, agent, { global, cwd, eveSubagent: subagent });
+  if (isPathOccupied(agentPath)) return { existingPath: agentPath };
+
+  if (mode !== 'copy') {
+    const canonicalPath = getCanonicalPath(destName, { global, cwd, agent, eveSubagent: subagent });
+    if (isPathOccupied(canonicalPath)) return { existingPath: canonicalPath };
+  }
+
+  return null;
 }
 
 /**
@@ -934,11 +1007,9 @@ export async function frozenPluginLockEntry(
 }
 
 /** A skill at least one target accepted, hashed as the lock files record it. */
-export interface InstalledSkill {
+export interface InstalledSkill extends PluginLockFields {
   skill: Skill;
   hash: string;
-  targetNames?: Record<string, string>;
-  pluginHash?: string;
 }
 
 export interface FetchedInstallOutcome {
