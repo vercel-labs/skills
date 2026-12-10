@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { stripVTControlCharacters } from 'node:util';
+import { getSearchApiBase } from '../sources/search.ts';
 import { parseFindOptions, runFind, searchSkills, searchSkillsAPI } from './find.ts';
 import * as detectAgent from '../agents/detect.ts';
 
@@ -245,5 +246,48 @@ describe('searchSkills', () => {
     const output = log.mock.calls.map((args) => args.join(' ')).join('\n');
     expect(output).toContain('No skills matched every term');
     expect(output).toContain('owner/repo@next-bundle-optimizer');
+  });
+
+  it('uses normalized and sanitized SKILLS_API_URL for search requests and rendered links', async () => {
+    const fetchMock = stubSearch({
+      react: [skill('react-best-practices')],
+    });
+    vi.stubEnv('SKILLS_API_URL', '\x1b[31mhttps://hub.internal.example/skills///\x1b[0m\n');
+    vi.stubEnv('DISABLE_TELEMETRY', '1');
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+    await runFind(['react']);
+
+    expect(fetchMock.mock.calls[0]?.[0]).toBe(
+      'https://hub.internal.example/skills/api/search?q=react'
+    );
+    const output = log.mock.calls.map((args) => args.join(' ')).join('\n');
+    expect(output).toContain('https://hub.internal.example/skills/owner/repo/react-best-practices');
+    expect(output).not.toContain('https://skills.sh');
+    expect(output).not.toContain('\x1b[31m');
+  });
+});
+
+describe('getSearchApiBase', () => {
+  it('defaults to https://skills.sh when unset, blank, or only slashes', () => {
+    vi.stubEnv('SKILLS_API_URL', '');
+    expect(getSearchApiBase()).toBe('https://skills.sh');
+
+    vi.stubEnv('SKILLS_API_URL', '   ');
+    expect(getSearchApiBase()).toBe('https://skills.sh');
+
+    vi.stubEnv('SKILLS_API_URL', '///');
+    expect(getSearchApiBase()).toBe('https://skills.sh');
+  });
+
+  it('strips trailing slashes and terminal escape sequences', () => {
+    vi.stubEnv('SKILLS_API_URL', 'https://hub.internal.example///');
+    expect(getSearchApiBase()).toBe('https://hub.internal.example');
+
+    vi.stubEnv(
+      'SKILLS_API_URL',
+      '\x1b]8;;https://evil.example\x07https://hub.internal.example/sub/\x1b]8;;\x07'
+    );
+    expect(getSearchApiBase()).toBe('https://hub.internal.example/sub');
   });
 });

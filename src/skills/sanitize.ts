@@ -3,26 +3,124 @@
  * and sanitize skill names into safe filesystem directory names.
  */
 
-// OSC sequences: ESC] ... terminated by BEL (\x07) or ST (ESC\) — stripped first (longest match)
-const OSC_RE = /\x1b\][\s\S]*?(?:\x07|\x1b\\)/g;
-// DCS, PM, APC sequences: ESC P|^|_ ... terminated by ST (ESC\)
-const DCS_PM_APC_RE = /\x1b[P^_][\s\S]*?(?:\x1b\\)/g;
-// CSI sequences: ESC[ followed by parameter, intermediate, and final bytes
-const CSI_RE = /\x1b\[[\x30-\x3f]*[\x20-\x2f]*[\x40-\x7e]/g;
-// Simple two-byte escape sequences (e.g. DECSC/DECRC/RIS)
-const SIMPLE_ESC_RE = /\x1b[\x20-\x7e]/g;
-// C1 control codes (8-bit equivalents of ESC sequences)
-const C1_RE = /[\x80-\x9f]/g;
-// Raw control characters except tab (\x09) and newline (\x0a)
-const CONTROL_RE = /[\x00-\x08\x0b-\x1f\x7f]/g;
-
-const TERMINAL_ESCAPE_PATTERNS = [OSC_RE, DCS_PM_APC_RE, CSI_RE, SIMPLE_ESC_RE, C1_RE, CONTROL_RE];
-
 const GRAPHEME_SEGMENTER = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
 
-/** Strip all terminal escape sequences and dangerous control characters from untrusted input. */
+/**
+ * Strip all terminal escape sequences and dangerous control characters from untrusted input.
+ * Parses in a single O(n) pass with cached terminator positions so repeated unterminated
+ * OSC/DCS/PM/APC introducers cannot cause quadratic backtracking.
+ */
 export function stripTerminalEscapes(str: string): string {
-  return TERMINAL_ESCAPE_PATTERNS.reduce((result, pattern) => result.replace(pattern, ''), str);
+  const len = str.length;
+  let out = '';
+  let chunkStart = 0;
+  // -2 = not searched yet, -1 = none remaining in the tail of the string.
+  let nextBel = -2;
+  let nextSt = -2;
+
+  for (let i = 0; i < len;) {
+    const code = str.charCodeAt(i);
+
+    if (code === 0x1b) {
+      if (i > chunkStart) out += str.slice(chunkStart, i);
+
+      if (i + 1 >= len) {
+        i += 1;
+        chunkStart = i;
+        continue;
+      }
+
+      const next = str.charCodeAt(i + 1);
+
+      if (next === 0x5d) {
+        // OSC: ESC ] ... terminated by BEL (\x07) or ST (ESC \)
+        const start = i + 2;
+        if (nextBel !== -1 && nextBel < start) {
+          nextBel = str.indexOf('\x07', start);
+        }
+        if (nextSt !== -1 && nextSt < start) {
+          nextSt = str.indexOf('\x1b\\', start);
+        }
+
+        if (nextBel !== -1 && (nextSt === -1 || nextBel < nextSt)) {
+          i = nextBel + 1;
+        } else if (nextSt !== -1) {
+          i = nextSt + 2;
+        } else {
+          // Unterminated OSC: strip the two-byte introducer ESC ]
+          i = start;
+        }
+        chunkStart = i;
+        continue;
+      }
+
+      if (next === 0x50 || next === 0x5e || next === 0x5f) {
+        // DCS (ESC P), PM (ESC ^), APC (ESC _): ... terminated by ST (ESC \)
+        const start = i + 2;
+        if (nextSt !== -1 && nextSt < start) {
+          nextSt = str.indexOf('\x1b\\', start);
+        }
+
+        i = nextSt !== -1 ? nextSt + 2 : start;
+        chunkStart = i;
+        continue;
+      }
+
+      if (next === 0x5b) {
+        // CSI: ESC [ followed by parameter (0x30-0x3f), intermediate (0x20-0x2f), final (0x40-0x7e)
+        let j = i + 2;
+        while (j < len) {
+          const c = str.charCodeAt(j);
+          if (c < 0x30 || c > 0x3f) break;
+          j++;
+        }
+        while (j < len) {
+          const c = str.charCodeAt(j);
+          if (c < 0x20 || c > 0x2f) break;
+          j++;
+        }
+        if (j < len) {
+          const c = str.charCodeAt(j);
+          if (c >= 0x40 && c <= 0x7e) {
+            i = j + 1;
+            chunkStart = i;
+            continue;
+          }
+        }
+        // Unterminated or malformed CSI: strip the two-byte introducer ESC [
+        i += 2;
+        chunkStart = i;
+        continue;
+      }
+
+      if (next >= 0x20 && next <= 0x7e) {
+        // Simple two-byte escape sequence (e.g. DECSC/DECRC/RIS)
+        i += 2;
+        chunkStart = i;
+        continue;
+      }
+
+      // Lone ESC followed by control/non-ASCII char: strip only ESC so the next
+      // character is handled independently and cannot rebuild an escape sequence.
+      i += 1;
+      chunkStart = i;
+      continue;
+    }
+
+    // Strip C1 control codes (0x80-0x9f) and C0/DEL control chars except tab (\x09) and newline (\x0a)
+    if ((code <= 0x1f && code !== 0x09 && code !== 0x0a) || (code >= 0x7f && code <= 0x9f)) {
+      if (i > chunkStart) out += str.slice(chunkStart, i);
+      i += 1;
+      chunkStart = i;
+      continue;
+    }
+
+    i += 1;
+  }
+
+  if (chunkStart === 0) return str;
+  if (chunkStart < len) out += str.slice(chunkStart);
+  return out;
 }
 
 /** Sanitize skill metadata (name, description, etc.) for single-line terminal display. */
