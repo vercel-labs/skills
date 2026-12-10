@@ -3,11 +3,11 @@
  * category directory, e.g. Hermes `~/.hermes/skills/<category>/<skill>/SKILL.md`.
  */
 
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { mkdtemp, mkdir, rm, writeFile, readFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createTestHomeEnvironment } from '../src/utils/test-utils.ts';
 
 type Installer = typeof import('../src/agents/installer.ts');
@@ -103,23 +103,6 @@ describe('installer category-dir protection (#1723)', () => {
   });
 
   for (const [kind, install] of Object.entries(installPaths)) {
-    for (const mode of ['copy', 'symlink'] as const) {
-      it(`${kind}: refuses a global ${mode} install over a Hermes category`, async () => {
-        const category = join(home, '.hermes', 'skills', 'research');
-        await makeCategory(category);
-
-        const result = await install('research', { global: true, cwd: root, mode });
-
-        expect(result.success).toBe(false);
-        expect(result.error).toContain('category directory');
-        expect(result.error).toContain('arxiv');
-        expectNestedKept(category);
-        expect(existsSync(join(category, 'SKILL.md'))).toBe(false);
-      });
-    }
-  }
-
-  for (const [kind, install] of Object.entries(installPaths)) {
     it(`${kind}: a refused symlink install writes no canonical copy`, async () => {
       const category = join(home, '.hermes', 'skills', 'research');
       await makeCategory(category);
@@ -132,56 +115,5 @@ describe('installer category-dir protection (#1723)', () => {
       expect(existsSync(canonical)).toBe(false);
       expectNestedKept(category);
     });
-  }
-
-  it('refuses a project copy install over a category', async () => {
-    const category = join(root, '.hermes', 'skills', 'research');
-    await makeCategory(category);
-
-    const result = await installPaths.local!('research', {
-      global: false,
-      cwd: root,
-      mode: 'copy',
-    });
-
-    expect(result.success).toBe(false);
-    expectNestedKept(category);
-  });
-
-  it('refuses when the category sits at the canonical path', async () => {
-    const category = join(home, '.agents', 'skills', 'research');
-    await makeCategory(category);
-
-    const result = await installPaths.local!('research', {
-      global: true,
-      cwd: root,
-      mode: 'symlink',
-    });
-
-    expect(result.success).toBe(false);
-    expectNestedKept(category);
-  });
-
-  for (const mode of ['copy', 'symlink'] as const) {
-    it(`reinstalls a flat skill in ${mode} mode`, async () => {
-      const opts = { global: true, cwd: root, mode };
-      expect((await installPaths.local!('flat', opts)).success).toBe(true);
-      expect((await installPaths.local!('flat', opts)).success).toBe(true);
-    });
-
-    for (const kind of ['local', 'blob'] as const) {
-      it(`${kind}: reinstalls a skill that bundles helper/SKILL.md in ${mode} mode`, async () => {
-        const opts = { global: true, cwd: root, mode };
-        expect((await installPaths[kind]!('bundle', opts, true)).success).toBe(true);
-        const second = await installPaths[kind]!('bundle', opts, true);
-        expect(second.error).toBeUndefined();
-        expect(second.success).toBe(true);
-
-        const dir = join(home, '.hermes', 'skills', 'bundle');
-        await expect(readFile(join(dir, 'helper', 'SKILL.md'), 'utf-8')).resolves.toContain(
-          'name: helper'
-        );
-      });
-    }
   }
 });

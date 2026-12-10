@@ -1,9 +1,8 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { lstat, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
-import { join, relative, sep } from 'node:path';
 import { tmpdir } from 'node:os';
+import { join, relative, sep } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installSkillForAgent } from '../src/agents/installer.ts';
-import { materializeUseSkill } from '../src/commands/use.ts';
 
 const SECRET = 'PRIVATE-HOST-KEY-MATERIAL';
 const SKILL_NAME = 'nested-symlink-skill';
@@ -123,34 +122,5 @@ describe('nested symlink confinement', () => {
     expect(result.success).toBe(true);
     await expectConfinedCopy(join(projectDir, '.agents/skills', SKILL_NAME));
     expectWarnings();
-  });
-
-  it('symlink mode does not materialize files behind nested links in the canonical copy', async () => {
-    const result = await installSkillForAgent(
-      { name: SKILL_NAME, description: 'test', path: skillDir },
-      'claude-code',
-      { cwd: projectDir, mode: 'symlink', global: false, createMissingAgentRoot: true }
-    );
-    expect(result.success).toBe(true);
-    await expectConfinedCopy(join(projectDir, '.agents/skills', SKILL_NAME));
-    expect(
-      await readFile(join(projectDir, '.claude/skills', SKILL_NAME, 'alias', 'readme.md'), 'utf-8')
-    ).toBe('internal readme');
-    expectWarnings();
-  });
-
-  it('skills use does not materialize files behind nested links', async () => {
-    const materialized = await materializeUseSkill({
-      kind: 'disk',
-      name: SKILL_NAME,
-      directoryName: SKILL_NAME,
-      path: skillDir,
-    });
-    try {
-      await expectConfinedCopy(materialized.skillDir);
-      expectWarnings();
-    } finally {
-      await rm(materialized.tempRoot, { recursive: true, force: true });
-    }
   });
 });

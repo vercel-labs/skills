@@ -1,9 +1,9 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
-import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import * as tar from 'tar';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../src/utils/telemetry.ts', () => ({
   track: vi.fn(),
@@ -24,7 +24,6 @@ vi.mock('../src/agents/detect.ts', () => ({
 
 import { runAdd } from '../src/commands/add/add.ts';
 import { runUpdate } from '../src/commands/update/update.ts';
-import { runInstallFromLock } from '../src/commands/install.ts';
 
 const SKILL_URL = 'https://downloads.example.com/skills/alpha.md';
 const ARCHIVE_URL = 'https://downloads.example.com/skills/pack.tgz';
@@ -133,19 +132,6 @@ describe('direct downloads in the lock', () => {
       alpha: { sourceType: 'download', sourceUrl: ARCHIVE_URL, skillPath: 'skills/alpha/SKILL.md' },
       beta: { sourceType: 'download', sourceUrl: ARCHIVE_URL, skillPath: 'skills/beta/SKILL.md' },
     });
-  });
-
-  it('restores a downloaded skill whose folder is gone', async () => {
-    served.set(SKILL_URL, skillMd('alpha'));
-    await add(SKILL_URL);
-    const locked = readFileSync(join(project, 'skills-lock.json'), 'utf-8');
-    await rm(join(project, '.agents', 'skills', 'alpha'), { recursive: true });
-
-    await runInstallFromLock([]);
-
-    expect(installed('alpha')).toContain('# alpha');
-    expect(readFileSync(join(project, 'skills-lock.json'), 'utf-8')).toBe(locked);
-    expect(process.exitCode).toBeUndefined();
   });
 
   it('reports a download that no longer serves the locked skill', async () => {

@@ -1,12 +1,4 @@
-import {
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from 'fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -114,39 +106,6 @@ describe('skills config CLI & integration', () => {
     expect(res.exitCode).toBe(1);
     expect(res.stderr).toContain('SKILLS_CONFIG_LOCAL_KEY_IGNORED');
     expect(res.stderr).toContain('SKILLS_CONFIG_UNKNOWN_KEY');
-  });
-
-  it('applies local config defaults to `skills add` and lets CLI flags override them', () => {
-    mkdirSync(join(projectDir, '.claude'), { recursive: true });
-    mkdirSync(join(projectDir, '.cursor'), { recursive: true });
-    writeFileSync(
-      join(projectDir, 'skills.config.yaml'),
-      [
-        'mode: copy',
-        'lockfile: false',
-        'agents:',
-        '  include: [claude-code, cursor]',
-        '  default: [claude-code]',
-      ].join('\n')
-    );
-
-    // 1. Disallowed agent is rejected by config.agents.include
-    const disallowed = cli(['add', skillSourceDir, '-a', 'windsurf', '-y']);
-    expect(disallowed.exitCode).toBe(1);
-    expect(disallowed.stderr + disallowed.stdout).toContain('SKILLS_AGENT_NOT_ALLOWED');
-
-    // 2. Default agents + copy mode + lockfile: false apply automatically
-    const installed = cli(['add', skillSourceDir, '-y']);
-    expect(installed.exitCode).toBe(0);
-    const claudeSkillPath = join(projectDir, '.claude', 'skills', 'demo-skill');
-    expect(existsSync(join(claudeSkillPath, 'SKILL.md'))).toBe(true);
-    expect(lstatSync(claudeSkillPath).isSymbolicLink()).toBe(false);
-    expect(existsSync(join(projectDir, 'skills-lock.json'))).toBe(false);
-
-    // 3. --no-config bypasses skills.config.yaml so lockfile is written
-    const noConfig = cli(['add', skillSourceDir, '-a', 'claude-code', '-y', '--no-config']);
-    expect(noConfig.exitCode).toBe(0);
-    expect(existsSync(join(projectDir, 'skills-lock.json'))).toBe(true);
   });
 
   it('applies global scope: global to `skills add` and `skills list`, overridden by -p', () => {

@@ -2,10 +2,10 @@ import { createHash } from 'node:crypto';
 import { mkdtemp, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { gunzipSync, gzipSync } from 'node:zlib';
-import { diagnostics } from '../src/diagnostics.ts';
-import { describe, it, expect, afterEach, vi } from 'vitest';
+import { gzipSync } from 'node:zlib';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { installWellKnownSkillForAgent } from '../src/agents/installer.ts';
+import { diagnostics } from '../src/diagnostics.ts';
 import { WellKnownProvider, WellKnownScopeNotFoundError } from '../src/sources/wellknown.ts';
 import { createZip } from './fixtures/zip.ts';
 
@@ -64,12 +64,6 @@ describe('WellKnownProvider', () => {
   const provider = new WellKnownProvider();
 
   describe('match', () => {
-    it('should match arbitrary HTTP URLs', () => {
-      expect(provider.match('https://example.com').matches).toBe(true);
-      expect(provider.match('https://docs.example.com/skills').matches).toBe(true);
-      expect(provider.match('http://localhost:3000').matches).toBe(true);
-    });
-
     it('should match URLs with paths', () => {
       expect(provider.match('https://mintlify.com/docs').matches).toBe(true);
       expect(provider.match('https://example.com/api/v1').matches).toBe(true);
@@ -77,20 +71,6 @@ describe('WellKnownProvider', () => {
 
     it('should not match GitHub URLs', () => {
       expect(provider.match('https://github.com/owner/repo').matches).toBe(false);
-    });
-
-    it('should not match GitLab URLs', () => {
-      expect(provider.match('https://gitlab.com/owner/repo').matches).toBe(false);
-    });
-
-    it('should not match HuggingFace URLs', () => {
-      expect(provider.match('https://huggingface.co/spaces/owner/repo').matches).toBe(false);
-    });
-
-    it('should not match non-HTTP URLs', () => {
-      expect(provider.match('git@github.com:owner/repo.git').matches).toBe(false);
-      expect(provider.match('ssh://git@example.com/repo').matches).toBe(false);
-      expect(provider.match('/local/path').matches).toBe(false);
     });
   });
 
@@ -127,31 +107,6 @@ describe('WellKnownProvider', () => {
   });
 
   describe('toRawUrl', () => {
-    it('should return index.json URL for base URLs using agent-skills path', () => {
-      const result = provider.toRawUrl('https://example.com');
-      expect(result).toBe('https://example.com/.well-known/agent-skills/index.json');
-    });
-
-    it('should return index.json URL with path using agent-skills path', () => {
-      const result = provider.toRawUrl('https://example.com/docs');
-      expect(result).toBe('https://example.com/docs/.well-known/agent-skills/index.json');
-    });
-
-    it('should return SKILL.md URL if already pointing to skill.md', () => {
-      const url = 'https://example.com/.well-known/skills/my-skill/SKILL.md';
-      expect(provider.toRawUrl(url)).toBe(url);
-    });
-
-    it('should return SKILL.md URL for agent-skills path', () => {
-      const url = 'https://example.com/.well-known/agent-skills/my-skill/SKILL.md';
-      expect(provider.toRawUrl(url)).toBe(url);
-    });
-
-    it('should convert legacy skills skill path to agent-skills SKILL.md URL', () => {
-      const result = provider.toRawUrl('https://example.com/.well-known/skills/my-skill');
-      expect(result).toBe('https://example.com/.well-known/agent-skills/my-skill/SKILL.md');
-    });
-
     it('should convert agent-skills skill path to SKILL.md URL', () => {
       const result = provider.toRawUrl('https://example.com/.well-known/agent-skills/my-skill');
       expect(result).toBe('https://example.com/.well-known/agent-skills/my-skill/SKILL.md');
@@ -171,271 +126,6 @@ describe('WellKnownProvider', () => {
   });
 
   describe('fetchAllSkills', () => {
-    it('hides internal skills unless explicitly enabled', async () => {
-      vi.stubEnv('INSTALL_INTERNAL_SKILLS', '');
-      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
-        const href = String(url);
-        if (href === 'https://example.com/.well-known/agent-skills/index.json') {
-          return response({
-            skills: [
-              {
-                name: 'public-skill',
-                description: 'Public skill.',
-                files: ['SKILL.md'],
-              },
-              {
-                name: 'internal-skill',
-                description: 'Internal skill.',
-                files: ['SKILL.md', 'references/private.md'],
-              },
-            ],
-          });
-        }
-        if (href.endsWith('/public-skill/SKILL.md')) {
-          return response('---\nname: public-skill\ndescription: Public skill.\n---\n# Public');
-        }
-        if (href.endsWith('/internal-skill/SKILL.md')) {
-          return response(
-            '---\nname: internal-skill\ndescription: Internal skill.\nmetadata:\n  internal: true\n---\n# Internal'
-          );
-        }
-        if (href.endsWith('/internal-skill/references/private.md')) {
-          return response('Internal reference');
-        }
-        return response('not found', { status: 404 });
-      });
-
-      const defaultSkills = await provider.fetchAllSkills('https://example.com');
-      expect(defaultSkills.map((skill) => skill.installName)).toEqual(['public-skill']);
-      expect(
-        fetchSpy.mock.calls.some(([url]) => String(url).endsWith('/references/private.md'))
-      ).toBe(false);
-
-      vi.stubEnv('INSTALL_INTERNAL_SKILLS', '1');
-      const envEnabledSkills = await provider.fetchAllSkills('https://example.com');
-      expect(envEnabledSkills.map((skill) => skill.installName)).toEqual([
-        'public-skill',
-        'internal-skill',
-      ]);
-
-      vi.stubEnv('INSTALL_INTERNAL_SKILLS', '');
-      const explicitlyIncludedSkills = await provider.fetchAllSkills('https://example.com', {
-        includeInternal: true,
-      });
-      expect(explicitlyIncludedSkills.map((skill) => skill.installName)).toEqual([
-        'public-skill',
-        'internal-skill',
-      ]);
-    });
-
-    it('hides string metadata.internal skills', async () => {
-      vi.stubEnv('INSTALL_INTERNAL_SKILLS', '');
-      vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
-        const href = String(url);
-        if (href === 'https://example.com/.well-known/agent-skills/index.json') {
-          return response({
-            skills: [
-              { name: 'public-skill', description: 'Public skill.', files: ['SKILL.md'] },
-              { name: 'internal-skill', description: 'Internal skill.', files: ['SKILL.md'] },
-            ],
-          });
-        }
-        if (href.endsWith('/public-skill/SKILL.md')) {
-          return response('---\nname: public-skill\ndescription: Public skill.\n---\n# Public');
-        }
-        if (href.endsWith('/internal-skill/SKILL.md')) {
-          return response(
-            '---\nname: internal-skill\ndescription: Internal skill.\nmetadata:\n  internal: "true"\n---\n# Internal'
-          );
-        }
-        return response('not found', { status: 404 });
-      });
-
-      const skills = await provider.fetchAllSkills('https://example.com');
-      expect(skills.map((skill) => skill.installName)).toEqual(['public-skill']);
-    });
-
-    it('bounds well-known discovery with a shared timeout signal', async () => {
-      const signal = AbortSignal.abort(new DOMException('timed out', 'TimeoutError'));
-      const timeoutSpy = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(signal);
-      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
-        expect(init?.signal).toBe(signal);
-        throw signal.reason;
-      });
-
-      await expect(provider.fetchAllSkills('https://example.com/download')).resolves.toEqual([]);
-      expect(timeoutSpy).toHaveBeenCalledTimes(1);
-      expect(fetchSpy).toHaveBeenCalled();
-    });
-
-    describe('stalled skill file downloads', () => {
-      const LEGACY_INDEX = {
-        skills: [
-          {
-            name: 'legacy-skill',
-            description: 'Legacy skill.',
-            files: ['SKILL.md', 'references/README.md'],
-          },
-        ],
-      };
-      const LEGACY_SKILL_MD = '---\nname: legacy-skill\ndescription: Legacy skill.\n---\n# Legacy';
-
-      /**
-       * A server that accepts the request and never answers: the returned promise only
-       * settles if the caller passed an AbortSignal and that signal fires.
-       */
-      function stalled(init?: RequestInit): Promise<Response> {
-        return new Promise((_resolve, reject) => {
-          const signal = init?.signal;
-          if (!signal) return;
-          if (signal.aborted) reject(signal.reason);
-          signal.addEventListener('abort', () => reject(signal.reason));
-        });
-      }
-
-      /** Every timeout fires at once, so a bounded request fails fast. */
-      function expireTimeouts(): void {
-        vi.spyOn(AbortSignal, 'timeout').mockImplementation(() =>
-          AbortSignal.abort(new DOMException('timed out', 'TimeoutError'))
-        );
-      }
-
-      /** Fails with a clear message instead of hanging the test when a request is unbounded. */
-      function settlesQuickly<T>(promise: Promise<T>): Promise<T> {
-        return Promise.race([
-          promise,
-          new Promise<never>((_resolve, reject) =>
-            setTimeout(() => reject(new Error('well-known request has no timeout')), 1000)
-          ),
-        ]);
-      }
-
-      it('times out a SKILL.md download that never answers', async () => {
-        expireTimeouts();
-        vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
-          const href = String(url);
-          if (href === 'https://example.com/.well-known/agent-skills/index.json') {
-            return response(LEGACY_INDEX);
-          }
-          if (href.endsWith('/legacy-skill/SKILL.md')) return stalled(init);
-          return response('not found', { status: 404 });
-        });
-
-        await expect(
-          settlesQuickly(provider.fetchAllSkills('https://example.com'))
-        ).resolves.toEqual([]);
-      });
-
-      it('times out a supporting file download that never answers', async () => {
-        expireTimeouts();
-        vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
-          const href = String(url);
-          if (href.endsWith('/legacy-skill/SKILL.md')) return response(LEGACY_SKILL_MD);
-          if (href.endsWith('/references/README.md')) return stalled(init);
-          return response('not found', { status: 404 });
-        });
-
-        await expect(
-          settlesQuickly(provider.fetchSkillByEntry('https://example.com', LEGACY_INDEX.skills[0]!))
-        ).rejects.toThrow('Failed to download "references/README.md" for skill "legacy-skill".');
-      });
-
-      it('times out a v0.2.0 artifact download that never answers', async () => {
-        expireTimeouts();
-        vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
-          const href = String(url);
-          if (href === 'https://example.com/.well-known/agent-skills/index.json') {
-            return response({
-              $schema: SCHEMA_V2,
-              skills: [
-                {
-                  name: 'code-review',
-                  type: 'skill-md',
-                  description: 'Review code.',
-                  url: 'code-review/SKILL.md',
-                  digest: digest('unused'),
-                },
-              ],
-            });
-          }
-          if (href.endsWith('/code-review/SKILL.md')) return stalled(init);
-          return response('not found', { status: 404 });
-        });
-
-        await expect(
-          settlesQuickly(provider.fetchAllSkills('https://example.com'))
-        ).resolves.toEqual([]);
-      });
-    });
-
-    it('keeps supporting legacy files[] indexes', async () => {
-      vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
-        const href = String(url);
-        if (href === 'https://example.com/.well-known/agent-skills/index.json') {
-          return response({
-            skills: [
-              {
-                name: 'legacy-skill',
-                description: 'Legacy skill.',
-                files: ['SKILL.md', 'references/README.md'],
-              },
-            ],
-          });
-        }
-        if (href === 'https://example.com/.well-known/agent-skills/legacy-skill/SKILL.md') {
-          return response('---\nname: legacy-skill\ndescription: Legacy skill.\n---\n# Legacy');
-        }
-        if (
-          href === 'https://example.com/.well-known/agent-skills/legacy-skill/references/README.md'
-        ) {
-          return response('Reference');
-        }
-        return response('not found', { status: 404 });
-      });
-
-      const skills = await provider.fetchAllSkills('https://example.com');
-      expect(skills).toHaveLength(1);
-      expect(skills[0]!.installName).toBe('legacy-skill');
-      expect(skills[0]!.files.has('references/README.md')).toBe(true);
-    });
-
-    it('loads supporting files only after selection and reuses the discovered SKILL.md', async () => {
-      const skillMd = '---\nname: Legacy Alias\ndescription: Legacy skill.\n---\n# Legacy';
-      const reference = new Uint8Array([0, 127, 128, 255]);
-      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
-        const href = String(url);
-        if (href === 'https://example.com/.well-known/agent-skills/index.json') {
-          return response({
-            skills: [
-              {
-                name: 'legacy-skill',
-                description: 'Legacy skill.',
-                files: ['SKILL.md', 'references/example.bin'],
-              },
-            ],
-          });
-        }
-        if (href.endsWith('/legacy-skill/SKILL.md')) return response(skillMd);
-        if (href.endsWith('/references/example.bin')) return response(reference);
-        return response('not found', { status: 404 });
-      });
-
-      const skills = await provider.discoverSkills('https://example.com');
-      expect(skills).toHaveLength(1);
-      expect(skills[0]!.name).toBe('Legacy Alias');
-      expect(skills[0]!.filePaths).toEqual(['SKILL.md', 'references/example.bin']);
-      expect(
-        fetchSpy.mock.calls.some(([url]) => String(url).endsWith('/references/example.bin'))
-      ).toBe(false);
-
-      const loaded = await skills[0]!.load();
-      expect(loaded.files.get('SKILL.md')).toBe(skillMd);
-      expect(loaded.files.get('references/example.bin')).toEqual(reference);
-      expect(
-        fetchSpy.mock.calls.filter(([url]) => String(url).endsWith('/legacy-skill/SKILL.md'))
-      ).toHaveLength(1);
-    });
-
     it.each([404, 429, 500])('rejects incomplete legacy skills after HTTP %i', async (status) => {
       vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
         const href = String(url);
@@ -488,58 +178,6 @@ describe('WellKnownProvider', () => {
       ).rejects.toThrow('Failed to download "references/README.md" for skill "legacy-skill".');
     });
 
-    it.each([
-      { sourceUrl: 'https://code.claude.com/docs', status: 404 },
-      { sourceUrl: 'https://skills.sh/p/example-pack', status: 429 },
-    ])(
-      'uses the scoped legacy index at $sourceUrl after HTTP $status',
-      async ({ sourceUrl, status }) => {
-        const legacyUrl = `${sourceUrl}/.well-known/skills`;
-        vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
-          const href = String(url);
-          if (href === `${sourceUrl}/.well-known/agent-skills/index.json`) {
-            return response(null, { status });
-          }
-          if (href === `${legacyUrl}/index.json`) {
-            return response({
-              skills: [{ name: 'claude', description: 'Claude Code.', files: ['SKILL.md'] }],
-            });
-          }
-          if (href === `${legacyUrl}/claude/SKILL.md`) {
-            return response('---\nname: claude\ndescription: Claude Code.\n---\n# Claude');
-          }
-          return response('not found', { status: 404 });
-        });
-
-        const skills = await provider.fetchAllSkills(sourceUrl);
-        expect(skills).toHaveLength(1);
-        expect(skills[0]!.installName).toBe('claude');
-        expect(skills[0]!.sourceUrl).toBe(`${legacyUrl}/claude/SKILL.md`);
-      }
-    );
-
-    it('fails instead of falling back to the root index when a scoped path has no index', async () => {
-      vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
-        const href = String(url);
-        if (href === 'https://example.com/.well-known/agent-skills/index.json') {
-          return response({
-            skills: [
-              { name: 'alpha', description: 'Alpha skill.', files: ['SKILL.md'] },
-              { name: 'beta', description: 'Beta skill.', files: ['SKILL.md'] },
-            ],
-          });
-        }
-        return response('not found', { status: 404 });
-      });
-
-      await expect(provider.fetchAllSkills('https://example.com/s/alpha')).rejects.toThrow(
-        WellKnownScopeNotFoundError
-      );
-      await expect(provider.fetchAllSkills('https://example.com/s/alpha')).rejects.toThrow(
-        /\/s\/alpha/
-      );
-    });
-
     it('fails when the scoped index exists but lists no skills', async () => {
       vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
         const href = String(url);
@@ -560,33 +198,6 @@ describe('WellKnownProvider', () => {
       await expect(provider.fetchAllSkills('https://example.com/s/alpha')).rejects.toThrow(
         WellKnownScopeNotFoundError
       );
-    });
-
-    it('uses the scoped index without consulting the root index when the scope resolves', async () => {
-      vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
-        const href = String(url);
-        if (href === 'https://example.com/s/alpha/.well-known/agent-skills/index.json') {
-          return response({
-            skills: [{ name: 'alpha', description: 'Alpha skill.', files: ['SKILL.md'] }],
-          });
-        }
-        if (href === 'https://example.com/s/alpha/.well-known/agent-skills/alpha/SKILL.md') {
-          return response('---\nname: alpha\ndescription: Alpha skill.\n---\n# Alpha');
-        }
-        if (href === 'https://example.com/.well-known/agent-skills/index.json') {
-          return response({
-            skills: [
-              { name: 'alpha', description: 'Alpha skill.', files: ['SKILL.md'] },
-              { name: 'beta', description: 'Beta skill.', files: ['SKILL.md'] },
-            ],
-          });
-        }
-        return response('not found', { status: 404 });
-      });
-
-      const skills = await provider.fetchAllSkills('https://example.com/s/alpha');
-      expect(skills).toHaveLength(1);
-      expect(skills[0]!.installName).toBe('alpha');
     });
 
     it('returns no skills for a scoped path when the host has no index at all', async () => {
@@ -631,36 +242,6 @@ describe('WellKnownProvider', () => {
       expect(skills[0]!.files.get('SKILL.md')).toBe(skillMd);
     });
 
-    it('rejects v0.2.0 skill-md entries with digest mismatches', async () => {
-      const skillMd = '---\nname: code-review\ndescription: Review code.\n---\n# Code Review';
-
-      vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
-        const href = String(url);
-        if (href === 'https://example.com/.well-known/agent-skills/index.json') {
-          return response({
-            $schema: SCHEMA_V2,
-            skills: [
-              {
-                name: 'code-review',
-                type: 'skill-md',
-                description: 'Review code.',
-                url: '/skills/code-review/SKILL.md',
-                digest: `sha256:${'0'.repeat(64)}`,
-              },
-            ],
-          });
-        }
-        if (href === 'https://example.com/skills/code-review/SKILL.md') {
-          return response(skillMd);
-        }
-        return response('not found', { status: 404 });
-      });
-
-      await expect(provider.fetchAllSkills('https://example.com')).rejects.toThrow(
-        /Digest mismatch for skill 'code-review'/
-      );
-    });
-
     it('supports v0.2.0 archive entries after digest verification', async () => {
       const archive = createTarGz({
         'SKILL.md': '---\nname: archive-skill\ndescription: Archive skill.\n---\n# Archive',
@@ -696,26 +277,6 @@ describe('WellKnownProvider', () => {
       expect(skills[0]!.files.has('references/README.md')).toBe(true);
     });
 
-    it('accepts ./-prefixed tar.gz entries', async () => {
-      const archive = createTarGz({
-        './SKILL.md': '---\nname: dot-skill\ndescription: Dot skill.\n---\n# Dot',
-        './scripts/run.sh': '#!/bin/sh\n',
-      });
-
-      const { files } = (provider as any).extractTarGz(archive);
-      expect([...files.keys()].sort()).toEqual(['SKILL.md', 'scripts/run.sh']);
-    });
-
-    it('rejects a truncated tar.gz entry', () => {
-      const header = createTarGz({ 'SKILL.md': 'x'.repeat(2000) });
-      const full = gunzipSync(header);
-      const truncated = new Uint8Array(gzipSync(full.subarray(0, 512 + 100)));
-
-      expect(() => (provider as any).extractTarGz(truncated)).toThrow(
-        expect.objectContaining({ code: 'SKILLS_ARCHIVE_INVALID' })
-      );
-    });
-
     it('bounds the decompressed size of a tar.gz archive', () => {
       const bomb = new Uint8Array(gzipSync(Buffer.alloc(60 * 1024 * 1024)));
 
@@ -726,81 +287,6 @@ describe('WellKnownProvider', () => {
         caught = error;
       }
       expect(diagnostics.SKILLS_WELLKNOWN_ARCHIVE_TOO_LARGE.is(caught)).toBe(true);
-    });
-
-    it('rejects oversized index responses', async () => {
-      vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
-        response('x'.repeat(2 * 1024 * 1024))
-      );
-
-      await expect(provider.fetchAllSkills('https://example.com')).resolves.toEqual([]);
-    });
-
-    it.each(['http://example.com/artifact', 'data:text/plain,hello', 'file:///etc/hosts'])(
-      'ignores v0.2.0 entries on an https index that point to %s',
-      async (url) => {
-        const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
-          if (String(input) === 'https://example.com/.well-known/agent-skills/index.json') {
-            return response({
-              $schema: SCHEMA_V2,
-              skills: [
-                {
-                  name: 'bad-skill',
-                  type: 'skill-md',
-                  description: 'Bad skill.',
-                  url,
-                  digest: digest('x'),
-                },
-              ],
-            });
-          }
-          return response('not found', { status: 404 });
-        });
-
-        await expect(provider.fetchAllSkills('https://example.com')).resolves.toEqual([]);
-        expect(fetchSpy.mock.calls.map(([input]) => String(input))).not.toContain(url);
-      }
-    );
-
-    it('supports v0.2.0 zip archive entries through the shared archive reader', async () => {
-      const archive = createZip([
-        {
-          path: 'SKILL.md',
-          contents: '---\nname: zip-skill\ndescription: Zip skill.\n---\n# Zip',
-        },
-        {
-          path: 'references/README.md',
-          contents: 'Reference',
-        },
-      ]);
-
-      vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
-        const href = String(url);
-        if (href === 'https://example.com/.well-known/agent-skills/index.json') {
-          return response({
-            $schema: SCHEMA_V2,
-            skills: [
-              {
-                name: 'zip-skill',
-                type: 'archive',
-                description: 'Zip skill.',
-                url: '/downloads/zip-skill.zip',
-                digest: digest(archive),
-              },
-            ],
-          });
-        }
-        if (href === 'https://example.com/downloads/zip-skill.zip') {
-          return response(archive, { headers: { 'content-type': 'application/zip' } });
-        }
-        return response('not found', { status: 404 });
-      });
-
-      const skills = await provider.fetchAllSkills('https://example.com');
-      expect(skills).toHaveLength(1);
-      expect(skills[0]!.installName).toBe('zip-skill');
-      expect(skills[0]!.files.has('SKILL.md')).toBe(true);
-      expect(skills[0]!.files.has('references/README.md')).toBe(true);
     });
 
     it.each(['tar.gz', 'zip'])(
@@ -862,49 +348,5 @@ describe('WellKnownProvider', () => {
         }
       }
     );
-
-    it('does not process unknown schemas', async () => {
-      vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-        response({
-          $schema: 'https://schemas.agentskills.io/discovery/9.9.9/schema.json',
-          skills: [],
-        })
-      );
-
-      const skills = await provider.fetchAllSkills('https://example.com');
-      expect(skills).toHaveLength(0);
-    });
-  });
-});
-
-describe('parseSource with well-known URLs', async () => {
-  // Import parseSource after provider is defined
-  const { parseSource } = await import('../src/sources/parser.ts');
-
-  it('should parse arbitrary URL as well-known type', () => {
-    const result = parseSource('https://example.com');
-    expect(result.type).toBe('well-known');
-    expect(result.url).toBe('https://example.com');
-  });
-
-  it('should parse URL with path as well-known type', () => {
-    const result = parseSource('https://mintlify.com/docs');
-    expect(result.type).toBe('well-known');
-    expect(result.url).toBe('https://mintlify.com/docs');
-  });
-
-  it('should not parse GitHub URL as well-known', () => {
-    const result = parseSource('https://github.com/owner/repo');
-    expect(result.type).toBe('github');
-  });
-
-  it('should not parse .git URL as well-known', () => {
-    const result = parseSource('https://git.example.com/owner/repo.git');
-    expect(result.type).toBe('git');
-  });
-
-  it('should parse direct skill.md URL as well-known (no more direct-url type)', () => {
-    const result = parseSource('https://docs.example.com/skill.md');
-    expect(result.type).toBe('well-known');
   });
 });

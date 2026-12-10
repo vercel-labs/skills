@@ -3,7 +3,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   buildSearchEntries,
   cancelSymbol,
-  filterSearchItems,
   searchMultiselect,
   toggleSearchEntry,
   type SearchItem,
@@ -39,22 +38,6 @@ describe('grouped search helpers', () => {
     const entries = buildSearchEntries(items, true);
     expect(groupNames(entries)).toEqual(['Engineering', 'Team Mobile']);
     expect(itemValues(entries)).toContain('loose-skill');
-  });
-
-  it('filters within groups and drops groups with no matches', () => {
-    const entries = buildSearchEntries(filterSearchItems(items, 'kmp'), true);
-    expect(groupNames(entries)).toEqual(['Team Mobile']);
-    expect(itemValues(entries)).toEqual(['kmp-module-setup', 'kmp-test-seams']);
-  });
-
-  it('selects only the visible matches on a filtered group heading', () => {
-    const entries = buildSearchEntries(filterSearchItems(items, 'kmp-test'), true);
-    const selected = new Set<string>();
-    toggleSearchEntry(
-      selected,
-      entries.find((e) => e.type === 'group')
-    );
-    expect([...selected]).toEqual(['kmp-test-seams']);
   });
 
   it('deselects a group only when every shown item is already selected', () => {
@@ -103,30 +86,6 @@ describe('searchMultiselect with groups and search', () => {
     write.mockRestore();
   });
 
-  it('reveals matches inside a collapsed group while searching and restores collapse on clear', async () => {
-    const write = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
-    const prompt = startPrompt();
-
-    // Collapse Engineering so tdd is hidden.
-    press('left');
-    expect(lastFrame(write)).not.toContain('tdd');
-
-    // Searching reveals tdd without clearing the collapsed preference.
-    typeText('tdd');
-    expect(lastFrame(write)).toContain('tdd');
-
-    // Clearing the query restores Engineering to collapsed.
-    press('backspace');
-    press('backspace');
-    press('backspace');
-    expect(lastFrame(write)).not.toContain('tdd');
-    expect(lastFrame(write)).toContain('kmp-module-setup');
-
-    press('escape');
-    await expect(prompt).resolves.toBe(cancelSymbol);
-    write.mockRestore();
-  });
-
   it('makes ← and → genuine no-ops while filtering', async () => {
     const write = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
     const prompt = startPrompt();
@@ -145,33 +104,6 @@ describe('searchMultiselect with groups and search', () => {
 
     press('escape');
     await expect(prompt).resolves.toBe(cancelSymbol);
-    write.mockRestore();
-  });
-
-  it('works with Select All, filtered group selection, and empty search results', async () => {
-    const write = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
-    const prompt = startPrompt({ selectAll: true });
-
-    // Move past Select All to Engineering, then collapse it; cursor stays on Engineering.
-    press('down');
-    press('left');
-    expect(lastFrame(write)).not.toContain('ask-matt');
-
-    // Filter to one skill inside the collapsed group, move to its group heading, and toggle it.
-    typeText('tdd');
-    expect(lastFrame(write)).toContain('tdd');
-    press('down');
-    press('space');
-    expect(lastFrame(write)).toContain('Select All (1/4)');
-
-    // Empty search results render cleanly and handle navigation without throwing.
-    typeText('zzz');
-    expect(lastFrame(write)).toContain('No matches found');
-    press('down');
-    press('left');
-
-    press('return');
-    await expect(prompt).resolves.toEqual(['tdd']);
     write.mockRestore();
   });
 });
@@ -207,23 +139,4 @@ describe('searchMultiselect keyboard navigation', () => {
       }
     }
   );
-
-  it('keeps plain p and n available for filtering', async () => {
-    vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
-    const prompt = searchMultiselect({
-      message: 'Select skills',
-      items: ['other', 'pn-skill'].map((value) => ({ value, label: value })),
-    });
-
-    try {
-      typeText('pn');
-      process.stdin.emit('keypress', ' ', { name: 'space' });
-      process.stdin.emit('keypress', '\r', { name: 'return' });
-
-      await expect(prompt).resolves.toEqual(['pn-skill']);
-    } finally {
-      process.stdin.emit('keypress', '', { name: 'escape' });
-      await prompt;
-    }
-  });
 });

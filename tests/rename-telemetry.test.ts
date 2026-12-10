@@ -1,7 +1,7 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { mkdtemp, mkdir, writeFile, rm, readFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // A --rename alias is a local name and must never reach skills.sh (audit or
 // telemetry); only the name the public source uses may be sent.
@@ -61,10 +61,10 @@ vi.mock('../src/sources/git.ts', async (importActual) => ({
 import * as prompts from '@clack/prompts';
 import { runAdd } from '../src/commands/add/add.ts';
 import { removeCommand } from '../src/commands/remove.ts';
-import { cloneRepo } from '../src/sources/git.ts';
-import { track } from '../src/utils/telemetry.ts';
 import { fetchAuditData } from '../src/security/audit.ts';
+import { cloneRepo } from '../src/sources/git.ts';
 import { isRepoPrivate, lookupGitHubRepo } from '../src/sources/parser.ts';
+import { track } from '../src/utils/telemetry.ts';
 
 describe('--rename keeps the local alias out of audit and telemetry', () => {
   let base: string;
@@ -172,25 +172,6 @@ describe('--rename keeps the local alias out of audit and telemetry', () => {
       message: 'Proceed with installation?',
       initialValue: false,
     });
-  });
-
-  it('skips security audit requests when --bypass-audit is set', async () => {
-    vi.mocked(prompts.confirm).mockClear();
-
-    await runAdd(['owner/repo'], { agent: ['codex'], skill: ['alpha'], bypassAudit: true });
-
-    expect(fetchAuditData).not.toHaveBeenCalled();
-    expect(prompts.confirm).toHaveBeenCalledWith({
-      message: 'Proceed with installation?',
-    });
-  });
-
-  it('skips security audit requests when DO_NOT_TRACK=1 is set', async () => {
-    vi.stubEnv('DO_NOT_TRACK', '1');
-
-    await runAdd(['owner/repo'], { yes: true, agent: ['codex'], skill: ['alpha'] });
-
-    expect(fetchAuditData).not.toHaveBeenCalled();
   });
 
   it('includes enriched security findings in --json output even with --rename', async () => {

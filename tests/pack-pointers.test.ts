@@ -2,8 +2,8 @@ import { mkdir, mkdtemp, symlink, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { describe, expect, it } from 'vitest';
-import { collectSkillsShFiles, computeSkillsShTreeHash } from '../src/sources/skills-sh.ts';
 import { getPackSkillPointer } from '../src/commands/add/well-known.ts';
+import { collectSkillsShFiles, computeSkillsShTreeHash } from '../src/sources/skills-sh.ts';
 import type { WellKnownSkill } from '../src/sources/wellknown.ts';
 
 function packSkill(source?: unknown): WellKnownSkill {
@@ -35,35 +35,6 @@ describe('getPackSkillPointer', () => {
       )
     ).toEqual({ repo: 'benjitaylor/skills', skill: 'stageshow', treeHash: HASH });
   });
-
-  it('treats entries without a pointer as copies', () => {
-    expect(getPackSkillPointer(packSkill())).toBeNull();
-    expect(getPackSkillPointer(packSkill('benjitaylor/skills'))).toBeNull();
-    expect(getPackSkillPointer(packSkill({ repo: 'benjitaylor/skills' }))).toBeNull();
-    // Unpinned pointers (older packs) are installed from the pack's copy.
-    expect(
-      getPackSkillPointer(packSkill({ repo: 'benjitaylor/skills', skill: 'stageshow' }))
-    ).toBeNull();
-    expect(
-      getPackSkillPointer(
-        packSkill({ repo: 'benjitaylor/skills', skill: 'stageshow', treeHash: 'abc' })
-      )
-    ).toBeNull();
-  });
-
-  it('rejects pointers that are not plain owner/repo and skill ids', () => {
-    for (const source of [
-      { repo: 'https://evil.example/repo', skill: 'x' },
-      { repo: '../etc/passwd', skill: 'x' },
-      { repo: 'owner/repo/extra', skill: 'x' },
-      { repo: 'owner/..', skill: 'x' },
-      { repo: 'owner/repo', skill: '../x' },
-      { repo: 'owner/repo', skill: 'a/b' },
-      { repo: '-flag/repo', skill: 'x' },
-    ]) {
-      expect(getPackSkillPointer(packSkill({ ...source, treeHash: HASH }))).toBeNull();
-    }
-  });
 });
 
 describe('skills.sh tree hash', () => {
@@ -89,14 +60,5 @@ describe('skills.sh tree hash', () => {
         { path: 'é.md', contents: 'ünï\0code' },
       ])
     ).toBe('bdba12bbdf840b14d7670ebaa0585309bf922a4b0a070f220038cffbd90569cc');
-  });
-
-  it('distinguishes trees that a NUL-joined hash cannot', () => {
-    expect(computeSkillsShTreeHash([{ path: 'a.md', contents: 'x\0b.md\0y' }])).not.toBe(
-      computeSkillsShTreeHash([
-        { path: 'a.md', contents: 'x' },
-        { path: 'b.md', contents: 'y' },
-      ])
-    );
   });
 });

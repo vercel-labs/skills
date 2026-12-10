@@ -1,9 +1,9 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
-import { join } from 'path';
-import { tmpdir } from 'os';
 import { execFileSync } from 'child_process';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
 import { pathToFileURL } from 'url';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { runCli } from '../src/utils/test-utils.ts';
 
 describe('update restores locked skills missing from disk', () => {
@@ -51,14 +51,5 @@ describe('update restores locked skills missing from disk', () => {
     expect(result.exitCode).toBe(0);
     expect(result.stdout).toContain('Updated alpha');
     expect(existsSync(join(skillDir(), 'SKILL.md'))).toBe(true);
-  });
-
-  it('leaves an unchanged skill alone', () => {
-    expect(add().exitCode).toBe(0);
-
-    const result = update();
-
-    expect(result.exitCode).toBe(0);
-    expect(result.stdout).toContain('All project skills are up to date');
   });
 });

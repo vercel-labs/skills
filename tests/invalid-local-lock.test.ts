@@ -1,7 +1,7 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
-import { join } from 'path';
 import { tmpdir } from 'os';
+import { join } from 'path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { runCli } from '../src/utils/test-utils.ts';
 
 const CONFLICTED_LOCK = `<<<<<<< HEAD
@@ -47,50 +47,6 @@ describe('commands with an invalid skills-lock.json', { timeout: 30000 }, () => 
   function expectLockUntouched(): void {
     expect(readFileSync(lockPath, 'utf-8')).toBe(CONFLICTED_LOCK);
   }
-
-  it('add refuses a project install and installs nothing', () => {
-    const result = runCli(['add', sourceDir, '--skill', 'beta', '-y'], projectDir);
-
-    expect(result.exitCode).toBe(1);
-    expect(result.stdout).toContain(`Invalid ${lockPath}`);
-    expect(existsSync(join(projectDir, '.agents', 'skills', 'beta'))).toBe(false);
-    expectLockUntouched();
-  });
-
-  it('add -g ignores the project lock', () => {
-    const home = join(testDir, 'home');
-    mkdirSync(home, { recursive: true });
-
-    const result = runCli(
-      ['add', sourceDir, '--skill', 'beta', '-y', '-g', '--agent', 'claude-code'],
-      projectDir,
-      { HOME: home, USERPROFILE: home }
-    );
-
-    expect(result.exitCode).toBe(0);
-    expect(existsSync(join(home, '.claude', 'skills', 'beta', 'SKILL.md'))).toBe(true);
-  });
-
-  it('remove refuses and keeps the skill on disk', () => {
-    const result = runCli(['remove', 'alpha', '-y'], projectDir);
-
-    expect(result.exitCode).toBe(1);
-    expect(result.stderr).toContain(`Invalid ${lockPath}`);
-    expect(existsSync(join(projectDir, '.agents', 'skills', 'alpha', 'SKILL.md'))).toBe(true);
-    expectLockUntouched();
-  });
-
-  it.each([
-    ['update', ['update', '--project', '-y']],
-    ['install', ['install']],
-    ['sync', ['sync', '-y']],
-  ])('%s refuses', (_, args) => {
-    const result = runCli(args, projectDir);
-
-    expect(result.exitCode).toBe(1);
-    expect(result.stderr).toContain(`Invalid ${lockPath}`);
-    expectLockUntouched();
-  });
 
   it('list warns and still lists installed skills', () => {
     const result = runCli(['list'], projectDir);

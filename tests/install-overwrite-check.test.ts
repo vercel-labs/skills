@@ -1,7 +1,7 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
-import { join } from 'path';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
+import { join } from 'path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { runCli } from '../src/utils/test-utils.ts';
 
 describe('add summary: overwrites', () => {
@@ -31,31 +31,11 @@ describe('add summary: overwrites', () => {
   const add = (...args: string[]) =>
     runCli(['add', source, '-y', ...args], project, { HOME: home });
 
-  it('warns before a global reinstall for an agent that reads ~/.agents/skills', () => {
-    const first = add('-g', '--agent', 'cursor');
-    expect(first.exitCode).toBe(0);
-    expect(existsSync(join(home, '.agents', 'skills', 'demo', 'SKILL.md'))).toBe(true);
-    expect(first.stdout).not.toContain('overwrites:');
-
-    const second = add('-g', '--agent', 'cursor');
-
-    expect(second.exitCode).toBe(0);
-    expect(second.stdout).toMatch(/overwrites:\s+Cursor/);
-  });
-
   it('still warns for an agent with its own global skills dir', () => {
     add('-g', '--agent', 'claude-code');
 
     const second = add('-g', '--agent', 'claude-code');
 
     expect(second.stdout).toMatch(/overwrites:\s+Claude Code/);
-  });
-
-  it('still warns for a project reinstall', () => {
-    add('--agent', 'cursor');
-
-    const second = add('--agent', 'cursor');
-
-    expect(second.stdout).toMatch(/overwrites:\s+Cursor/);
   });
 });

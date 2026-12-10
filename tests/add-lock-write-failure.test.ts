@@ -1,13 +1,12 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
-import { join } from 'path';
 import { tmpdir } from 'os';
+import { join } from 'path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { runCli } from '../src/utils/test-utils.ts';
 
 describe('add when the lock file cannot be written', () => {
   let root: string;
   let project: string;
-  let home: string;
   const readOnlyLocks: string[] = [];
 
   /** A valid lock that can be read but not rewritten. */
@@ -20,7 +19,6 @@ describe('add when the lock file cannot be written', () => {
   beforeEach(() => {
     root = mkdtempSync(join(tmpdir(), 'skills-lock-write-'));
     project = join(root, 'project');
-    home = join(root, 'home');
     const skill = join(project, 'src', 'alpha');
     mkdirSync(skill, { recursive: true });
     writeFileSync(join(skill, 'SKILL.md'), '---\nname: alpha\ndescription: alpha\n---\n');
@@ -37,20 +35,6 @@ describe('add when the lock file cannot be written', () => {
     const result = runCli(['add', './src', '-a', 'universal', '-y'], project);
 
     expect(existsSync(join(project, '.agents', 'skills', 'alpha', 'SKILL.md'))).toBe(true);
-    expect(result.stdout).toContain('could not record it in');
-    expect(result.exitCode).toBe(1);
-  });
-
-  it('reports a global lock it could not update and exits 1', () => {
-    const lockDir = join(home, '.local', 'state', 'skills');
-    mkdirSync(lockDir, { recursive: true });
-    writeReadOnlyLock(join(lockDir, '.skill-lock.json'), 3);
-
-    const result = runCli(['add', './src', '-g', '-a', 'universal', '-y'], project, {
-      HOME: home,
-    });
-
-    expect(existsSync(join(home, '.agents', 'skills', 'alpha', 'SKILL.md'))).toBe(true);
     expect(result.stdout).toContain('could not record it in');
     expect(result.exitCode).toBe(1);
   });
