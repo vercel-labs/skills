@@ -11,7 +11,12 @@ import { pc } from '../ui/color.ts';
 import { realpathSync } from 'fs';
 import { readdir, rm, lstat, realpath } from 'fs/promises';
 import { join, relative, sep } from 'path';
-import { agents, detectInstalledAgents, getAllSubagentSkillsDirs } from '../agents/definitions.ts';
+import {
+  agents,
+  detectInstalledAgents,
+  getAgentSkillsDirMap,
+  getAllSubagentSkillsDirs,
+} from '../agents/definitions.ts';
 import { diagnostics, formatError, warn } from '../diagnostics.ts';
 import { verifyCliArgs } from './args.ts';
 import { track } from '../utils/telemetry.ts';
@@ -342,16 +347,11 @@ export async function scanInstalledSkillNames(
   onWarn?: (message: string) => void
 ): Promise<string[]> {
   const skillNames = new Set<string>();
-  const allAgentDefs = Object.values(agents);
   const dirsToScan = [
     getCanonicalSkillsDir(isGlobal, cwd),
-    ...(isGlobal
-      ? allAgentDefs.flatMap((agent) => (agent.globalSkillsDir ? [agent.globalSkillsDir] : []))
-      : [
-          ...allAgentDefs.map((agent) => join(cwd, agent.skillsDir)),
-          // Project-scoped subagent directories for agents that support subagents.
-          ...getAllSubagentSkillsDirs(cwd).map(({ dir }) => dir),
-        ]),
+    ...getAgentSkillsDirMap(isGlobal, cwd).values(),
+    // Project-scoped subagent directories for agents that support subagents.
+    ...(isGlobal ? [] : getAllSubagentSkillsDirs(cwd).map(({ dir }) => dir)),
   ];
 
   for (const dir of dirsToScan) {
@@ -487,8 +487,8 @@ export async function removeInstalledSkills(
 
         // For universal agents, getInstallPath returns the canonical path, so also
         // check their native directory to clean up any legacy symlinks.
-        const nativeDir =
-          isGlobal && agent.globalSkillsDir ? agent.globalSkillsDir : join(cwd, agent.skillsDir);
+        const globalDir = isGlobal ? agent.globalSkillsDir : undefined;
+        const nativeDir = globalDir ?? join(cwd, agent.skillsDir);
         const pathsToCleanup = new Set([installPath, join(nativeDir, sanitizedName)]);
 
         if (!isGlobal && agent.subagents) {

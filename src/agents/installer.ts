@@ -21,8 +21,11 @@ import type { WellKnownSkill } from '../sources/wellknown.ts';
 import {
   agents,
   detectInstalledAgents,
+  getAgentIds,
+  getAgentSkillsDirMap,
   isUniversalAgent,
   readsCanonicalGlobally,
+  supportsGlobalInstall,
 } from './definitions.ts';
 import { AGENTS_DIR, SKILLS_SUBDIR } from '../utils/constants.ts';
 import { diagnostics, warn } from '../diagnostics.ts';
@@ -149,11 +152,12 @@ export function getAgentBaseDir(
   const baseDir = global ? homedir() : cwd || process.cwd();
 
   if (global) {
-    if (agent.globalSkillsDir === undefined) {
+    const globalDir = agent.globalSkillsDir;
+    if (globalDir === undefined) {
       // This should be caught by callers checking support
       return join(baseDir, agent.skillsDir);
     }
-    return agent.globalSkillsDir;
+    return globalDir;
   }
 
   return join(baseDir, agent.skillsDir);
@@ -343,7 +347,7 @@ function resolveInstallTarget(rawName: string, agentType: AgentType, options: In
   const cwd = options.cwd || process.cwd();
   const installMode = options.mode ?? 'symlink';
 
-  if (isGlobal && agents[agentType].globalSkillsDir === undefined) {
+  if (isGlobal && !supportsGlobalInstall(agentType)) {
     return globalUnsupported(agentType, installMode);
   }
 
@@ -661,11 +665,10 @@ export async function isSkillInstalled(
   agentType: AgentType,
   options: { global?: boolean; cwd?: string; subagent?: string } = {}
 ): Promise<boolean> {
-  const agent = agents[agentType];
   const sanitized = sanitizeName(skillName);
 
   // Agent doesn't support global installation
-  if (options.global && agent.globalSkillsDir === undefined) {
+  if (options.global && !supportsGlobalInstall(agentType)) {
     return false;
   }
 
@@ -996,19 +999,25 @@ export async function listInstalledSkills(
     // Add canonical directory
     addScope({ global: isGlobal, path: getCanonicalSkillsDir(isGlobal, cwd) });
 
+    // Resolve all agent skills dirs for this scope once (one shared homedir() lookup,
+    // no Proxy AgentConfig materialization for undetected agents).
+    const skillsDirs = getAgentSkillsDirMap(isGlobal, cwd);
+
     // Add each installed agent's skills directory
     for (const agentType of agentsToCheck) {
-      const agent = agents[agentType];
-      if (isGlobal && agent.globalSkillsDir === undefined) {
+      const agentDir = skillsDirs.get(agentType);
+      if (!agentDir) {
         continue;
       }
-      const agentDir = isGlobal ? agent.globalSkillsDir! : join(cwd, agent.skillsDir);
       addAgentDir(isGlobal, agentDir, agentType);
 
       // Project-scoped subagent directories for agents that support subagents.
-      if (!isGlobal && agent.subagents) {
-        for (const subagent of agent.subagents.discover(cwd)) {
-          addAgentDir(isGlobal, agent.subagents.getSkillsDir(subagent, cwd), agentType);
+      if (!isGlobal) {
+        const subagents = agents[agentType].subagents;
+        if (subagents) {
+          for (const subagent of subagents.discover(cwd)) {
+            addAgentDir(isGlobal, subagents.getSkillsDir(subagent, cwd), agentType);
+          }
         }
       }
     }
@@ -1017,13 +1026,11 @@ export async function listInstalledSkills(
     // skills were installed with `--agent <name>` but the agent is no longer
     // detected (e.g. ~/.openclaw was removed).  Only add dirs that actually
     // exist on disk to avoid unnecessary readdir errors.
-    const allAgentTypes = Object.keys(agents) as AgentType[];
-    for (const agentType of allAgentTypes) {
+    for (const agentType of getAgentIds()) {
       if (agentFilterSet && !agentFilterSet.has(agentType)) continue;
       if (agentsToCheckSet.has(agentType)) continue;
-      const agent = agents[agentType];
-      if (isGlobal && agent.globalSkillsDir === undefined) continue;
-      const agentDir = isGlobal ? agent.globalSkillsDir! : join(cwd, agent.skillsDir);
+      const agentDir = skillsDirs.get(agentType);
+      if (!agentDir) continue;
       addAgentDir(isGlobal, agentDir, agentType, true);
     }
   }

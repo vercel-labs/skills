@@ -13,6 +13,7 @@ import {
   getVisibleUniversalAgents,
   isUniversalAgent,
   readsCanonicalGlobally,
+  supportsGlobalInstall,
 } from '../../agents/definitions.ts';
 import { detectAgent, getAgentType } from '../../agents/detect.ts';
 import { getLastSelectedAgents, saveSelectedAgents } from '../../lock/global.ts';
@@ -66,8 +67,7 @@ const toAgentChoice = (agent: AgentType): AgentChoice => ({
   value: agent,
   label: agentDisplayName(agent),
 });
-const hasGlobalSkillsDir = (agent: AgentType): boolean =>
-  agents[agent].globalSkillsDir !== undefined;
+const hasGlobalSkillsDir = supportsGlobalInstall;
 
 async function ignoreFailure<T>(fn: () => Promise<T>): Promise<T | undefined> {
   try {

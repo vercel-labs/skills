@@ -1,7 +1,7 @@
 import { lstat, readdir } from 'fs/promises';
 import { join, posix } from 'path';
 import type { Diagnostic } from 'nostics';
-import { agents as agentConfigs } from '../agents/definitions.ts';
+import { agents as agentConfigs, supportsGlobalInstall } from '../agents/definitions.ts';
 import { sanitizeName } from '../agents/installer.ts';
 import {
   collectInstalled,
@@ -233,7 +233,7 @@ export async function installSkills(
       for (const agent of targetCandidates) {
         if (!isAgentAllowed(agent, config.agents)) {
           recordAgentFailure(agent, diagnostics.SKILLS_AGENT_NOT_ALLOWED({ agents: [agent] }));
-        } else if (isGlobal && agentConfigs[agent].globalSkillsDir === undefined) {
+        } else if (isGlobal && !supportsGlobalInstall(agent)) {
           recordAgentFailure(
             agent,
             diagnostics.SKILLS_GLOBAL_INSTALL_UNSUPPORTED({

@@ -106,10 +106,13 @@ import {
   AGENT_PROJECT_SKILL_DIRS,
   UNIVERSAL_AGENT_ID,
   agents,
+  getAgentIds,
+  getAgentSkillsDirMap,
   getAllSubagentSkillsDirs,
   getOwnCanonicalAgents,
   getSubagentAgents,
   isUniversalAgent,
+  supportsGlobalInstall,
 } from '../../agents/definitions.ts';
 import type { AgentType, ParsedSource, Skill } from '../../types.ts';
 import type { SkillsConfig } from '../../api/types.ts';
@@ -417,9 +420,9 @@ function existingCopies(
   if (!global && !projectRoot) return [];
   const seen = new Set<string>();
   const targets: InstallTarget[] = [];
-  for (const agent of Object.keys(agents) as AgentType[]) {
+  for (const agent of getAgentIds()) {
     if (agents[agent].ownsCanonicalDir) continue;
-    if (global && agents[agent].globalSkillsDir === undefined) continue;
+    if (global && !supportsGlobalInstall(agent)) continue;
     const real = resolveExistingCopy(getInstallPath(name, agent, { global }), projectRoot);
     if (!real || seen.has(real)) continue;
     seen.add(real);
@@ -1386,9 +1389,8 @@ async function handleNewGitSkills(
     const checkPaths = new Set<string>(writePaths);
     // A name already used by another agent should not become a second,
     // unrelated installation just because that agent is not selected today.
-    for (const config of Object.values(agents)) {
-      const skillsDir = isGlobal ? config.globalSkillsDir : join(cwd, config.skillsDir);
-      if (skillsDir) checkPaths.add(join(skillsDir, sanitizedName));
+    for (const skillsDir of getAgentSkillsDirMap(isGlobal, cwd).values()) {
+      checkPaths.add(join(skillsDir, sanitizedName));
     }
     if (!isGlobal) {
       for (const { dir } of getAllSubagentSkillsDirs(cwd)) {

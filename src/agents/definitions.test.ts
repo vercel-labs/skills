@@ -90,12 +90,21 @@ describe('agent definitions (lazy registry)', () => {
   it('exposes declarative agent capability helpers cleanly', async () => {
     const {
       agents,
+      getAgentSkillsDirMap,
       getAllSubagentSkillsDirs,
       getOwnCanonicalAgents,
       getSubagentAgents,
       getUseSupportedAgents,
+      supportsGlobalInstall,
     } = await import('./definitions.ts');
 
+    expect(supportsGlobalInstall('claude-code')).toBe(true);
+    expect(supportsGlobalInstall('eve')).toBe(false);
+    expect(supportsGlobalInstall('promptscript')).toBe(false);
+    expect(getAgentSkillsDirMap(true).get('claude-code')).toBe(
+      agents['claude-code'].globalSkillsDir
+    );
+    expect(getAgentSkillsDirMap(true).has('eve')).toBe(false);
     expect(getSubagentAgents()).toContain('eve');
     expect(getOwnCanonicalAgents()).toContain('eve');
     expect(getUseSupportedAgents()).toEqual(['claude-code', 'codex', 'sarvam-code']);

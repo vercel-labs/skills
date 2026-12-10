@@ -758,12 +758,12 @@ const AGENT_SPECS: Record<AgentType, AgentSpec> = {
   },
 };
 
-function resolveGlobalSkillsDir(spec: AgentSpec): string | undefined {
+function resolveGlobalSkillsDir(spec: AgentSpec, ctx?: PathContext): string | undefined {
   const resolver = spec.globalSkillsDir;
   if (resolver === undefined) return undefined;
-  const home = homedir();
+  const home = ctx ? ctx.home : homedir();
   if (typeof resolver === 'string') return join(home, resolver);
-  return resolver({ home, configHome: getConfigHome(home) });
+  return resolver(ctx ?? { home, configHome: getConfigHome(home) });
 }
 
 function runDetect(spec: AgentSpec, ctx: DetectContext): boolean {
@@ -932,6 +932,35 @@ export function isUniversalAgent(type: AgentType): boolean {
  */
 export function readsCanonicalGlobally(type: AgentType): boolean {
   return isUniversalAgent(type) && AGENT_SPECS[type].globalReadsCanonical !== false;
+}
+
+/** Check whether an agent supports global installation without resolving paths or hitting disk. */
+export function supportsGlobalInstall(type: AgentType): boolean {
+  return AGENT_SPECS[type].globalSkillsDir !== undefined;
+}
+
+/**
+ * Resolve every agent's skills directory for a scope, sharing one `homedir()`
+ * and `configHome` lookup across all agents without materializing `AgentConfig` objects.
+ */
+export function getAgentSkillsDirMap(
+  isGlobal: boolean,
+  cwd: string = process.cwd()
+): Map<AgentType, string> {
+  const dirs = new Map<AgentType, string>();
+  if (isGlobal) {
+    const home = homedir();
+    const ctx: PathContext = { home, configHome: getConfigHome(home) };
+    for (const id of AGENT_IDS) {
+      const dir = resolveGlobalSkillsDir(AGENT_SPECS[id], ctx);
+      if (dir !== undefined) dirs.set(id, dir);
+    }
+  } else {
+    for (const id of AGENT_IDS) {
+      dirs.set(id, join(cwd, AGENT_SPECS[id].skillsDir));
+    }
+  }
+  return dirs;
 }
 
 /** Agents that support project-scoped subagents (e.g. `--subagent`). */
