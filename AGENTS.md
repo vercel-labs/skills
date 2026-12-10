@@ -235,13 +235,14 @@ Keep the test suite fast, minimal, and high-signal so every test catches a real 
 - **`src/**/*.test.ts` (colocated):** Fast unit tests for pure logic, parsers, option parsing, diagnostics, lock file helpers, and single-module behavior.
 - **`tests/*.test.ts`:** Cross-module integration tests, CLI behavior tests, security/path-traversal regressions, and concurrency/performance invariants.
 - **`e2e/*.e2e.ts`:** Live-source and packed-tarball smoke tests (`pnpm test:e2e`).
+- **Add to existing suites instead of spawning one-off files:** Put regression tests in the existing test file for that module or command rather than creating a new file per PR or issue. Every test file spawns its own isolated Vitest worker, so many 1–2 test files add unnecessary startup overhead.
 
 ### How to write tests
 
 - **Import and test real production code:** Always import directly from `src/`. Never copy-paste or simulate production helpers inside a test file.
 - **Prefer in-process tests over `runCli` subprocesses:** `runCli` / `runCliAsync` spawns Node (~150–400ms each) and dominates total runtime. Reserve `runCli` for CLI wiring (flag parsing, exit codes, stdout/stderr formatting, env isolation, end-to-end command flows) and test branching edge cases directly in-process in milliseconds.
 - **Assert observable behavior, not internals:** Assert return values, installed files/symlinks, lock file contents, exit codes, or `diagnostics.SKILLS_*` codes. Avoid mocking the unit under test or asserting private state or internal helper call counts.
-- **One test per distinct fault:** Avoid large `it.each` tables or near-duplicate cases that cover the same code path. When adding a boundary, security, concurrency, or linear-time/ReDoS test, assert that specific invariant directly.
+- **Merge overly small or specific tests:** Rather than writing a separate `it(...)` block (or repeating expensive fixture/git/CLI setup) for every minor assertion or narrow edge case, combine closely related checks that share the same scenario into a single cohesive test to keep the overall test count and runtime down. Avoid large `it.each` tables or near-duplicate cases that exercise the same code path; when testing a boundary, security, concurrency, or linear-time/ReDoS invariant, assert that invariant directly.
 - **Keep every test isolated and order-independent:** Create fresh temp directories in `beforeEach`/`afterEach`, restore env stubs (`vi.unstubAllEnvs()`), and reset mocks and module caches (`vi.restoreAllMocks()`, `vi.resetModules()`) so every test passes both alone (`pnpm test <file> -t "<name>"`) and in random order (`pnpm vitest run --sequence.shuffle`).
 - **Remove dead test artifacts:** When pruning or updating tests, delete any fixtures, mocks, imports, or helpers that only the removed tests used.
 
