@@ -94,6 +94,8 @@ export interface Skill {
    * under another name (`add --rename`). `name` is then the installed name.
    */
   renamedFrom?: string;
+  /** Actual entrypoint filename when it differs in casing from `SKILL.md` (e.g., `skill.md`). */
+  skillMdFile?: string;
 }
 
 export interface AgentConfig {

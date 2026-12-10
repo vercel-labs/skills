@@ -89,7 +89,7 @@ describe('project update reads locked skill paths', () => {
     expect(result.exitCode).toBe(0);
     expect(result.stdout).toContain('Updated alpha');
     expect(
-      readFileSync(join(project, '.agents', 'skills', 'alpha', 'SKILL.md'), 'utf-8')
+      readFileSync(join(project, '.claude', 'skills', 'alpha', 'SKILL.md'), 'utf-8')
     ).toContain('# alpha updated');
   });
 
@@ -559,7 +559,7 @@ describe('project update reads locked skill paths', () => {
     expect(output).not.toContain('YAML parse error');
     expect(result.stdout).toContain('Updated alpha');
     expect(
-      readFileSync(join(project, '.agents', 'skills', 'alpha', 'SKILL.md'), 'utf-8')
+      readFileSync(join(project, '.claude', 'skills', 'alpha', 'SKILL.md'), 'utf-8')
     ).toContain('# alpha updated');
   });
 });

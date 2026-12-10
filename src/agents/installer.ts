@@ -29,7 +29,7 @@ import {
 import { AGENTS_DIR, SKILLS_SUBDIR } from '../utils/constants.ts';
 import { diagnostics, warn } from '../diagnostics.ts';
 import { parseFrontmatterAsync } from '../skills/frontmatter-fast.ts';
-import { parseSkillMd } from '../skills/discovery.ts';
+import { findSkillMdFile, parseSkillMd } from '../skills/discovery.ts';
 import { isAllowedLinkTarget, isExcluded, isExcludedPath, linkRoot } from '../skills/hash.ts';
 import { sanitizeMetadata, sanitizeName } from '../skills/sanitize.ts';
 
@@ -486,7 +486,8 @@ export function installSkillForAgent(
 export async function setInstalledSkillName(path: string, name: string): Promise<void> {
   const stats = await lstat(path).catch(() => null);
   if (!stats || stats.isSymbolicLink()) return;
-  const file = stats.isDirectory() ? join(path, 'SKILL.md') : path;
+  const file = stats.isDirectory() ? await findSkillMdFile(path) : path;
+  if (!file) return;
   const fileStats = await lstat(file).catch(() => null);
   if (!fileStats?.isFile()) return;
   const [raw, { setFrontmatterName }] = await Promise.all([
@@ -562,8 +563,17 @@ const SKIPPED_SYMLINK = {
  * folder and be recorded as a success.
  */
 async function assertSkillMdCopyable(skillDir: string): Promise<void> {
-  const skillMd = join(skillDir, 'SKILL.md');
   const notCopyable = (reason: string) => diagnostics.SKILLS_SKILL_MD_NOT_COPYABLE({ reason });
+  let skillMd = join(skillDir, 'SKILL.md');
+  try {
+    const entries = await readdir(skillDir);
+    const match =
+      entries.find((name) => name === 'SKILL.md') ??
+      entries.filter((name) => name.toLowerCase() === 'skill.md').sort()[0];
+    if (match) skillMd = join(skillDir, match);
+  } catch {
+    // Let lstat below report missing SKILL.md.
+  }
   const entry = await lstat(skillMd).catch(() => null);
   if (!entry) throw notCopyable('SKILL.md is missing');
   if (!entry.isSymbolicLink()) return;
@@ -1079,10 +1089,14 @@ export async function listInstalledSkills(
     }
     let pending = skillCache.get(skillDir);
     if (!pending) {
-      pending = parseSkillMd(join(skillDir, 'SKILL.md'), {
-        includeInternal: true,
-        silentMissing: true,
-      });
+      pending = findSkillMdFile(skillDir).then((skillMdPath) =>
+        skillMdPath
+          ? parseSkillMd(skillMdPath, {
+              includeInternal: true,
+              silentMissing: true,
+            })
+          : null
+      );
       skillCache.set(skillDir, pending);
     }
     return pending;

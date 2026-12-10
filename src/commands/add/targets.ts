@@ -7,6 +7,7 @@ import { getAgentBaseDir, type InstallMode } from '../../agents/installer.ts';
 import {
   agents,
   detectInstalledAgents,
+  getEveSubagents,
   getUniversalAgents,
   getVisibleUniversalAgents,
   isUniversalAgent,
@@ -14,6 +15,7 @@ import {
 } from '../../agents/definitions.ts';
 import { detectAgent, getAgentType } from '../../agents/detect.ts';
 import { getLastSelectedAgents, saveSelectedAgents } from '../../lock/global.ts';
+import { stripTerminalEscapes } from '../../skills/sanitize.ts';
 import { isAgentAllowed } from '../../api/config.ts';
 import type { AgentsConfig } from '../../api/types.ts';
 import type { AgentType, Spinner } from '../../types.ts';
@@ -89,19 +91,23 @@ async function selectAgentsWithHistory(
   extraOptions?: {
     required?: boolean;
     lockedSection?: { title: string; items: AgentChoice[]; hiddenCount: number };
+    fallbackWhenHistoryEmpty?: boolean;
   }
 ): Promise<AgentType[] | symbol> {
+  const { fallbackWhenHistoryEmpty = true, ...promptOptions } = extraOptions ?? {};
   const validValues = items.map((choice) => choice.value);
   const lastSelected = await ignoreFailure(getLastSelectedAgents);
-  const validHistory = (lastSelected?.filter((agent) => validValues.includes(agent as AgentType)) ??
-    []) as AgentType[];
-  const initialSelected = validHistory.length > 0 ? validHistory : fallbackSelected;
+  const validHistory = lastSelected?.filter((agent) => validValues.includes(agent as AgentType));
+  const initialSelected =
+    validHistory && (!fallbackWhenHistoryEmpty || validHistory.length > 0)
+      ? (validHistory as AgentType[])
+      : fallbackSelected.filter((agent) => validValues.includes(agent));
 
   const selected = await searchMultiselect({
     message,
     items,
     initialSelected,
-    ...extraOptions,
+    ...promptOptions,
   });
 
   if (!isCancelled(selected)) {
@@ -112,7 +118,9 @@ async function selectAgentsWithHistory(
 
 /** Human-readable label for an install target, e.g. "Eve (research)". */
 export const targetDisplayName = ({ agent, subagent }: InstallTarget): string =>
-  subagent ? `${agentDisplayName(agent)} (${subagent})` : agentDisplayName(agent);
+  subagent
+    ? `${agentDisplayName(agent)} (${stripTerminalEscapes(subagent)})`
+    : agentDisplayName(agent);
 
 /** Stable key used to deduplicate / index per-target state. */
 export const targetKey = ({ agent, subagent }: InstallTarget): string =>
@@ -245,23 +253,71 @@ export function validateRequestedAgents(
     : null;
 }
 
-/** Resolve the install scope before filtering and reporting automatic targets. */
+/**
+ * Choose which Eve destinations (root = `undefined` and/or named subagents) to
+ * install into. Global installs never prompt for project-scoped subagents.
+ */
+async function selectEveSubagentTargets({
+  subagent,
+  yes,
+  global,
+  onCancel,
+}: {
+  subagent?: string[];
+  yes?: boolean;
+  global: boolean;
+  onCancel?: CancelHandler;
+}): Promise<Array<string | undefined>> {
+  if (subagent?.length) {
+    // Non-interactive: 'root' or '.' selects the root agent.
+    return [...new Set(subagent.map((s) => (s === 'root' || s === '.' ? undefined : s)))];
+  }
+  if (global || yes) return [undefined];
+  const availableSubagents = getEveSubagents(process.cwd());
+  if (availableSubagents.length === 0) return [undefined];
+
+  const selected = await p.multiselect<string>({
+    message: 'Where should Eve skills be installed?',
+    options: [
+      { value: '', label: 'Root agent', hint: 'agent/skills' },
+      ...availableSubagents.map((name) => {
+        const safe = stripTerminalEscapes(name);
+        return { value: name, label: safe, hint: `agent/subagents/${safe}/skills` };
+      }),
+    ],
+    initialValues: [''],
+    required: true,
+  });
+  if (isCancelled(selected)) return cancelWith(onCancel);
+  return selected.map((s) => (s === '' ? undefined : s));
+}
+
+/** Resolve the install scope, filter automatic targets, and expand Eve subagents. */
 export async function finalizeTargetAgents(
   chosen: TargetAgentSelection,
   options: {
     yes?: boolean;
+    subagent?: string[];
     explicitlySelected: ReadonlySet<AgentType>;
     onCancel?: CancelHandler;
   }
-): Promise<{ targetAgents: AgentType[]; installGlobally: boolean }> {
+): Promise<{
+  targetAgents: AgentType[];
+  installTargets: InstallTarget[];
+  installGlobally: boolean;
+}> {
+  const agentsWithSubagent =
+    options.subagent?.length && !chosen.agents.includes('eve')
+      ? [...chosen.agents, 'eve' as const]
+      : chosen.agents;
   let { scope } = chosen;
-  if (scope === undefined && !options.yes && chosen.agents.some(hasGlobalSkillsDir)) {
+  if (scope === undefined && !options.yes && agentsWithSubagent.some(hasGlobalSkillsDir)) {
     scope = await promptForInstallScope(options.onCancel);
   }
   const installGlobally = scope ?? false;
   const targetAgents = chosen.explicit
-    ? chosen.agents
-    : skipAgentsWithoutGlobalDir(chosen.agents, {
+    ? agentsWithSubagent
+    : skipAgentsWithoutGlobalDir(agentsWithSubagent, {
         global: installGlobally,
         explicitlySelected: options.explicitlySelected,
       });
@@ -273,7 +329,14 @@ export async function finalizeTargetAgents(
       `Installing to: ${targetAgents.map((agent) => pc.cyan(agentDisplayName(agent))).join(', ')}`
     );
   }
-  return { targetAgents, installGlobally };
+  const eveSubagentTargets = targetAgents.includes('eve')
+    ? await selectEveSubagentTargets({ ...options, global: installGlobally })
+    : [undefined];
+  return {
+    targetAgents,
+    installTargets: buildInstallTargets(targetAgents, eveSubagentTargets),
+    installGlobally,
+  };
 }
 
 type SelectPromptOptions<T> = Parameters<typeof p.select<T>>[0]['options'];
@@ -353,6 +416,7 @@ export function promptWithUniversalLocked(
     universalAgents: AgentType[];
     visibleUniversalAgents: AgentType[];
     fallbackSelected?: AgentType[];
+    fallbackWhenHistoryEmpty?: boolean;
   }
 ): Promise<AgentType[] | symbol> {
   const items: AgentChoice[] = selectableAgents.map((agent) => ({
@@ -367,6 +431,7 @@ export function promptWithUniversalLocked(
   };
   return selectAgentsWithHistory(AGENT_SELECT_MESSAGE, items, options.fallbackSelected ?? [], {
     lockedSection,
+    fallbackWhenHistoryEmpty: options.fallbackWhenHistoryEmpty,
   });
 }
 
@@ -375,9 +440,11 @@ export function promptWithUniversalLocked(
  * Shows universal agents as locked (always selected), and other agents as selectable.
  * In global mode, universal agents that do not read ~/.agents/skills (e.g. Antigravity)
  * need their own global directory, so they are offered as selectable agents instead.
+ * On first run (no prior history), pre-selects detected selectable agents.
  */
 export function selectAgentsInteractive(options: {
   global?: boolean;
+  installedAgents?: AgentType[];
   agentsConfig?: AgentsConfig;
 }): Promise<AgentType[] | symbol> {
   const isAvailable = (agent: AgentType) =>
@@ -397,6 +464,8 @@ export function selectAgentsInteractive(options: {
     global: options.global,
     universalAgents,
     visibleUniversalAgents,
+    fallbackSelected: options.installedAgents,
+    fallbackWhenHistoryEmpty: false,
   });
 }
 
@@ -453,10 +522,14 @@ export async function chooseTargetAgents(
     ...(automatic && { automatic }),
   });
 
-  const promptInteractive = async (): Promise<TargetAgentSelection> => {
+  const promptInteractive = async (installedAgents: AgentType[]): Promise<TargetAgentSelection> => {
     // Ask the scope first: a global prompt offers agents with their own global dir.
     scope ??= await promptForInstallScope(onCancel);
-    const selected = await selectAgentsInteractive({ global: scope, agentsConfig });
+    const selected = await selectAgentsInteractive({
+      global: scope,
+      installedAgents,
+      agentsConfig,
+    });
     return isCancelled(selected) ? cancelWith(onCancel) : makeSelection(selected, true);
   };
 
@@ -473,7 +546,7 @@ export async function chooseTargetAgents(
       ? true
       : await p.confirm({ message: eve.promptMessage, initialValue: true });
     if (p.isCancel(installToEve)) await cancelWith(onCancel);
-    if (!installToEve) return promptInteractive();
+    if (!installToEve) return promptInteractive(installed);
     p.log.info(`Installing to: ${pc.cyan(EVE_AGENT_LABEL)}`);
     return makeSelection(['eve'], !options.yes);
   }
@@ -493,5 +566,5 @@ export async function chooseTargetAgents(
     return makeSelection(filterAllowed(ensureUniversalAgents(installed)), false, 'detected');
   }
 
-  return promptInteractive();
+  return promptInteractive(installed);
 }

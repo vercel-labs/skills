@@ -84,7 +84,7 @@ async function computeFetchedSkillTreeHash(skill: Skill): Promise<string | null>
 async function installPackPointerSkills(
   skills: WellKnownSkill[],
   options: {
-    agents: AgentType[];
+    targets: targets.InstallTarget[];
     global: boolean;
     mode: InstallMode;
     createMissingAgentRoot: (agent: AgentType) => boolean;
@@ -121,10 +121,11 @@ async function installPackPointerSkills(
   const fetchedSources = await pipeline.fetchSources(requests);
   const summaryLines: string[] = [];
 
-  const { agents, global, mode, createMissingAgentRoot, metadata } = options;
+  const { targets: installTargets, global, mode, createMissingAgentRoot, metadata } = options;
+  const targetAgents = [...new Set(installTargets.map((target) => target.agent))];
   const placement: pipeline.InstallPlacement = {
     global,
-    targets: agents.map((agent) => ({ agent })),
+    targets: installTargets,
     mode,
     createMissingAgentRoot,
   };
@@ -177,7 +178,7 @@ async function installPackPointerSkills(
       const installedSkills = outcome.installed.map(({ skill }) => skill);
       const isPrivate = pipeline.isSourcePrivate(repo).catch(() => null);
       await pipeline.trackSourceInstall(source, installedSkills, {
-        agents,
+        agents: targetAgents,
         global,
         metadata,
         isPrivate,
@@ -348,21 +349,28 @@ export async function handleWellKnownSkills(
   }
 
   const chosen = await targets.chooseTargetAgents(options, spinner);
-  const { targetAgents, installGlobally } = await targets.finalizeTargetAgents(chosen, {
-    yes: options.yes,
-    explicitlySelected,
-  });
+  const { targetAgents, installTargets, installGlobally } = await targets.finalizeTargetAgents(
+    chosen,
+    {
+      yes: options.yes,
+      subagent: options.subagent,
+      explicitlySelected,
+    }
+  );
 
   // Surface an unusable lock before touching disk rather than after installing.
   if (!installGlobally) await readLocalLock();
 
   const updateNotice = output.startUpdateNotice(installGlobally, selectedSkills);
-  const installTargets = targetAgents.map((agent) => ({ agent }));
   const cwd = process.cwd();
-  const { mode: installMode } = await targets.resolveInstallMode(installTargets, installGlobally, {
-    copy: options.copy,
-    yes: options.yes,
-  });
+  const { mode: installMode, lockedMode: lockedInstallMode } = await targets.resolveInstallMode(
+    installTargets,
+    installGlobally,
+    {
+      copy: options.copy,
+      yes: options.yes,
+    }
+  );
 
   // Build installation summary and check for overwrites / category directory conflicts
   const summaryItems = selectedSkills.map((skill) => {
@@ -378,7 +386,7 @@ export async function handleWellKnownSkills(
     installMode,
     installGlobally,
     cwd,
-    { interactive: !options.yes, useAgentLines: true }
+    { interactive: !options.yes }
   );
 
   await targets.confirmProceed(options.yes);
@@ -394,7 +402,7 @@ export async function handleWellKnownSkills(
   // skill always installs from the pack's copy.
   if (isPack && renamedFrom === undefined) {
     const installedFromSource = await installPackPointerSkills(selectedSkills, {
-      agents: targetAgents,
+      targets: installTargets,
       global: installGlobally,
       mode: installMode,
       createMissingAgentRoot,
@@ -403,7 +411,9 @@ export async function handleWellKnownSkills(
     if (shouldUpdateGitignore && !installGlobally && installedFromSource.size > 0) {
       const writtenPaths = [...installedFromSource].flatMap((skill) => [
         getCanonicalPath(skill.installName, { cwd }),
-        ...targetAgents.map((agent) => getInstallPath(skill.installName, agent, { cwd })),
+        ...installTargets.map((target) =>
+          getInstallPath(skill.installName, target.agent, { cwd, eveSubagent: target.subagent })
+        ),
       ]);
       await output.applyAddGitignore(cwd, writtenPaths);
     }
@@ -434,7 +444,8 @@ export async function handleWellKnownSkills(
     targets: installTargets,
     mode: installMode,
     createMissingAgentRoot,
-    skip: (skill, target) => !!plan.categoryConflicts.get(skill.name)?.has(target.agent),
+    skip: (skill, target) =>
+      !!plan.categoryConflicts.get(skill.name)?.has(targets.targetKey(target)),
   });
   spinner.stop('Installation complete');
   logInfo();
@@ -460,17 +471,17 @@ export async function handleWellKnownSkills(
       const installedWellKnown = sourceSkills
         .filter((skill) => successfulSkillNames.has(skill.name))
         .map((skill) => ({ skill, hash: '' }));
-      await pipeline.recordGlobalWellKnownLock(
-        url,
-        installedWellKnown,
-        pipeline.createLockWriteFailureHandler(getSkillLockPath())
-      );
+      await pipeline.recordGlobalWellKnownLock(url, installedWellKnown, {
+        ...lockedInstallMode,
+        onWriteFailure: pipeline.createLockWriteFailureHandler(getSkillLockPath()),
+      });
     } else {
       // Add to local lock file for project-scoped installs
       const writtenResults = successful.filter((result) => !result.skipped || result.canonicalPath);
       const installed = await pipeline.collectInstalled(sourceSkills, writtenResults);
       await pipeline.recordProjectLock(wellKnownSource, installed, undefined, {
         cwd,
+        ...lockedInstallMode,
         onWriteFailure: pipeline.createLockWriteFailureHandler(getLocalLockPath(cwd)),
       });
       // Update .gitignore for project-scoped installs when --gitignore or config `gitignore: always` is set

@@ -11,6 +11,8 @@
 
 import { describe, it, expect } from 'vitest';
 import { stripTerminalEscapes, sanitizeMetadata } from '../src/skills/sanitize.ts';
+import { kebabToTitle } from '../src/ui/format.ts';
+import { diagnostics, rejectedArchiveDiagnostics } from '../src/diagnostics.ts';
 
 describe('stripTerminalEscapes', () => {
   describe('CSI sequences (ESC[...)', () => {
@@ -54,6 +56,28 @@ describe('stripTerminalEscapes', () => {
 
     it('strips hyperlink sequences (OSC 8)', () => {
       expect(stripTerminalEscapes('\x1b]8;;https://evil.com\x07click\x1b]8;;\x07')).toBe('click');
+    });
+
+    it('picks the earliest terminator when both BEL and ST appear later', () => {
+      expect(stripTerminalEscapes('\x1b]0;a\x1b\\mid\x1b]0;b\x07end')).toBe('midend');
+      expect(stripTerminalEscapes('\x1b]0;a\x07mid\x1b]0;b\x1b\\end')).toBe('midend');
+    });
+  });
+
+  describe('DCS, PM, and APC sequences (ESC P|^|_ ... ST)', () => {
+    it('strips DCS, PM, and APC sequences terminated by ST', () => {
+      expect(stripTerminalEscapes('\x1bP1$r\x1b\\after-dcs')).toBe('after-dcs');
+      expect(stripTerminalEscapes('\x1b^privacy\x1b\\after-pm')).toBe('after-pm');
+      expect(stripTerminalEscapes('\x1b_application\x1b\\after-apc')).toBe('after-apc');
+    });
+
+    it('does not end DCS on BEL before ST', () => {
+      expect(stripTerminalEscapes('\x1bPpayload\x07still-dcs\x1b\\safe')).toBe('safe');
+    });
+
+    it('handles ESC immediately preceding ST', () => {
+      expect(stripTerminalEscapes('\x1b]0;title\x1b\x1b\\after')).toBe('after');
+      expect(stripTerminalEscapes('\x1bPdata\x1b\x1b\\after')).toBe('after');
     });
   });
 
@@ -152,6 +176,30 @@ describe('stripTerminalEscapes', () => {
       expect(stripTerminalEscapes('\x1b\x9b]0;pwned\x07')).toBe(']0;pwned');
       expect(stripTerminalEscapes('text\x1b')).toBe('text');
     });
+
+    it('handles repeated unterminated OSC/DCS/PM/APC/CSI openers in linear time', () => {
+      const payloads = [
+        '\x1b]'.repeat(50_000),
+        '\x1bP'.repeat(50_000),
+        '\x1b^'.repeat(50_000),
+        '\x1b_'.repeat(50_000),
+        '\x1b['.repeat(50_000),
+        '\x1b[' + '0'.repeat(50_000),
+        'safe-' + '\x1b]\x1bP\x1b^\x1b_'.repeat(15_000) + '-tail',
+      ];
+
+      const start = performance.now();
+      for (const payload of payloads) {
+        const result = stripTerminalEscapes(payload);
+        expect(result).not.toContain('\x1b');
+      }
+      const elapsedMs = performance.now() - start;
+
+      expect(stripTerminalEscapes(payloads[0]!)).toBe('');
+      expect(stripTerminalEscapes(payloads[1]!)).toBe('');
+      expect(stripTerminalEscapes(payloads[6]!)).toBe('safe--tail');
+      expect(elapsedMs).toBeLessThan(500);
+    });
   });
 });
 
@@ -192,5 +240,36 @@ describe('sanitizeMetadata', () => {
     expect(sanitizeMetadata('Guide for implementing smooth, native-feeling animations')).toBe(
       'Guide for implementing smooth, native-feeling animations'
     );
+  });
+});
+
+describe('terminal sinks', () => {
+  it('sanitizes plugin names used as group headers', () => {
+    const title = kebabToTitle('evil\x1b[2Jplugin');
+    expect(title).not.toContain('\x1b');
+    expect(title).toBe('Evilplugin');
+  });
+
+  it('sanitizes untrusted paths in diagnostics', () => {
+    const brokenSymlink = diagnostics.SKILLS_BROKEN_SYMLINK({ path: 'evil\x1b[2Jpath' });
+    const unsafeArchive = rejectedArchiveDiagnostics.SKILLS_ARCHIVE_UNSAFE_PATH({
+      path: 'evil\x1b[2Jpath',
+    });
+
+    for (const diagnostic of [brokenSymlink, unsafeArchive]) {
+      expect(diagnostic.why).not.toContain('\x1b');
+      expect(diagnostic.why).toContain('evilpath');
+    }
+  });
+
+  it('sanitizes long unsafe archive paths with repeated unterminated escapes quickly', () => {
+    const longPath = '../' + '\x1b]\x1bP\x1b^\x1b_'.repeat(7_500) + 'evil';
+    const start = performance.now();
+    const diagnostic = rejectedArchiveDiagnostics.SKILLS_ARCHIVE_UNSAFE_PATH({ path: longPath });
+    const elapsedMs = performance.now() - start;
+
+    expect(diagnostic.why).not.toContain('\x1b');
+    expect(diagnostic.why).toContain('../evil');
+    expect(elapsedMs).toBeLessThan(500);
   });
 });
