@@ -91,7 +91,7 @@ export async function isSourcePrivate(source: string): Promise<boolean | null> {
     // Not in owner/repo format, assume not private (could be other providers)
     return false;
   }
-  return isRepoPrivate(ownerRepo.owner, ownerRepo.repo);
+  return isRepoPrivate(ownerRepo.owner, ownerRepo.repo, { fresh: true });
 }
 
 /**
@@ -1353,7 +1353,7 @@ export async function trackSourceInstall(
     if (!options.isPrivate && !isTelemetryEnabled()) return;
     const isPrivate = options.isPrivate
       ? await options.isPrivate
-      : await isRepoPrivate(ownerRepo.owner, ownerRepo.repo);
+      : await isRepoPrivate(ownerRepo.owner, ownerRepo.repo, { fresh: true });
     if (isPrivate !== false) return;
   }
 

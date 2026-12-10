@@ -332,12 +332,17 @@ async function main(): Promise<void> {
     return;
   }
 
-  const [{ isRunningInAgent }] = await Promise.all([
+  const [{ isRunningInAgent }, { withGitHubRepoInfoCache }] = await Promise.all([
     import('./agents/detect.ts'),
+    import('./sources/parser.ts'),
     ensureTelemetry(),
   ]);
   const inAgent = await isRunningInAgent();
 
+  await withGitHubRepoInfoCache(() => runCommand(command, restArgs, inAgent));
+}
+
+async function runCommand(command: string, restArgs: string[], inAgent: boolean): Promise<void> {
   switch (command) {
     case 'find':
     case 'search':
