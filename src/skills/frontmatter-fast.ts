@@ -1,5 +1,7 @@
 const FRONTMATTER_RE = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/;
-const SIMPLE_KEY_RE = /^([A-Za-z_][A-Za-z0-9_.-]*):(?:[ ]+(.*))?$/;
+const SIMPLE_KEY_NAME_RE = /^[A-Za-z_][A-Za-z0-9_.-]*$/;
+const UNSUPPORTED_LINE_TERMINATOR_RE = /[\r\u0085\u2028\u2029]/;
+const MAX_FAST_LINE_LENGTH = 8192;
 const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const YAML_LEADING_INDICATOR_RE = /^[-?:,[\]{}#&*!|>'"%@`]/;
 const YAML_KEYWORD_RE = /^(?:true|false|null|~|yes|no|on|off)$/i;
@@ -30,6 +32,30 @@ export function frontmatterOffset(raw: string): number {
     break;
   }
   return i === 0 || raw[i - 1] === '\n' || raw[i - 1] === '\uFEFF' ? i : 0;
+}
+
+function parseSimpleKeyValue(content: string): { key: string; rawVal: string | undefined } | null {
+  const colonIndex = content.indexOf(':');
+  if (colonIndex <= 0) return null;
+
+  const key = content.slice(0, colonIndex);
+  if (!SIMPLE_KEY_NAME_RE.test(key)) return null;
+
+  const afterColon = colonIndex + 1;
+  if (afterColon === content.length) {
+    return { key, rawVal: undefined };
+  }
+
+  if (content.charCodeAt(afterColon) !== 32) {
+    return null;
+  }
+
+  let valueStart = afterColon + 1;
+  while (valueStart < content.length && content.charCodeAt(valueStart) === 32) {
+    valueStart++;
+  }
+
+  return { key, rawVal: content.slice(valueStart) };
 }
 
 function parseSimpleScalar(raw: string): string | boolean | typeof BAIL {
@@ -84,6 +110,9 @@ export function tryFastParseSimpleYaml(body: string): Record<string, unknown> | 
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
+    if (line.length > MAX_FAST_LINE_LENGTH || UNSUPPORTED_LINE_TERMINATOR_RE.test(line)) {
+      return null;
+    }
     if (line.trim() === '') continue;
 
     let indent = 0;
@@ -97,12 +126,11 @@ export function tryFastParseSimpleYaml(body: string): Record<string, unknown> | 
       currentMapHasKeys = false;
       currentMapIndent = -1;
 
-      const match = SIMPLE_KEY_RE.exec(content);
-      if (!match) return null;
-      const key = match[1]!;
+      const parsedLine = parseSimpleKeyValue(content);
+      if (!parsedLine) return null;
+      const { key, rawVal } = parsedLine;
       if (UNSAFE_KEYS.has(key) || Object.prototype.hasOwnProperty.call(result, key)) return null;
 
-      const rawVal = match[2];
       if (rawVal === undefined || rawVal.trim() === '') {
         currentMap = {};
         result[key] = currentMap;
@@ -119,13 +147,13 @@ export function tryFastParseSimpleYaml(body: string): Record<string, unknown> | 
         return null;
       }
 
-      const match = SIMPLE_KEY_RE.exec(content);
-      if (!match || match[2] === undefined) return null;
-      const key = match[1]!;
+      const parsedLine = parseSimpleKeyValue(content);
+      if (!parsedLine || parsedLine.rawVal === undefined) return null;
+      const { key, rawVal } = parsedLine;
       if (UNSAFE_KEYS.has(key) || Object.prototype.hasOwnProperty.call(currentMap, key))
         return null;
 
-      const parsed = parseSimpleScalar(match[2]);
+      const parsed = parseSimpleScalar(rawVal);
       if (parsed === BAIL) return null;
       currentMap[key] = parsed;
       currentMapHasKeys = true;

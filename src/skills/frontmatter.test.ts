@@ -114,6 +114,34 @@ describe('parseFrontmatter', () => {
     expect(() => parseFrontmatter(raw)).toThrow();
     await expect(parseFrontmatterAsync(raw)).rejects.toThrow();
   });
+
+  it.each([
+    ['embedded carriage return', '\r'],
+    ['Unicode line separator', '\u2028'],
+    ['Unicode paragraph separator', '\u2029'],
+  ])('bails out in linear time on long whitespace followed by %s', async (_label, separator) => {
+    const withinLimitBody = `name:${' '.repeat(4000)}${separator}evil`;
+    const overLimitBody = `name:${' '.repeat(100_000)}${separator}evil`;
+
+    const start = performance.now();
+    expect(tryFastParseSimpleYaml(withinLimitBody)).toBeNull();
+    expect(tryFastParseSimpleYaml(overLimitBody)).toBeNull();
+    expect(performance.now() - start).toBeLessThan(100);
+
+    const raw = `---\n${withinLimitBody}\ndescription: ok\n---\n# Body\n`;
+    const asyncStart = performance.now();
+    await parseFrontmatterAsync(raw).catch(() => {});
+    expect(performance.now() - asyncStart).toBeLessThan(500);
+  });
+
+  it('bails out to full yaml parser for excessively long frontmatter lines', () => {
+    const longLine = `description: ${'a'.repeat(9000)}`;
+    expect(tryFastParseSimpleYaml(longLine)).toBeNull();
+    expect(parseFrontmatter(`---\nname: ok\n${longLine}\n---\n`).data).toEqual({
+      name: 'ok',
+      description: 'a'.repeat(9000),
+    });
+  });
 });
 
 describe('parseSkillMd', () => {
