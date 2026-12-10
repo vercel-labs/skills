@@ -1,7 +1,7 @@
 import { lstat, readdir } from 'fs/promises';
 import { join, posix } from 'path';
 import type { Diagnostic } from 'nostics';
-import { agents as agentConfigs } from '../agents/definitions.ts';
+import { agents as agentConfigs, supportsGlobalInstall } from '../agents/definitions.ts';
 import { sanitizeName } from '../agents/installer.ts';
 import {
   collectInstalled,
@@ -17,7 +17,7 @@ import {
 import { defaultInstallMode, nonInteractiveTargetAgents } from '../commands/add/targets.ts';
 import { diagnostics, withWarnings, type DiagnosticCode } from '../diagnostics.ts';
 import { readLocalLock } from '../lock/local.ts';
-import { filterSkills, getSkillDisplayName } from '../skills/discovery.ts';
+import { filterSkills, getSkillDisplayName, matchSkillExclusions } from '../skills/discovery.ts';
 import { withGitHubRepoInfoCache } from '../sources/parser.ts';
 import type { AgentType, Skill } from '../types.ts';
 import { addPathsToGitignore, collectInstalledPathsForGitignore } from '../utils/gitignore.ts';
@@ -110,6 +110,13 @@ export async function installSkills(
       const availableSkills = fetched.resolved!.skills;
       const requestedNames =
         requestedSkills ?? (fetched.parsed.skillFilter ? [fetched.parsed.skillFilter] : undefined);
+      const excluded = matchSkillExclusions(availableSkills, config.exclude, (skill) => {
+        const wellKnownName =
+          'wellKnown' in skill ? (skill.wellKnown as { name?: string })?.name : undefined;
+        return wellKnownName
+          ? [getSkillDisplayName(skill), wellKnownName]
+          : [getSkillDisplayName(skill)];
+      });
 
       let selected = availableSkills;
       if (requestedNames?.length && !requestedNames.includes('*')) {
@@ -125,11 +132,15 @@ export async function installSkills(
         if (missing.length > 0) {
           throw diagnostics.SKILLS_NO_MATCHING_SKILLS({
             requested: missing,
-            available: availableSkills.map(getSkillDisplayName),
+            available: availableSkills
+              .filter((skill) => !excluded.has(skill))
+              .map(getSkillDisplayName),
           });
         }
         selected = filterSkills(availableSkills, [...requestedNames]);
       }
+
+      selected = selected.filter((skill) => !excluded.has(skill));
 
       let skills = selected;
       if (options.rename) {
@@ -166,6 +177,17 @@ export async function installSkills(
         }
       }
 
+      if (skills.length === 0) {
+        options.onProgress?.({ type: 'install:start', skills: 0, agents: 0 });
+        options.onProgress?.({ type: 'install:done', installed: 0, failed: 0 });
+        return Object.freeze({
+          source: handle.source,
+          installed: Object.freeze([]),
+          skipped: Object.freeze([]),
+          failed: Object.freeze([]),
+        });
+      }
+
       if (config.duplicates === 'error') {
         const selectedNames = new Set(selected.map(getSkillDisplayName));
         const duplicates = handle.skills.filter(
@@ -197,7 +219,7 @@ export async function installSkills(
       const isGlobal = config.scope === 'global';
       const targetCandidates = namedAgents
         ? [...new Set(namedAgents)]
-        : await nonInteractiveTargetAgents(config.cwd, { preferEve: !isGlobal });
+        : await nonInteractiveTargetAgents(config.cwd, { preferProjectExclusive: !isGlobal });
 
       const targets: AgentType[] = [];
       const failed: InstallFailure[] = [];
@@ -211,7 +233,7 @@ export async function installSkills(
       for (const agent of targetCandidates) {
         if (!isAgentAllowed(agent, config.agents)) {
           recordAgentFailure(agent, diagnostics.SKILLS_AGENT_NOT_ALLOWED({ agents: [agent] }));
-        } else if (isGlobal && agentConfigs[agent].globalSkillsDir === undefined) {
+        } else if (isGlobal && !supportsGlobalInstall(agent)) {
           recordAgentFailure(
             agent,
             diagnostics.SKILLS_GLOBAL_INSTALL_UNSUPPORTED({

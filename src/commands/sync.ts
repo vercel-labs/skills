@@ -1004,7 +1004,7 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
     for (const skill of toInstall) {
       plannedSkillNames.add(sanitizeName(skill.name));
       for (const agent of targetAgents) {
-        const agentMode = agent === 'eve' ? 'copy' : mode;
+        const agentMode = agents[agent].transformSkillMd ? 'copy' : mode;
         if (agentMode !== 'copy') await recordPlannedDest(canonicalPathFor(skill.name), false);
         if (!shouldSkipProjectAgentDir(agent, false, cwd, agentMode === 'copy')) {
           await recordPlannedDest(installPathFor(skill.name, agent), agentMode === 'copy');
@@ -1147,23 +1147,25 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
 
   await Promise.all(
     activeToInstall.map(async (skill) => {
-      const nonEveAgents = targetAgents.filter((agent) => agent !== 'eve');
-      const hasEve = targetAgents.includes('eve');
+      const transformAgents = targetAgents.filter((agent) =>
+        Boolean(agents[agent].transformSkillMd)
+      );
+      const standardAgents = targetAgents.filter((agent) => !agents[agent].transformSkillMd);
       const tasks: Promise<void>[] = [];
 
-      if (hasEve) {
-        // Eve rewrites SKILL.md frontmatter on install, which a link cannot do
+      // Agents that transform SKILL.md on install require independent copies (a link cannot rewrite it).
+      for (const agent of transformAgents) {
         tasks.push(
-          installSkillForAgent(skill, 'eve', {
+          installSkillForAgent(skill, agent, {
             global: false,
             cwd,
             mode: 'copy',
             createMissingAgentRoot: true,
-          }).then((result) => recordInstallResult(skill.name, skill.packageName, 'eve', result))
+          }).then((result) => recordInstallResult(skill.name, skill.packageName, agent, result))
         );
       }
 
-      if (nonEveAgents.length > 0) {
+      if (standardAgents.length > 0) {
         const installBucketed = (agentList: AgentType[], canonicalAlreadyPrepared: boolean) =>
           runAgentsByBaseDir(agentList, async (agent) => {
             const result = await installSkillForAgent(skill, agent, {
@@ -1179,15 +1181,15 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
           });
 
         if (mode === 'copy') {
-          tasks.push(installBucketed(nonEveAgents, false));
+          tasks.push(installBucketed(standardAgents, false));
         } else {
           // Prepare the shared canonical link/copy once, then link remaining agents in parallel.
           tasks.push(
             (async () => {
               let prepared = false;
-              let remainingStart = nonEveAgents.length;
-              for (let i = 0; i < nonEveAgents.length; i++) {
-                const agent = nonEveAgents[i]!;
+              let remainingStart = standardAgents.length;
+              for (let i = 0; i < standardAgents.length; i++) {
+                const agent = standardAgents[i]!;
                 const result = await installSkillForAgent(skill, agent, {
                   global: false,
                   cwd,
@@ -1205,8 +1207,8 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
                   break;
                 }
               }
-              if (prepared && remainingStart < nonEveAgents.length) {
-                await installBucketed(nonEveAgents.slice(remainingStart), true);
+              if (prepared && remainingStart < standardAgents.length) {
+                await installBucketed(standardAgents.slice(remainingStart), true);
               }
             })()
           );
