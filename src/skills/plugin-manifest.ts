@@ -1,5 +1,5 @@
 import { readFile, realpath } from 'fs/promises';
-import { dirname, join, normalize, resolve, sep } from 'path';
+import { join, normalize, resolve, sep } from 'path';
 import { sanitizeMetadata } from './sanitize.ts';
 
 /**
@@ -83,17 +83,18 @@ async function forEachLocalPlugin(
 
 /**
  * Extract skill search directories from plugin manifests (local paths only).
- * For explicit skill paths in manifests, adds their parent directory so the
- * discovery loop finds them, plus the conventional `skills/` directory.
+ * Each entry in a manifest's `skills` array is a directory containing
+ * `<name>/SKILL.md` subfolders or a folder holding `SKILL.md` directly,
+ * so it is added directly alongside the conventional `skills/` directory.
  */
 export async function getPluginSkillPaths(basePath: string): Promise<string[]> {
   const searchDirs: string[] = [];
   await forEachLocalPlugin(basePath, (pluginBase, plugin) => {
     for (const skillPath of plugin.skills ?? []) {
       if (!isValidRelativePath(skillPath)) continue;
-      const skillParentDir = dirname(join(pluginBase, skillPath));
-      if (isContainedIn(skillParentDir, basePath)) {
-        searchDirs.push(skillParentDir);
+      const skillDir = join(pluginBase, skillPath);
+      if (isContainedIn(skillDir, basePath)) {
+        searchDirs.push(skillDir);
       }
     }
     searchDirs.push(join(pluginBase, 'skills'));

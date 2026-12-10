@@ -377,6 +377,7 @@ export async function discoverSkills(
       .then((stats) => stats.isDirectory())
       .catch(() => false));
   const deepContainerDirs = new Set(rawPriorityDirs.slice(searchPathIsContainer ? 0 : 1));
+  const pluginSkillDirSet = new Set(pluginSkillPaths);
 
   // Add skill paths declared in plugin manifests and deduplicate while preserving priority order.
   const prioritySearchDirs: string[] = [];
@@ -480,9 +481,19 @@ export async function discoverSkills(
   // Pre-fetch priority directory listings in parallel, then walk and register in priority order.
   const priorityEntries = await Promise.all(prioritySearchDirs.map((dir) => readDirEntries(dir)));
   const walkedPerPriority = await Promise.all(
-    prioritySearchDirs.map((dir, index) => {
+    prioritySearchDirs.map(async (dir, index): Promise<CandidateSkillDir[]> => {
       const entries = priorityEntries[index];
-      if (!entries) return Promise.resolve<CandidateSkillDir[]>([]);
+      if (!entries) return [];
+      // Plugin manifest `skills` entries may point either to a directory of `<name>/SKILL.md`
+      // subfolders or directly to a single skill directory holding `SKILL.md`.
+      if (pluginSkillDirSet.has(dir) && !deepContainerDirs.has(dir)) {
+        const found = await findSkillMdInEntries(dir, entries);
+        if (found) {
+          const skillMdPath = resolve(found);
+          const realSkillMd = await realpath(skillMdPath).catch(() => null);
+          return [{ skillDir: dir, skillMdPath, realSkillMd }];
+        }
+      }
       const maxDepth = deepContainerDirs.has(dir) ? DEFAULT_SKILL_CONTAINER_DEPTH : 1;
       return collectSkillDirsIn(dir, maxDepth, 1, entries);
     })
