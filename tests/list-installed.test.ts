@@ -41,6 +41,18 @@ describe('listInstalledSkills', () => {
     await rm(testHome, { recursive: true, force: true });
   });
 
+  const dirLinkType = platform() === 'win32' ? 'junction' : 'dir';
+
+  function trackParsedSkillMdPaths(): string[] {
+    const parsedRealPaths: string[] = [];
+    const originalParseSkillMd = discoveryModule.parseSkillMd;
+    vi.spyOn(discoveryModule, 'parseSkillMd').mockImplementation(async (skillMdPath, options) => {
+      parsedRealPaths.push(await realpath(skillMdPath).catch(() => skillMdPath));
+      return originalParseSkillMd(skillMdPath, options);
+    });
+    return parsedRealPaths;
+  }
+
   // Helper to create a skill directory with SKILL.md
   async function createSkillDir(
     basePath: string,
@@ -266,11 +278,7 @@ description: Skill reached through a directory symlink
 
     const agentSkillsDir = join(testDir, '.agents', 'skills');
     await mkdir(agentSkillsDir, { recursive: true });
-    await symlink(
-      realSkillDir,
-      join(agentSkillsDir, 'linked-skill'),
-      platform() === 'win32' ? 'junction' : 'dir'
-    );
+    await symlink(realSkillDir, join(agentSkillsDir, 'linked-skill'), dirLinkType);
 
     const skills = await listInstalledSkills({ global: false, cwd: testDir });
     expect(skills).toHaveLength(1);
@@ -311,23 +319,16 @@ description: Skill reached through a directory symlink
       description: 'Skill shared through multiple agent links',
     });
 
-    const linkType = platform() === 'win32' ? 'junction' : 'dir';
     const claudeSkillsDir = join(testDir, '.claude', 'skills');
     const windsurfSkillsDir = join(testDir, '.windsurf', 'skills');
     await mkdir(claudeSkillsDir, { recursive: true });
     await mkdir(windsurfSkillsDir, { recursive: true });
-    await symlink(canonicalSkillDir, join(claudeSkillsDir, skillName), linkType);
-    await symlink(canonicalSkillDir, join(windsurfSkillsDir, skillName), linkType);
+    await symlink(canonicalSkillDir, join(claudeSkillsDir, skillName), dirLinkType);
+    await symlink(canonicalSkillDir, join(windsurfSkillsDir, skillName), dirLinkType);
 
     const realCanonicalSkillMdPath = await realpath(join(canonicalSkillDir, 'SKILL.md'));
-    const parsedRealPaths: string[] = [];
-
     vi.spyOn(agentsModule, 'detectInstalledAgents').mockResolvedValue(['claude-code', 'windsurf']);
-    const originalParseSkillMd = discoveryModule.parseSkillMd;
-    vi.spyOn(discoveryModule, 'parseSkillMd').mockImplementation(async (skillMdPath, options) => {
-      parsedRealPaths.push(await realpath(skillMdPath).catch(() => skillMdPath));
-      return originalParseSkillMd(skillMdPath, options);
-    });
+    const parsedRealPaths = trackParsedSkillMdPaths();
 
     const skills = await listInstalledSkills({ global: false, cwd: testDir });
 
@@ -343,22 +344,15 @@ description: Skill reached through a directory symlink
       description: 'Skill inside shared physical directory',
     });
     const canonicalSkillsDir = join(testDir, '.agents', 'skills');
-    const linkType = platform() === 'win32' ? 'junction' : 'dir';
 
     await mkdir(join(testDir, '.claude'), { recursive: true });
     await mkdir(join(testDir, '.windsurf'), { recursive: true });
-    await symlink(canonicalSkillsDir, join(testDir, '.claude', 'skills'), linkType);
-    await symlink(canonicalSkillsDir, join(testDir, '.windsurf', 'skills'), linkType);
+    await symlink(canonicalSkillsDir, join(testDir, '.claude', 'skills'), dirLinkType);
+    await symlink(canonicalSkillsDir, join(testDir, '.windsurf', 'skills'), dirLinkType);
 
     const realSkillMdPath = await realpath(join(skillDir, 'SKILL.md'));
-    const parsedRealPaths: string[] = [];
-
     vi.spyOn(agentsModule, 'detectInstalledAgents').mockResolvedValue(['claude-code', 'windsurf']);
-    const originalParseSkillMd = discoveryModule.parseSkillMd;
-    vi.spyOn(discoveryModule, 'parseSkillMd').mockImplementation(async (skillMdPath, options) => {
-      parsedRealPaths.push(await realpath(skillMdPath).catch(() => skillMdPath));
-      return originalParseSkillMd(skillMdPath, options);
-    });
+    const parsedRealPaths = trackParsedSkillMdPaths();
 
     const skills = await listInstalledSkills({ global: false, cwd: testDir });
 
@@ -407,15 +401,10 @@ description: Skill reached through a directory symlink
     }
 
     const realCopiedSkillMd = await realpath(join(copiedSkillDir, 'SKILL.md'));
-    const parsedRealPaths: string[] = [];
     const warnings: string[] = [];
 
     vi.spyOn(agentsModule, 'detectInstalledAgents').mockResolvedValue(['claude-code']);
-    const originalParseSkillMd = discoveryModule.parseSkillMd;
-    vi.spyOn(discoveryModule, 'parseSkillMd').mockImplementation(async (skillMdPath, options) => {
-      parsedRealPaths.push(await realpath(skillMdPath).catch(() => skillMdPath));
-      return originalParseSkillMd(skillMdPath, options);
-    });
+    const parsedRealPaths = trackParsedSkillMdPaths();
 
     const skills = await withWarnings(
       (warning) => warnings.push(warning.code),

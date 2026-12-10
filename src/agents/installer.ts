@@ -1073,31 +1073,19 @@ export async function listInstalledSkills(
   }
 
   const skillCache = new Map<string, Promise<Skill | null>>();
-  function loadSkillAtDir(
-    skillDir: string,
-    isSymlink = false,
-    resolvedSkillDir = skillDir
-  ): Promise<Skill | null> {
+  function loadSkillAtDir(skillDir: string, isSymlink = false): Promise<Skill | null> {
     if (isSymlink) {
-      return cachedRealpath(resolvedSkillDir).then((realDir) => {
-        if (!realDir || realDir === resolvedSkillDir) {
-          return loadSkillAtDir(skillDir, false, resolvedSkillDir);
-        }
-        return loadSkillAtDir(skillDir, false, realDir);
-      });
+      return resolveDirPath(skillDir).then((realDir) => loadSkillAtDir(realDir, false));
     }
-    let pending = skillCache.get(resolvedSkillDir);
+    let pending = skillCache.get(skillDir);
     if (!pending) {
-      pending = parseSkillMd(join(resolvedSkillDir, 'SKILL.md'), {
+      pending = parseSkillMd(join(skillDir, 'SKILL.md'), {
         includeInternal: true,
         silentMissing: true,
       });
-      skillCache.set(resolvedSkillDir, pending);
+      skillCache.set(skillDir, pending);
     }
-    if (resolvedSkillDir === skillDir) {
-      return pending;
-    }
-    return pending.then((parsed) => (parsed ? { ...parsed, path: skillDir } : null));
+    return pending;
   }
 
   interface AgentBaseIndex {
@@ -1146,8 +1134,7 @@ export async function listInstalledSkills(
                   if (!isPathSafe(realBase, candidateDir)) return null;
                   const candidateSkill = await loadSkillAtDir(
                     candidateDir,
-                    agentEntry.isSymbolicLink(),
-                    candidateDir
+                    agentEntry.isSymbolicLink()
                   );
                   return candidateSkill?.name ?? null;
                 })
@@ -1186,8 +1173,10 @@ export async function listInstalledSkills(
           const skillDir = join(scope.path, entry.name);
           if (!(await isDirEntryOrSymlinkToDir(entry, skillDir))) return null;
 
-          const resolvedSkillDir = join(realScopePath, entry.name);
-          const skill = await loadSkillAtDir(skillDir, entry.isSymbolicLink(), resolvedSkillDir);
+          const skill = await loadSkillAtDir(
+            join(realScopePath, entry.name),
+            entry.isSymbolicLink()
+          );
           if (!skill) {
             return { skillDir, skill: null as Skill | null };
           }
