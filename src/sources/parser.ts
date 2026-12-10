@@ -253,6 +253,132 @@ function parseGitLabWebUrl(
   );
 }
 
+function normalizedHostname(hostname: string): string {
+  return hostname
+    .toLowerCase()
+    .replace(/\.$/, '')
+    .replace(/^www\./, '');
+}
+
+/** Public Gitea/Forgejo hosts whose bare `owner/repo` pages are repo pages, not packs. */
+function isGiteaHost(hostname: string): boolean {
+  const host = normalizedHostname(hostname);
+  return host === 'codeberg.org' || host.startsWith('gitea.');
+}
+
+/** Codeberg always uses the fixed `owner/repo` layout (no proxy prefixes). */
+function isFixedLayoutGiteaHost(hostname: string): boolean {
+  return normalizedHostname(hostname) === 'codeberg.org';
+}
+
+/**
+ * Whether raw path segments (from `splitWebUrl`, so `..` stays visible) name a
+ * Gitea/Forgejo hosted artifact under a repository path:
+ * `/archive/{ref}.{zip,tar.gz,tgz}` (ref may contain slashes),
+ * `/raw/{branch,tag,commit}/{ref}/...` or legacy `/raw/{ref}/...`, or
+ * `/releases/(latest/)?download/...`. A `src/{branch,tag,commit}/` tree
+ * segment earlier in the path makes a later `archive` a subpath, not a download.
+ */
+function isGiteaArtifactPath(segments: string[]): boolean {
+  // A trailing `.git` segment is an explicit clone URL, even when a proxy
+  // prefix contains route-like segments such as `src/branch` or `raw`.
+  if (/\.git$/i.test(segments.at(-1) ?? '')) return false;
+  for (let i = 2; i < segments.length; i++) {
+    const kind = segments[i + 1];
+    if (segments[i] === 'src' && (kind === 'branch' || kind === 'tag' || kind === 'commit')) {
+      return false;
+    }
+    if (
+      segments[i] === 'archive' &&
+      segments.length > i + 1 &&
+      /\.(?:zip|tar\.gz|tgz)$/i.test(segments.at(-1) ?? '')
+    ) {
+      return true;
+    }
+    if (segments[i] === 'raw') {
+      const typed = kind === 'branch' || kind === 'tag' || kind === 'commit';
+      if (typed && segments.length > i + 3) return true;
+      // Legacy raw URLs carry no kind keyword: /raw/{ref-with-slashes}/{file}.
+      if (!typed && segments.length >= i + 3) return true;
+    }
+    if (segments[i] === 'releases') {
+      if (kind === 'download' && segments.length >= i + 4) return true;
+      if (kind === 'latest' && segments[i + 2] === 'download' && segments.length >= i + 4) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * A Gitea/Forgejo web URL (`/owner/repo/src/{branch,tag,commit}/{ref}[/subpath]`).
+ * The `src` marker ends the repo path, so subgroups and reverse-proxy prefixes
+ * work. Bare `owner/repo` pages resolve on known Gitea/Forgejo hosts.
+ * `bareMode` widens this for the explicit `gitea:` prefix: `'repo'` (no host
+ * given) accepts exactly `owner/repo`; `'complete'` (host given) accepts the
+ * complete repository path behind a proxy prefix.
+ */
+function parseGiteaWebUrl(
+  url: WebUrl,
+  bareMode: 'none' | 'repo' | 'complete',
+  fragmentRef?: string,
+  fragmentSkillFilter?: string
+): ParsedSource | null {
+  const endsWithGit = /\.git$/i.test(url.segments.at(-1) ?? '');
+  const fixedLayout = isFixedLayoutGiteaHost(url.hostname);
+  // An explicit `.git` clone URL names the complete repository path; route
+  // markers inside a proxy prefix must not reinterpret it as a tree URL.
+  // On Codeberg's fixed owner/repo layout there is no proxy prefix, so a
+  // valid tree marker at segment 2 wins even when the ref or subpath ends
+  // in `.git` (e.g. a branch named `release.git`).
+  let srcIndex = -1;
+  if (!endsWithGit || fixedLayout) {
+    for (let i = 2; i < url.segments.length - 2; i++) {
+      const kind = url.segments[i + 1];
+      if (url.segments[i] === 'src' && (kind === 'branch' || kind === 'tag' || kind === 'commit')) {
+        srcIndex = i;
+        break;
+      }
+    }
+  }
+  if (endsWithGit && fixedLayout && srcIndex !== 2) srcIndex = -1;
+  const isTree = srcIndex >= 2;
+  // An explicit prefix must not silently turn a malformed tree path into a repo,
+  // unless the path is a complete `.git` repository path that merely contains
+  // a `src` segment (e.g. behind a proxy prefix).
+  const hasSrcMarker = url.segments.some((segment, i) => i >= 2 && segment === 'src');
+  if (!isTree && bareMode !== 'none' && hasSrcMarker && !(bareMode === 'complete' && endsWithGit)) {
+    return null;
+  }
+
+  const knownHost = isGiteaHost(url.hostname);
+  const isBareRepo =
+    !isTree &&
+    url.segments.length >= 2 &&
+    ((bareMode === 'none' && knownHost) ||
+      bareMode === 'complete' ||
+      (bareMode === 'repo' && url.segments.length === 2));
+  if (!isTree && !isBareRepo) return null;
+
+  const tree = isTree ? treeRefAndSubpath(url.segments.slice(srcIndex + 2)) : undefined;
+  // A `.git` clone URL names the complete repository path (proxy prefixes
+  // included); other pages on a known host resolve by their first two segments.
+  const repoSegments = isTree
+    ? url.segments.slice(0, srcIndex)
+    : endsWithGit || bareMode === 'complete'
+      ? url.segments
+      : url.segments.slice(0, 2);
+  const repoPath = repoSegments.join('/').replace(/\.git$/i, '');
+  return buildParsedSource(
+    'git',
+    `${url.origin}/${repoPath}.git`,
+    tree?.ref ?? fragmentRef,
+    tree?.subpath,
+    fragmentSkillFilter
+  );
+}
+
 /**
  * Match a GitHub or GitLab repo path embedded in a proxy/mirror URL path, e.g.
  * `/github.com/owner/repo` or `/https://github.com/owner/repo/tree/main/skill`.
@@ -348,7 +474,8 @@ function isLocalPath(input: string): boolean {
 }
 
 function looksLikeGitSource(input: string): boolean {
-  if (/^(?:github:|gitlab:|git@|(?:ssh|https?):\/\/.+\.git(?:$|[/?]))/i.test(input)) return true;
+  if (/^(?:github:|gitlab:|gitea:|git@|(?:ssh|https?):\/\/.+\.git(?:$|[/?]))/i.test(input))
+    return true;
   if (/^https?:\/\//.test(input)) {
     const parsed = tryParseUrl(input);
     if (parsed) {
@@ -359,7 +486,16 @@ function looksLikeGitSource(input: string): boolean {
       if (parsed.hostname === 'gitlab.com') {
         return /^\/.+?\/[^/]+(?:\.git)?(?:\/-\/tree\/[^/]+(?:\/.*)?)?\/?$/.test(pathname);
       }
-      if (/^\/.+?\/-\/tree\/[^/]+(?:\/.*)?$/.test(pathname) || matchMirroredRepoPath(pathname)) {
+      if (isGiteaHost(parsed.hostname)) {
+        const rawSegments =
+          splitWebUrl(input, false)?.segments ?? pathname.split('/').filter(Boolean);
+        return /^\/[^/]+\/[^/]+/.test(pathname) && !isGiteaArtifactPath(rawSegments);
+      }
+      if (
+        /^\/.+?\/-\/tree\/[^/]+(?:\/.*)?$/.test(pathname) ||
+        /^\/[^/]+\/[^/]+(?:\/[^/]+)*\/src\/(?:branch|tag|commit)\/[^/]+(?:\/.*)?$/.test(pathname) ||
+        matchMirroredRepoPath(pathname)
+      ) {
         return true;
       }
       const segments = pathname.split('/').filter(Boolean);
@@ -428,6 +564,11 @@ function isHostedArtifactUrl(input: string): boolean {
       parsed.pathname
     );
   }
+  if (isGiteaHost(host)) {
+    // Raw segments keep `..` visible so tree-path validation can reject it.
+    const web = splitWebUrl(input, true);
+    return !!web && isGiteaArtifactPath(web.segments);
+  }
   return host === 'gitlab.com' && /\/-\/(?:archive|raw)\//.test(parsed.pathname);
 }
 
@@ -481,6 +622,38 @@ export function parseSource(
   } = parseFragmentRef(input);
   input = SOURCE_ALIASES[inputWithoutFragment] ?? inputWithoutFragment;
 
+  if (/^gitea:/i.test(input)) {
+    const rest = input.slice(input.indexOf(':') + 1);
+    const invalid = () =>
+      diagnostics.SKILLS_INVALID_OPTION_VALUE({
+        option: 'gitea:',
+        expected:
+          'a repository such as gitea:owner/repo, gitea:git.example.com/owner/repo, or ' +
+          'gitea:git.example.com/owner/repo/src/branch/main/skills/my-skill',
+      });
+    if (!rest || /\s/.test(rest)) throw invalid();
+    const hasScheme = /^https?:\/\//i.test(rest);
+    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(rest) && !hasScheme) throw invalid();
+
+    const authority = hasScheme ? rest : rest.split('/')[0]!;
+    const hostful = hasScheme || authority.includes('.') || authority.includes(':');
+    const candidateText = hasScheme ? rest : `https://${hostful ? rest : `gitea.com/${rest}`}`;
+    const candidate = splitWebUrl(candidateText, true);
+    if (candidate && isGiteaArtifactPath(candidate.segments)) {
+      const fragment =
+        !fragmentRef && !fragmentSkillFilter
+          ? ''
+          : `#${fragmentRef ? encodeURIComponent(fragmentRef) : ''}${fragmentSkillFilter ? `@${encodeURIComponent(fragmentSkillFilter)}` : ''}`;
+      return { type: 'download', url: `${candidateText}${fragment}` };
+    }
+
+    const parsed =
+      candidate &&
+      parseGiteaWebUrl(candidate, hostful ? 'complete' : 'repo', fragmentRef, fragmentSkillFilter);
+    if (!parsed) throw invalid();
+    return parsed;
+  }
+
   const prefixMatch = input.match(/^(github|gitlab):(.+)$/);
   if (prefixMatch) {
     const expanded =
@@ -528,9 +701,15 @@ export function parseSource(
   const gitlabUrl = gitlabComUrl
     ? { ...gitlabComUrl, origin: 'https://gitlab.com' }
     : splitWebUrl(input, true);
+  const giteaUrl = splitWebUrl(input, false);
+  const giteaSource =
+    giteaUrl &&
+    (/^https?:\/\//i.test(input) || isGiteaHost(giteaUrl.hostname)) &&
+    parseGiteaWebUrl(giteaUrl, 'none', fragmentRef, fragmentSkillFilter);
   const matchedUrl =
     (githubUrl && parseGitHubWebUrl(githubUrl, 'github', fragmentRef, fragmentSkillFilter)) ||
     (gitlabUrl && parseGitLabWebUrl(gitlabUrl, !!gitlabComUrl, fragmentRef, fragmentSkillFilter)) ||
+    giteaSource ||
     parseMirroredRepoSource(input, fragmentRef, fragmentSkillFilter) ||
     parseAzureReposSource(input, fragmentRef, fragmentSkillFilter);
   if (matchedUrl) return matchedUrl;
