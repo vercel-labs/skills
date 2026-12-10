@@ -5,6 +5,7 @@ import type { ParsedSource } from '../types.ts';
 import { diagnostics } from '../diagnostics.ts';
 import type { GitHubRepoInfo } from './blob.ts';
 import { getGitHubHost, isGitHubHost } from './github-host.ts';
+import { isGiteaHost, normalizedHostname } from './gitea-host.ts';
 import { isCommitSha } from './git.ts';
 
 /** A GitHub `owner/repo`: the characters GitHub allows, never a `.` or `..` repo. */
@@ -251,19 +252,6 @@ function parseGitLabWebUrl(
     tree?.subpath,
     fragmentSkillFilter
   );
-}
-
-function normalizedHostname(hostname: string): string {
-  return hostname
-    .toLowerCase()
-    .replace(/\.$/, '')
-    .replace(/^www\./, '');
-}
-
-/** Public Gitea/Forgejo hosts whose bare `owner/repo` pages are repo pages, not packs. */
-function isGiteaHost(hostname: string): boolean {
-  const host = normalizedHostname(hostname);
-  return host === 'codeberg.org' || host.startsWith('gitea.');
 }
 
 /**

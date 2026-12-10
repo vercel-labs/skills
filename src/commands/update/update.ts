@@ -55,7 +55,7 @@ import {
 } from '../../sources/blob.ts';
 import { httpConcurrency, mapConcurrent } from '../../utils/concurrency.ts';
 import { getOwnerRepo, parseSource } from '../../sources/parser.ts';
-import { isGiteaHost } from '../../sources/github-host.ts';
+import { isGiteaHost } from '../../sources/gitea-host.ts';
 import {
   buildInstallTargets,
   defaultInstallMode,

@@ -8,7 +8,7 @@ import type { Diagnostic } from 'nostics';
 import { readZipArchive } from './archive.ts';
 import { diagnostics, rejectedArchiveDiagnostics } from '../diagnostics.ts';
 import { parseFrontmatterAsync } from '../skills/frontmatter-fast.ts';
-import { isGiteaHost } from './github-host.ts';
+import { isGiteaHost } from './gitea-host.ts';
 import { giteaAuthorizationHeader } from '../lock/global.ts';
 
 const DEFAULT_DOWNLOAD_MAX_BYTES = 10 * 1024 * 1024;
