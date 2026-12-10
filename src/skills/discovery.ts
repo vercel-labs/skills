@@ -11,7 +11,15 @@ import { parseFrontmatterAsync } from './frontmatter-fast.ts';
 import { getPluginGroupings, getPluginSkillPaths } from './plugin-manifest.ts';
 import { sanitizeMetadata, stripTerminalEscapes } from './sanitize.ts';
 
-const SKIP_DIRS = ['node_modules', '.git', 'dist', 'build', '__pycache__'];
+// Skipped when walking known skill containers. `build` and `dist` are not
+// included because they can be real categories there (`skills/build/<skill>`).
+export const CONTAINER_SKIP_DIRS: ReadonlySet<string> = new Set([
+  'node_modules',
+  '.git',
+  '__pycache__',
+]);
+// The repo-wide recursive search also skips likely build output.
+const SKIP_DIRS = new Set([...CONTAINER_SKIP_DIRS, 'dist', 'build']);
 const STANDARD_SKILL_DIRS = ['skills', 'skills/.curated', 'skills/.experimental', 'skills/.system'];
 
 function normalizeSkillName(name: string): string {
@@ -191,7 +199,7 @@ async function findSkillDirs(
     const currentDir = foundSkillMd ? [{ skillDir: dir, skillMdPath: resolve(foundSkillMd) }] : [];
     const subDirResults = await Promise.all(
       entries
-        .filter((entry) => entry.isDirectory() && !SKIP_DIRS.includes(entry.name))
+        .filter((entry) => entry.isDirectory() && !SKIP_DIRS.has(entry.name))
         .map((entry) => findSkillDirs(join(dir, entry.name), depth + 1, maxDepth))
     );
 
@@ -360,7 +368,15 @@ export async function discoverSkills(
   // requiring `--full-depth`. The repo root (first entry) keeps its depth-1
   // behavior to avoid surfacing unrelated `SKILL.md` files (e.g. `examples/foo/SKILL.md`),
   // and plugin-manifest-declared dirs stay at depth-1 to honor the manifest spec.
-  const deepContainerDirs = new Set(rawPriorityDirs.slice(1));
+  // A search path that is itself a `skills` dir (e.g. `skills add ./skills`)
+  // is a container rather than a repo root, so it is walked like one, unless
+  // it has its own `skills/` subdir (e.g. a checkout of a repo named `skills`).
+  const searchPathIsContainer =
+    basename(resolve(searchPath)) === 'skills' &&
+    !(await stat(join(searchPath, 'skills'))
+      .then((stats) => stats.isDirectory())
+      .catch(() => false));
+  const deepContainerDirs = new Set(rawPriorityDirs.slice(searchPathIsContainer ? 0 : 1));
 
   // Add skill paths declared in plugin manifests and deduplicate while preserving priority order.
   const prioritySearchDirs: string[] = [];
@@ -404,7 +420,7 @@ export async function discoverSkills(
           const realSkillMd = await realpath(skillMdPath).catch(() => null);
           return [{ skillDir: childDir, skillMdPath, realSkillMd }];
         }
-        if (depth >= maxDepth || SKIP_DIRS.includes(entry.name)) return [];
+        if (depth >= maxDepth || CONTAINER_SKIP_DIRS.has(entry.name)) return [];
         return collectSkillDirsIn(childDir, maxDepth, depth + 1);
       })
     );

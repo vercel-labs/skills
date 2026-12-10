@@ -69,6 +69,15 @@ export async function computeSkillFolderHash(skillDir: string): Promise<string> 
   return hashSkillFiles(await collectSkillFolderFiles(skillDir));
 }
 
+/** Compute the same deterministic hash for one skill entry file. */
+export async function computeSkillFileHash(
+  skillDir: string,
+  skillFileName = 'SKILL.md'
+): Promise<string> {
+  const content = await readFile(join(skillDir, skillFileName));
+  return hashSkillFiles([{ path: skillFileName, content }]);
+}
+
 /** The files `computeSkillFolderHash()` hashes for the skill folder at `skillDir`. */
 export async function collectSkillFolderFiles(skillDir: string): Promise<HashedFile[]> {
   const cloneRoot = await findCloneRoot(skillDir);
