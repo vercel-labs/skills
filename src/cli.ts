@@ -189,7 +189,7 @@ ${BOLD}Add Options:${RESET}
   --no-full-depth        Disable full-depth discovery (overrides fullDepth: true)
   --no-lockfile          Skip writing skills-lock.json or the global lock file
   --no-telemetry         Disable telemetry for this invocation
-  --no-config            Ignore local and global YAML config files
+  --no-config            Ignore YAML config files
   --json                 Output results as JSON (machine-readable, no ANSI codes)
   -q, --quiet            Suppress informational output
   --audit                Run skills.sh security audit checks (overrides audit: false)

@@ -10,7 +10,7 @@ import {
 import { tmpdir } from 'os';
 import { join } from 'path';
 import type { Diagnostic } from 'nostics';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { diagnostics } from '../diagnostics.ts';
 import {
   CONFIG_SCHEMA_URL,
@@ -53,6 +53,7 @@ describe('config system', () => {
   });
 
   afterEach(() => {
+    vi.unstubAllEnvs();
     setWellKnownMaxIndexBytes(undefined);
     rmSync(root, { recursive: true, force: true });
   });
@@ -474,6 +475,16 @@ describe('config system', () => {
       expect(warnings).toHaveLength(1);
       expect(diagnostics.SKILLS_CONFIG_UNKNOWN_KEY.is(warnings[0])).toBe(true);
     });
+
+    it('loads the file supplied via path', async () => {
+      const path = join(cwd, 'custom.yaml');
+      writeFileSync(path, 'mode: copy\n');
+      writeFileSync(getLocalConfigPath(cwd), 'mode: symlink\n');
+
+      const result = await loadConfig({ cwd, path: 'custom.yaml', env: false });
+      expect(result.config).toEqual({ mode: 'copy' });
+      expect(result.sources).toEqual({ file: path });
+    });
   });
 
   describe('wellKnown.maxIndexSize', () => {
@@ -596,14 +607,24 @@ describe('config system', () => {
       expect(afterUnset.origins['wellKnown.maxIndexSize']).toBe('global');
     });
 
-    it('applies wellKnown.maxIndexSize via loadCliConfig and resets to 1MiB on --no-config', async () => {
-      writeFileSync(getLocalConfigPath(cwd), 'wellKnown:\n  maxIndexSize: 8MiB\n');
+    it.each(['local', 'explicit'])(
+      'applies %s wellKnown.maxIndexSize via loadCliConfig and resets to 1MiB on --no-config',
+      async (layer) => {
+        const path = layer === 'local' ? getLocalConfigPath(cwd) : join(root, 'custom.yaml');
+        writeFileSync(path, 'wellKnown:\n  maxIndexSize: 8MiB\n');
+        vi.stubEnv('SKILLS_CONFIG', layer === 'explicit' ? path : undefined);
+        vi.stubEnv('SKILLS_NO_CONFIG', undefined);
+        vi.stubEnv('INSTALL_INTERNAL_SKILLS', '1');
 
-      await loadCliConfig([], { cwd });
-      expect(getWellKnownMaxIndexBytes()).toBe(8 * 1024 * 1024);
+        await loadCliConfig([], { cwd });
+        expect(getWellKnownMaxIndexBytes()).toBe(8 * 1024 * 1024);
 
-      await loadCliConfig(['--no-config'], { cwd });
-      expect(getWellKnownMaxIndexBytes()).toBe(DEFAULT_MAX_INDEX_BYTES);
-    });
+        const disabled = await loadCliConfig(['--no-config'], { cwd });
+        expect(disabled.sources).toEqual({});
+        expect(disabled.config.includeInternal).toBe(true);
+        expect(disabled.origins.includeInternal).toBe('env');
+        expect(getWellKnownMaxIndexBytes()).toBe(DEFAULT_MAX_INDEX_BYTES);
+      }
+    );
   });
 });

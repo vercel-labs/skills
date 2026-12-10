@@ -225,6 +225,8 @@ function applyCuratedEnvOverrides(
 }
 
 export interface InternalLoadConfigOptions extends LoadConfigOptions {
+  /** Skip all YAML config files while retaining curated environment overrides. */
+  disableFiles?: boolean;
   /** Process environment override (primarily for tests). @default process.env */
   processEnv?: NodeJS.ProcessEnv;
 }
@@ -273,7 +275,7 @@ export async function loadConfigLayers(
   };
   const sources: { local?: string; global?: string; file?: string } = {};
 
-  const disableFiles = useEnv && isTruthyEnv(env.SKILLS_NO_CONFIG);
+  const disableFiles = options.disableFiles || (useEnv && isTruthyEnv(env.SKILLS_NO_CONFIG));
   const explicitPath =
     options.path ?? (useEnv && env.SKILLS_CONFIG?.trim() ? env.SKILLS_CONFIG.trim() : undefined);
 

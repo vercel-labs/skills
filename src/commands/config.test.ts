@@ -8,7 +8,7 @@ import {
   writeFileSync,
 } from 'fs';
 import { tmpdir } from 'os';
-import { join } from 'path';
+import { dirname, join } from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { runCli } from '../utils/test-utils.ts';
 
@@ -133,6 +133,55 @@ describe('skills config CLI & integration', () => {
     expect(res.stderr).toContain('SKILLS_CONFIG_LOCAL_KEY_IGNORED');
     expect(res.stderr).toContain('SKILLS_CONFIG_UNKNOWN_KEY');
   });
+
+  it.each([
+    ['explicit', ['custom.yaml']],
+    ['local', ['project', 'skills.config.yaml']],
+    ['global', ['home', '.config', 'skills', 'config.yaml']],
+  ] as const)('skips malformed %s config with either opt-out', (layer, pathParts) => {
+    const path = join(root, ...pathParts);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, 'mode: [\n');
+
+    const args = ['list', '--json'];
+    const env = layer === 'explicit' ? { SKILLS_CONFIG: path } : undefined;
+    const normal = cli(args, env);
+    expect(normal.exitCode).toBe(1);
+    expect(normal.stderr).toContain('SKILLS_CONFIG_PARSE_ERROR');
+
+    const envOptOut = cli(args, { ...env, SKILLS_NO_CONFIG: '1' });
+    expect(envOptOut.exitCode).toBe(0);
+    expect(envOptOut.stdout.trim()).toBe('[]');
+    expect(envOptOut.stderr).toBe('');
+    expect(cli([...args, '--no-config'], env)).toEqual(envOptOut);
+  });
+
+  it.each<[string, string[], Record<string, string>]>([
+    ['--no-config', ['--no-config'], {}],
+    ['SKILLS_NO_CONFIG=1', [], { SKILLS_NO_CONFIG: '1' }],
+  ])(
+    'skips explicit agent restrictions with %s and honors INSTALL_INTERNAL_SKILLS',
+    (_, flags, optOutEnv) => {
+      const path = join(root, 'custom.yaml');
+      writeFileSync(path, 'agents:\n  include: [claude-code]\n');
+      writeFileSync(
+        join(skillSourceDir, 'skills', 'demo-skill', 'SKILL.md'),
+        '---\nname: demo-skill\ndescription: Demo skill for config tests\nmetadata:\n  internal: true\n---\n'
+      );
+
+      const args = ['add', skillSourceDir, '-a', 'universal', '-y'];
+      const env = { SKILLS_CONFIG: path, INSTALL_INTERNAL_SKILLS: '1' };
+      const restricted = cli(args, env);
+      expect(restricted.exitCode).toBe(1);
+      expect(restricted.stderr + restricted.stdout).toContain('SKILLS_AGENT_NOT_ALLOWED');
+
+      const installed = cli([...args, ...flags], { ...env, ...optOutEnv });
+      expect(installed.exitCode).toBe(0);
+      expect(existsSync(join(projectDir, '.agents', 'skills', 'demo-skill', 'SKILL.md'))).toBe(
+        true
+      );
+    }
+  );
 
   it('applies local config defaults to `skills add` and lets CLI flags override them', () => {
     mkdirSync(join(projectDir, '.claude'), { recursive: true });
