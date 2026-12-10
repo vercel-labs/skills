@@ -183,9 +183,13 @@ export interface ResolvedSkills {
 }
 
 /** Path of a skill's SKILL.md within the download unpacked at `rootDir`, with `/` separators. */
-export function downloadSkillPath(rootDir: string, skillDir: string): string {
+export function downloadSkillPath(
+  rootDir: string,
+  skillDir: string,
+  skillMdFile = 'SKILL.md'
+): string {
   const folder = relative(rootDir, skillDir).split(sep).join('/');
-  return folder ? `${folder}/SKILL.md` : 'SKILL.md';
+  return folder ? `${folder}/${skillMdFile}` : skillMdFile;
 }
 
 /** Lock fields that locate a downloaded skill: its URL and SKILL.md within the download. */
@@ -242,7 +246,7 @@ export function downloadLockFields<T extends Skill>(
     }
 
     const source = isNotionPackUrl(matchingRoot.url) ? 'notion' : matchingRoot.url;
-    const skillPath = downloadSkillPath(matchingRoot.rootDir, skill.path);
+    const skillPath = downloadSkillPath(matchingRoot.rootDir, skill.path, skill.skillMdFile);
     fields.set(skill, {
       source,
       sourceUrl: matchingRoot.url,
@@ -721,19 +725,20 @@ export function getSkillRepoPaths(
   const { tempDir, blobResult } = resolved;
   const skillFiles: Record<string, string> = {};
   for (const skill of skills) {
+    const skillMdFile = skill.skillMdFile ?? 'SKILL.md';
     if (blobResult && 'repoPath' in skill) {
       // Blob-based: repoPath is already the repo-relative path (e.g., "skills/react/SKILL.md")
       skillFiles[skill.name] = (skill as BlobSkill).repoPath;
     } else if (tempDir && skill.path === tempDir) {
       // Skill is at root level of repo
-      skillFiles[skill.name] = 'SKILL.md';
+      skillFiles[skill.name] = skillMdFile;
     } else if (tempDir && skill.path.startsWith(tempDir + sep)) {
       // Compute path relative to repo root (tempDir), using forward slashes for telemetry
       const relPath = skill.path
         .slice(tempDir.length + 1)
         .split(sep)
         .join('/');
-      skillFiles[skill.name] = `${relPath}/SKILL.md`;
+      skillFiles[skill.name] = `${relPath}/${skillMdFile}`;
     }
   }
   return skillFiles;
@@ -1415,9 +1420,18 @@ export async function sourceSkillHash(skill: Skill, skillFileName?: string): Pro
     : skillFileName
       ? [{ path: skillFileName, content: await readFile(join(skill.path, skillFileName)) }]
       : await collectSkillFolderFiles(skill.path);
+  // Mirror findSkillMdFile(): setInstalledSkillName() only rewrites one
+  // entrypoint (preferring exact SKILL.md, then deterministic case-variant order).
+  // Any secondary case-variant file is copied verbatim and must be hashed verbatim.
+  const entrypoint =
+    files.find((file) => file.path === 'SKILL.md')?.path ??
+    files
+      .map((file) => file.path)
+      .filter((path) => path.toLowerCase() === 'skill.md')
+      .sort()[0];
   return hashSkillFiles(
     files.map((file) =>
-      file.path === 'SKILL.md'
+      entrypoint && file.path === entrypoint
         ? { ...file, content: setFrontmatterName(file.content.toString(), skill.name) }
         : file
     )

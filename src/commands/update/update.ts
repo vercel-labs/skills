@@ -82,6 +82,7 @@ import {
 } from '../../security/audit.ts';
 import {
   resolveSkillLocations,
+  resolveTreeSkillPath,
   type DiscoveredSkillLocation,
   type SkillLocationResolution,
 } from './relocation.ts';
@@ -142,7 +143,7 @@ interface ClonedSourceContext {
 
 /** The network half of a source check; `tempDir` is the caller's to clean up. */
 type SourceCheckout =
-  | { kind: 'tree'; tree: RepoTree }
+  | { kind: 'tree'; tree: RepoTree; treePaths: Set<string> }
   | { kind: 'clone'; tempDir: string; note?: string; cloneSource?: string }
   | { kind: 'unchanged' }
   | { kind: 'error'; reason: 'missing-source-url' | 'fetch-failed' };
@@ -244,14 +245,14 @@ function countNormalizedSkillNames(skills: Skill[]): Map<string, number> {
 }
 
 /** Repo-relative `SKILL.md` path, with forward slashes, as the lock records it. */
-function repoSkillMdPath(root: string, skillDir: string): string {
-  return join(relative(root, skillDir), 'SKILL.md').split(sep).join('/');
+function repoSkillMdPath(root: string, skillDir: string, skillMdFile = 'SKILL.md'): string {
+  return join(relative(root, skillDir), skillMdFile).split(sep).join('/');
 }
 
 function cloneSkillLocations(tempDir: string, skills: Skill[]): DiscoveredSkillLocation[] {
   return skills.map((skill) => ({
     name: skill.name,
-    skillPath: repoSkillMdPath(tempDir, skill.path),
+    skillPath: repoSkillMdPath(tempDir, skill.path, skill.skillMdFile),
   }));
 }
 
@@ -297,9 +298,9 @@ function isRealpathWithin(realRoot: string, targetPath: string): boolean {
 }
 
 /** Whether a skill directory and its SKILL.md both resolve inside the clone. */
-function isSkillWithin(realRoot: string, skillDir: string): boolean {
+function isSkillWithin(realRoot: string, skillDir: string, skillMdFile = 'SKILL.md'): boolean {
   return (
-    isRealpathWithin(realRoot, skillDir) && isRealpathWithin(realRoot, join(skillDir, 'SKILL.md'))
+    isRealpathWithin(realRoot, skillDir) && isRealpathWithin(realRoot, join(skillDir, skillMdFile))
   );
 }
 
@@ -336,6 +337,19 @@ function resolveContainedPath(targetPath: string, projectRoot?: string): string 
   return realParent && isChild(realParent) && isChild(realTarget) ? realTarget : null;
 }
 
+function findSkillMdFileSync(dir: string): string | null {
+  const exact = join(dir, 'SKILL.md');
+  if (existsSync(exact)) return exact;
+  try {
+    const match = readdirSync(dir)
+      .filter((name) => name.toLowerCase() === 'skill.md')
+      .sort()[0];
+    return match ? join(dir, match) : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Return the real path of an existing copied skill directory: a non-symlink
  * directory containing a non-symlink `SKILL.md` file, contained inside
@@ -345,7 +359,8 @@ function resolveExistingCopy(path: string, projectRoot?: string): string | null 
   try {
     if (!lstatSync(path).isDirectory()) return null;
     const real = resolveContainedPath(path, projectRoot);
-    return real && lstatSync(join(real, 'SKILL.md')).isFile() ? real : null;
+    const skillMdPath = real ? findSkillMdFileSync(real) : null;
+    return real && skillMdPath && lstatSync(skillMdPath).isFile() ? real : null;
   } catch {
     return null;
   }
@@ -364,8 +379,9 @@ function hasEveSkill(name: string, subagent: string | undefined, projectRoot: st
 
 function hasCanonicalInstall(name: string, global: boolean, projectRoot?: string): boolean {
   const canonicalPath = getCanonicalPath(name, { global });
-  const skillMdPath = join(canonicalPath, 'SKILL.md');
-  if (!existsSync(canonicalPath) || !existsSync(skillMdPath)) return false;
+  if (!existsSync(canonicalPath)) return false;
+  const skillMdPath = findSkillMdFileSync(canonicalPath);
+  if (!skillMdPath || !existsSync(skillMdPath)) return false;
   if (global) return true;
   return (
     Boolean(projectRoot) &&
@@ -1106,7 +1122,8 @@ async function processDownloadUpdates(
         const named = resolved.skills.filter((skill) => skill.name === (entry.skillName ?? name));
         const skill =
           named.find(
-            (candidate) => downloadSkillPath(rootDir, candidate.path) === entry.skillPath
+            (candidate) =>
+              downloadSkillPath(rootDir, candidate.path, candidate.skillMdFile) === entry.skillPath
           ) ?? named[0];
         if (!skill) {
           counts.failCount++;
@@ -1127,7 +1144,7 @@ async function processDownloadUpdates(
         const placement = await placementFor(name, subagentsOf(entry, isGlobal), entry.installMode);
         const outcome = targetOutcome(await installToTargets(resolved, [locked], placement));
         if (outcome.ok) {
-          await record(item, downloadSkillPath(rootDir, skill.path), hash);
+          await record(item, downloadSkillPath(rootDir, skill.path, skill.skillMdFile), hash);
         }
         reportInstall(counts, name, outcome);
       }
@@ -1279,7 +1296,7 @@ async function handleNewGitSkills(
     (skill) =>
       !isInternalSkill(skill.metadata) &&
       !lockedNames.has(sanitizeName(skill.name)) &&
-      !lockedSourcePaths.has(repoSkillMdPath(tempDir, skill.path))
+      !lockedSourcePaths.has(repoSkillMdPath(tempDir, skill.path, skill.skillMdFile))
   );
 
   if (!options.discover) {
@@ -1291,7 +1308,7 @@ async function handleNewGitSkills(
         return (
           !onDiskNames.has(key) &&
           candidateCounts.get(key) === 1 &&
-          isSkillWithin(realRoot, skill.path)
+          isSkillWithin(realRoot, skill.path, skill.skillMdFile)
         );
       })
       .map((skill) => skill.name);
@@ -1310,7 +1327,7 @@ async function handleNewGitSkills(
 
   for (const skill of unseenCandidates) {
     const sanitizedName = sanitizeName(skill.name);
-    const skillPath = repoSkillMdPath(tempDir, skill.path);
+    const skillPath = repoSkillMdPath(tempDir, skill.path, skill.skillMdFile);
 
     if (placements.size > 1) {
       warnSkillSkipped(
@@ -1323,7 +1340,7 @@ async function handleNewGitSkills(
       warnSkillSkipped(skill.name, 'multiple discovered skills have the same install name');
       continue;
     }
-    if (!isSkillWithin(realRoot, skill.path)) {
+    if (!isSkillWithin(realRoot, skill.path, skill.skillMdFile)) {
       warnSkillSkipped(skill.name, 'the source resolves outside the repository');
       continue;
     }
@@ -1437,7 +1454,9 @@ async function discoverCloneSkills(
   // A SKILL.md linked to a host file would lend its local name and metadata to
   // the update and to the audit request that follows it.
   const realRoot = realpathSync(tempDir);
-  const contained = skills.filter((skill) => isSkillWithin(realRoot, skill.path));
+  const contained = skills.filter((skill) =>
+    isSkillWithin(realRoot, skill.path, skill.skillMdFile)
+  );
   return { skills: contained, locations: cloneSkillLocations(tempDir, contained) };
 }
 
@@ -1450,7 +1469,7 @@ async function findRestorableProjectSkill(
 ): Promise<Skill | undefined> {
   if (!entry.skillPath || !isSubpathSafe(tempDir, entry.skillPath)) return;
   const skillMdPath = join(tempDir, entry.skillPath);
-  if (!isSkillWithin(realpathSync(tempDir), dirname(skillMdPath))) return;
+  if (!isSkillWithin(realpathSync(tempDir), dirname(skillMdPath), basename(skillMdPath))) return;
 
   const source = buildLocalUpdateSource({ ...entry, ref: commit });
   if (!source) return;
@@ -1472,7 +1491,7 @@ async function findRestorableProjectSkill(
   if (
     selected.length === 1 &&
     match?.name === sourceName &&
-    join(match.path, 'SKILL.md') === skillMdPath
+    join(match.path, match.skillMdFile ?? 'SKILL.md') === skillMdPath
   ) {
     return match;
   }
@@ -1488,11 +1507,26 @@ async function readLockedSkills(
   for (const name of names) {
     const skillPath = lockSkills[name]?.skillPath;
     if (!skillPath || !isSubpathSafe(tempDir, skillPath)) return null;
-    const skillMdPath = join(tempDir, skillPath);
+    let skillMdPath = join(tempDir, skillPath);
     if (!existsSync(skillMdPath)) return null;
+    // On case-insensitive filesystems, existsSync matches `skill.md` via `SKILL.md`.
+    // Resolve the actual filename casing when the directory is readable so the lock heals.
+    try {
+      const dir = dirname(skillMdPath);
+      const expected = basename(skillMdPath);
+      const entries = readdirSync(dir);
+      if (!entries.includes(expected)) {
+        const lower = expected.toLowerCase();
+        const matches = entries.filter((entry) => entry.toLowerCase() === lower);
+        if (matches.length !== 1) return null;
+        skillMdPath = join(dir, matches[0]!);
+      }
+    } catch {
+      // Directory unreadable or mocked in unit tests; proceed with skillMdPath.
+    }
     // The lexical check above does not see symlinks; a linked skill directory
     // or SKILL.md could point at host files outside the clone.
-    if (!isSkillWithin(realRoot, dirname(skillMdPath))) return null;
+    if (!isSkillWithin(realRoot, dirname(skillMdPath), basename(skillMdPath))) return null;
     validatedPaths.push(skillMdPath);
   }
   // An unparseable locked skill may have moved; let full discovery decide.
@@ -1579,8 +1613,12 @@ async function fetchGlobalSource(
         const treePaths = new Set(
           tree.tree.filter((item) => item.type === 'blob').map((item) => item.path)
         );
-        if (lockedSkillPaths.every((skillPath) => !skillPath || treePaths.has(skillPath))) {
-          return { kind: 'tree', tree };
+        if (
+          lockedSkillPaths.every(
+            (skillPath) => !skillPath || resolveTreeSkillPath(treePaths, skillPath) !== null
+          )
+        ) {
+          return { kind: 'tree', tree, treePaths };
         }
         note = 'Skill paths changed; resolving via Git clone';
       } else {
@@ -2046,9 +2084,18 @@ async function updateScopeSkills(
 
     if (checkout.kind === 'tree') {
       for (const { name, entry } of items as LockedItem<SkillLockEntry>[]) {
-        const latestHash = getSkillFolderHashFromTree(checkout.tree, entry.skillPath!);
+        const resolvedPath =
+          resolveTreeSkillPath(checkout.treePaths, entry.skillPath!) ?? entry.skillPath!;
+        const casingHealed = resolvedPath !== entry.skillPath;
+        const latestHash = getSkillFolderHashFromTree(checkout.tree, resolvedPath);
         if (latestHash && (latestHash !== entry.skillFolderHash || !onDisk.has(name))) {
-          globalUpdates.push({ name, entry, skillFolderHash: latestHash });
+          globalUpdates.push({
+            name,
+            entry: casingHealed ? { ...entry, skillPath: resolvedPath } : entry,
+            skillFolderHash: latestHash,
+          });
+        } else if (latestHash && casingHealed && !options.reportOutdated) {
+          await addSkillToLock(name, { ...entry, skillPath: resolvedPath });
         }
       }
       if (!options.discover) {

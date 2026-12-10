@@ -136,7 +136,7 @@ export async function readLocalLock(
     await Promise.all(
       Object.entries(parsed.skills).map(async ([name, entry]) => {
         const skillDir = getInstalledSkillDir(name, lockDir);
-        if (!entry.computedHash || !existsSync(join(skillDir, 'SKILL.md'))) {
+        if (!entry.computedHash || !(await hasSkillMdEntry(skillDir))) {
           entry.computedHash = '';
           return;
         }
@@ -154,6 +154,13 @@ export async function readLocalLock(
   }
 
   return parsed;
+}
+
+async function hasSkillMdEntry(dir: string): Promise<boolean> {
+  if (existsSync(join(dir, 'SKILL.md'))) return true;
+  const entries = await readdir(dir).catch(() => []);
+  const match = entries.find((name) => name.toLowerCase() === 'skill.md');
+  return match !== undefined && existsSync(join(dir, match));
 }
 
 /**
@@ -200,7 +207,7 @@ export async function getLockedSkillState(
   cwd?: string,
   dir: string = getInstalledSkillDir(skillName, cwd)
 ): Promise<'tracked' | 'missing' | 'modified'> {
-  if (!existsSync(join(dir, 'SKILL.md'))) return 'missing';
+  if (!(await hasSkillMdEntry(dir))) return 'missing';
   // Empty hash means disk could not be verified when a v1 lock was migrated.
   if (!entry.computedHash) return 'modified';
   const hash = await computeSkillFolderHash(dir).catch(() => null);
