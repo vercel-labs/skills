@@ -84,7 +84,7 @@ async function computeFetchedSkillTreeHash(skill: Skill): Promise<string | null>
 async function installPackPointerSkills(
   skills: WellKnownSkill[],
   options: {
-    agents: AgentType[];
+    targets: targets.InstallTarget[];
     global: boolean;
     mode: InstallMode;
     createMissingAgentRoot: (agent: AgentType) => boolean;
@@ -121,10 +121,11 @@ async function installPackPointerSkills(
   const fetchedSources = await pipeline.fetchSources(requests);
   const summaryLines: string[] = [];
 
-  const { agents, global, mode, createMissingAgentRoot, metadata } = options;
+  const { targets: installTargets, global, mode, createMissingAgentRoot, metadata } = options;
+  const targetAgents = [...new Set(installTargets.map((target) => target.agent))];
   const placement: pipeline.InstallPlacement = {
     global,
-    targets: agents.map((agent) => ({ agent })),
+    targets: installTargets,
     mode,
     createMissingAgentRoot,
   };
@@ -177,7 +178,7 @@ async function installPackPointerSkills(
       const installedSkills = outcome.installed.map(({ skill }) => skill);
       const isPrivate = pipeline.isSourcePrivate(repo).catch(() => null);
       await pipeline.trackSourceInstall(source, installedSkills, {
-        agents,
+        agents: targetAgents,
         global,
         metadata,
         isPrivate,
@@ -348,16 +349,19 @@ export async function handleWellKnownSkills(
   }
 
   const chosen = await targets.chooseTargetAgents(options, spinner);
-  const { targetAgents, installGlobally } = await targets.finalizeTargetAgents(chosen, {
-    yes: options.yes,
-    explicitlySelected,
-  });
+  const { targetAgents, installTargets, installGlobally } = await targets.finalizeTargetAgents(
+    chosen,
+    {
+      yes: options.yes,
+      subagent: options.subagent,
+      explicitlySelected,
+    }
+  );
 
   // Surface an unusable lock before touching disk rather than after installing.
   if (!installGlobally) await readLocalLock();
 
   const updateNotice = output.startUpdateNotice(installGlobally, selectedSkills);
-  const installTargets = targetAgents.map((agent) => ({ agent }));
   const cwd = process.cwd();
   const { mode: installMode, lockedMode: lockedInstallMode } = await targets.resolveInstallMode(
     installTargets,
@@ -382,7 +386,7 @@ export async function handleWellKnownSkills(
     installMode,
     installGlobally,
     cwd,
-    { interactive: !options.yes, useAgentLines: true }
+    { interactive: !options.yes }
   );
 
   await targets.confirmProceed(options.yes);
@@ -398,7 +402,7 @@ export async function handleWellKnownSkills(
   // skill always installs from the pack's copy.
   if (isPack && renamedFrom === undefined) {
     const installedFromSource = await installPackPointerSkills(selectedSkills, {
-      agents: targetAgents,
+      targets: installTargets,
       global: installGlobally,
       mode: installMode,
       createMissingAgentRoot,
@@ -407,7 +411,9 @@ export async function handleWellKnownSkills(
     if (shouldUpdateGitignore && !installGlobally && installedFromSource.size > 0) {
       const writtenPaths = [...installedFromSource].flatMap((skill) => [
         getCanonicalPath(skill.installName, { cwd }),
-        ...targetAgents.map((agent) => getInstallPath(skill.installName, agent, { cwd })),
+        ...installTargets.map((target) =>
+          getInstallPath(skill.installName, target.agent, { cwd, eveSubagent: target.subagent })
+        ),
       ]);
       await output.applyAddGitignore(cwd, writtenPaths);
     }
@@ -438,7 +444,8 @@ export async function handleWellKnownSkills(
     targets: installTargets,
     mode: installMode,
     createMissingAgentRoot,
-    skip: (skill, target) => !!plan.categoryConflicts.get(skill.name)?.has(target.agent),
+    skip: (skill, target) =>
+      !!plan.categoryConflicts.get(skill.name)?.has(targets.targetKey(target)),
   });
   spinner.stop('Installation complete');
   logInfo();

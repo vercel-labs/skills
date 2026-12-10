@@ -505,6 +505,7 @@ export type TargetInstallResult = Awaited<ReturnType<typeof installSkillForAgent
   /** Display name of the target, e.g. "Eve (research)". */
   agent: string;
   agentType: AgentType;
+  subagent?: string;
   pluginName?: string;
 };
 
@@ -600,6 +601,7 @@ export async function installToTargets(
         skill: skillDisplayName,
         agent: targetDisplayName(target),
         agentType: target.agent,
+        ...(target.subagent !== undefined && { subagent: target.subagent }),
         pluginName: skill.pluginName,
         ...result,
       };
@@ -832,10 +834,30 @@ export interface FetchedSource {
   cause?: unknown;
 }
 
+/**
+ * Eve subagent placement to record in skills-lock.json (`''` = root agent).
+ * Derived from successful targets so failed subagents are not recorded, and
+ * omitted for non-Eve or plain root-only installs.
+ */
+export function lockedEveSubagents(
+  results: TargetInstallResult[],
+  skillName: string
+): { subagents?: string[] } {
+  const subagents = [
+    ...new Set(
+      results
+        .filter((r) => r.success && r.skill === skillName && r.agentType === 'eve')
+        .map((r) => r.subagent ?? '')
+    ),
+  ];
+  return subagents.some((s) => s !== '') ? { subagents } : {};
+}
+
 /** A skill at least one target accepted, hashed as the lock files record it. */
 export interface InstalledSkill {
   skill: Skill;
   hash: string;
+  subagents?: string[];
 }
 
 export interface FetchedInstallOutcome {
@@ -967,6 +989,7 @@ export async function collectInstalled(
     matched.map(async ({ skill, target }) => ({
       skill,
       hash: await installedSkillHash(skill, target),
+      ...lockedEveSubagents(results, target.skill),
     }))
   );
 }
@@ -1106,18 +1129,17 @@ export async function recordProjectLock(
   options: {
     cwd?: string;
     installMode?: 'copy';
-    subagents?: string[];
     onWriteFailure?: LockWriteFailureHandler;
   } = {}
 ): Promise<void> {
   if (!resolved || installed.length === 0) return;
-  const { cwd, installMode, subagents, onWriteFailure } = options;
+  const { cwd, installMode, onWriteFailure } = options;
   const skills = installed.map(({ skill }) => skill);
   const repoPaths = getSkillRepoPaths(resolved, skills);
   const downloaded = resolved.downloads && downloadLockFields(resolved.downloads, skills);
   const lockEntries: Array<{ name: string; entry: LocalSkillLockEntry }> = [];
 
-  for (const { skill, hash } of installed) {
+  for (const { skill, hash, subagents } of installed) {
     let entry: LocalSkillLockEntry;
     if (downloaded) {
       const fields = downloaded.get(skill);
