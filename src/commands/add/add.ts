@@ -486,7 +486,7 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
         items,
         required: true,
         maxVisible: 20,
-        searchable: !hasPluginGroups,
+        searchable: true,
         showDetail: true,
         showSelectedSummary: false,
         selectGroups: hasPluginGroups,

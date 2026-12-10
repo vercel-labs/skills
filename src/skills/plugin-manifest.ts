@@ -1,5 +1,6 @@
 import { readFile, realpath } from 'fs/promises';
 import { join, normalize, resolve, sep } from 'path';
+import { sanitizeMetadata } from './sanitize.ts';
 
 /**
  * Check if a path is contained within a base directory.
@@ -105,12 +106,20 @@ export async function getPluginSkillPaths(basePath: string): Promise<string[]> {
 export async function getPluginGroupings(basePath: string): Promise<Map<string, string>> {
   const groupings = new Map<string, string>();
   await forEachLocalPlugin(basePath, (pluginBase, plugin) => {
-    if (!plugin.name) return;
-    for (const skillPath of plugin.skills ?? []) {
+    if (typeof plugin.name !== 'string' || !plugin.name || !plugin.skills?.length) return;
+    // The name is rendered as a group header and persisted in the lock, so
+    // store the display-safe form rather than raw manifest text. Lazily sanitize
+    // only once a valid local skill path is found.
+    let name: string | undefined;
+    for (const skillPath of plugin.skills) {
       if (!isValidRelativePath(skillPath)) continue;
       const skillDir = join(pluginBase, skillPath);
       if (isContainedIn(skillDir, basePath)) {
-        groupings.set(resolve(skillDir), plugin.name);
+        if (name === undefined) {
+          name = sanitizeMetadata(plugin.name);
+          if (!name) return;
+        }
+        groupings.set(resolve(skillDir), name);
       }
     }
   });
