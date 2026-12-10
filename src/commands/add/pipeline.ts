@@ -1,5 +1,6 @@
 import { p, isQuiet, silentSpinner, diagnosticDetail } from '../../ui/prompts.ts';
 import { pc } from '../../ui/color.ts';
+import { readFile } from 'fs/promises';
 import { sep, join, dirname, basename, relative, isAbsolute } from 'path';
 import { getOwnerRepo, parseOwnerRepo, isRepoPrivate } from '../../sources/parser.ts';
 import { stripTerminalEscapes } from '../../skills/sanitize.ts';
@@ -34,6 +35,7 @@ import { mapConcurrent } from '../../utils/concurrency.ts';
 import { addSkillToLock, addSkillsToLock, getGitHubToken } from '../../lock/global.ts';
 import {
   addSkillsToLocalLock,
+  computeSkillFileHash,
   computeSkillFolderHash,
   frozenLockfileError,
   lockChangeReason,
@@ -90,7 +92,7 @@ export async function isSourcePrivate(source: string): Promise<boolean | null> {
     // Not in owner/repo format, assume not private (could be other providers)
     return false;
   }
-  return isRepoPrivate(ownerRepo.owner, ownerRepo.repo);
+  return isRepoPrivate(ownerRepo.owner, ownerRepo.repo, { fresh: true });
 }
 
 /**
@@ -182,9 +184,13 @@ export interface ResolvedSkills {
 }
 
 /** Path of a skill's SKILL.md within the download unpacked at `rootDir`, with `/` separators. */
-export function downloadSkillPath(rootDir: string, skillDir: string): string {
+export function downloadSkillPath(
+  rootDir: string,
+  skillDir: string,
+  skillMdFile = 'SKILL.md'
+): string {
   const folder = relative(rootDir, skillDir).split(sep).join('/');
-  return folder ? `${folder}/SKILL.md` : 'SKILL.md';
+  return folder ? `${folder}/${skillMdFile}` : skillMdFile;
 }
 
 /** Lock fields that locate a downloaded skill: its URL and SKILL.md within the download. */
@@ -241,7 +247,7 @@ export function downloadLockFields<T extends Skill>(
     }
 
     const source = isNotionPackUrl(matchingRoot.url) ? 'notion' : matchingRoot.url;
-    const skillPath = downloadSkillPath(matchingRoot.rootDir, skill.path);
+    const skillPath = downloadSkillPath(matchingRoot.rootDir, skill.path, skill.skillMdFile);
     fields.set(skill, {
       source,
       sourceUrl: matchingRoot.url,
@@ -504,6 +510,7 @@ export type TargetInstallResult = Awaited<ReturnType<typeof installSkillForAgent
   /** Display name of the target, e.g. "Eve (research)". */
   agent: string;
   agentType: AgentType;
+  subagent?: string;
   pluginName?: string;
 };
 
@@ -636,6 +643,7 @@ export async function installToTargets(
         skill: skillDisplayName,
         agent: targetDisplayName(target),
         agentType: target.agent,
+        ...(target.subagent !== undefined && { subagent: target.subagent }),
         pluginName: skill.pluginName,
         ...result,
       };
@@ -755,19 +763,20 @@ export function getSkillRepoPaths(
   const { tempDir, blobResult } = resolved;
   const skillFiles: Record<string, string> = {};
   for (const skill of skills) {
+    const skillMdFile = skill.skillMdFile ?? 'SKILL.md';
     if (blobResult && 'repoPath' in skill) {
       // Blob-based: repoPath is already the repo-relative path (e.g., "skills/react/SKILL.md")
       skillFiles[skill.name] = (skill as BlobSkill).repoPath;
     } else if (tempDir && skill.path === tempDir) {
       // Skill is at root level of repo
-      skillFiles[skill.name] = 'SKILL.md';
+      skillFiles[skill.name] = skillMdFile;
     } else if (tempDir && skill.path.startsWith(tempDir + sep)) {
       // Compute path relative to repo root (tempDir), using forward slashes for telemetry
       const relPath = skill.path
         .slice(tempDir.length + 1)
         .split(sep)
         .join('/');
-      skillFiles[skill.name] = `${relPath}/SKILL.md`;
+      skillFiles[skill.name] = `${relPath}/${skillMdFile}`;
     }
   }
   return skillFiles;
@@ -795,7 +804,8 @@ export function projectLockEntry(
   parsed: ParsedSource,
   skillPath: string | undefined,
   computedHash: string,
-  commit?: string
+  commit?: string,
+  isBlobInstall = false
 ): LocalSkillLockEntry {
   const source = getProjectLockSource(parsed);
   const sourceUrl = getProjectLockSourceUrl(parsed.type, parsed.url);
@@ -807,6 +817,9 @@ export function projectLockEntry(
     ...(skillPath && { skillPath }),
     sourceType: parsed.type,
     computedHash,
+    ...(isBlobInstall &&
+      skillPath &&
+      !skillPath.includes('/') && { computedHashScope: 'skill-file' as const }),
   };
 }
 
@@ -864,10 +877,30 @@ export interface FetchedSource {
   cause?: unknown;
 }
 
+/**
+ * Eve subagent placement to record in skills-lock.json (`''` = root agent).
+ * Derived from successful targets so failed subagents are not recorded, and
+ * omitted for non-Eve or plain root-only installs.
+ */
+export function lockedEveSubagents(
+  results: TargetInstallResult[],
+  skillName: string
+): { subagents?: string[] } {
+  const subagents = [
+    ...new Set(
+      results
+        .filter((r) => r.success && r.skill === skillName && r.agentType === 'eve')
+        .map((r) => r.subagent ?? '')
+    ),
+  ];
+  return subagents.some((s) => s !== '') ? { subagents } : {};
+}
+
 /** A skill at least one target accepted, hashed as the lock files record it. */
 export interface InstalledSkill {
   skill: Skill;
   hash: string;
+  subagents?: string[];
 }
 
 export interface FetchedInstallOutcome {
@@ -999,6 +1032,7 @@ export async function collectInstalled(
     matched.map(async ({ skill, target }) => ({
       skill,
       hash: await installedSkillHash(skill, target),
+      ...lockedEveSubagents(results, target.skill),
     }))
   );
 }
@@ -1138,18 +1172,17 @@ export async function recordProjectLock(
   options: {
     cwd?: string;
     installMode?: 'copy';
-    subagents?: string[];
     onWriteFailure?: LockWriteFailureHandler;
   } = {}
 ): Promise<void> {
   if (!resolved || installed.length === 0) return;
-  const { cwd, installMode, subagents, onWriteFailure } = options;
+  const { cwd, installMode, onWriteFailure } = options;
   const skills = installed.map(({ skill }) => skill);
   const repoPaths = getSkillRepoPaths(resolved, skills);
   const downloaded = resolved.downloads && downloadLockFields(resolved.downloads, skills);
   const lockEntries: Array<{ name: string; entry: LocalSkillLockEntry }> = [];
 
-  for (const { skill, hash } of installed) {
+  for (const { skill, hash, subagents } of installed) {
     let entry: LocalSkillLockEntry;
     if (downloaded) {
       const fields = downloaded.get(skill);
@@ -1158,7 +1191,13 @@ export async function recordProjectLock(
     } else if (isWellKnownSourceSkill(skill)) {
       entry = wellKnownLockEntry(parsed.url, skill.wellKnown, hash);
     } else {
-      entry = projectLockEntry(parsed, repoPaths[skill.name], hash, resolved.commit);
+      entry = projectLockEntry(
+        parsed,
+        repoPaths[skill.name],
+        hash,
+        resolved.commit,
+        resolved.blobResult !== null
+      );
     }
     lockEntries.push({
       name: skill.name,
@@ -1185,8 +1224,12 @@ export async function recordProjectLock(
 export async function recordGlobalWellKnownLock(
   baseUrl: string,
   installed: InstalledSkill[],
-  onWriteFailure?: LockWriteFailureHandler
+  options: {
+    installMode?: 'copy';
+    onWriteFailure?: LockWriteFailureHandler;
+  } = {}
 ): Promise<void> {
+  const { installMode, onWriteFailure } = options;
   const entries = installed
     .filter(({ skill }) => isWellKnownSourceSkill(skill))
     .map(({ skill }) => ({
@@ -1194,6 +1237,7 @@ export async function recordGlobalWellKnownLock(
       entry: {
         ...globalWellKnownLockEntry(baseUrl, (skill as WellKnownSourceSkill).wellKnown),
         ...lockedSourceName(skill),
+        ...(installMode && { installMode }),
       },
     }));
   if (entries.length === 0) return;
@@ -1379,7 +1423,7 @@ export async function trackSourceInstall(
     if (!options.isPrivate && !isTelemetryEnabled()) return;
     const isPrivate = options.isPrivate
       ? await options.isPrivate
-      : await isRepoPrivate(ownerRepo.owner, ownerRepo.repo);
+      : await isRepoPrivate(ownerRepo.owner, ownerRepo.repo, { fresh: true });
     if (isPrivate !== false) return;
   }
 
@@ -1398,16 +1442,32 @@ export async function trackSourceInstall(
  * hashed with the new name in its SKILL.md, as the installer writes it, so the
  * installed copy verifies against the lock.
  */
-export async function sourceSkillHash(skill: Skill): Promise<string> {
+export async function sourceSkillHash(skill: Skill, skillFileName?: string): Promise<string> {
   // snapshotHash and files are only present on BlobSkill
   const blobSkill = 'snapshotHash' in skill ? (skill as BlobSkill) : null;
   if (!skill.renamedFrom) {
-    return blobSkill ? blobSkill.snapshotHash : computeSkillFolderHash(skill.path);
+    if (blobSkill) return blobSkill.snapshotHash;
+    return skillFileName
+      ? computeSkillFileHash(skill.path, skillFileName)
+      : computeSkillFolderHash(skill.path);
   }
-  const files = blobSkill ? blobSkillFiles(blobSkill) : await collectSkillFolderFiles(skill.path);
+  const files: HashedFile[] = blobSkill
+    ? blobSkillFiles(blobSkill)
+    : skillFileName
+      ? [{ path: skillFileName, content: await readFile(join(skill.path, skillFileName)) }]
+      : await collectSkillFolderFiles(skill.path);
+  // Mirror findSkillMdFile(): setInstalledSkillName() only rewrites one
+  // entrypoint (preferring exact SKILL.md, then deterministic case-variant order).
+  // Any secondary case-variant file is copied verbatim and must be hashed verbatim.
+  const entrypoint =
+    files.find((file) => file.path === 'SKILL.md')?.path ??
+    files
+      .map((file) => file.path)
+      .filter((path) => path.toLowerCase() === 'skill.md')
+      .sort()[0];
   return hashSkillFiles(
     files.map((file) =>
-      file.path === 'SKILL.md'
+      entrypoint && file.path === entrypoint
         ? { ...file, content: setFrontmatterName(file.content.toString(), skill.name) }
         : file
     )

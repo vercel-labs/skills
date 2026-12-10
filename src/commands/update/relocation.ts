@@ -18,6 +18,31 @@ function normalizeSkillPath(path: string): string {
 }
 
 /**
+ * Match a locked `skillPath` against the blob paths in a GitHub repository tree.
+ * Prefers an exact match; if none exists, falls back to a unique case-insensitive
+ * match so locks recorded with different casing (e.g. `SKILL.md` vs `skill.md`)
+ * still resolve and can self-heal without forcing a full clone. Returns null when
+ * no match exists or multiple case-variants make the match ambiguous.
+ */
+export function resolveTreeSkillPath(
+  treePaths: ReadonlySet<string>,
+  skillPath: string
+): string | null {
+  const normalized = normalizeSkillPath(skillPath);
+  if (treePaths.has(normalized)) return normalized;
+
+  const targetLower = normalized.toLowerCase();
+  let match: string | null = null;
+  for (const candidate of treePaths) {
+    if (candidate.toLowerCase() === targetLower) {
+      if (match !== null) return null;
+      match = candidate;
+    }
+  }
+  return match;
+}
+
+/**
  * Resolve locked skills against their currently discovered locations.
  *
  * An exact locked path wins, even when same-name mirrors exist elsewhere in

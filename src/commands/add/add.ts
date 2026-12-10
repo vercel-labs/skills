@@ -27,7 +27,6 @@ import {
   shouldInstallInternalSkills,
 } from '../../skills/discovery.ts';
 import { isSkillInstalled } from '../../agents/installer.ts';
-import { getEveSubagents } from '../../agents/definitions.ts';
 import {
   buildJsonSecurity,
   buildSecurityLines,
@@ -212,6 +211,7 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
       ? []
       : ((options.agent as AgentType[] | undefined) ?? []);
   const explicitlySelected = new Set<AgentType>(initialExplicitAgents);
+  if (options.subagent?.length) explicitlySelected.add('eve');
 
   // --all implies --skill '*' and --agent '*' and -y
   if (options.all) {
@@ -523,52 +523,19 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
         promptMessage: output.formatEveInstallPromptMessage(selectedSkills),
       },
     });
-    if (options.subagent?.length) {
-      explicitlySelected.add('eve');
-      if (!chosen.agents.includes('eve')) chosen.agents = [...chosen.agents, 'eve'];
+    if (chosen.agents.length === 0 && !options.subagent?.length) {
+      await failAndExit(diagnostics.SKILLS_NO_TARGET_AGENTS());
     }
-    if (chosen.agents.length === 0) await failAndExit(diagnostics.SKILLS_NO_TARGET_AGENTS());
 
-    const { targetAgents, installGlobally } = await targets.finalizeTargetAgents(chosen, {
-      yes: options.yes,
-      explicitlySelected,
-      onCancel,
-    });
-
-    // Eve supports subagents, each with their own skills directory at
-    // agent/subagents/<name>/skills in addition to the root agent/skills.
-    // When Eve is a target, choose which of those to install into.
-    let eveSubagentTargets: Array<string | undefined> = [undefined];
-    if (targetAgents.includes('eve')) {
-      const availableSubagents = installGlobally ? [] : getEveSubagents(process.cwd());
-      if (options.subagent?.length) {
-        // Non-interactive: 'root' or '.' selects the root agent.
-        eveSubagentTargets = options.subagent.map((name) =>
-          name === 'root' || name === '.' ? undefined : name
-        );
-      } else if (availableSubagents.length > 0 && !options.yes) {
-        const pickedSubagents = await p.multiselect({
-          message: 'Where should Eve skills be installed?',
-          options: [
-            { value: '', label: 'Root agent', hint: 'agent/skills' },
-            ...availableSubagents.map((name) => ({
-              value: name,
-              label: name,
-              hint: `agent/subagents/${name}/skills`,
-            })),
-          ],
-          initialValues: [''],
-          required: true,
-        });
-        if (p.isCancel(pickedSubagents)) await cancelAndExit();
-        eveSubagentTargets = (pickedSubagents as string[]).map((name) =>
-          name === '' ? undefined : name
-        );
+    const { targetAgents, installTargets, installGlobally } = await targets.finalizeTargetAgents(
+      chosen,
+      {
+        yes: options.yes,
+        subagent: options.subagent,
+        explicitlySelected,
+        onCancel,
       }
-    }
-
-    const installTargets = targets.buildInstallTargets(targetAgents, eveSubagentTargets);
-
+    );
     // Surface an unusable lock before touching disk rather than after installing.
     if (writeLockfile && !installGlobally) await readLocalLock();
 
@@ -689,22 +656,16 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
           }
         );
       } else if (!installGlobally) {
-        // Record Eve subagent placement (root = '') so `update` can restore it.
-        // Only meaningful when Eve is among the targets and a non-root subagent
-        // was selected; otherwise omit for a clean, minimal lock entry.
-        const eveSubagents = targetAgents.includes('eve')
-          ? eveSubagentTargets.map((name) => name ?? '')
-          : undefined;
-        const recordSubagents =
-          eveSubagents && (eveSubagents.length > 1 || eveSubagents.some((name) => name !== ''));
         const installedSkills = selectedSkills.flatMap((skill) => {
-          const hash = installedSkillHashes.get(getSkillDisplayName(skill));
-          return hash !== undefined ? [{ skill, hash }] : [];
+          const skillDisplayName = getSkillDisplayName(skill);
+          const hash = installedSkillHashes.get(skillDisplayName);
+          return hash !== undefined
+            ? [{ skill, hash, ...pipeline.lockedEveSubagents(successful, skillDisplayName) }]
+            : [];
         });
         await pipeline.recordProjectLock({ parsed, resolved }, installedSkills, undefined, {
           cwd,
           ...lockedInstallMode,
-          ...(recordSubagents && { subagents: eveSubagents }),
           onWriteFailure: pipeline.createLockWriteFailureHandler(getLocalLockPath(cwd)),
         });
       }

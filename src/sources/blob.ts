@@ -21,7 +21,7 @@ import type { Skill } from '../types.ts';
 import { DEFAULT_SKILL_CONTAINER_DEPTH } from '../utils/constants.ts';
 import { hashSkillFiles, isExcludedPath } from '../skills/hash.ts';
 import { SKILLS_SH_CONFIG_FILE, parseSkillsShPaths } from './skills-sh.ts';
-import { isInternalSkill } from '../skills/discovery.ts';
+import { CONTAINER_SKIP_DIRS, isInternalSkill } from '../skills/discovery.ts';
 
 export interface SkillSnapshotFile {
   path: string;
@@ -85,10 +85,6 @@ export interface BlobFallback {
 const DOWNLOAD_BASE_URL = process.env.SKILLS_DOWNLOAD_URL || 'https://skills.sh';
 const FETCH_TIMEOUT_MS = 10_000;
 const GH_API_MAX_BUFFER = 16 * 1024 * 1024;
-
-// Mirror of SKIP_DIRS at the top of src/skills/discovery.ts. Kept local to avoid
-// a cross-file import; if these ever drift, update both.
-const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'build', '__pycache__']);
 
 /** Known directories where SKILL.md files are commonly found (relative to repo root). */
 const PRIORITY_PREFIXES = [
@@ -407,10 +403,15 @@ export function findSkillMdPaths(
   const extraPrefixes = new Set(
     extraContainers.map((dir) => `${dir}/`).filter((prefix) => !PRIORITY_PREFIXES.includes(prefix))
   );
+  // A subpath that is itself a `skills` dir (without its own `skills/` subdir)
+  // is walked as a container, matching discoverSkills().
+  const subpathIsContainer =
+    (subpathPrefix === 'skills/' || subpathPrefix.endsWith('/skills/')) &&
+    !tree.tree.some((entry) => entry.path.startsWith(`${subpathPrefix}skills/`));
 
   for (const priorityPrefix of [...PRIORITY_PREFIXES, ...extraPrefixes]) {
     const fullPrefix = subpathPrefix + priorityPrefix;
-    const isContainer = priorityPrefix !== '';
+    const isContainer = priorityPrefix !== '' || subpathIsContainer;
     // Declared containers only search their children, like the disk walk.
     const isExtraContainer = extraPrefixes.has(priorityPrefix);
 
@@ -434,7 +435,7 @@ export function findSkillMdPaths(
           const ancestorPath = skillDirs.slice(0, index + 1).join('/');
           return lowerSkillMdSet.has(`${fullPrefix}${ancestorPath}/skill.md`.toLowerCase());
         });
-        if (skillDirs.every((dir) => !SKIP_DIRS.has(dir)) && !hasAncestorSkill) {
+        if (skillDirs.every((dir) => !CONTAINER_SKIP_DIRS.has(dir)) && !hasAncestorSkill) {
           found.add(skillMdPath);
         }
       }
