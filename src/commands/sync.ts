@@ -13,6 +13,7 @@ import {
   getCanonicalPath,
   getCanonicalSkillsDir,
   getInstallPath,
+  getSkillInstallUnit,
   sanitizeName,
   shouldSkipProjectAgentDir,
   type InstallMode,
@@ -940,11 +941,15 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
   if (frozen) {
     const changes: string[] = [];
     for (const skill of toInstall) {
+      const pluginCheck = await pipeline.frozenPluginLockEntry(skill, targetAgents, localLock);
       const computedHash = await computeSkillFolderHash(skill.path);
-      const reason = lockChangeReason(localLock, skill.name, {
-        computedHash,
-        version: skill.packageVersion,
-      });
+      const reason =
+        pluginCheck.error ??
+        lockChangeReason(localLock, skill.name, {
+          computedHash,
+          version: skill.packageVersion,
+          ...pluginCheck.fields,
+        });
       if (reason) changes.push(reason);
     }
     if (failOnFrozenLock(changes)) return;
@@ -1088,6 +1093,9 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
     skill: string;
     packageName: string;
     agent: string;
+    agentType: AgentType;
+    mode: InstallMode;
+    skipped?: boolean;
     success: boolean;
     path: string;
     canonicalPath?: string;
@@ -1104,6 +1112,9 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
       skill: skillName,
       packageName,
       agent: agents[agent].displayName,
+      agentType: agent,
+      mode: result.mode,
+      skipped: result.skipped,
       success: result.success,
       path: result.path,
       canonicalPath: result.canonicalPath,
@@ -1181,35 +1192,46 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
         if (mode === 'copy') {
           tasks.push(installBucketed(nonEveAgents, false));
         } else {
-          // Prepare the shared canonical link/copy once, then link remaining agents in parallel.
-          tasks.push(
-            (async () => {
-              let prepared = false;
-              let remainingStart = nonEveAgents.length;
-              for (let i = 0; i < nonEveAgents.length; i++) {
-                const agent = nonEveAgents[i]!;
-                const result = await installSkillForAgent(skill, agent, {
-                  global: false,
-                  cwd,
-                  mode,
-                  createMissingAgentRoot: false,
-                });
-                recordInstallResult(skill.name, skill.packageName, agent, result);
-                if (
-                  result.success &&
-                  result.canonicalPath &&
-                  !(result.skipped && !result.skipReason)
-                ) {
-                  prepared = true;
-                  remainingStart = i + 1;
-                  break;
+          // Group by effective install unit (plugin vs skill) so each distinct
+          // canonical directory is prepared once before linking remaining agents.
+          const unitGroups = new Map<string, AgentType[]>();
+          for (const agent of nonEveAgents) {
+            const unit = getSkillInstallUnit(skill, agent);
+            const key = `${unit.plugin ? 'plugin' : 'skill'}:${sanitizeName(unit.name)}`;
+            const group = unitGroups.get(key);
+            if (group) group.push(agent);
+            else unitGroups.set(key, [agent]);
+          }
+          for (const groupAgents of unitGroups.values()) {
+            tasks.push(
+              (async () => {
+                let prepared = false;
+                let remainingStart = groupAgents.length;
+                for (let i = 0; i < groupAgents.length; i++) {
+                  const agent = groupAgents[i]!;
+                  const result = await installSkillForAgent(skill, agent, {
+                    global: false,
+                    cwd,
+                    mode,
+                    createMissingAgentRoot: false,
+                  });
+                  recordInstallResult(skill.name, skill.packageName, agent, result);
+                  if (
+                    result.success &&
+                    result.canonicalPath &&
+                    !(result.skipped && !result.skipReason)
+                  ) {
+                    prepared = true;
+                    remainingStart = i + 1;
+                    break;
+                  }
                 }
-              }
-              if (prepared && remainingStart < nonEveAgents.length) {
-                await installBucketed(nonEveAgents.slice(remainingStart), true);
-              }
-            })()
-          );
+                if (prepared && remainingStart < groupAgents.length) {
+                  await installBucketed(groupAgents.slice(remainingStart), true);
+                }
+              })()
+            );
+          }
         }
       }
 
@@ -1235,20 +1257,25 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
                 const eveCopy = successful.find(
                   (result) => result.skill === skill.name && result.agent === agents.eve.displayName
                 );
-                const [computedHash, eveHash] = await Promise.all([
+                const [computedHash, eveHash, pluginFields] = await Promise.all([
                   computeSkillFolderHash(skill.path),
                   eveCopy ? computeSkillFolderHash(eveCopy.path) : Promise.resolve(undefined),
+                  pipeline.lockedPluginFields(
+                    skill,
+                    successful.filter((result) => result.skill === skill.name)
+                  ),
                 ]);
                 return {
                   name: skill.name,
                   entry: {
                     source: skill.packageName,
-                    sourceType: 'node_modules',
+                    sourceType: 'node_modules' as const,
                     skillPath: skill.skillPath,
                     ...(skill.packageVersion && { version: skill.packageVersion }),
                     ...(skill.via && { via: skill.via }),
                     computedHash,
                     ...(eveHash && eveHash !== computedHash && { eveHash }),
+                    ...pluginFields,
                   },
                 };
               } catch {

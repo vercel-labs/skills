@@ -8,7 +8,7 @@ import { getSkillsShSearchDirs } from '../sources/skills-sh.ts';
 import type { Skill } from '../types.ts';
 import { DEFAULT_SKILL_CONTAINER_DEPTH } from '../utils/constants.ts';
 import { parseFrontmatterAsync } from './frontmatter-fast.ts';
-import { getPluginGroupings, getPluginSkillPaths } from './plugin-manifest.ts';
+import { findSkillsDirPlugin, getPluginGroupings, getPluginSkillPaths } from './plugin-manifest.ts';
 import { sanitizeMetadata, stripTerminalEscapes } from './sanitize.ts';
 
 // Skipped when walking known skill containers. `build` and `dist` are not
@@ -259,10 +259,16 @@ export async function discoverSkills(
 
   const lockedSkillNames = new Set(lockedNamesList.map(normalizeSkillName));
 
-  const enhanceSkill = (skill: Skill): Skill => {
+  const enhanceSkill = async (skill: Skill): Promise<Skill> => {
     const pluginName = pluginGroupings.get(resolve(skill.path));
     if (pluginName !== undefined) {
       skill.pluginName = pluginName;
+    }
+
+    const skillsDirPlugin = await findSkillsDirPlugin(skill.path, basePath);
+    if (skillsDirPlugin) {
+      skill.pluginName = skillsDirPlugin.name;
+      skill.pluginRoot = skillsDirPlugin.root;
     }
     return skill;
   };
@@ -302,7 +308,7 @@ export async function discoverSkills(
   if (rootSkillMd) {
     const skill = await parseSkillAt(rootSkillMd);
     if (skill && !isInstalledProjectSkill(skill)) {
-      skills.push(enhanceSkill(skill));
+      skills.push(await enhanceSkill(skill));
       seenNames.add(skill.name);
       if (!options?.fullDepth) {
         return skills;
@@ -443,12 +449,15 @@ export async function discoverSkills(
     const parsed = await Promise.all(
       toParse.map(({ skillMdPath }) => parseSkillMd(skillMdPath, options))
     );
+    const accepted: Skill[] = [];
     for (const skill of parsed) {
       if (!skill || (!options?.includeDuplicateNames && seenNames.has(skill.name))) continue;
       if (isInstalledProjectSkill(skill)) continue;
-      skills.push(enhanceSkill(skill));
       seenNames.add(skill.name);
+      accepted.push(skill);
     }
+    const enhanced = await Promise.all(accepted.map((skill) => enhanceSkill(skill)));
+    skills.push(...enhanced);
   };
 
   // A locked folder can sit deeper than the walk reaches; a skill still there
