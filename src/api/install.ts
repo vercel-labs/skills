@@ -18,6 +18,7 @@ import { defaultInstallMode, nonInteractiveTargetAgents } from '../commands/add/
 import { diagnostics, withWarnings, type DiagnosticCode } from '../diagnostics.ts';
 import { readLocalLock } from '../lock/local.ts';
 import { filterSkills, getSkillDisplayName } from '../skills/discovery.ts';
+import { withGitHubRepoInfoCache } from '../sources/parser.ts';
 import type { AgentType, Skill } from '../types.ts';
 import { addPathsToGitignore, collectInstalledPathsForGitignore } from '../utils/gitignore.ts';
 import { flushTelemetry, setVersion } from '../utils/telemetry.ts';
@@ -91,7 +92,9 @@ export async function installSkills(
     );
   }
 
-  return withWarnings(options.onWarning, async () => {
+  return withWarnings(options.onWarning, () => withGitHubRepoInfoCache(run));
+
+  async function run(): Promise<InstallResult> {
     if (config.scope === 'project' && config.lockfile) {
       await readLocalLock(config.cwd);
     }
@@ -352,7 +355,7 @@ export async function installSkills(
     } finally {
       if (ownsSourceHandle) await handle.dispose();
     }
-  });
+  }
 }
 
 async function findSymlinksInSkill(
