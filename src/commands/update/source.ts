@@ -24,17 +24,11 @@ function isGenericGitOrGitLab(sourceType?: string): boolean {
  * Returns '' when the skill lives at the repo root.
  */
 function deriveSkillFolder(skillPath: string): string {
-  let folder = skillPath.replace(/\\/g, '/').replace(/\/+/g, '/');
-  const lower = folder.toLowerCase();
-  if (lower.endsWith('/skill.md')) {
-    folder = folder.slice(0, -9);
-  } else if (lower === 'skill.md') {
-    folder = '';
-  }
-  if (folder.endsWith('/')) {
-    folder = folder.slice(0, -1);
-  }
-  return folder;
+  return skillPath
+    .replace(/\\/g, '/')
+    .replace(/\/+/g, '/')
+    .replace(/(?:^|\/)skill\.md$/i, '')
+    .replace(/\/$/, '');
 }
 
 /**

@@ -48,7 +48,6 @@ export function isInternalSkill(metadata: unknown): boolean {
 }
 
 async function findSkillMdInEntries(dir: string, entries: Dirent[]): Promise<string | null> {
-  let fallback: string | null = null;
   let fallbackName: string | null = null;
   for (const entry of entries) {
     if (entry.name.toLowerCase() !== 'skill.md') continue;
@@ -62,12 +61,9 @@ async function findSkillMdInEntries(dir: string, entries: Dirent[]): Promise<str
         )));
     if (!isFile) continue;
     if (entry.name === 'SKILL.md') return fullPath;
-    if (fallbackName === null || entry.name < fallbackName) {
-      fallback = fullPath;
-      fallbackName = entry.name;
-    }
+    if (fallbackName === null || entry.name < fallbackName) fallbackName = entry.name;
   }
-  return fallback;
+  return fallbackName ? join(dir, fallbackName) : null;
 }
 
 /**
@@ -247,10 +243,10 @@ export async function discoverSkills(
 
   const searchPath = subpath ? join(basePath, subpath) : basePath;
 
-  const [lockedNamesList, pluginGroupings, rootHasSkill] = await Promise.all([
+  const [lockedNamesList, pluginGroupings, rootSkillMd] = await Promise.all([
     sourceLockedSkillNames(basePath, isWithinRealBase),
     getPluginGroupings(searchPath),
-    hasSkillMd(searchPath),
+    findSkillMdFile(searchPath),
   ]);
 
   const lockedSkillNames = new Set(lockedNamesList.map(normalizeSkillName));
@@ -283,10 +279,8 @@ export async function discoverSkills(
   //    so untrusted repositories cannot read or leak local files' metadata.
   // 2. Deduplicates internal symlink aliases (e.g. `.claude` -> `.agents`) so one
   //    skill tree exposed at two paths collapses to one discovery entry.
-  const parseSkillAt = async (skillDir: string): Promise<Skill | null> => {
-    const found = await findSkillMdFile(skillDir);
-    if (!found) return null;
-    const skillMdPath = resolve(found);
+  const parseSkillAt = async (skillMdFilePath: string): Promise<Skill | null> => {
+    const skillMdPath = resolve(skillMdFilePath);
     const realSkillMd = await realpath(skillMdPath).catch(() => null);
     if (!realSkillMd || !isWithinRealBase(realSkillMd)) return null;
     if (parsedSkillPaths.has(realSkillMd)) return null;
@@ -297,8 +291,8 @@ export async function discoverSkills(
   // If pointing directly at a skill, add it (and return early unless fullDepth is set).
   // If the root SKILL.md is an installed project skill tracked by skills-lock.json,
   // ignore it and continue scanning in case the repo also contains source skills.
-  if (rootHasSkill) {
-    const skill = await parseSkillAt(searchPath);
+  if (rootSkillMd) {
+    const skill = await parseSkillAt(rootSkillMd);
     if (skill && !isInstalledProjectSkill(skill)) {
       skills.push(enhanceSkill(skill));
       seenNames.add(skill.name);

@@ -46,12 +46,10 @@ export function resolveTreeSkillPath(
  * Resolve locked skills against their currently discovered locations.
  *
  * An exact locked path wins, even when same-name mirrors exist elsewhere in
- * the repository: every update installs from the locked folder. A unique
- * case-insensitive path match wins next, healing casing drift (e.g. `SKILL.md`
- * vs `skill.md`) before name-based relocation. A missing path is treated as a
- * relocation only when exactly one discovered skill has the same normalized
- * name. Other ambiguous matches fail closed: they are neither migrated nor
- * offered for deletion.
+ * the repository: every update installs from the locked folder. A missing
+ * path is treated as a relocation only when exactly one discovered skill has
+ * the same normalized name. Other ambiguous matches fail closed: they are
+ * neither migrated nor offered for deletion.
  */
 export function resolveSkillLocations(
   lockedSkillNames: string[],
@@ -64,6 +62,7 @@ export function resolveSkillLocations(
 
   for (const skill of discovered) {
     const normalizedPath = normalizeSkillPath(skill.skillPath);
+    const nameKey = normalizeSkillName(skill.name);
     discoveredPaths.add(normalizedPath);
 
     const lowerPath = normalizedPath.toLowerCase();
@@ -71,7 +70,6 @@ export function resolveSkillLocations(
     casePaths.add(normalizedPath);
     pathsByLowerPath.set(lowerPath, casePaths);
 
-    const nameKey = normalizeSkillName(skill.name);
     const paths = pathsByName.get(nameKey) ?? new Set<string>();
     paths.add(normalizedPath);
     pathsByName.set(nameKey, paths);

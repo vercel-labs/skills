@@ -361,20 +361,10 @@ export function fetchTreeCommit(
 
 /** Extract the folder hash (tree SHA) for a specific skill path from a repo tree. */
 export function getSkillFolderHashFromTree(tree: RepoTree, skillPath: string): string | null {
-  let folderPath = skillPath.replace(/\\/g, '/').replace(/\/+/g, '/');
-
-  // Remove SKILL.md suffix to get folder path (case-insensitive)
-  const lower = folderPath.toLowerCase();
-  if (lower.endsWith('/skill.md')) {
-    folderPath = folderPath.slice(0, -9);
-  } else if (lower === 'skill.md') {
-    folderPath = '';
-  }
-  if (folderPath.endsWith('/')) {
-    folderPath = folderPath.slice(0, -1);
-  }
-
-  // Root-level skill
+  const folderPath = skillPath
+    .replace(/\\/g, '/')
+    .replace(/\/?skill\.md$/i, '')
+    .replace(/\/$/, '');
   if (!folderPath) return tree.sha;
 
   const exact = tree.tree.find((entry) => entry.type === 'tree' && entry.path === folderPath);

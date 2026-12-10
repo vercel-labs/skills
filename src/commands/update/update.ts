@@ -138,7 +138,7 @@ interface ClonedSourceContext {
 
 /** The network half of a source check; `tempDir` is the caller's to clean up. */
 type SourceCheckout =
-  | { kind: 'tree'; tree: RepoTree }
+  | { kind: 'tree'; tree: RepoTree; treePaths: Set<string> }
   | { kind: 'clone'; tempDir: string; note?: string; cloneSource?: string }
   | { kind: 'unchanged' }
   | { kind: 'error'; reason: 'missing-source-url' | 'fetch-failed' };
@@ -1447,7 +1447,7 @@ async function fetchGlobalSource(
             (skillPath) => !skillPath || resolveTreeSkillPath(treePaths, skillPath) !== null
           )
         ) {
-          return { kind: 'tree', tree };
+          return { kind: 'tree', tree, treePaths };
         }
         note = 'Skill paths changed; resolving via Git clone';
       } else {
@@ -1892,11 +1892,9 @@ async function updateScopeSkills(
     }
 
     if (checkout.kind === 'tree') {
-      const treePaths = new Set(
-        checkout.tree.tree.filter((item) => item.type === 'blob').map((item) => item.path)
-      );
       for (const { name, entry } of items as LockedItem<SkillLockEntry>[]) {
-        const resolvedPath = resolveTreeSkillPath(treePaths, entry.skillPath!) ?? entry.skillPath!;
+        const resolvedPath =
+          resolveTreeSkillPath(checkout.treePaths, entry.skillPath!) ?? entry.skillPath!;
         const casingHealed = resolvedPath !== entry.skillPath;
         const latestHash = getSkillFolderHashFromTree(checkout.tree, resolvedPath);
         if (latestHash && (latestHash !== entry.skillFolderHash || !onDisk.has(name))) {

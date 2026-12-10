@@ -569,7 +569,7 @@ async function assertSkillMdCopyable(skillDir: string): Promise<void> {
     const entries = await readdir(skillDir);
     const match =
       entries.find((name) => name === 'SKILL.md') ??
-      entries.find((name) => name.toLowerCase() === 'skill.md');
+      entries.filter((name) => name.toLowerCase() === 'skill.md').sort()[0];
     if (match) skillMd = join(skillDir, match);
   } catch {
     // Let lstat below report missing SKILL.md.
