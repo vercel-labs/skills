@@ -2394,4 +2394,77 @@ describe('add command --gitignore', () => {
       true
     );
   });
+
+  it('respects exclude from global/local YAML config, unions with --exclude, and skips on --no-config', () => {
+    const multiSource = join(testDir, 'multi-source');
+    for (const name of ['alpha', 'beta', 'gamma', 'legacy-one']) {
+      mkdirSync(join(multiSource, 'skills', name), { recursive: true });
+      writeFileSync(
+        join(multiSource, 'skills', name, 'SKILL.md'),
+        `---\nname: ${name}\ndescription: Skill ${name}\n---\n\n# ${name}\n`
+      );
+    }
+
+    const fakeHome = join(testDir, 'fake-home');
+    const globalConfigDir = join(fakeHome, '.config', 'skills');
+    mkdirSync(globalConfigDir, { recursive: true });
+    const env = {
+      HOME: fakeHome,
+      USERPROFILE: fakeHome,
+      XDG_CONFIG_HOME: join(fakeHome, '.config'),
+    };
+
+    // 1. Global config exclude applies when no local exclude is set
+    writeFileSync(join(globalConfigDir, 'config.yaml'), 'exclude:\n  - alpha\n');
+    const globalRun = runCli(
+      ['add', multiSource, '--skill', '*', '-a', 'universal', '-y'],
+      projectDir,
+      env
+    );
+    expect(globalRun.exitCode).toBe(0);
+    expect(existsSync(join(projectDir, '.agents/skills/alpha'))).toBe(false);
+    expect(existsSync(join(projectDir, '.agents/skills/beta/SKILL.md'))).toBe(true);
+    expect(existsSync(join(projectDir, '.agents/skills/gamma/SKILL.md'))).toBe(true);
+    expect(existsSync(join(projectDir, '.agents/skills/legacy-one/SKILL.md'))).toBe(true);
+
+    // 2. Local config overrides global exclude per key, and CLI --exclude unions with local exclude
+    rmSync(join(projectDir, '.agents'), { recursive: true, force: true });
+    rmSync(join(projectDir, 'skills-lock.json'), { force: true });
+    writeFileSync(join(projectDir, 'skills.config.yaml'), 'exclude:\n  - legacy-*\n');
+    const unionRun = runCli(
+      ['add', multiSource, '--skill', '*', '--exclude', 'gamma', '-a', 'universal', '-y'],
+      projectDir,
+      env
+    );
+    expect(unionRun.exitCode).toBe(0);
+    expect(existsSync(join(projectDir, '.agents/skills/alpha/SKILL.md'))).toBe(true);
+    expect(existsSync(join(projectDir, '.agents/skills/beta/SKILL.md'))).toBe(true);
+    expect(existsSync(join(projectDir, '.agents/skills/gamma'))).toBe(false);
+    expect(existsSync(join(projectDir, '.agents/skills/legacy-one'))).toBe(false);
+
+    // 3. --no-config skips config exclusions while still honoring CLI --exclude
+    rmSync(join(projectDir, '.agents'), { recursive: true, force: true });
+    rmSync(join(projectDir, 'skills-lock.json'), { force: true });
+    const noConfigRun = runCli(
+      [
+        'add',
+        multiSource,
+        '--skill',
+        '*',
+        '--exclude',
+        'gamma',
+        '--no-config',
+        '-a',
+        'universal',
+        '-y',
+      ],
+      projectDir,
+      env
+    );
+    expect(noConfigRun.exitCode).toBe(0);
+    expect(existsSync(join(projectDir, '.agents/skills/alpha/SKILL.md'))).toBe(true);
+    expect(existsSync(join(projectDir, '.agents/skills/beta/SKILL.md'))).toBe(true);
+    expect(existsSync(join(projectDir, '.agents/skills/gamma'))).toBe(false);
+    expect(existsSync(join(projectDir, '.agents/skills/legacy-one/SKILL.md'))).toBe(true);
+  });
 });

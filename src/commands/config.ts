@@ -56,6 +56,7 @@ ${BOLD}Keys:${RESET}
   audit.exclude             <owner/repo | owner/repo@skill>... (global only)
   fullDepth                 true | false
   includeInternal           true | false
+  exclude                   <skill | glob>...
   duplicates                'first' | 'error'
   symlinks                  'follow' | 'reject'
   agents.include            <agent>...
@@ -129,6 +130,7 @@ const DISPLAY_KEYS = [
   'audit.exclude',
   'fullDepth',
   'includeInternal',
+  'exclude',
   'duplicates',
   'symlinks',
   'agents.include',

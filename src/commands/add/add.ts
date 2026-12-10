@@ -26,6 +26,7 @@ import {
   getSkillDisplayName,
   matchSkillExclusions,
   shouldInstallInternalSkills,
+  splitExcludePatterns,
 } from '../../skills/discovery.ts';
 import { isSkillInstalled } from '../../agents/installer.ts';
 import { getEveSubagents } from '../../agents/definitions.ts';
@@ -98,7 +99,7 @@ export interface AddOptions {
 function selectAddSkills(
   discovered: Skill[],
   requested: string[],
-  exclusions: string[] | undefined
+  exclusions: readonly string[] | undefined
 ) {
   const excluded = matchSkillExclusions(discovered, exclusions, (skill) => [
     getSkillDisplayName(skill),
@@ -228,6 +229,9 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
   }
   if (options.fullDepth === undefined && config?.fullDepth !== undefined) {
     options.fullDepth = config.fullDepth;
+  }
+  if (config?.exclude?.length || options.exclude?.length) {
+    options.exclude = [...new Set([...(config?.exclude ?? []), ...(options.exclude ?? [])])];
   }
   const writeLockfile = options.lockfile ?? config?.lockfile ?? true;
 
@@ -927,55 +931,6 @@ const ADD_OPTIONS = {
   gitignore: { type: 'boolean' },
   'no-gitignore': { type: 'boolean' },
 } as const;
-
-// A ']' can be the first member of a bracket expression, or part of a POSIX
-// class such as [:digit:]. Only a complete expression hides its contents.
-function findCharacterClassEnd(value: string, start: number): number {
-  const firstMember = start + (value[start + 1] === '!' || value[start + 1] === '^' ? 2 : 1);
-  for (let i = firstMember; i < value.length; i++) {
-    if (value[i] === '\\') i++;
-    else if (value[i] === '[' && value[i + 1] === ':') {
-      const close = value.indexOf(':]', i + 2);
-      if (close !== -1 && /^[a-z]+$/i.test(value.slice(i + 2, close))) i = close + 1;
-    } else if (value[i] === ']' && i > firstMember) return i;
-  }
-  return -1;
-}
-
-function splitExcludePatterns(value: string): string[] {
-  const braces: number[] = [];
-  const extglobs: number[] = [];
-  const commas: number[] = [];
-  for (let i = 0; i < value.length; i++) {
-    const char = value[i]!;
-    if (char === '\\') i++;
-    else if (char === '[') {
-      const end = findCharacterClassEnd(value, i);
-      if (end !== -1) i = end;
-    } else if (char === ',') commas.push(i);
-    else if (char === '{') braces.push(i);
-    else if ('?*+@!'.includes(char) && value[i + 1] === '(') {
-      extglobs.push(i);
-      i++;
-    } else if (char === '}' || char === ')') {
-      const start = (char === '}' ? braces : extglobs).pop();
-      // An unmatched opener is literal. Discard commas only once its group closes.
-      if (start !== undefined) {
-        while (commas.length && commas[commas.length - 1]! > start) commas.pop();
-      }
-    }
-  }
-
-  let start = 0;
-  commas.push(value.length);
-  return commas
-    .map((end) => {
-      const pattern = value.slice(start, end).trim();
-      start = end + 1;
-      return pattern;
-    })
-    .filter(Boolean);
-}
 
 // Parse and verify command line options from args array.
 export function parseAddOptions(args: string[]): {

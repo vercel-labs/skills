@@ -17,7 +17,7 @@ import {
 import { defaultInstallMode, nonInteractiveTargetAgents } from '../commands/add/targets.ts';
 import { diagnostics, withWarnings, type DiagnosticCode } from '../diagnostics.ts';
 import { readLocalLock } from '../lock/local.ts';
-import { filterSkills, getSkillDisplayName } from '../skills/discovery.ts';
+import { filterSkills, getSkillDisplayName, matchSkillExclusions } from '../skills/discovery.ts';
 import type { AgentType, Skill } from '../types.ts';
 import { addPathsToGitignore, collectInstalledPathsForGitignore } from '../utils/gitignore.ts';
 import { flushTelemetry, setVersion } from '../utils/telemetry.ts';
@@ -107,6 +107,13 @@ export async function installSkills(
       const availableSkills = fetched.resolved!.skills;
       const requestedNames =
         requestedSkills ?? (fetched.parsed.skillFilter ? [fetched.parsed.skillFilter] : undefined);
+      const excluded = matchSkillExclusions(availableSkills, config.exclude, (skill) => {
+        const wellKnownName =
+          'wellKnown' in skill ? (skill.wellKnown as { name?: string })?.name : undefined;
+        return wellKnownName
+          ? [getSkillDisplayName(skill), wellKnownName]
+          : [getSkillDisplayName(skill)];
+      });
 
       let selected = availableSkills;
       if (requestedNames?.length && !requestedNames.includes('*')) {
@@ -122,11 +129,15 @@ export async function installSkills(
         if (missing.length > 0) {
           throw diagnostics.SKILLS_NO_MATCHING_SKILLS({
             requested: missing,
-            available: availableSkills.map(getSkillDisplayName),
+            available: availableSkills
+              .filter((skill) => !excluded.has(skill))
+              .map(getSkillDisplayName),
           });
         }
         selected = filterSkills(availableSkills, [...requestedNames]);
       }
+
+      selected = selected.filter((skill) => !excluded.has(skill));
 
       let skills = selected;
       if (options.rename) {
@@ -161,6 +172,17 @@ export async function installSkills(
           }
           claimedNames.set(sanitized, isRenamed || (claimedNames.get(sanitized) ?? false));
         }
+      }
+
+      if (skills.length === 0) {
+        options.onProgress?.({ type: 'install:start', skills: 0, agents: 0 });
+        options.onProgress?.({ type: 'install:done', installed: 0, failed: 0 });
+        return Object.freeze({
+          source: handle.source,
+          installed: Object.freeze([]),
+          skipped: Object.freeze([]),
+          failed: Object.freeze([]),
+        });
       }
 
       if (config.duplicates === 'error') {

@@ -461,6 +461,56 @@ export function matchSkillGlob<T extends { metadata?: unknown }>(
   );
 }
 
+// A ']' can be the first member of a bracket expression, or part of a POSIX
+// class such as [:digit:]. Only a complete expression hides its contents.
+function findCharacterClassEnd(value: string, start: number): number {
+  const firstMember = start + (value[start + 1] === '!' || value[start + 1] === '^' ? 2 : 1);
+  for (let i = firstMember; i < value.length; i++) {
+    if (value[i] === '\\') i++;
+    else if (value[i] === '[' && value[i + 1] === ':') {
+      const close = value.indexOf(':]', i + 2);
+      if (close !== -1 && /^[a-z]+$/i.test(value.slice(i + 2, close))) i = close + 1;
+    } else if (value[i] === ']' && i > firstMember) return i;
+  }
+  return -1;
+}
+
+/** Split comma-separated exclusion patterns without breaking brace/extglob/escaped commas. */
+export function splitExcludePatterns(value: string): string[] {
+  const braces: number[] = [];
+  const extglobs: number[] = [];
+  const commas: number[] = [];
+  for (let i = 0; i < value.length; i++) {
+    const char = value[i]!;
+    if (char === '\\') i++;
+    else if (char === '[') {
+      const end = findCharacterClassEnd(value, i);
+      if (end !== -1) i = end;
+    } else if (char === ',') commas.push(i);
+    else if (char === '{') braces.push(i);
+    else if ('?*+@!'.includes(char) && value[i + 1] === '(') {
+      extglobs.push(i);
+      i++;
+    } else if (char === '}' || char === ')') {
+      const start = (char === '}' ? braces : extglobs).pop();
+      // An unmatched opener is literal. Discard commas only once its group closes.
+      if (start !== undefined) {
+        while (commas.length && commas[commas.length - 1]! > start) commas.pop();
+      }
+    }
+  }
+
+  let start = 0;
+  commas.push(value.length);
+  return commas
+    .map((end) => {
+      const pattern = value.slice(start, end).trim();
+      start = end + 1;
+      return pattern;
+    })
+    .filter(Boolean);
+}
+
 /**
  * Skills that `add --exclude` removes. Each pattern matches like an `add --skill`
  * selector: a skill name (exact, then slug) wins over reading the pattern as a
@@ -469,7 +519,7 @@ export function matchSkillGlob<T extends { metadata?: unknown }>(
  */
 export function matchSkillExclusions<T>(
   skills: T[],
-  patterns: string[] | undefined,
+  patterns: readonly string[] | undefined,
   namesOf: (skill: T) => string[]
 ): Set<T> {
   const excluded = new Set<T>();

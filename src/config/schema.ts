@@ -29,6 +29,7 @@ export const TOP_LEVEL_CONFIG_KEYS = [
   'audit',
   'fullDepth',
   'includeInternal',
+  'exclude',
   'duplicates',
   'symlinks',
   'agents',
@@ -49,6 +50,7 @@ export const CONFIG_KEY_PATHS = [
   'audit.exclude',
   'fullDepth',
   'includeInternal',
+  'exclude',
   'duplicates',
   'symlinks',
   'agents.include',
@@ -72,6 +74,7 @@ export const DEFAULT_CONFIG_VALUES: Readonly<{
   audit: { enabled: boolean; exclude: readonly string[] };
   fullDepth: boolean;
   includeInternal: boolean;
+  exclude: readonly string[];
   duplicates: 'first' | 'error';
   symlinks: 'follow' | 'reject';
   agents: AgentsConfig;
@@ -84,6 +87,7 @@ export const DEFAULT_CONFIG_VALUES: Readonly<{
   audit: Object.freeze({ enabled: true, exclude: Object.freeze([]) }),
   fullDepth: false,
   includeInternal: false,
+  exclude: Object.freeze([]),
   duplicates: 'first',
   symlinks: 'follow',
   agents: Object.freeze({}),
@@ -348,6 +352,12 @@ export function validateRawConfig(
           );
         }
         break;
+
+      case 'exclude': {
+        const list = validateStringArray(value, path, key, warnings);
+        if (list !== undefined) config.exclude = list;
+        break;
+      }
 
       case 'duplicates':
         if (value === 'first' || value === 'error') {

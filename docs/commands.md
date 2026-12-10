@@ -92,7 +92,11 @@ For GitHub tree lookups, `skills` first tries the API anonymously, then an expli
 `--exclude 'draft-one\,two'` to skip the literal name `draft-one,two`.
 Both `--skill` and `--exclude` use Node's glob syntax. To match a comma inside a
 glob alternative, use a quoted extglob such as `'draft-@(one,two|three)'`, which
-matches `draft-one,two` and `draft-three`.
+matches `draft-one,two` and `draft-three`. You can also set persistent exclusions
+with `exclude` in `skills.config.yaml` or `~/.config/skills/config.yaml`; CLI
+`--exclude` patterns are unioned with configured `exclude` patterns (while local
+config overrides global config per key). Pass `--no-config` to ignore config
+exclusions for a single run.
 
 ### Examples
 
@@ -527,6 +531,7 @@ npx skills config get agents.default
 npx skills config set mode copy
 npx skills config set -g scope global
 npx skills config set gitignore always
+npx skills config set exclude 'legacy-*' experimental
 npx skills config set -g audit.exclude acme-org/internal-skills
 npx skills config set agents.default claude-code codex
 npx skills config unset mode

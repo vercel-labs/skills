@@ -80,6 +80,16 @@ describe('skills config CLI & integration', () => {
     ]);
     expect(setAuditExclude.exitCode).toBe(0);
 
+    // Top-level exclude is allowed in both local and global config
+    const setExcludeGlobal = cli(['config', 'set', '-g', 'exclude', 'global-skip']);
+    expect(setExcludeGlobal.exitCode).toBe(0);
+    const setExcludeLocal = cli(['config', 'set', 'exclude', 'legacy-*', 'draft-skill']);
+    expect(setExcludeLocal.exitCode).toBe(0);
+
+    const getExclude = cli(['config', 'get', 'exclude']);
+    expect(getExclude.exitCode).toBe(0);
+    expect(getExclude.stdout.trim().split('\n')).toEqual(['legacy-*', 'draft-skill']);
+
     const getMode = cli(['config', 'get', 'mode']);
     expect(getMode.exitCode).toBe(0);
     expect(getMode.stdout.trim()).toBe('copy');
@@ -89,6 +99,10 @@ describe('skills config CLI & integration', () => {
     const parsed = JSON.parse(listJson.stdout);
     expect(parsed.effective.mode).toEqual({ value: 'copy', source: 'local' });
     expect(parsed.effective.scope).toEqual({ value: 'global', source: 'global' });
+    expect(parsed.effective.exclude).toEqual({
+      value: ['legacy-*', 'draft-skill'],
+      source: 'local',
+    });
     expect(parsed.effective['audit.exclude']).toEqual({
       value: ['acme-org/internal-skills'],
       source: 'global',
@@ -97,6 +111,10 @@ describe('skills config CLI & integration', () => {
     const validateOk = cli(['config', 'validate']);
     expect(validateOk.exitCode).toBe(0);
     expect(validateOk.stdout).toContain('Valid');
+
+    const unsetExclude = cli(['config', 'unset', 'exclude']);
+    expect(unsetExclude.exitCode).toBe(0);
+    expect(cli(['config', 'get', 'exclude']).stdout.trim()).toBe('global-skip');
 
     const unsetMode = cli(['config', 'unset', 'mode']);
     expect(unsetMode.exitCode).toBe(0);

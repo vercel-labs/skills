@@ -330,6 +330,30 @@ describe('direct download add', () => {
     expect(existsSync(join(project, '.agents', 'skills', 'incomplete'))).toBe(false);
   });
 
+  it('unions config.exclude with CLI --exclude for well-known installs', async () => {
+    const { installUrl, baseUrl, fetchSpy } = mockLegacyPack({ extra: true });
+
+    await runAdd([installUrl], {
+      yes: true,
+      agent: ['codex'],
+      global: false,
+      copy: true,
+      exclude: ['another'],
+      config: { exclude: ['incomplete'] },
+    });
+
+    await expect(
+      readFile(join(project, '.agents', 'skills', 'healthy', 'reference.txt'), 'utf-8')
+    ).resolves.toBe('Healthy reference');
+    expect(
+      fetchSpy.mock.calls.some(
+        ([url]) => String(url) === `${baseUrl}/incomplete/references/README.md`
+      )
+    ).toBe(false);
+    expect(existsSync(join(project, '.agents', 'skills', 'incomplete'))).toBe(false);
+    expect(existsSync(join(project, '.agents', 'skills', 'another'))).toBe(false);
+  });
+
   it('omits excluded skills from the interactive well-known picker', async () => {
     const { installUrl } = mockLegacyPack({ extra: true });
 
