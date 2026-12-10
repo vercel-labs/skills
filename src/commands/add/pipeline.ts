@@ -519,18 +519,6 @@ export interface InstallPlacement {
   skip?: (skill: Skill, target: InstallTarget) => boolean;
 }
 
-export function wellKnownFiles(files: WellKnownSkill['files']): HashedFile[] {
-  return [...files].map(([path, content]) => ({
-    path,
-    content:
-      typeof content === 'string'
-        ? content
-        : Buffer.isBuffer(content)
-          ? content
-          : Buffer.from(content.buffer, content.byteOffset, content.byteLength),
-  }));
-}
-
 function blobSkillFiles(blobSkill: BlobSkill): HashedFile[] {
   return blobSkill.files
     .filter((file) => !isExcludedPath(file.path))
@@ -550,7 +538,10 @@ export async function checkHiddenContent(skills: Skill[]): Promise<void> {
     checkedSkills.add(skill);
     const displayName = getSkillDisplayName(skill);
     if (isWellKnownSourceSkill(skill)) {
-      warnHiddenContent(displayName, wellKnownFiles(skill.wellKnown.files));
+      warnHiddenContent(
+        displayName,
+        [...skill.wellKnown.files].map(([path, content]) => ({ path, content }))
+      );
       continue;
     }
     // snapshotHash and files are only present on BlobSkill
@@ -1413,7 +1404,7 @@ export async function sourceSkillHash(skill: Skill): Promise<string> {
   if (!skill.renamedFrom) {
     return blobSkill ? blobSkill.snapshotHash : computeSkillFolderHash(skill.path);
   }
-  const files = await sourceSkillFiles(skill);
+  const files = blobSkill ? blobSkillFiles(blobSkill) : await collectSkillFolderFiles(skill.path);
   return hashSkillFiles(
     files.map((file) =>
       file.path === 'SKILL.md'
@@ -1421,13 +1412,6 @@ export async function sourceSkillHash(skill: Skill): Promise<string> {
         : file
     )
   );
-}
-
-/** The files the installer writes for a blob or folder `skill`, as they are in the source. */
-async function sourceSkillFiles(skill: Skill): Promise<HashedFile[]> {
-  // snapshotHash and files are only present on BlobSkill
-  const blobSkill = 'snapshotHash' in skill ? (skill as BlobSkill) : null;
-  return blobSkill ? blobSkillFiles(blobSkill) : collectSkillFolderFiles(skill.path);
 }
 
 export async function cleanup(tempDir: string | null): Promise<void> {

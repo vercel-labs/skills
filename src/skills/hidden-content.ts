@@ -2,7 +2,7 @@ import { open, readdir, realpath, stat, type FileHandle } from 'fs/promises';
 import { join } from 'path';
 import { diagnostics, warn } from '../diagnostics.ts';
 import { findCloneRoot } from '../sources/clone-marker.ts';
-import { isAllowedLinkTarget, isExcluded, type HashedFile } from './hash.ts';
+import { isAllowedLinkTarget, isExcluded } from './hash.ts';
 
 /**
  * Text in a skill that a person reviewing it cannot see but an agent still
@@ -87,16 +87,22 @@ const UNDRAWN =
 
 type IndexedFinding = HiddenContent & { index: number };
 
+function comparePaths(a: string, b: string, skillMdFirst = false): number {
+  if (skillMdFirst && a !== b) {
+    if (a === 'SKILL.md') return -1;
+    if (b === 'SKILL.md') return 1;
+  }
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
 /**
  * Find text in `files` that is hidden from a reader. Binary files are skipped,
  * and comments are only looked for in Markdown files, outside code.
  */
-export function findHiddenContent(files: HashedFile[]): HiddenContent[] {
-  const orderedFiles = [...files].sort((a, b) => {
-    if (a.path === 'SKILL.md' && b.path !== 'SKILL.md') return -1;
-    if (b.path === 'SKILL.md' && a.path !== 'SKILL.md') return 1;
-    return a.path < b.path ? -1 : a.path > b.path ? 1 : 0;
-  });
+export function findHiddenContent(
+  files: ReadonlyArray<{ path: string; content: Uint8Array | string }>
+): HiddenContent[] {
+  const orderedFiles = [...files].sort((a, b) => comparePaths(a.path, b.path, true));
 
   const found: IndexedFinding[] = [];
   let scannedBytes = 0;
@@ -115,7 +121,7 @@ export function findHiddenContent(files: HashedFile[]): HiddenContent[] {
     } else {
       const slice = content.length > fileBudget ? content.subarray(0, fileBudget) : content;
       if (slice.includes(0)) continue;
-      text = slice.toString('utf8');
+      text = Buffer.from(slice.buffer, slice.byteOffset, slice.byteLength).toString('utf8');
       scannedBytes += slice.length;
     }
 
@@ -143,175 +149,116 @@ export async function findHiddenContentInDir(
   const realSkillDir = await realpath(skillDir);
   const root = cloneRoot ?? realSkillDir;
 
-  const state: ScanState = {
-    found: [],
-    scannedBytes: 0,
-    readBytes: 0,
-    visitedEntries: 0,
-    maxFileBytes,
-    maxTotalBytes,
-    maxReadBytes,
-    maxEntries,
-  };
+  const found: IndexedFinding[] = [];
+  const ancestors = new Set<string>();
+  let scannedBytes = 0;
+  let readBytes = 0;
+  let visitedEntries = 0;
 
-  await scanDir(skillDir, realSkillDir, '', root, new Set(), state);
-  return finalizeFindings(state.found);
-}
+  const budgetExhausted = () =>
+    found.length >= MAX_HIDDEN_CONTENT_FINDINGS ||
+    scannedBytes >= maxTotalBytes ||
+    readBytes >= maxReadBytes;
 
-interface ScanState {
-  found: IndexedFinding[];
-  scannedBytes: number;
-  readBytes: number;
-  visitedEntries: number;
-  maxFileBytes: number;
-  maxTotalBytes: number;
-  maxReadBytes: number;
-  maxEntries: number;
-}
+  async function scanDir(dir: string, prefix: string): Promise<void> {
+    if (ancestors.has(dir) || budgetExhausted() || visitedEntries >= maxEntries) return;
+    ancestors.add(dir);
 
-interface ResolvedEntry {
-  name: string;
-  fullPath: string;
-  openPath: string;
-  isDirectory: boolean;
-  realPath: string;
-}
-
-function isScanBudgetExhausted(state: ScanState): boolean {
-  return (
-    state.found.length >= MAX_HIDDEN_CONTENT_FINDINGS ||
-    state.scannedBytes >= state.maxTotalBytes ||
-    state.readBytes >= state.maxReadBytes
-  );
-}
-
-async function scanDir(
-  dir: string,
-  realDir: string,
-  prefix: string,
-  root: string,
-  ancestors: ReadonlySet<string>,
-  state: ScanState
-): Promise<void> {
-  if (
-    ancestors.has(realDir) ||
-    isScanBudgetExhausted(state) ||
-    state.visitedEntries >= state.maxEntries
-  ) {
-    return;
-  }
-  const branch = new Set(ancestors).add(realDir);
-
-  let entries;
-  try {
-    entries = await readdir(dir, { withFileTypes: true });
-  } catch {
-    return;
-  }
-
-  // Prioritize root SKILL.md before applying entry caps so it is always visited first.
-  entries.sort((a, b) => {
-    if (prefix === '') {
-      if (a.name === 'SKILL.md' && b.name !== 'SKILL.md') return -1;
-      if (b.name === 'SKILL.md' && a.name !== 'SKILL.md') return 1;
-    }
-    return a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
-  });
-
-  const resolved: ResolvedEntry[] = [];
-  for (const entry of entries) {
-    if (state.visitedEntries >= state.maxEntries) break;
-    state.visitedEntries++;
-
-    if (isExcluded(entry.name, entry.isDirectory())) continue;
-
-    const fullPath = join(dir, entry.name);
-    let isDirectory = entry.isDirectory();
-    let openPath = fullPath;
-    let childRealPath = join(realDir, entry.name);
-
-    if (entry.isSymbolicLink()) {
-      const target = await realpath(fullPath).catch(() => null);
-      if (!target || !isAllowedLinkTarget(root, target)) continue;
-      const targetStat = await stat(target).catch(() => null);
-      if (!targetStat) continue;
-      isDirectory = targetStat.isDirectory();
-      if (isDirectory) {
-        if (isExcluded(entry.name, true)) continue;
-      } else if (!targetStat.isFile()) {
-        continue;
+    try {
+      let entries;
+      try {
+        entries = await readdir(dir, { withFileTypes: true });
+      } catch {
+        return;
       }
-      openPath = target;
-      childRealPath = target;
-    } else if (!isDirectory && !entry.isFile()) {
-      continue;
-    }
 
-    resolved.push({
-      name: entry.name,
-      fullPath,
-      openPath,
-      isDirectory,
-      realPath: childRealPath,
-    });
+      // Prioritize root SKILL.md before applying entry caps so it is always visited first.
+      entries.sort((a, b) => comparePaths(a.name, b.name, prefix === ''));
+
+      const resolved: Array<{ name: string; path: string; isDirectory: boolean }> = [];
+      for (const entry of entries) {
+        if (visitedEntries >= maxEntries) break;
+        visitedEntries++;
+
+        if (isExcluded(entry.name, entry.isDirectory())) continue;
+
+        let path = join(dir, entry.name);
+        let isDirectory = entry.isDirectory();
+
+        if (entry.isSymbolicLink()) {
+          const target = await realpath(path).catch(() => null);
+          if (!target || !isAllowedLinkTarget(root, target)) continue;
+          const targetStat = await stat(target).catch(() => null);
+          if (!targetStat) continue;
+          isDirectory = targetStat.isDirectory();
+          if (isDirectory ? isExcluded(entry.name, true) : !targetStat.isFile()) continue;
+          path = target;
+        } else if (!isDirectory && !entry.isFile()) {
+          continue;
+        }
+
+        resolved.push({ name: entry.name, path, isDirectory });
+      }
+
+      // Sort by exact relative path order (`name/` for directories, `name` for files,
+      // with root `SKILL.md` first) to match `findHiddenContent`.
+      resolved.sort((a, b) =>
+        comparePaths(
+          a.isDirectory ? `${a.name}/` : a.name,
+          b.isDirectory ? `${b.name}/` : b.name,
+          prefix === ''
+        )
+      );
+
+      for (const entry of resolved) {
+        if (budgetExhausted()) break;
+        const relativePath = prefix + entry.name;
+
+        if (entry.isDirectory) {
+          await scanDir(entry.path, `${relativePath}/`);
+          continue;
+        }
+
+        const fileBudget = Math.min(
+          maxFileBytes,
+          maxTotalBytes - scannedBytes,
+          maxReadBytes - readBytes
+        );
+        if (fileBudget <= 0) break;
+
+        const result = await readBoundedTextFile(entry.path, fileBudget).catch(() => null);
+        if (!result) continue;
+
+        readBytes += result.bytesRead;
+        if (result.text === null) continue;
+
+        scannedBytes += result.bytesRead;
+        found.push(
+          ...scanTextForHiddenContent(
+            relativePath,
+            result.text,
+            MAX_HIDDEN_CONTENT_FINDINGS - found.length
+          )
+        );
+      }
+    } finally {
+      ancestors.delete(dir);
+    }
   }
 
-  // Sort by exact relative path order (`name/` for directories, `name` for files,
-  // with root `SKILL.md` first) to match `findHiddenContent`.
-  resolved.sort((a, b) => {
-    if (prefix === '') {
-      if (a.name === 'SKILL.md' && b.name !== 'SKILL.md') return -1;
-      if (b.name === 'SKILL.md' && a.name !== 'SKILL.md') return 1;
-    }
-    const keyA = a.isDirectory ? `${a.name}/` : a.name;
-    const keyB = b.isDirectory ? `${b.name}/` : b.name;
-    return keyA < keyB ? -1 : keyA > keyB ? 1 : 0;
-  });
-
-  for (const entry of resolved) {
-    if (isScanBudgetExhausted(state)) break;
-    const relativePath = prefix + entry.name;
-
-    if (entry.isDirectory) {
-      await scanDir(entry.fullPath, entry.realPath, `${relativePath}/`, root, branch, state);
-      continue;
-    }
-
-    const remainingFindings = MAX_HIDDEN_CONTENT_FINDINGS - state.found.length;
-    const fileBudget = Math.min(
-      state.maxFileBytes,
-      state.maxTotalBytes - state.scannedBytes,
-      state.maxReadBytes - state.readBytes
-    );
-    if (remainingFindings <= 0 || fileBudget <= 0) break;
-
-    const result = await readBoundedTextFile(entry.openPath, fileBudget).catch(() => null);
-    if (!result) continue;
-
-    state.readBytes += result.bytesRead;
-    if (result.text === null) continue;
-
-    state.scannedBytes += result.textBytes;
-    state.found.push(...scanTextForHiddenContent(relativePath, result.text, remainingFindings));
-  }
+  await scanDir(realSkillDir, '');
+  return finalizeFindings(found);
 }
 
-interface BoundedReadResult {
-  text: string | null;
-  bytesRead: number;
-  textBytes: number;
-}
-
-async function readBoundedTextFile(filePath: string, maxBytes: number): Promise<BoundedReadResult> {
-  if (maxBytes <= 0) return { text: null, bytesRead: 0, textBytes: 0 };
-
+async function readBoundedTextFile(
+  filePath: string,
+  maxBytes: number
+): Promise<{ text: string | null; bytesRead: number }> {
   let handle: FileHandle | undefined;
   try {
     handle = await open(filePath, 'r');
     const st = await handle.stat();
-    if (!st.isFile() || st.size === 0) {
-      return { text: null, bytesRead: 0, textBytes: 0 };
-    }
+    if (!st.isFile() || st.size === 0) return { text: null, bytesRead: 0 };
 
     const limit = Math.min(st.size, maxBytes);
     const chunks: Buffer[] = [];
@@ -326,15 +273,13 @@ async function readBoundedTextFile(filePath: string, maxBytes: number): Promise<
 
       const slice = bytesRead === toRead ? buf : buf.subarray(0, bytesRead);
       totalRead += bytesRead;
-      if (slice.includes(0)) {
-        return { text: null, bytesRead: totalRead, textBytes: 0 };
-      }
+      if (slice.includes(0)) return { text: null, bytesRead: totalRead };
       chunks.push(slice);
     }
 
-    if (totalRead === 0) return { text: null, bytesRead: 0, textBytes: 0 };
+    if (totalRead === 0) return { text: null, bytesRead: 0 };
     const buffer = chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks, totalRead);
-    return { text: buffer.toString('utf8'), bytesRead: totalRead, textBytes: totalRead };
+    return { text: buffer.toString('utf8'), bytesRead: totalRead };
   } finally {
     await handle?.close().catch(() => {});
   }
@@ -436,7 +381,7 @@ function scanTextForHiddenContent(path: string, text: string, remaining: number)
 
 function finalizeFindings(found: IndexedFinding[]): HiddenContent[] {
   return found
-    .sort((a, b) => (a.path === b.path ? a.index - b.index : a.path < b.path ? -1 : 1))
+    .sort((a, b) => (a.path === b.path ? a.index - b.index : comparePaths(a.path, b.path)))
     .map(({ index: _, ...hidden }) => hidden);
 }
 
@@ -574,7 +519,10 @@ function codePoints(run: string): string {
 }
 
 /** Warn when the files of `skill` hide text from a reader. */
-export function warnHiddenContent(skill: string, files: HashedFile[]): void {
+export function warnHiddenContent(
+  skill: string,
+  files: ReadonlyArray<{ path: string; content: Uint8Array | string }>
+): void {
   const found = findHiddenContent(files);
   if (found.length > 0) warn(diagnostics.SKILLS_HIDDEN_CONTENT({ skill, found }));
 }
