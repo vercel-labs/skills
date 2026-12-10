@@ -59,6 +59,21 @@ describe('update placement', () => {
     expect(runCli(['update', '-y'], project).exitCode).toBe(0);
   };
   const skillMd = (dir: string) => readFileSync(join(project, dir, 'SKILL.md'), 'utf-8');
+  const linkOutsideSkillsDir = (agentDir: string, withSkillMd = true) => {
+    const outside = join(root, 'outside');
+    const externalSkill = join(outside, 'alpha');
+    mkdirSync(externalSkill, { recursive: true });
+    writeFileSync(join(externalSkill, 'sentinel.txt'), 'keep me\n');
+    if (withSkillMd) {
+      writeFileSync(
+        join(externalSkill, 'SKILL.md'),
+        '---\nname: alpha\ndescription: external\n---\nexternal sentinel\n'
+      );
+    }
+    mkdirSync(join(project, agentDir), { recursive: true });
+    symlinkSync(outside, join(project, agentDir, 'skills'), 'junction');
+    return { outside, externalSkill };
+  };
 
   beforeEach(() => {
     root = mkdtempSync(join(tmpdir(), 'skills-update-placement-'));
@@ -208,19 +223,7 @@ describe('update placement', () => {
     'ignores a symlinked undetected-agent parent pointing outside the project ($label)',
     ({ withSkillMd }) => {
       expect(add('--copy').exitCode).toBe(0);
-
-      const outside = join(root, 'outside');
-      const externalSkill = join(outside, 'alpha');
-      mkdirSync(externalSkill, { recursive: true });
-      writeFileSync(join(externalSkill, 'sentinel.txt'), 'keep me\n');
-      if (withSkillMd) {
-        writeFileSync(
-          join(externalSkill, 'SKILL.md'),
-          '---\nname: alpha\ndescription: external\n---\nexternal sentinel\n'
-        );
-      }
-      mkdirSync(join(project, '.aider-desk'), { recursive: true });
-      symlinkSync(outside, join(project, '.aider-desk', 'skills'), 'junction');
+      const { externalSkill } = linkOutsideSkillsDir('.aider-desk', withSkillMd);
 
       publish('v2');
       const updated = runCli(['update', '-p', '-y'], project);
@@ -246,17 +249,7 @@ describe('update placement', () => {
     );
     expect(installed.exitCode, installed.stderr).toBe(0);
     rmSync(join(project, '.claude', 'skills', 'alpha'), { recursive: true, force: true });
-
-    const outside = join(root, 'outside');
-    const externalSkill = join(outside, 'alpha');
-    mkdirSync(externalSkill, { recursive: true });
-    writeFileSync(join(externalSkill, 'sentinel.txt'), 'keep me\n');
-    writeFileSync(
-      join(externalSkill, 'SKILL.md'),
-      '---\nname: alpha\ndescription: external\n---\nexternal sentinel\n'
-    );
-    mkdirSync(join(project, '.aider-desk'), { recursive: true });
-    symlinkSync(outside, join(project, '.aider-desk', 'skills'), 'junction');
+    const { externalSkill } = linkOutsideSkillsDir('.aider-desk');
 
     publish('v2');
     const updated = runCli(['update', '-p', '-y'], project);
@@ -290,27 +283,16 @@ describe('update placement', () => {
 
   it('does not follow a symlinked Eve skills parent outside the project', () => {
     expect(add().exitCode).toBe(0);
-
-    const outside = join(root, 'outside-eve');
-    const externalSkill = join(outside, 'alpha');
-    mkdirSync(externalSkill, { recursive: true });
-    writeFileSync(join(externalSkill, 'sentinel.txt'), 'keep eve dir\n');
-    writeFileSync(
-      join(externalSkill, 'SKILL.md'),
-      '---\nname: alpha\ndescription: external\n---\nexternal eve dir\n'
-    );
+    const { outside, externalSkill } = linkOutsideSkillsDir('agent');
     writeFileSync(join(outside, 'alpha.md'), 'external eve flat\n');
-
-    mkdirSync(join(project, 'agent'), { recursive: true });
-    symlinkSync(outside, join(project, 'agent', 'skills'), 'junction');
 
     publish('v2');
     const updated = runCli(['update', '-p', '-y'], project);
     expect(updated.exitCode, updated.stdout + updated.stderr).toBe(0);
 
     expect(skillMd('.agents/skills/alpha')).toContain('v2');
-    expect(readFileSync(join(externalSkill, 'sentinel.txt'), 'utf-8')).toBe('keep eve dir\n');
-    expect(readFileSync(join(externalSkill, 'SKILL.md'), 'utf-8')).toContain('external eve dir');
+    expect(readFileSync(join(externalSkill, 'sentinel.txt'), 'utf-8')).toBe('keep me\n');
+    expect(readFileSync(join(externalSkill, 'SKILL.md'), 'utf-8')).toContain('external sentinel');
     expect(readFileSync(join(outside, 'alpha.md'), 'utf-8')).toBe('external eve flat\n');
   });
 
@@ -320,24 +302,14 @@ describe('update placement', () => {
       project
     );
     expect(installed.exitCode, installed.stderr).toBe(0);
-
-    const outside = join(root, 'outside-canonical');
-    const externalSkill = join(outside, 'alpha');
-    mkdirSync(externalSkill, { recursive: true });
-    writeFileSync(join(externalSkill, 'sentinel.txt'), 'keep canonical\n');
-    writeFileSync(
-      join(externalSkill, 'SKILL.md'),
-      '---\nname: alpha\ndescription: external\n---\nexternal canonical\n'
-    );
-    mkdirSync(join(project, '.agents'), { recursive: true });
-    symlinkSync(outside, join(project, '.agents', 'skills'), 'junction');
+    const { externalSkill } = linkOutsideSkillsDir('.agents');
 
     publish('v2');
     const updated = runCli(['update', '-p', '-y'], project);
     expect(updated.exitCode, updated.stdout + updated.stderr).toBe(0);
 
     expect(skillMd('.claude/skills/alpha')).toContain('v2');
-    expect(readFileSync(join(externalSkill, 'sentinel.txt'), 'utf-8')).toBe('keep canonical\n');
-    expect(readFileSync(join(externalSkill, 'SKILL.md'), 'utf-8')).toContain('external canonical');
+    expect(readFileSync(join(externalSkill, 'sentinel.txt'), 'utf-8')).toBe('keep me\n');
+    expect(readFileSync(join(externalSkill, 'SKILL.md'), 'utf-8')).toContain('external sentinel');
   });
 });
