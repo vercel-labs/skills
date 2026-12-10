@@ -199,8 +199,8 @@ importers:
         specifier: ^1.9.0
         version: 1.9.0
       '@simple-git/argv-parser':
-        specifier: 2.0.1
-        version: 2.0.1
+        specifier: 3.1.3
+        version: 3.1.3
       '@types/node':
         specifier: ^22.20.7
         version: 22.20.7
@@ -226,7 +226,7 @@ importers:
         specifier: ^3.10.2
         version: 3.10.2
       simple-git:
-        specifier: ^4.0.2
+        specifier: ^4.3.0
         version: 4.3.0(supports-color@5.5.0)
       tsnapi:
         specifier: ^1.6.1
@@ -537,9 +537,6 @@ packages:
 
   '@simple-git/args-pathspec@1.0.4':
     resolution: {integrity: sha512-EtMX6XjRWSastG2SdkmSQByPtJ9dx/NIjnHbpQPCYt62j4RmSx5rgLTGpw0YCjF5h191gZOmBfheOT23cRSFdw==}
-
-  '@simple-git/argv-parser@2.0.1':
-    resolution: {integrity: sha512-M++IaVWrN+vYalilOHfwvT2IL3wYZtVEBQpmX6DLSOJLtxbZ+SUeIDE3IiPogzhPACLajwtxfa5rp+ZX1FczzQ==}
 
   '@simple-git/argv-parser@3.1.3':
     resolution: {integrity: sha512-k1vjCmF04QXDnnLY3UXvck1TGzaPL1Ky9WSsX+2hh5YRKW7mmYjUMy1bItZTcfC5TJDx1TScIhRNk2HAOCyPPw==}
@@ -1655,10 +1652,6 @@ snapshots:
   '@shikijs/vscode-textmate@10.1.0': {}
 
   '@simple-git/args-pathspec@1.0.4': {}
-
-  '@simple-git/argv-parser@2.0.1':
-    dependencies:
-      '@simple-git/args-pathspec': 1.0.4
 
   '@simple-git/argv-parser@3.1.3':
     dependencies:
