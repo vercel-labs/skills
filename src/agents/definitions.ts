@@ -706,7 +706,7 @@ export const agents: Record<AgentType, AgentConfig> = {
     skillsDir: '.agents/skills',
     globalSkillsDir: join(home, '.agents/skills'),
     detectInstalled: async () => {
-      return existsSync(join(home, '.theia-ide'));
+      return existsSync(join(home, '.theia-ide')) || existsSync(join(home, '.theia-ide-next'));
     },
   },
   tinycloud: {
