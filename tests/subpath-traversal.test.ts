@@ -8,8 +8,8 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { parseSource, sanitizeSubpath } from '../src/source-parser.ts';
-import { isSubpathSafe } from '../src/skills.ts';
+import { parseSource, sanitizeSubpath } from '../src/sources/parser.ts';
+import { isSubpathSafe } from '../src/skills/discovery.ts';
 
 describe('sanitizeSubpath', () => {
   it('allows normal subpaths', () => {
@@ -107,6 +107,20 @@ describe('parseSource rejects traversal in subpaths', () => {
     it('allows valid shorthand subpath', () => {
       const result = parseSource('owner/repo/skills/my-skill');
       expect(result.subpath).toBe('skills/my-skill');
+    });
+  });
+
+  describe('Azure Repos URLs with path traversal', () => {
+    it('rejects .. in Azure Repos path query', () => {
+      expect(() =>
+        parseSource('https://dev.azure.com/fabrikam/Fiber/_git/skills?path=../../etc')
+      ).toThrow('Unsafe subpath');
+    });
+
+    it('rejects encoded .. in Azure Repos path query', () => {
+      expect(() =>
+        parseSource('https://dev.azure.com/fabrikam/Fiber/_git/skills?path=%2e%2e/%2e%2e/etc')
+      ).toThrow('Unsafe subpath');
     });
   });
 });

@@ -9,7 +9,7 @@ import { describe, it, expect } from 'vitest';
 import { sep } from 'path';
 
 /**
- * Simulates the shortenPath function from add.ts (cross-platform version)
+ * Simulates the shortenPath function from ui/format.ts (cross-platform version)
  */
 function shortenPath(fullPath: string, cwd: string, home: string, pathSep: string): string {
   // Ensure we match complete path segments by checking for separator after the prefix
@@ -35,7 +35,7 @@ function isValidSkillFile(file: string): boolean {
 }
 
 /**
- * Simulates the SKILL.md path normalization from skill-lock.ts
+ * Simulates the SKILL.md path normalization from lock/global.ts
  */
 function normalizeSkillPath(skillPath: string): string {
   let folderPath = skillPath;

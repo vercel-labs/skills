@@ -3,11 +3,11 @@ name: Agents CI
 on:
   pull_request:
     paths:
-      - "src/agents.ts"
+      - "src/agents/definitions.ts"
   push:
     branches: [main]
     paths:
-      - "src/agents.ts"
+      - "src/agents/definitions.ts"
 
 concurrency:
   group: agents-${{ github.ref }}
@@ -20,11 +20,8 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v6
 
-      - name: Enable Corepack
-        run: corepack enable
-
-      - name: Enable Corepack
-        run: corepack enable
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Setup Node.js
         uses: actions/setup-node@v6
@@ -46,8 +43,8 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v6
 
-      - name: Enable Corepack
-        run: corepack enable
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Setup Node.js
         uses: actions/setup-node@v6
@@ -65,7 +62,7 @@ jobs:
         run: |
           git config --local user.email "github-actions[bot]@users.noreply.github.com"
           git config --local user.name "github-actions[bot]"
-          git diff --quiet README.md package.json || (git add README.md package.json && git commit -m "chore: update README and package.json with latest agents")
+          git diff --quiet README.md docs/agents.md docs/commands.md docs/creating-skills.md package.json || (git add README.md docs/agents.md docs/commands.md docs/creating-skills.md package.json && git commit -m "chore: sync agent documentation and package keywords")
 
       - name: Push changes
         run: git push

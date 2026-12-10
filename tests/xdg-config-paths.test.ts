@@ -16,7 +16,7 @@
 import { describe, it, expect } from 'vitest';
 import { homedir } from 'os';
 import { join } from 'path';
-import { agents } from '../src/agents.ts';
+import { agents } from '../src/agents/definitions.ts';
 
 describe('XDG config paths', () => {
   const home = homedir();
@@ -47,6 +47,18 @@ describe('XDG config paths', () => {
     });
   });
 
+  describe('Kimi Code CLI', () => {
+    it('uses the current agent id', () => {
+      expect('kimi-code-cli' in agents).toBe(true);
+      expect('kimi-cli' in agents).toBe(false);
+    });
+
+    it('uses ~/.agents/skills for global skills', () => {
+      const expected = join(home, '.agents', 'skills');
+      expect(agents['kimi-code-cli'].globalSkillsDir).toBe(expected);
+    });
+  });
+
   describe('Goose', () => {
     it('uses ~/.config/goose/skills for global skills', () => {
       const expected = join(home, '.config', 'goose', 'skills');
@@ -57,6 +69,17 @@ describe('XDG config paths', () => {
       expect(agents.goose.globalSkillsDir).not.toContain('Library');
       expect(agents.goose.globalSkillsDir).not.toContain('Preferences');
       expect(agents.goose.globalSkillsDir).not.toContain('AppData');
+    });
+  });
+
+  describe('Antigravity CLI', () => {
+    it('uses ~/.gemini/config/skills for global skills', () => {
+      const expected = join(home, '.gemini', 'config', 'skills');
+      expect(agents['antigravity-cli'].globalSkillsDir).toBe(expected);
+    });
+
+    it('shares the global directory with the Antigravity app', () => {
+      expect(agents['antigravity-cli'].globalSkillsDir).toBe(agents.antigravity.globalSkillsDir);
     });
   });
 

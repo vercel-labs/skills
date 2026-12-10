@@ -1,0 +1,149 @@
+import { agents as agentConfigs } from '../agents/definitions.ts';
+import type { AgentType } from '../types.ts';
+import { diagnostics } from '../diagnostics.ts';
+import type {
+  AgentsConfig,
+  AuditConfig,
+  BaseOptions,
+  GitignoreMode,
+  InstallMode,
+  Scope,
+  SkillsConfig,
+} from './types.ts';
+
+/** Every setting with its default applied. */
+export interface ResolvedConfig {
+  cwd: string;
+  scope: Scope;
+  mode: InstallMode;
+  lockfile: boolean;
+  gitignore: GitignoreMode;
+  audit: { enabled: boolean; exclude: readonly string[] };
+  fullDepth: boolean;
+  includeInternal: boolean;
+  duplicates: 'first' | 'error';
+  symlinks: 'follow' | 'reject';
+  telemetry: boolean;
+  agents: AgentsConfig;
+}
+
+type Overrides = Omit<SkillsConfig, 'agents'>;
+
+function normalizeGitignoreOption(value: 'auto' | 'always' | boolean | undefined): GitignoreMode {
+  if (value === undefined || value === true || value === 'auto') return 'auto';
+  if (value === 'always') return 'always';
+  if (value === false) return false;
+  throw diagnostics.SKILLS_INVALID_OPTION_VALUE({
+    option: 'gitignore',
+    expected: "'auto', 'always', true, or false",
+  });
+}
+
+function normalizeAuditOption(value: boolean | AuditConfig | undefined): {
+  enabled: boolean;
+  exclude: readonly string[];
+} {
+  if (value === undefined || value === true) return { enabled: true, exclude: [] };
+  if (value === false) return { enabled: false, exclude: [] };
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw diagnostics.SKILLS_INVALID_OPTION_VALUE({
+      option: 'audit',
+      expected: 'a boolean or { enabled?: boolean, exclude?: string[] }',
+    });
+  }
+  if (value.enabled !== undefined && typeof value.enabled !== 'boolean') {
+    throw diagnostics.SKILLS_INVALID_OPTION_VALUE({
+      option: 'audit.enabled',
+      expected: 'a boolean',
+    });
+  }
+  if (
+    value.exclude !== undefined &&
+    (!Array.isArray(value.exclude) ||
+      value.exclude.some((item) => typeof item !== 'string' || item.trim() === ''))
+  ) {
+    throw diagnostics.SKILLS_INVALID_OPTION_VALUE({
+      option: 'audit.exclude',
+      expected: 'an array of non-empty strings',
+    });
+  }
+  return {
+    enabled: value.enabled ?? true,
+    exclude: value.exclude ?? [],
+  };
+}
+
+/**
+ * Merge settings for one call. Precedence per key: the call's options, then
+ * `options.config`, then defaults. Config files are never loaded implicitly;
+ * callers can load them with `loadConfig()` and pass `options.config`.
+ */
+export function resolveConfig(options: BaseOptions & Overrides = {}): ResolvedConfig {
+  const config = options.config ?? {};
+  const pick = <K extends keyof Overrides>(key: K): Overrides[K] =>
+    options[key] !== undefined ? options[key] : config[key];
+
+  const resolved: ResolvedConfig = {
+    cwd: options.cwd ?? process.cwd(),
+    scope: pick('scope') ?? 'project',
+    mode: pick('mode') ?? 'auto',
+    lockfile: pick('lockfile') ?? true,
+    gitignore: normalizeGitignoreOption(pick('gitignore')),
+    audit: normalizeAuditOption(pick('audit')),
+    fullDepth: pick('fullDepth') ?? false,
+    includeInternal: pick('includeInternal') ?? false,
+    duplicates: pick('duplicates') ?? 'first',
+    symlinks: pick('symlinks') ?? 'follow',
+    telemetry: pick('telemetry') ?? true,
+    agents: config.agents ?? {},
+  };
+
+  if (resolved.scope !== 'project' && resolved.scope !== 'global') {
+    throw diagnostics.SKILLS_INVALID_OPTION_VALUE({
+      option: 'scope',
+      expected: "'project' or 'global'",
+    });
+  }
+  if (!['auto', 'symlink', 'copy'].includes(resolved.mode)) {
+    throw diagnostics.SKILLS_INVALID_OPTION_VALUE({
+      option: 'mode',
+      expected: "'auto', 'symlink' or 'copy'",
+    });
+  }
+  if (resolved.duplicates !== 'first' && resolved.duplicates !== 'error') {
+    throw diagnostics.SKILLS_INVALID_OPTION_VALUE({
+      option: 'duplicates',
+      expected: "'first' or 'error'",
+    });
+  }
+  if (resolved.symlinks !== 'follow' && resolved.symlinks !== 'reject') {
+    throw diagnostics.SKILLS_INVALID_OPTION_VALUE({
+      option: 'symlinks',
+      expected: "'follow' or 'reject'",
+    });
+  }
+  assertKnownAgents(resolved.agents.include);
+  assertKnownAgents(resolved.agents.exclude);
+  assertKnownAgents(resolved.agents.default);
+  return resolved;
+}
+
+function isKnownAgent(id: string): id is AgentType {
+  return Object.hasOwn(agentConfigs, id);
+}
+
+/** Throw UNKNOWN_AGENT for any id that is not a supported agent. */
+export function assertKnownAgents(
+  ids: readonly string[] | undefined
+): asserts ids is readonly AgentType[] | undefined {
+  const unknown = ids?.filter((id) => !isKnownAgent(id)) ?? [];
+  if (unknown.length > 0) {
+    throw diagnostics.SKILLS_INVALID_AGENTS({ invalid: unknown, valid: Object.keys(agentConfigs) });
+  }
+}
+
+/** Whether `config.agents` allows targeting `agent`. */
+export function isAgentAllowed(agent: string, config: AgentsConfig): boolean {
+  if (config.include && !config.include.includes(agent)) return false;
+  return !config.exclude?.includes(agent);
+}
