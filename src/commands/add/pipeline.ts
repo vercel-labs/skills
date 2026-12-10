@@ -844,7 +844,7 @@ export function lockedEveSubagents(
         .map((r) => r.subagent ?? '')
     ),
   ];
-  return subagents.length > 1 || subagents.some((s) => s !== '') ? { subagents } : {};
+  return subagents.some((s) => s !== '') ? { subagents } : {};
 }
 
 /** A skill at least one target accepted, hashed as the lock files record it. */
@@ -971,19 +971,19 @@ export async function collectInstalled(
   skills: Skill[],
   results: TargetInstallResult[]
 ): Promise<InstalledSkill[]> {
-  const matched: Array<{ skill: Skill; name: string; target: TargetInstallResult }> = [];
+  const matched: Array<{ skill: Skill; target: TargetInstallResult }> = [];
   for (const skill of skills) {
     const name = getSkillDisplayName(skill);
     const target =
       results.find((r) => r.success && r.skill === name && (!r.skipped || r.canonicalPath)) ??
       results.find((r) => r.success && r.skill === name);
-    if (target) matched.push({ skill, name, target });
+    if (target) matched.push({ skill, target });
   }
   return Promise.all(
-    matched.map(async ({ skill, name, target }) => ({
+    matched.map(async ({ skill, target }) => ({
       skill,
       hash: await installedSkillHash(skill, target),
-      ...lockedEveSubagents(results, name),
+      ...lockedEveSubagents(results, target.skill),
     }))
   );
 }

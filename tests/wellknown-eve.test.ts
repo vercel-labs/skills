@@ -26,10 +26,6 @@ vi.mock('@clack/prompts', () => {
     spinner: () => ({ start: noop, stop: noop, clear: noop }),
   };
 });
-vi.mock('../src/utils/telemetry.ts', () => ({
-  track: vi.fn(),
-  setVersion: vi.fn(),
-}));
 vi.mock('../src/agents/detect.ts', () => ({
   detectAgent: vi.fn().mockResolvedValue({ isAgent: false, agent: { name: 'none' } }),
   getAgentType: vi.fn(),
@@ -64,16 +60,11 @@ async function install(options: AddOptions = {}): Promise<void> {
 beforeEach(async () => {
   vi.clearAllMocks();
   vi.stubEnv('DISABLE_TELEMETRY', '1');
-  vi.stubEnv('DO_NOT_TRACK', '1');
   process.exitCode = undefined;
   project = await mkdtemp(join(tmpdir(), 'wellknown-eve-'));
   originalCwd = process.cwd();
   process.chdir(project);
   await mkdir(join(project, 'agent', 'subagents', 'research'), { recursive: true });
-  await writeFile(
-    join(project, 'package.json'),
-    JSON.stringify({ dependencies: { eve: '^0.11.5' } })
-  );
   vi.stubGlobal(
     'fetch',
     vi.fn(async (input: RequestInfo | URL) => {
@@ -222,13 +213,11 @@ describe('well-known Eve subagents', () => {
       vi.mocked(detectInstalledAgents).mockResolvedValueOnce([]);
       vi.spyOn(globalLock, 'addSkillToLock').mockResolvedValue();
       vi.spyOn(installer, 'isSkillInstalled').mockResolvedValue(false);
-      const installSpy = vi
-        .spyOn(installer, 'installWellKnownSkillForAgent')
-        .mockImplementation(async (_skill, agent) =>
-          agent === 'eve'
-            ? { success: false, path: '', mode: 'copy', error: 'Eve is project-only' }
-            : { success: true, path: join(project, 'fixture-global-result'), mode: 'copy' }
-        );
+      const installSpy = vi.spyOn(installer, 'installWellKnownSkillForAgent').mockResolvedValue({
+        success: true,
+        path: join(project, 'fixture-global-result'),
+        mode: 'copy',
+      });
       await runAdd([baseUrl], { global: true, yes: true, copy: true, agent });
       expect(installSpy).toHaveBeenCalled();
       expect(installSpy).not.toHaveBeenCalledWith(expect.anything(), 'eve', expect.anything());

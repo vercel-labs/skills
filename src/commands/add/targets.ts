@@ -253,15 +253,22 @@ export function validateRequestedAgents(
  * Choose which Eve destinations (root = `undefined` and/or named subagents) to
  * install into. Global installs never prompt for project-scoped subagents.
  */
-async function selectEveSubagentTargets(
-  options: { subagent?: string[]; yes?: boolean },
-  { global, onCancel }: { global: boolean; onCancel?: CancelHandler }
-): Promise<Array<string | undefined>> {
-  if (options.subagent?.length) {
+async function selectEveSubagentTargets({
+  subagent,
+  yes,
+  global,
+  onCancel,
+}: {
+  subagent?: string[];
+  yes?: boolean;
+  global: boolean;
+  onCancel?: CancelHandler;
+}): Promise<Array<string | undefined>> {
+  if (subagent?.length) {
     // Non-interactive: 'root' or '.' selects the root agent.
-    return [...new Set(options.subagent.map((s) => (s === 'root' || s === '.' ? undefined : s)))];
+    return [...new Set(subagent.map((s) => (s === 'root' || s === '.' ? undefined : s)))];
   }
-  if (global || options.yes) return [undefined];
+  if (global || yes) return [undefined];
   const availableSubagents = getEveSubagents(process.cwd());
   if (availableSubagents.length === 0) return [undefined];
 
@@ -319,10 +326,7 @@ export async function finalizeTargetAgents(
     );
   }
   const eveSubagentTargets = targetAgents.includes('eve')
-    ? await selectEveSubagentTargets(options, {
-        global: installGlobally,
-        onCancel: options.onCancel,
-      })
+    ? await selectEveSubagentTargets({ ...options, global: installGlobally })
     : [undefined];
   return {
     targetAgents,
