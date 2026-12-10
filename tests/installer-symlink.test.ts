@@ -2,7 +2,7 @@
  * Regression tests for symlink installs when canonical and agent paths match.
  */
 
-import { describe, it, expect } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
 import {
   mkdtemp,
   mkdir,
@@ -516,6 +516,10 @@ describe('installer symlink regression', () => {
     }
   });
 
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
   it('still skips AstrBot project install when only global AstrBot is present', async () => {
     const root = await mkdtemp(join(tmpdir(), 'add-skill-'));
     const projectDir = join(root, 'project');
@@ -523,8 +527,7 @@ describe('installer symlink regression', () => {
 
     const skillName = 'astrbot-global-only-skill';
     const skillDir = await makeSkillSource(root, skillName);
-    const prev = process.env.ASTRBOT_ROOT;
-    process.env.ASTRBOT_ROOT = '/opt/astrbot';
+    vi.stubEnv('ASTRBOT_ROOT', '/opt/astrbot');
 
     try {
       const result = await installSkillForAgent(
@@ -537,8 +540,6 @@ describe('installer symlink regression', () => {
       expect(result.skipped).toBe(true);
       await expect(lstat(join(projectDir, 'data', 'skills', skillName))).rejects.toThrow();
     } finally {
-      if (prev === undefined) delete process.env.ASTRBOT_ROOT;
-      else process.env.ASTRBOT_ROOT = prev;
       await rm(root, { recursive: true, force: true });
     }
   });
@@ -599,8 +600,7 @@ describe('installer symlink regression', () => {
     await mkdir(join(projectDir, 'data'), { recursive: true });
 
     const skillName = 'astrbot-blob-bare-data-skill';
-    const prev = process.env.ASTRBOT_ROOT;
-    process.env.ASTRBOT_ROOT = '/opt/astrbot';
+    vi.stubEnv('ASTRBOT_ROOT', '/opt/astrbot');
 
     try {
       const result = await installBlobSkillForAgent(
@@ -621,8 +621,6 @@ describe('installer symlink regression', () => {
       expect(result.skipped).toBe(true);
       await expect(lstat(join(projectDir, 'data', 'skills', skillName))).rejects.toThrow();
     } finally {
-      if (prev === undefined) delete process.env.ASTRBOT_ROOT;
-      else process.env.ASTRBOT_ROOT = prev;
       await rm(root, { recursive: true, force: true });
     }
   });

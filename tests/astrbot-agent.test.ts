@@ -1,6 +1,10 @@
 import { join } from 'path';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { isAstrBotInstalled, isAstrBotProjectInstalled } from '../src/agents/definitions.ts';
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
 
 describe('AstrBot agent detection', () => {
   it('does not treat a bare project data/ directory as AstrBot', () => {
@@ -19,14 +23,13 @@ describe('AstrBot agent detection', () => {
   });
 
   it('detects AstrBot from ASTRBOT_ROOT', () => {
-    const prev = process.env.ASTRBOT_ROOT;
-    process.env.ASTRBOT_ROOT = '/opt/astrbot';
-    try {
-      expect(isAstrBotInstalled('/tmp/project', '/tmp/home', () => false)).toBe(true);
-    } finally {
-      if (prev === undefined) delete process.env.ASTRBOT_ROOT;
-      else process.env.ASTRBOT_ROOT = prev;
-    }
+    vi.stubEnv('ASTRBOT_ROOT', '/opt/astrbot');
+    expect(isAstrBotInstalled('/tmp/project', '/tmp/home', () => false)).toBe(true);
+  });
+
+  it('ignores whitespace-only ASTRBOT_ROOT', () => {
+    vi.stubEnv('ASTRBOT_ROOT', '   ');
+    expect(isAstrBotInstalled('/tmp/project', '/tmp/home', () => false)).toBe(false);
   });
 
   it('detects AstrBot from ~/.astrbot', () => {
@@ -60,14 +63,8 @@ describe('AstrBot project-local markers', () => {
   });
 
   it('does not treat ASTRBOT_ROOT as a project marker', () => {
-    const prev = process.env.ASTRBOT_ROOT;
-    process.env.ASTRBOT_ROOT = '/opt/astrbot';
-    try {
-      expect(isAstrBotProjectInstalled('/tmp/project', () => false)).toBe(false);
-    } finally {
-      if (prev === undefined) delete process.env.ASTRBOT_ROOT;
-      else process.env.ASTRBOT_ROOT = prev;
-    }
+    vi.stubEnv('ASTRBOT_ROOT', '/opt/astrbot');
+    expect(isAstrBotProjectInstalled('/tmp/project', () => false)).toBe(false);
   });
 
   it('does not treat ~/.astrbot as a project marker', () => {
