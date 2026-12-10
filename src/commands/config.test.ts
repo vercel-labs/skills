@@ -80,6 +80,14 @@ describe('skills config CLI & integration', () => {
     ]);
     expect(setAuditExclude.exitCode).toBe(0);
 
+    const setSubmodulesLocal = cli(['config', 'set', 'submodules', 'all']);
+    expect(setSubmodulesLocal.exitCode).toBe(1);
+    expect(setSubmodulesLocal.stderr).toContain('SKILLS_CONFIG_KEY_GLOBAL_ONLY');
+
+    const setSubmodulesGlobal = cli(['config', 'set', '-g', 'submodules', 'all']);
+    expect(setSubmodulesGlobal.exitCode).toBe(0);
+    expect(cli(['config', 'get', 'submodules']).stdout.trim()).toBe('all');
+
     const getMode = cli(['config', 'get', 'mode']);
     expect(getMode.exitCode).toBe(0);
     expect(getMode.stdout.trim()).toBe('copy');
@@ -89,6 +97,7 @@ describe('skills config CLI & integration', () => {
     const parsed = JSON.parse(listJson.stdout);
     expect(parsed.effective.mode).toEqual({ value: 'copy', source: 'local' });
     expect(parsed.effective.scope).toEqual({ value: 'global', source: 'global' });
+    expect(parsed.effective.submodules).toEqual({ value: 'all', source: 'global' });
     expect(parsed.effective['audit.exclude']).toEqual({
       value: ['acme-org/internal-skills'],
       source: 'global',
@@ -109,7 +118,10 @@ describe('skills config CLI & integration', () => {
   });
 
   it('fails `skills config validate` on warnings (unknown keys or global-only keys in local)', () => {
-    writeFileSync(join(projectDir, 'skills.config.yaml'), 'scope: global\nunknownOption: true\n');
+    writeFileSync(
+      join(projectDir, 'skills.config.yaml'),
+      'scope: global\nsubmodules: all\nunknownOption: true\n'
+    );
     const res = cli(['config', 'validate', '--local']);
     expect(res.exitCode).toBe(1);
     expect(res.stderr).toContain('SKILLS_CONFIG_LOCAL_KEY_IGNORED');

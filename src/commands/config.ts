@@ -58,6 +58,7 @@ ${BOLD}Keys:${RESET}
   includeInternal           true | false
   duplicates                'first' | 'error'
   symlinks                  'follow' | 'reject'
+  submodules                'same-host' | 'all' (global only)
   agents.include            <agent>...
   agents.exclude            <agent>...
   agents.default            <agent>...
@@ -131,6 +132,7 @@ const DISPLAY_KEYS = [
   'includeInternal',
   'duplicates',
   'symlinks',
+  'submodules',
   'agents.include',
   'agents.exclude',
   'agents.default',

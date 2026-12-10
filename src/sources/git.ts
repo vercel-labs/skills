@@ -428,9 +428,22 @@ async function updateSameHostSubmodules(
   }
 }
 
+export type SubmodulesPolicy = 'same-host' | 'all';
+
+let defaultSubmodulesPolicy: SubmodulesPolicy = 'same-host';
+
+export function getSubmodulesPolicy(): SubmodulesPolicy {
+  return defaultSubmodulesPolicy;
+}
+
+export function setSubmodulesPolicy(policy: SubmodulesPolicy | undefined): void {
+  defaultSubmodulesPolicy = policy ?? 'same-host';
+}
+
 async function initializeSubmodules(
   repoDir: string,
   repoUrl: string,
+  submodules?: SubmodulesPolicy,
   extraEnv?: NodeJS.ProcessEnv
 ): Promise<void> {
   // Real clones always create `.git`; skip spawning `git submodule update` when
@@ -449,8 +462,7 @@ async function initializeSubmodules(
       GIT_LITERAL_PATHSPECS: '1',
     });
     await git.cwd(repoDir);
-    const allowCrossHost = process.env.SKILLS_ALLOW_CROSS_HOST_SUBMODULES?.trim().toLowerCase();
-    if (allowCrossHost === '1' || allowCrossHost === 'true') {
+    if ((submodules ?? defaultSubmodulesPolicy) === 'all') {
       await git.submoduleUpdate(['--init', '--recursive', '--depth', '1']);
       return;
     }
@@ -594,7 +606,7 @@ async function trySparseClone(
 export async function cloneRepo(
   url: string,
   ref?: string,
-  options?: { subpath?: string }
+  options?: { subpath?: string; submodules?: SubmodulesPolicy }
 ): Promise<string> {
   const tempDir = await cloneIntoTempDir(url, ref, options);
   await markClone(tempDir);
@@ -604,7 +616,7 @@ export async function cloneRepo(
 async function cloneIntoTempDir(
   url: string,
   ref?: string,
-  options?: { subpath?: string }
+  options?: { subpath?: string; submodules?: SubmodulesPolicy }
 ): Promise<string> {
   if (/^ext::/i.test(url)) {
     throw diagnostics.SKILLS_UNSUPPORTED_GIT_TRANSPORT({ transport: 'ext' });
@@ -616,7 +628,7 @@ async function cloneIntoTempDir(
   const tempDir = await mkdtemp(join(tmpdir(), 'skills-'));
   const sparseSubpath = normalizeSparseSubpath(options?.subpath);
   if (sparseSubpath && (await trySparseClone(url, tempDir, sparseSubpath, ref))) {
-    await initializeSubmodules(tempDir, url);
+    await initializeSubmodules(tempDir, url, options?.submodules);
     return tempDir;
   }
 
@@ -631,7 +643,7 @@ async function cloneIntoTempDir(
       tempDir,
       cloneOptions
     );
-    await initializeSubmodules(tempDir, url);
+    await initializeSubmodules(tempDir, url, options?.submodules);
     return tempDir;
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : String(error);
@@ -643,7 +655,7 @@ async function cloneIntoTempDir(
       try {
         await resetTempDir(tempDir);
         await cloneAtSha(url, ref!, tempDir);
-        await initializeSubmodules(tempDir, url);
+        await initializeSubmodules(tempDir, url, options?.submodules);
         return tempDir;
       } catch {
         // Fall through to standard error handling below.
@@ -663,7 +675,7 @@ async function cloneIntoTempDir(
       try {
         await resetTempDir(tempDir);
         if (await tryGhClone(repo, tempDir, ref)) {
-          await initializeSubmodules(tempDir, url);
+          await initializeSubmodules(tempDir, url, options?.submodules);
           return tempDir;
         }
       } catch {
@@ -683,7 +695,7 @@ async function cloneIntoTempDir(
           await resetTempDir(tempDir);
           await cloneAtSha(repo.sshUrl, ref!, tempDir, sshEnv);
         }
-        await initializeSubmodules(tempDir, repo.sshUrl, sshEnv);
+        await initializeSubmodules(tempDir, repo.sshUrl, options?.submodules, sshEnv);
         return tempDir;
       } catch {
         // Fall through to the targeted auth error below.

@@ -23,6 +23,8 @@ import {
   unsetConfigValue,
 } from './index.ts';
 import { loadConfig } from '../api/load-config.ts';
+import { applyRuntimeConfig, loadCliConfig } from './cli.ts';
+import { getSubmodulesPolicy, setSubmodulesPolicy } from '../sources/git.ts';
 
 describe('config system', () => {
   let root: string;
@@ -46,6 +48,7 @@ describe('config system', () => {
   });
 
   afterEach(() => {
+    setSubmodulesPolicy(undefined);
     rmSync(root, { recursive: true, force: true });
   });
 
@@ -149,13 +152,16 @@ describe('config system', () => {
       expect(b.config.gitignore).toBe(false);
     });
 
-    it('ignores global-only keys (scope, telemetry, audit) in local config with a warning', async () => {
+    it('ignores global-only keys (scope, telemetry, audit, submodules) in local config with a warning', async () => {
       const globalPath = getGlobalConfigPath(env);
       mkdirSync(join(xdgConfigHome, 'skills'), { recursive: true });
-      writeFileSync(globalPath, 'scope: project\ntelemetry: false\naudit: true\n');
+      writeFileSync(
+        globalPath,
+        'scope: project\ntelemetry: false\naudit: true\nsubmodules: same-host\n'
+      );
       writeFileSync(
         getLocalConfigPath(cwd),
-        'scope: global\ntelemetry: true\naudit: false\nmode: copy\n'
+        'scope: global\ntelemetry: true\naudit: false\nsubmodules: all\nmode: copy\n'
       );
 
       const warnings: Diagnostic<unknown>[] = [];
@@ -168,10 +174,44 @@ describe('config system', () => {
       expect(loaded.config.scope).toBe('project');
       expect(loaded.config.telemetry).toBe(false);
       expect(loaded.config.audit).toBe(true);
+      expect(loaded.config.submodules).toBe('same-host');
       expect(loaded.config.mode).toBe('copy');
       expect(
         warnings.filter((w) => diagnostics.SKILLS_CONFIG_LOCAL_KEY_IGNORED.is(w))
-      ).toHaveLength(3);
+      ).toHaveLength(4);
+    });
+
+    it('loads submodules: all from global config and applies/resets runtime policy', async () => {
+      const globalPath = getGlobalConfigPath(env);
+      mkdirSync(join(xdgConfigHome, 'skills'), { recursive: true });
+      writeFileSync(globalPath, 'submodules: all\n');
+
+      const loaded = await loadConfigLayers({ cwd, processEnv: env, onWarning: () => {} });
+      expect(loaded.config.submodules).toBe('all');
+      expect(loaded.origins.submodules).toBe('global');
+
+      applyRuntimeConfig(loaded.config);
+      expect(getSubmodulesPolicy()).toBe('all');
+
+      // --no-config resets runtime policy back to same-host
+      await loadCliConfig(['--no-config'], { cwd });
+      expect(getSubmodulesPolicy()).toBe('same-host');
+    });
+
+    it('warns and ignores invalid submodules value in global config', async () => {
+      const globalPath = getGlobalConfigPath(env);
+      mkdirSync(join(xdgConfigHome, 'skills'), { recursive: true });
+      writeFileSync(globalPath, 'submodules: always\n');
+
+      const warnings: Diagnostic<unknown>[] = [];
+      const loaded = await loadConfigLayers({
+        cwd,
+        processEnv: env,
+        onWarning: (w) => warnings.push(w),
+      });
+
+      expect(loaded.config.submodules).toBeUndefined();
+      expect(warnings.some((w) => diagnostics.SKILLS_CONFIG_INVALID_VALUE.is(w))).toBe(true);
     });
 
     it('honors SKILLS_NO_CONFIG=1 and SKILLS_CONFIG=<path>', async () => {
@@ -335,7 +375,7 @@ describe('config system', () => {
       expect(loaded.config.audit).toEqual({ enabled: false, exclude: ['acme/skills'] });
     });
 
-    it('rejects global-only keys (scope, telemetry, audit) when writing local config', async () => {
+    it('rejects global-only keys (scope, telemetry, audit, submodules) when writing local config', async () => {
       const configPath = getLocalConfigPath(cwd);
       await expect(
         setConfigValue(configPath, 'scope', ['global'], { scope: 'local' })
@@ -346,7 +386,18 @@ describe('config system', () => {
       await expect(
         setConfigValue(configPath, 'audit.exclude', ['acme/skills'], { scope: 'local' })
       ).rejects.toSatisfy((error: unknown) => diagnostics.SKILLS_CONFIG_KEY_GLOBAL_ONLY.is(error));
+      await expect(
+        setConfigValue(configPath, 'submodules', ['all'], { scope: 'local' })
+      ).rejects.toSatisfy((error: unknown) => diagnostics.SKILLS_CONFIG_KEY_GLOBAL_ONLY.is(error));
       expect(existsSync(configPath)).toBe(false);
+
+      const globalPath = getGlobalConfigPath(env);
+      expect(await setConfigValue(globalPath, 'submodules', ['all'], { scope: 'global' })).toBe(
+        'all'
+      );
+      await expect(
+        setConfigValue(globalPath, 'submodules', ['invalid'], { scope: 'global' })
+      ).rejects.toSatisfy((error: unknown) => diagnostics.SKILLS_INVALID_OPTION_VALUE.is(error));
     });
 
     it('creates starter template via initConfigFile and guards overwrite without force', async () => {

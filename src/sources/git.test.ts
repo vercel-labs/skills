@@ -28,6 +28,7 @@ import {
   isSameHostSubmoduleUrl,
   normalizeSparseSubpath,
   parseGitHubRepoUrl,
+  setSubmodulesPolicy,
 } from './git.ts';
 import { diagnostics, withWarnings } from '../diagnostics.ts';
 
@@ -110,6 +111,7 @@ describe('git clone fallbacks', () => {
 
   afterEach(() => {
     vi.unstubAllEnvs();
+    setSubmodulesPolicy(undefined);
     for (const dir of createdDirs.splice(0)) {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -296,7 +298,9 @@ describe('git clone fallbacks', () => {
     expect(warning.message).toContain('https://attacker.example/evil.git');
     expect(warning.message).not.toContain('\x1b');
     expect(warning.message).not.toContain('\x07');
-    expect(warning.fix ?? '').not.toContain('\x1b');
+    expect(warning.fix).toBe(
+      'Run `skills config set -g submodules all` if you trust this repository'
+    );
   });
 
   it('bounds overly long cross-host submodule URLs in warnings', async () => {
@@ -420,27 +424,86 @@ describe('git clone fallbacks', () => {
     expect(submoduleClient.submoduleUpdate).not.toHaveBeenCalled();
   });
 
-  it.each(['1', 'true'])(
-    'initializes submodules on any host with SKILLS_ALLOW_CROSS_HOST_SUBMODULES=%s',
-    async (value) => {
-      vi.stubEnv('SKILLS_ALLOW_CROSS_HOST_SUBMODULES', value);
-      const submoduleClient = createGitClientMock(vi.fn());
-      simpleGitMock
-        .mockReturnValueOnce(createGitClientMock(cloneWithGitmodules()))
-        .mockReturnValueOnce(submoduleClient);
+  it('initializes submodules on any host with submodules: all option', async () => {
+    const submoduleClient = createGitClientMock(vi.fn());
+    simpleGitMock
+      .mockReturnValueOnce(createGitClientMock(cloneWithGitmodules()))
+      .mockReturnValueOnce(submoduleClient);
 
-      const tempDir = await cloneRepo('https://github.com/acme/skills.git');
-      createdDirs.push(tempDir);
+    const tempDir = await cloneRepo('https://github.com/acme/skills.git', undefined, {
+      submodules: 'all',
+    });
+    createdDirs.push(tempDir);
 
-      expect(submoduleClient.raw).not.toHaveBeenCalled();
-      expect(submoduleClient.submoduleUpdate).toHaveBeenCalledWith([
-        '--init',
-        '--recursive',
-        '--depth',
-        '1',
-      ]);
-    }
-  );
+    expect(submoduleClient.raw).not.toHaveBeenCalled();
+    expect(submoduleClient.submoduleUpdate).toHaveBeenCalledWith([
+      '--init',
+      '--recursive',
+      '--depth',
+      '1',
+    ]);
+  });
+
+  it('uses runtime submodules policy when set, while explicit call options take precedence', async () => {
+    setSubmodulesPolicy('all');
+    const allClient = createGitClientMock(vi.fn());
+    simpleGitMock
+      .mockReturnValueOnce(createGitClientMock(cloneWithGitmodules()))
+      .mockReturnValueOnce(allClient);
+
+    const dirAll = await cloneRepo('https://github.com/acme/skills.git');
+    createdDirs.push(dirAll);
+    expect(allClient.submoduleUpdate).toHaveBeenCalledWith([
+      '--init',
+      '--recursive',
+      '--depth',
+      '1',
+    ]);
+
+    // An explicit per-call `same-host` overrides the CLI runtime policy.
+    const sameHostClient = createGitClientMock(vi.fn());
+    mockSubmoduleConfig(sameHostClient, [
+      { name: 'evil', url: 'https://attacker.example/evil.git', path: 'vendor/evil' },
+    ]);
+    simpleGitMock
+      .mockReturnValueOnce(createGitClientMock(cloneWithGitmodules()))
+      .mockReturnValueOnce(sameHostClient);
+    const warnings: unknown[] = [];
+
+    const dirSameHost = await withWarnings(
+      (warning) => warnings.push(warning),
+      () =>
+        cloneRepo('https://github.com/acme/skills.git', undefined, {
+          submodules: 'same-host',
+        })
+    );
+    createdDirs.push(dirSameHost);
+    expect(sameHostClient.submoduleUpdate).not.toHaveBeenCalled();
+    expect(warnings).toHaveLength(1);
+    expect(diagnostics.SKILLS_SUBMODULE_OTHER_HOST.is(warnings[0])).toBe(true);
+  });
+
+  it('ignores the removed SKILLS_ALLOW_CROSS_HOST_SUBMODULES env var', async () => {
+    vi.stubEnv('SKILLS_ALLOW_CROSS_HOST_SUBMODULES', '1');
+    const submoduleClient = createGitClientMock(vi.fn());
+    mockSubmoduleConfig(submoduleClient, [
+      { name: 'evil', url: 'https://attacker.example/evil.git', path: 'vendor/evil' },
+    ]);
+    simpleGitMock
+      .mockReturnValueOnce(createGitClientMock(cloneWithGitmodules()))
+      .mockReturnValueOnce(submoduleClient);
+    const warnings: unknown[] = [];
+
+    const tempDir = await withWarnings(
+      (warning) => warnings.push(warning),
+      () => cloneRepo('https://github.com/acme/skills.git')
+    );
+    createdDirs.push(tempDir);
+
+    expect(submoduleClient.submoduleUpdate).not.toHaveBeenCalled();
+    expect(warnings).toHaveLength(1);
+    expect(diagnostics.SKILLS_SUBMODULE_OTHER_HOST.is(warnings[0])).toBe(true);
+  });
 
   it('excludes the file protocol from submodule initialization', async () => {
     const client = createGitClientMock(vi.fn().mockResolvedValue(undefined));

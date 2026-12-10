@@ -153,6 +153,7 @@ const config: SkillsConfig = {
   includeInternal: false,
   duplicates: 'first', // 'first' | 'error'
   symlinks: 'follow', // 'follow' | 'reject'
+  submodules: 'same-host', // 'same-host' | 'all' (global-only in YAML config)
   telemetry: true,
   agents: {
     include: ['claude-code', 'cursor'], // only these may be targeted

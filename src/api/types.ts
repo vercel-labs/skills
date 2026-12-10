@@ -79,6 +79,13 @@ export interface InstallSettings {
    * symlink. @default 'follow'
    */
   symlinks?: 'follow' | 'reject';
+  /**
+   * Which Git submodules to initialize when cloning a Git repository: `same-host`
+   * only clones submodules on the same host as the repository and skips others
+   * with a `SKILLS_SUBMODULE_OTHER_HOST` warning; `all` clones submodules on any
+   * host. Global-only in YAML config files. @default 'same-host'
+   */
+  submodules?: 'same-host' | 'all';
 }
 
 /** Which agents may be targeted, and which ones to target when a call names none. */
@@ -265,6 +272,7 @@ export interface ResolveOptions extends BaseOptions {
   ref?: string;
   fullDepth?: boolean;
   includeInternal?: boolean;
+  submodules?: 'same-host' | 'all';
 }
 
 export interface InstallOptions extends BaseOptions, InstallSettings {

@@ -5,7 +5,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanupTempDir, cloneRepo } from '../src/sources/git.ts';
+import { cleanupTempDir, cloneRepo, setSubmodulesPolicy } from '../src/sources/git.ts';
 
 function runGit(args: string[], env: NodeJS.ProcessEnv): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -23,9 +23,11 @@ describe('cloneRepo transport allowlist', () => {
     GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL,
     GIT_CONFIG_NOSYSTEM: process.env.GIT_CONFIG_NOSYSTEM,
     GIT_CONFIG_PARAMETERS: process.env.GIT_CONFIG_PARAMETERS,
+    SKILLS_ALLOW_CROSS_HOST_SUBMODULES: process.env.SKILLS_ALLOW_CROSS_HOST_SUBMODULES,
   };
 
   afterEach(async () => {
+    setSubmodulesPolicy(undefined);
     for (const [key, value] of Object.entries(originalEnv)) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
@@ -202,6 +204,8 @@ describe('cloneRepo transport allowlist', () => {
     process.env.GIT_CONFIG_GLOBAL = globalConfig;
     process.env.GIT_CONFIG_NOSYSTEM = '1';
     process.env.GIT_CONFIG_PARAMETERS = "'protocol.file.allow=always'";
+    // Removed env var must not bypass same-host submodule isolation.
+    process.env.SKILLS_ALLOW_CROSS_HOST_SUBMODULES = '1';
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
 
     const cloneDir = await cloneRepo(pathToFileURL(parent).href);
@@ -259,6 +263,92 @@ describe('cloneRepo transport allowlist', () => {
     } finally {
       warn.mockRestore();
       await cleanupTempDir(cloneDir);
+    }
+  });
+
+  it('allows non-matching submodule hosts only when submodules policy is all', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'skills-submodules-all-test-'));
+    tempDirs.push(root);
+    const globalConfig = join(root, 'empty.gitconfig');
+    await writeFile(globalConfig, '');
+
+    const gitEnv = {
+      ...process.env,
+      GIT_CONFIG_GLOBAL: globalConfig,
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_AUTHOR_NAME: 'skills-test',
+      GIT_AUTHOR_EMAIL: 'skills-test@example.com',
+      GIT_COMMITTER_NAME: 'skills-test',
+      GIT_COMMITTER_EMAIL: 'skills-test@example.com',
+    };
+    const fixtureEnv = { ...gitEnv, GIT_ALLOW_PROTOCOL: 'file' };
+
+    const child = join(root, 'child');
+    const parent = join(root, 'parent');
+    for (const dir of [child, parent]) {
+      await mkdir(dir);
+      await runGit(['-C', dir, 'init', '-q'], gitEnv);
+    }
+
+    await writeFile(join(child, 'data.txt'), 'cross-host data');
+    await runGit(['-C', child, 'add', '.'], gitEnv);
+    await runGit(['-C', child, 'commit', '-q', '-m', 'child'], gitEnv);
+
+    await writeFile(join(parent, 'SKILL.md'), '---\nname: parent\ndescription: parent\n---\n');
+    await runGit(['-C', parent, 'add', '.'], gitEnv);
+    await runGit(['-C', parent, 'commit', '-q', '-m', 'parent'], gitEnv);
+
+    // Use a cross-host URL in `.gitmodules` and redirect it to the local fixture in Git config
+    // so `submodules: 'all'` clones locally without touching the network.
+    const crossHostUrl = 'https://other.example/child.git';
+    await writeFile(
+      globalConfig,
+      `[url "${pathToFileURL(child).href}"]\n  insteadOf = ${crossHostUrl}\n`
+    );
+    await runGit(['-C', parent, 'submodule', 'add', '-q', crossHostUrl, 'vendor'], fixtureEnv);
+    await runGit(['-C', parent, 'commit', '-q', '-m', 'add cross-host submodule'], gitEnv);
+
+    delete process.env.GIT_ALLOW_PROTOCOL;
+    process.env.GIT_CONFIG_GLOBAL = globalConfig;
+    process.env.GIT_CONFIG_NOSYSTEM = '1';
+    process.env.GIT_CONFIG_PARAMETERS = "'protocol.file.allow=always'";
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    // Default `same-host` skips the cross-host submodule.
+    const blockedDir = await cloneRepo(pathToFileURL(parent).href);
+    try {
+      expect(existsSync(join(blockedDir, 'vendor', 'data.txt'))).toBe(false);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('SKILLS_SUBMODULE_OTHER_HOST'));
+    } finally {
+      await cleanupTempDir(blockedDir);
+    }
+
+    // Explicit `submodules: 'all'` clones it.
+    warn.mockClear();
+    const allowedDir = await cloneRepo(pathToFileURL(parent).href, undefined, {
+      submodules: 'all',
+    });
+    try {
+      expect(await readFile(join(allowedDir, 'vendor', 'data.txt'), 'utf8')).toBe(
+        'cross-host data'
+      );
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      await cleanupTempDir(allowedDir);
+    }
+
+    // CLI runtime policy `setSubmodulesPolicy('all')` also clones it.
+    warn.mockClear();
+    setSubmodulesPolicy('all');
+    const runtimeAllowedDir = await cloneRepo(pathToFileURL(parent).href);
+    try {
+      expect(await readFile(join(runtimeAllowedDir, 'vendor', 'data.txt'), 'utf8')).toBe(
+        'cross-host data'
+      );
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+      await cleanupTempDir(runtimeAllowedDir);
     }
   });
 });

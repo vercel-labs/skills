@@ -83,6 +83,7 @@ export interface InstallSettings {
   includeInternal?: boolean;
   duplicates?: 'first' | 'error';
   symlinks?: 'follow' | 'reject';
+  submodules?: 'same-host' | 'all';
 }
 export interface ListOptions extends BaseOptions {
   scope?: Scope | 'all';
@@ -132,6 +133,7 @@ export interface ResolveOptions extends BaseOptions {
   ref?: string;
   fullDepth?: boolean;
   includeInternal?: boolean;
+  submodules?: 'same-host' | 'all';
 }
 export interface SearchOptions extends BaseOptions {
   owner?: string;
@@ -694,7 +696,7 @@ export declare const diagnostics: Omit<import("nostics").Diagnostics<{
     readonly why: (p: {
       url: string;
     }) => string;
-    readonly fix: "Set SKILLS_ALLOW_CROSS_HOST_SUBMODULES=1 if you trust this repository";
+    readonly fix: "Run `skills config set -g submodules all` if you trust this repository";
     readonly data: (p: {
       url: string;
     }) => {

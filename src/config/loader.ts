@@ -136,6 +136,7 @@ function mergeLayerInto(
     'includeInternal',
     'duplicates',
     'symlinks',
+    'submodules',
   ] as const;
 
   for (const key of scalarKeys) {
@@ -244,6 +245,7 @@ export async function loadConfigLayers(
     includeInternal: 'default',
     duplicates: 'default',
     symlinks: 'default',
+    submodules: 'default',
     'agents.include': 'default',
     'agents.exclude': 'default',
     'agents.default': 'default',
@@ -303,6 +305,7 @@ export async function loadConfigLayers(
     ...(merged.includeInternal !== undefined && { includeInternal: merged.includeInternal }),
     ...(merged.duplicates !== undefined && { duplicates: merged.duplicates }),
     ...(merged.symlinks !== undefined && { symlinks: merged.symlinks }),
+    ...(merged.submodules !== undefined && { submodules: merged.submodules }),
     ...(merged.agents !== undefined && { agents: freezeAgents(merged.agents) }),
   });
 
@@ -348,6 +351,8 @@ export function getEffectiveConfigValue(config: SkillsConfig, key: string): unkn
       return config.duplicates ?? DEFAULT_CONFIG_VALUES.duplicates;
     case 'symlinks':
       return config.symlinks ?? DEFAULT_CONFIG_VALUES.symlinks;
+    case 'submodules':
+      return config.submodules ?? DEFAULT_CONFIG_VALUES.submodules;
     case 'agents.include':
       return config.agents?.include ?? [];
     case 'agents.exclude':
@@ -386,6 +391,8 @@ export function getRawConfigValue(config: SkillsConfig, key: string): unknown {
       return config.duplicates;
     case 'symlinks':
       return config.symlinks;
+    case 'submodules':
+      return config.submodules;
     case 'agents.include':
       return config.agents?.include;
     case 'agents.exclude':

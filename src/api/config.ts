@@ -23,6 +23,7 @@ export interface ResolvedConfig {
   includeInternal: boolean;
   duplicates: 'first' | 'error';
   symlinks: 'follow' | 'reject';
+  submodules: 'same-host' | 'all';
   telemetry: boolean;
   agents: AgentsConfig;
 }
@@ -94,6 +95,7 @@ export function resolveConfig(options: BaseOptions & Overrides = {}): ResolvedCo
     includeInternal: pick('includeInternal') ?? false,
     duplicates: pick('duplicates') ?? 'first',
     symlinks: pick('symlinks') ?? 'follow',
+    submodules: pick('submodules') ?? 'same-host',
     telemetry: pick('telemetry') ?? true,
     agents: config.agents ?? {},
   };
@@ -120,6 +122,12 @@ export function resolveConfig(options: BaseOptions & Overrides = {}): ResolvedCo
     throw diagnostics.SKILLS_INVALID_OPTION_VALUE({
       option: 'symlinks',
       expected: "'follow' or 'reject'",
+    });
+  }
+  if (resolved.submodules !== 'same-host' && resolved.submodules !== 'all') {
+    throw diagnostics.SKILLS_INVALID_OPTION_VALUE({
+      option: 'submodules',
+      expected: "'same-host' or 'all'",
     });
   }
   assertKnownAgents(resolved.agents.include);
