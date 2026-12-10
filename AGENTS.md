@@ -260,6 +260,11 @@ Before adding a new agent, consider recommending that the upstream agent support
 
 If a dedicated agent entry is still needed:
 
-1. Add the agent definition to `src/agents/definitions.ts`
+1. Add the agent spec to `AGENT_SPECS` in `src/agents/definitions.ts`
 2. Run `pnpm run -C scripts validate-agents.ts` to validate
 3. Run `pnpm run -C scripts sync-agents.ts` to update README.md, generated docs, and package keywords
+
+### Agent Definition Rules
+
+- **Keep `src/agents/definitions.ts` lazy and on-demand**: Never perform eager filesystem I/O (`existsSync`, `readFileSync`), `homedir()`, `platform()`, or `process.env` lookups at module import time. Define agents in `AGENT_SPECS` using static strings or lazy resolver/detector functions so paths and detection only run when accessed.
+- **Keep the rest of `src/` agent-agnostic**: Outside `src/agents/definitions.ts` (and `src/agents/detect.ts` for runtime host-agent detection), never hardcode agent IDs (such as `agent === '...'`) in `src/agents/installer.ts`, `src/commands/`, `src/api/`, or `src/skills/`. Express agent-specific behavior declaratively as optional capabilities or hooks on `AgentConfig` in `src/types.ts` and implement them in `src/agents/definitions.ts`.

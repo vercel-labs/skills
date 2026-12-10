@@ -15,7 +15,7 @@ import {
 import { agents, isUniversalAgent, readsCanonicalGlobally } from '../../agents/definitions.ts';
 import type { Skill, AgentType } from '../../types.ts';
 import { getUpdateNotice } from '../update/notice.ts';
-import { EVE_AGENT_LABEL, targetDisplayName, targetKey, type InstallTarget } from './targets.ts';
+import { targetDisplayName, targetKey, type InstallTarget } from './targets.ts';
 import type { TargetInstallResult } from './pipeline.ts';
 import {
   addPathsToGitignore,
@@ -71,12 +71,16 @@ function splitAgentsByCanonical(
   return { universal, symlinked };
 }
 
-export function formatEveInstallPromptMessage(skills: Skill[]): string {
+export function formatProjectExclusivePromptMessage(agent: AgentType, skills: Skill[]): string {
   const names = skills.map((skill) => pc.cyan(getSkillDisplayName(skill)));
   const formatted = formatList(names, 3);
   const subject =
     stripTerminalEscapes(formatted).length <= 80 ? formatted : `${skills.length} selected skills`;
-  return `Detected an eve project. Install ${subject} for your ${EVE_AGENT_LABEL} to use?`;
+  const config = agents[agent];
+  return (
+    config.projectExclusive?.formatInstallPrompt(subject) ??
+    `Detected a ${config.displayName} project. Install ${subject} for ${config.displayName}?`
+  );
 }
 
 /**
@@ -104,7 +108,7 @@ export async function checkInstallPlan(
 
       await Promise.all(
         targets.map(async (target) => {
-          const targetOpts = { global: isGlobal, eveSubagent: target.subagent };
+          const targetOpts = { global: isGlobal, subagent: target.subagent };
           const key = targetKey(target);
           overwritesForSkill.set(key, await isSkillInstalled(skillName, target.agent, targetOpts));
           try {
@@ -171,7 +175,7 @@ export function buildSummaryPathLines(
   cwd: string
 ): string[] {
   const pathLines = targets.map(({ agent, subagent }) => {
-    const pathOptions = { global: isGlobal, cwd, eveSubagent: subagent };
+    const pathOptions = { global: isGlobal, cwd, subagent };
     const destPath =
       installMode === 'copy'
         ? getInstallPath(skillName, agent, pathOptions)

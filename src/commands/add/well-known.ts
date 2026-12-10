@@ -3,7 +3,12 @@ import { pc } from '../../ui/color.ts';
 import { parseSource } from '../../sources/parser.ts';
 import { searchMultiselect } from '../../ui/search-multiselect.ts';
 import { diagnostics, formatError } from '../../diagnostics.ts';
-import { getSkillDisplayName, isSkillGlob, matchSkillGlob } from '../../skills/discovery.ts';
+import {
+  getSkillDisplayName,
+  isSkillGlob,
+  matchSkillExclusions,
+  matchSkillGlob,
+} from '../../skills/discovery.ts';
 import { getCanonicalPath, getInstallPath, type InstallMode } from '../../agents/installer.ts';
 import {
   wellKnownProvider,
@@ -242,12 +247,24 @@ export async function handleWellKnownSkills(
     return null;
   }
 
+  const excluded = matchSkillExclusions(discoveredSkills, options.exclude, (skill) => [
+    skill.name,
+    skill.installName,
+  ]);
+  const requested = options.skill?.includes('*') ? [] : (options.skill ?? []);
+  const availableSkills = discoveredSkills.filter((skill) => !excluded.has(skill));
+  if (availableSkills.length === 0 && (options.list || requested.length === 0)) {
+    spinner.stop('All discovered skills were excluded');
+    p.outro('All discovered skills were excluded; nothing was installed.');
+    process.exit(0);
+  }
+
   spinner.stop(
-    `Found ${pc.green(discoveredSkills.length)} skill${discoveredSkills.length > 1 ? 's' : ''}`
+    `Found ${pc.green(availableSkills.length)} skill${availableSkills.length > 1 ? 's' : ''}`
   );
 
   // Log discovered skills
-  for (const skill of discoveredSkills) {
+  for (const skill of availableSkills) {
     p.log.info(`Skill: ${pc.cyan(skill.installName)}`);
     p.log.message(pc.dim(skill.description));
     if (skill.filePaths.length > 1) {
@@ -257,7 +274,7 @@ export async function handleWellKnownSkills(
 
   if (options.list) {
     output.showSkillList(
-      discoveredSkills.map((skill) => ({
+      availableSkills.map((skill) => ({
         label: skill.installName,
         description: skill.description,
         extra: skill.filePaths.length > 1 ? `Files: ${skill.filePaths.length}` : undefined,
@@ -270,19 +287,9 @@ export async function handleWellKnownSkills(
   const isPack = isPackUrl(url);
   let selectedEntries: DiscoveredWellKnownSkill[];
 
-  if (
-    options.skill?.includes('*') ||
-    (!options.skill?.length && (discoveredSkills.length === 1 || options.yes))
-  ) {
-    // --skill '*' or non-interactive / single skill selects all skills
-    selectedEntries = discoveredSkills;
-    output.logAutoSelectedSkills(
-      discoveredSkills.map((skill) => ({
-        label: skill.installName,
-        description: skill.description,
-      }))
-    );
-  } else if (options.skill?.length) {
+  if (requested.length > 0) {
+    // Resolve selectors against the complete source, so an excluded exact
+    // match is not replaced by a glob match.
     const matchSelector = (selector: string): DiscoveredWellKnownSkill[] => {
       const lower = selector.toLowerCase();
       const exactMatches = discoveredSkills.filter(
@@ -291,19 +298,33 @@ export async function handleWellKnownSkills(
       if (exactMatches.length > 0 || !isSkillGlob(selector)) return exactMatches;
       return matchSkillGlob(discoveredSkills, selector, (skill) => [skill.installName, skill.name]);
     };
-    const matched = new Set(options.skill.flatMap(matchSelector));
-    selectedEntries = discoveredSkills.filter((skill) => matched.has(skill));
+    const matched = new Set(requested.flatMap(matchSelector));
+    selectedEntries = availableSkills.filter((skill) => matched.has(skill));
+
     if (selectedEntries.length === 0) {
+      const missing = requested.filter((selector) => matchSelector(selector).length === 0);
+      if (missing.length === 0) {
+        p.outro('All requested skills were excluded; nothing was installed.');
+        process.exit(0);
+      }
       failAndExit(
         diagnostics.SKILLS_NO_MATCHING_SKILLS({
-          requested: options.skill,
-          available: discoveredSkills.map((skill) => skill.installName),
+          requested: missing,
+          available: availableSkills.map((skill) => skill.installName),
         })
       );
     }
+  } else if (options.skill?.includes('*') || availableSkills.length === 1 || options.yes) {
+    selectedEntries = availableSkills;
+    output.logAutoSelectedSkills(
+      availableSkills.map((skill) => ({
+        label: skill.installName,
+        description: skill.description,
+      }))
+    );
   } else {
     // Prompt user to select skills
-    const items = discoveredSkills.map((skill) => ({
+    const items = availableSkills.map((skill) => ({
       value: skill,
       label: skill.installName,
       hint:
@@ -312,7 +333,7 @@ export async function handleWellKnownSkills(
     const selected = await searchMultiselect({
       message: 'Select skills to install',
       items,
-      initialSelected: isPack ? discoveredSkills : undefined,
+      initialSelected: isPack ? availableSkills : undefined,
       required: true,
       maxVisible: 20,
       selectAll: true,
@@ -412,7 +433,7 @@ export async function handleWellKnownSkills(
       const writtenPaths = [...installedFromSource].flatMap((skill) => [
         getCanonicalPath(skill.installName, { cwd }),
         ...installTargets.map((target) =>
-          getInstallPath(skill.installName, target.agent, { cwd, eveSubagent: target.subagent })
+          getInstallPath(skill.installName, target.agent, { cwd, subagent: target.subagent })
         ),
       ]);
       await output.applyAddGitignore(cwd, writtenPaths);
