@@ -93,6 +93,9 @@ export function resolveSkillLocations(
       continue;
     }
 
+    // Locks written before skill discovery preserved on-disk casing can differ
+    // from the repo only in casing; match by case-insensitive path before
+    // falling back to name-based relocation.
     const candidates =
       pathsByLowerPath.get(normalizedLockedPath.toLowerCase()) ??
       pathsByName.get(normalizeSkillName(sourceName));
