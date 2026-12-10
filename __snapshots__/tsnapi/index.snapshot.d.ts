@@ -81,6 +81,7 @@ export interface InstallSettings {
   audit?: boolean | AuditConfig;
   fullDepth?: boolean;
   includeInternal?: boolean;
+  exclude?: readonly string[];
   duplicates?: 'first' | 'error';
   symlinks?: 'follow' | 'reject';
   submodules?: 'same-host' | 'all';

@@ -1,5 +1,5 @@
 import { parse as parseYaml, stringify } from 'yaml';
-import { matchFrontmatter, tryFastParseSimpleYaml } from './frontmatter-fast.ts';
+import { frontmatterOffset, matchFrontmatter, tryFastParseSimpleYaml } from './frontmatter-fast.ts';
 
 /**
  * Minimal frontmatter parser. Only supports YAML (the `---` delimiter).
@@ -19,7 +19,9 @@ export function parseFrontmatter(raw: string): {
 }
 
 export function setFrontmatterName(raw: string, name: string): string {
-  const match = raw.match(/^(\uFEFF?---(\r?\n))([\s\S]*?)(\r?\n---(?:\r?\n|$))/);
+  const offset = frontmatterOffset(raw);
+  const tail = raw.slice(offset);
+  const match = tail.match(/^(---(\r?\n))([\s\S]*?)(\r?\n---(?:\r?\n|$))/);
   if (!match) return raw;
 
   const [fullMatch, openDelimiter, eol, yamlBody, closeDelimiter] = match as unknown as [
@@ -43,5 +45,11 @@ export function setFrontmatterName(raw: string, name: string): string {
     lines.splice(nameIndex, endIndex - nameIndex, nameLine);
   }
 
-  return openDelimiter + lines.join(eol) + closeDelimiter + raw.slice(fullMatch.length);
+  return (
+    raw.slice(0, offset) +
+    openDelimiter +
+    lines.join(eol) +
+    closeDelimiter +
+    tail.slice(fullMatch.length)
+  );
 }

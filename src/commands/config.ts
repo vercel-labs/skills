@@ -15,7 +15,7 @@ import {
   unsetConfigValue,
 } from '../config/index.ts';
 import { diagnostics, formatError } from '../diagnostics.ts';
-import { sanitizeMetadata } from '../skills/sanitize.ts';
+import { sanitizeMetadata, stripTerminalEscapes } from '../skills/sanitize.ts';
 import { BOLD, CYAN, DIM, pc, RESET, YELLOW } from '../ui/color.ts';
 import { parseCliArgs, throwFirstError } from './args.ts';
 
@@ -56,6 +56,7 @@ ${BOLD}Keys:${RESET}
   audit.exclude             <owner/repo | owner/repo@skill>... (global only)
   fullDepth                 true | false
   includeInternal           true | false
+  exclude                   <skill | glob>...
   duplicates                'first' | 'error'
   symlinks                  'follow' | 'reject'
   submodules                'same-host' | 'all' (global only)
@@ -130,6 +131,7 @@ const DISPLAY_KEYS = [
   'audit.exclude',
   'fullDepth',
   'includeInternal',
+  'exclude',
   'duplicates',
   'symlinks',
   'submodules',
@@ -270,10 +272,10 @@ async function handleGet(
     } else if (value !== undefined) {
       console.log(
         Array.isArray(value)
-          ? value.join('\n')
-          : typeof value === 'object'
-            ? JSON.stringify(value)
-            : String(value)
+          ? value.map((item) => sanitizeMetadata(String(item))).join('\n')
+          : typeof value === 'object' && value !== null
+            ? sanitizeMetadata(JSON.stringify(value))
+            : sanitizeMetadata(String(value))
       );
     } else {
       process.exitCode = 1;
@@ -290,11 +292,11 @@ async function handleGet(
   if (options.json) {
     console.log(JSON.stringify({ key, value, source }));
   } else if (Array.isArray(value)) {
-    for (const item of value) console.log(item);
+    for (const item of value) console.log(sanitizeMetadata(String(item)));
   } else if (typeof value === 'object' && value !== null) {
-    console.log(JSON.stringify(value, null, 2));
+    console.log(stripTerminalEscapes(JSON.stringify(value, null, 2)));
   } else {
-    console.log(String(value));
+    console.log(sanitizeMetadata(String(value)));
   }
 }
 

@@ -138,7 +138,9 @@ and `-`), or when two skills would end up with the same name
 
 Every function accepts `config`, a `SkillsConfig` object of shared settings.
 Options passed to a call take precedence over `config`, which takes
-precedence over the defaults.
+precedence over the defaults. For `exclude`, `installSkills()` unions
+`config.exclude` and `options.exclude` (preserving order and deduplicating),
+filtering matching skill names and globs even when named in `skills`.
 
 ```ts
 import { installSkills, loadConfig, type SkillsConfig } from 'skills';
@@ -151,6 +153,7 @@ const config: SkillsConfig = {
   audit: { enabled: true, exclude: ['acme-org/internal-skills'] }, // or boolean
   fullDepth: false,
   includeInternal: false,
+  exclude: ['legacy-*'], // skill names or glob patterns to skip on install
   duplicates: 'first', // 'first' | 'error'
   symlinks: 'follow', // 'follow' | 'reject'
   submodules: 'same-host', // 'same-host' | 'all' (global-only in YAML config)

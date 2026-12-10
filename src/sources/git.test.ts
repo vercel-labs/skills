@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { rmSync, writeFileSync } from 'fs';
-import { join } from 'path';
+import { devNull } from 'os';
+import { join, resolve } from 'path';
 
 const simpleGitMock = vi.hoisted(() => vi.fn());
 const execFileMock = vi.hoisted(() => vi.fn());
@@ -107,6 +108,9 @@ describe('git clone fallbacks', () => {
   beforeEach(() => {
     simpleGitMock.mockReset();
     execFileMock.mockReset();
+    for (const key of Object.keys(process.env)) {
+      if (key.startsWith('GIT_')) vi.stubEnv(key, undefined);
+    }
   });
 
   afterEach(() => {
@@ -180,6 +184,8 @@ describe('git clone fallbacks', () => {
           'filter.lfs.process=',
           'core.longpaths=true',
           'submodule.recurse=false',
+          `core.hooksPath=${devNull}`,
+          'core.fsmonitor=false',
         ],
         unsafe: {
           allowUnsafeAskPass: true,
@@ -193,7 +199,10 @@ describe('git clone fallbacks', () => {
           allowUnsafeProtocolOverride: true,
           allowUnsafeSshCommand: true,
           allowUnsafeUrlRewrite: true,
+          allowUnsafeHooksPath: true,
+          allowUnsafeFsMonitor: true,
         },
+        allowConfig: expect.arrayContaining(['filter.lfs.required', 'submodule.recurse']),
         allowEnvironment: expect.arrayContaining([
           'EDITOR',
           'GIT_ASKPASS',
@@ -518,6 +527,28 @@ describe('git clone fallbacks', () => {
     );
   });
 
+  it('resolves relative path-bearing Git env vars against the caller cwd', async () => {
+    vi.stubEnv('GIT_EXEC_PATH', '.githooks');
+    vi.stubEnv('GIT_TEMPLATE_DIR', 'templates');
+    vi.stubEnv('GIT_CONFIG_GLOBAL', '.gitconfig');
+    vi.stubEnv('GIT_CONFIG_SYSTEM', '');
+    const client = createGitClientMock(vi.fn().mockResolvedValue(undefined));
+    const submoduleClient = createGitClientMock(vi.fn());
+    simpleGitMock.mockReturnValueOnce(client).mockReturnValueOnce(submoduleClient);
+
+    const tempDir = await cloneRepo('https://gitlab.com/acme/skills.git');
+    createdDirs.push(tempDir);
+
+    const expected = expect.objectContaining({
+      GIT_EXEC_PATH: resolve('.githooks'),
+      GIT_TEMPLATE_DIR: resolve('templates'),
+      GIT_CONFIG_GLOBAL: resolve('.gitconfig'),
+      GIT_CONFIG_SYSTEM: '',
+    });
+    expect(client.env).toHaveBeenCalledWith(expected);
+    expect(submoduleClient.env).toHaveBeenCalledWith(expected);
+  });
+
   it.each([
     [
       {
@@ -527,6 +558,7 @@ describe('git clone fallbacks', () => {
       },
     ],
     [{ GIT_CONFIG_PARAMETERS: "'protocol.file.allow=always'" }],
+    [{ GIT_CONFIG_PARAMETERS: "'protocol.file.allow'='always'" }],
   ])('allows the file protocol for submodules only on explicit opt-in: %j', async (env) => {
     for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value);
     const submoduleClient = createGitClientMock(vi.fn());
@@ -557,6 +589,7 @@ describe('git clone fallbacks', () => {
         GIT_CONFIG_VALUE_0: 'always',
       },
     ],
+    [{ GIT_CONFIG_PARAMETERS: "'foo.bar'='protocol.file.allow=always'" }],
   ])('keeps submodules network-only without the exact opt-in: %j', async (env) => {
     for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value);
     const submoduleClient = createGitClientMock(vi.fn());
@@ -643,7 +676,11 @@ describe('git clone fallbacks', () => {
       2,
       'gh',
       ['repo', 'clone', 'Giphy/giphy-codex-skills', tempDir, '--', '--depth=1'],
-      expect.any(Object),
+      expect.objectContaining({
+        env: expect.objectContaining({
+          GIT_CONFIG_PARAMETERS: `'core.hooksPath=${devNull}' 'core.fsmonitor=false'`,
+        }),
+      }),
       expect.any(Function)
     );
   });
@@ -843,7 +880,6 @@ describe('git clone fallbacks', () => {
       'allowUnsafePack',
       'allowUnsafeExec',
       'allowUnsafeTemplateDir',
-      'allowUnsafeHooksPath',
       'allowUnsafeSubmodule',
       'allowUnsafeAlias',
     ]) {
