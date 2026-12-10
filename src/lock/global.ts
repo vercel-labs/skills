@@ -117,6 +117,24 @@ export function getGitHubToken(): string | null {
 }
 
 /**
+ * Get a Gitea/Forgejo personal access token from `GITEA_TOKEN`.
+ * Values with whitespace or control characters are rejected rather than
+ * interpolated into headers or git config.
+ */
+export function getGiteaToken(): string | null {
+  const token = process.env.GITEA_TOKEN?.trim();
+  return token && !/[\s\u0000-\u001f\u007f]/.test(token) ? token : null;
+}
+
+/**
+ * `Authorization` header value for Gitea HTTP and git requests. Gitea accepts
+ * a personal access token as the HTTP Basic username.
+ */
+export function giteaAuthorizationHeader(token: string | null = getGiteaToken()): string | null {
+  return token ? `Basic ${Buffer.from(`${token}:`, 'utf8').toString('base64')}` : null;
+}
+
+/**
  * Fetch the tree SHA (folder hash) for a skill folder using GitHub's Trees API.
  */
 export async function fetchSkillFolderHash(

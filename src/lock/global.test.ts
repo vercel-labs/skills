@@ -8,7 +8,9 @@ import {
   addSkillToLock,
   dismissPrompt,
   getGitHubToken,
+  getGiteaToken,
   getSkillLockPath,
+  giteaAuthorizationHeader,
   readSkillLock,
   saveSelectedAgents,
 } from './global.ts';
@@ -50,6 +52,31 @@ describe('getGitHubToken', () => {
 
   it('does not extract credentials from external tools', () => {
     expect(getGitHubToken()).toBeNull();
+  });
+});
+
+describe('getGiteaToken', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it('reads and trims GITEA_TOKEN', () => {
+    vi.stubEnv('GITEA_TOKEN', '  gitea-token  ');
+    expect(getGiteaToken()).toBe('gitea-token');
+    expect(giteaAuthorizationHeader()).toBe(
+      `Basic ${Buffer.from('gitea-token:', 'utf8').toString('base64')}`
+    );
+  });
+
+  it('rejects tokens with whitespace or control characters', () => {
+    vi.stubEnv('GITEA_TOKEN', 'bad token');
+    expect(getGiteaToken()).toBeNull();
+    expect(giteaAuthorizationHeader()).toBeNull();
+  });
+
+  it('returns null when GITEA_TOKEN is unset', () => {
+    vi.stubEnv('GITEA_TOKEN', '');
+    expect(getGiteaToken()).toBeNull();
   });
 });
 
