@@ -156,7 +156,7 @@ const config: SkillsConfig = {
   exclude: ['legacy-*'], // skill names or glob patterns to skip on install
   duplicates: 'first', // 'first' | 'error'
   symlinks: 'follow', // 'follow' | 'reject'
-  submodules: 'same-host', // 'same-host' | 'all' (global-only in YAML config)
+  git: { submodules: 'same-host' }, // 'same-host' | 'all' (global-only in YAML config)
   telemetry: true,
   agents: {
     include: ['claude-code', 'cursor'], // only these may be targeted

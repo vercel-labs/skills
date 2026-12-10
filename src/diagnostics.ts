@@ -296,7 +296,7 @@ const baseDiagnostics = defineDiagnostics({
     SKILLS_SUBMODULE_OTHER_HOST: {
       why: (p: { url: string }) =>
         `Skipping Git submodule on a different host than the repository: ${p.url}`,
-      fix: 'Run `skills config set -g submodules all` if you trust this repository',
+      fix: 'Run `skills config set -g git.submodules all` if you trust this repository',
       data: (p: { url: string }) => ({ url: p.url }),
     },
     SKILLS_SKILL_MD_NOT_COPYABLE: {

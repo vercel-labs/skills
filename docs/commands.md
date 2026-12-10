@@ -516,7 +516,7 @@ View, edit, and validate local (`./skills.config.yaml`) and global (`$XDG_CONFIG
 
 Precedence is: `CLI flags > Env vars > Local config > Global config > Defaults`.
 
-Write/edit subcommands target local `./skills.config.yaml` by default; pass `-g` / `--global` to target the global config (mirroring `git config`). Global-only keys (`scope`, `telemetry`, `audit`, `submodules`) are ignored with a warning if placed in local config.
+Write/edit subcommands target local `./skills.config.yaml` by default; pass `-g` / `--global` to target the global config (mirroring `git config`). Global-only keys (`scope`, `telemetry`, `audit`, `git`) are ignored with a warning if placed in local config.
 
 ```bash
 # Show effective merged config with source origin (local / global / env / default)
@@ -530,7 +530,7 @@ npx skills config get agents.default
 # Write or remove keys (preserves YAML comments)
 npx skills config set mode copy
 npx skills config set -g scope global
-npx skills config set -g submodules all
+npx skills config set -g git.submodules all
 npx skills config set gitignore always
 npx skills config set exclude 'legacy-*' experimental
 npx skills config set -g audit.exclude acme-org/internal-skills

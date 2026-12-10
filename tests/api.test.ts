@@ -1359,23 +1359,38 @@ describe('git sources', { timeout: 30000 }, () => {
     );
   });
 
-  it('validates and forwards submodules option and config per call without reading disk config', async () => {
+  it('validates and forwards git.submodules option and config per call without reading disk config', async () => {
     await expectCode(
-      api.resolveSource(source, { cwd, submodules: 'invalid' as never }),
+      api.resolveSource(source, { cwd, git: 'invalid' as never }),
+      'SKILLS_INVALID_OPTION_VALUE'
+    );
+    await expectCode(
+      api.resolveSource(source, { cwd, git: { submodules: 'invalid' as never } }),
       'SKILLS_INVALID_OPTION_VALUE'
     );
     await expectCode(
       api.installSkills(source, {
         cwd,
         agents: ['universal'],
-        config: { submodules: 'invalid' as never },
+        config: { git: 'invalid' as never },
+      }),
+      'SKILLS_INVALID_OPTION_VALUE'
+    );
+    await expectCode(
+      api.installSkills(source, {
+        cwd,
+        agents: ['universal'],
+        config: { git: { submodules: 'invalid' as never } },
       }),
       'SKILLS_INVALID_OPTION_VALUE'
     );
 
     // Global YAML config on disk must not affect operational API calls implicitly.
     mkdirSync(join(process.env.XDG_CONFIG_HOME!, 'skills'), { recursive: true });
-    writeFileSync(join(process.env.XDG_CONFIG_HOME!, 'skills', 'config.yaml'), 'submodules: all\n');
+    writeFileSync(
+      join(process.env.XDG_CONFIG_HOME!, 'skills', 'config.yaml'),
+      'git:\n  submodules: all\n'
+    );
 
     const cloneRepo = vi.fn(async () => source);
     const cleanupTempDir = vi.fn(async () => {});
@@ -1397,13 +1412,16 @@ describe('git sources', { timeout: 30000 }, () => {
     expect(cloneRepo).toHaveBeenLastCalledWith(repoUrl, undefined, { submodules: 'same-host' });
 
     // Direct option and config option both forward 'all' for resolveSource().
-    const directHandle = await mocked.resolveSource(repoUrl, { cwd, submodules: 'all' });
+    const directHandle = await mocked.resolveSource(repoUrl, {
+      cwd,
+      git: { submodules: 'all' },
+    });
     await directHandle.dispose();
     expect(cloneRepo).toHaveBeenLastCalledWith(repoUrl, undefined, { submodules: 'all' });
 
     const configHandle = await mocked.resolveSource(repoUrl, {
       cwd,
-      config: { submodules: 'all' },
+      config: { git: { submodules: 'all' } },
     });
     await configHandle.dispose();
     expect(cloneRepo).toHaveBeenLastCalledWith(repoUrl, undefined, { submodules: 'all' });
@@ -1413,7 +1431,7 @@ describe('git sources', { timeout: 30000 }, () => {
       cwd,
       skills: ['alpha'],
       agents: ['universal'],
-      submodules: 'all',
+      git: { submodules: 'all' },
     });
     expect(cloneRepo).toHaveBeenLastCalledWith(repoUrl, undefined, { submodules: 'all' });
 
@@ -1421,7 +1439,7 @@ describe('git sources', { timeout: 30000 }, () => {
       cwd,
       skills: ['alpha'],
       agents: ['universal'],
-      config: { submodules: 'all' },
+      config: { git: { submodules: 'all' } },
     });
     expect(cloneRepo).toHaveBeenLastCalledWith(repoUrl, undefined, { submodules: 'all' });
 
@@ -1429,8 +1447,17 @@ describe('git sources', { timeout: 30000 }, () => {
       cwd,
       skills: ['alpha'],
       agents: ['universal'],
-      config: { submodules: 'all' },
-      submodules: 'same-host',
+      config: { git: { submodules: 'all' } },
+      git: {},
+    });
+    expect(cloneRepo).toHaveBeenLastCalledWith(repoUrl, undefined, { submodules: 'all' });
+
+    await mocked.installSkills(repoUrl, {
+      cwd,
+      skills: ['alpha'],
+      agents: ['universal'],
+      config: { git: { submodules: 'all' } },
+      git: { submodules: 'same-host' },
     });
     expect(cloneRepo).toHaveBeenLastCalledWith(repoUrl, undefined, { submodules: 'same-host' });
 

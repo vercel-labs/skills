@@ -6,6 +6,7 @@ import type {
   AgentsConfig,
   AuditConfig,
   ConfigValueSource,
+  GitConfig,
   LoadConfigOptions,
   LoadConfigResult,
   SkillsConfig,
@@ -112,6 +113,12 @@ function freezeAudit(audit: boolean | AuditConfig): boolean | AuditConfig {
   });
 }
 
+function freezeGit(git: GitConfig): GitConfig {
+  return Object.freeze({
+    ...(git.submodules !== undefined && { submodules: git.submodules }),
+  });
+}
+
 function freezeAgents(agents: AgentsConfig): AgentsConfig {
   return Object.freeze({
     ...(agents.include !== undefined && { include: Object.freeze([...agents.include]) }),
@@ -136,7 +143,6 @@ function mergeLayerInto(
     'includeInternal',
     'duplicates',
     'symlinks',
-    'submodules',
   ] as const;
 
   for (const key of scalarKeys) {
@@ -168,6 +174,15 @@ function mergeLayerInto(
     // Preserve boolean shorthand when only `enabled` is set and no `exclude` exists
     target.audit =
       merged.exclude === undefined && merged.enabled !== undefined ? merged.enabled : merged;
+  }
+
+  if (incoming.git !== undefined) {
+    const merged: GitConfig = { ...(target.git ?? {}) };
+    if (incoming.git.submodules !== undefined) {
+      merged.submodules = incoming.git.submodules;
+      origins['git.submodules'] = source;
+    }
+    target.git = merged;
   }
 
   if (incoming.agents !== undefined) {
@@ -251,7 +266,7 @@ export async function loadConfigLayers(
     exclude: 'default',
     duplicates: 'default',
     symlinks: 'default',
-    submodules: 'default',
+    'git.submodules': 'default',
     'agents.include': 'default',
     'agents.exclude': 'default',
     'agents.default': 'default',
@@ -312,7 +327,7 @@ export async function loadConfigLayers(
     ...(merged.exclude !== undefined && { exclude: Object.freeze([...merged.exclude]) }),
     ...(merged.duplicates !== undefined && { duplicates: merged.duplicates }),
     ...(merged.symlinks !== undefined && { symlinks: merged.symlinks }),
-    ...(merged.submodules !== undefined && { submodules: merged.submodules }),
+    ...(merged.git !== undefined && { git: freezeGit(merged.git) }),
     ...(merged.agents !== undefined && { agents: freezeAgents(merged.agents) }),
   });
 
@@ -360,8 +375,8 @@ export function getEffectiveConfigValue(config: SkillsConfig, key: string): unkn
       return config.duplicates ?? DEFAULT_CONFIG_VALUES.duplicates;
     case 'symlinks':
       return config.symlinks ?? DEFAULT_CONFIG_VALUES.symlinks;
-    case 'submodules':
-      return config.submodules ?? DEFAULT_CONFIG_VALUES.submodules;
+    case 'git.submodules':
+      return config.git?.submodules ?? DEFAULT_CONFIG_VALUES.git.submodules;
     case 'agents.include':
       return config.agents?.include ?? [];
     case 'agents.exclude':
@@ -402,8 +417,8 @@ export function getRawConfigValue(config: SkillsConfig, key: string): unknown {
       return config.duplicates;
     case 'symlinks':
       return config.symlinks;
-    case 'submodules':
-      return config.submodules;
+    case 'git.submodules':
+      return config.git?.submodules;
     case 'agents.include':
       return config.agents?.include;
     case 'agents.exclude':

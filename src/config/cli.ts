@@ -7,7 +7,7 @@ import { normalizeAuditFields } from './schema.ts';
 
 /**
  * Load YAML config layers for a CLI invocation unless `--no-config` is present.
- * Applies `telemetry`, `audit`, and `submodules` defaults to the process singletons
+ * Applies `telemetry`, `audit`, and `git.submodules` defaults to the process singletons
  * so every command respects them consistently; explicit CLI flags override afterward.
  */
 export async function loadCliConfig(
@@ -63,5 +63,5 @@ export function applyRuntimeConfig(
     setAuditPolicy(undefined);
   }
 
-  setSubmodulesPolicy(config.submodules);
+  setSubmodulesPolicy(config.git?.submodules);
 }

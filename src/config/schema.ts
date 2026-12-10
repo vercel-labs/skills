@@ -3,6 +3,7 @@ import { agents as agentConfigs } from '../agents/definitions.ts';
 import type {
   AgentsConfig,
   AuditConfig,
+  GitConfig,
   GitignoreMode,
   InstallMode,
   Scope,
@@ -13,7 +14,7 @@ import { sanitizeMetadata } from '../skills/sanitize.ts';
 
 export type ConfigLayer = 'local' | 'global' | 'file';
 
-export const GLOBAL_ONLY_KEYS = new Set<string>(['scope', 'telemetry', 'audit', 'submodules']);
+export const GLOBAL_ONLY_KEYS = new Set<string>(['scope', 'telemetry', 'audit', 'git']);
 
 export function isGlobalOnlyKeyPath(key: string): boolean {
   const topLevel = key.split('.')[0]!;
@@ -32,11 +33,12 @@ export const TOP_LEVEL_CONFIG_KEYS = [
   'exclude',
   'duplicates',
   'symlinks',
-  'submodules',
+  'git',
   'agents',
 ] as const;
 
 export const AUDIT_SUBKEYS = ['enabled', 'exclude'] as const;
+export const GIT_SUBKEYS = ['submodules'] as const;
 export const AGENTS_SUBKEYS = ['include', 'exclude', 'default'] as const;
 
 /** All dot-path keys accepted by `skills config get / set / unset`. */
@@ -54,7 +56,7 @@ export const CONFIG_KEY_PATHS = [
   'exclude',
   'duplicates',
   'symlinks',
-  'submodules',
+  'git.submodules',
   'agents.include',
   'agents.exclude',
   'agents.default',
@@ -79,7 +81,7 @@ export const DEFAULT_CONFIG_VALUES: Readonly<{
   exclude: readonly string[];
   duplicates: 'first' | 'error';
   symlinks: 'follow' | 'reject';
-  submodules: 'same-host' | 'all';
+  git: { submodules: 'same-host' | 'all' };
   agents: AgentsConfig;
 }> = Object.freeze({
   scope: 'project',
@@ -93,7 +95,7 @@ export const DEFAULT_CONFIG_VALUES: Readonly<{
   exclude: Object.freeze([]),
   duplicates: 'first',
   symlinks: 'follow',
-  submodules: 'same-host',
+  git: Object.freeze({ submodules: 'same-host' }),
   agents: Object.freeze({}),
 });
 
@@ -391,15 +393,44 @@ export function validateRawConfig(
         }
         break;
 
-      case 'submodules':
-        if (value === 'same-host' || value === 'all') {
-          config.submodules = value;
+      case 'git':
+        if (isPlainObject(value)) {
+          const gitObj: GitConfig = {};
+          const validGitKeys = [...GIT_SUBKEYS];
+          for (const [subKey, subValue] of Object.entries(value)) {
+            if (!validGitKeys.includes(subKey as (typeof GIT_SUBKEYS)[number])) {
+              warnings.push(
+                diagnostics.SKILLS_CONFIG_UNKNOWN_KEY({
+                  path,
+                  key: `git.${sanitizeMetadata(subKey)}`,
+                  valid: validGitKeys.map((k) => `git.${k}`),
+                })
+              );
+              continue;
+            }
+            if (subKey === 'submodules') {
+              if (subValue === 'same-host' || subValue === 'all') {
+                gitObj.submodules = subValue;
+              } else {
+                warnings.push(
+                  diagnostics.SKILLS_CONFIG_INVALID_VALUE({
+                    path,
+                    key: 'git.submodules',
+                    expected: "'same-host' or 'all'",
+                  })
+                );
+              }
+            }
+          }
+          if (gitObj.submodules !== undefined) {
+            config.git = gitObj;
+          }
         } else {
           warnings.push(
             diagnostics.SKILLS_CONFIG_INVALID_VALUE({
               path,
               key,
-              expected: "'same-host' or 'all'",
+              expected: "a mapping with git settings (e.g. { submodules: 'same-host' | 'all' })",
             })
           );
         }

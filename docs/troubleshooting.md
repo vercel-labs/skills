@@ -42,14 +42,14 @@ as the repository. Others are skipped with a `SKILLS_SUBMODULE_OTHER_HOST` warni
 untrusted `.gitmodules` could otherwise make Git connect to any host with your SSH keys or
 credential helpers.
 
-To allow cloning submodules on other hosts from repositories you trust, set `submodules: all` in
+To allow cloning submodules on other hosts from repositories you trust, set `git.submodules: all` in
 your global configuration (`~/.config/skills/config.yaml`):
 
 ```bash
-npx skills config set -g submodules all
+npx skills config set -g git.submodules all
 ```
 
-`submodules` is global-only and is ignored if placed in a project's `skills.config.yaml`.
+`git` is global-only and is ignored if placed in a project's `skills.config.yaml`.
 
 ## Telemetry
 

@@ -28,6 +28,9 @@ export interface BaseOptions {
 export interface DetectAgentsResult {
   readonly agents: readonly AgentInfo[];
 }
+export interface GitConfig {
+  submodules?: 'same-host' | 'all';
+}
 export interface InstalledSkillInfo {
   readonly name: string;
   readonly description: string;
@@ -84,7 +87,7 @@ export interface InstallSettings {
   exclude?: readonly string[];
   duplicates?: 'first' | 'error';
   symlinks?: 'follow' | 'reject';
-  submodules?: 'same-host' | 'all';
+  git?: GitConfig;
 }
 export interface ListOptions extends BaseOptions {
   scope?: Scope | 'all';
@@ -134,7 +137,7 @@ export interface ResolveOptions extends BaseOptions {
   ref?: string;
   fullDepth?: boolean;
   includeInternal?: boolean;
-  submodules?: 'same-host' | 'all';
+  git?: GitConfig;
 }
 export interface SearchOptions extends BaseOptions {
   owner?: string;
@@ -697,7 +700,7 @@ export declare const diagnostics: Omit<import("nostics").Diagnostics<{
     readonly why: (p: {
       url: string;
     }) => string;
-    readonly fix: "Run `skills config set -g submodules all` if you trust this repository";
+    readonly fix: "Run `skills config set -g git.submodules all` if you trust this repository";
     readonly data: (p: {
       url: string;
     }) => {

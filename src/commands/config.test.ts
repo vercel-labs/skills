@@ -80,13 +80,13 @@ describe('skills config CLI & integration', () => {
     ]);
     expect(setAuditExclude.exitCode).toBe(0);
 
-    const setSubmodulesLocal = cli(['config', 'set', 'submodules', 'all']);
+    const setSubmodulesLocal = cli(['config', 'set', 'git.submodules', 'all']);
     expect(setSubmodulesLocal.exitCode).toBe(1);
     expect(setSubmodulesLocal.stderr).toContain('SKILLS_CONFIG_KEY_GLOBAL_ONLY');
 
-    const setSubmodulesGlobal = cli(['config', 'set', '-g', 'submodules', 'all']);
+    const setSubmodulesGlobal = cli(['config', 'set', '-g', 'git.submodules', 'all']);
     expect(setSubmodulesGlobal.exitCode).toBe(0);
-    expect(cli(['config', 'get', 'submodules']).stdout.trim()).toBe('all');
+    expect(cli(['config', 'get', 'git.submodules']).stdout.trim()).toBe('all');
 
     // Top-level exclude is allowed in both local and global config
     const setExcludeGlobal = cli(['config', 'set', '-g', 'exclude', 'global-skip']);
@@ -107,7 +107,7 @@ describe('skills config CLI & integration', () => {
     const parsed = JSON.parse(listJson.stdout);
     expect(parsed.effective.mode).toEqual({ value: 'copy', source: 'local' });
     expect(parsed.effective.scope).toEqual({ value: 'global', source: 'global' });
-    expect(parsed.effective.submodules).toEqual({ value: 'all', source: 'global' });
+    expect(parsed.effective['git.submodules']).toEqual({ value: 'all', source: 'global' });
     expect(parsed.effective.exclude).toEqual({
       value: ['legacy-*', 'draft-skill'],
       source: 'local',
@@ -138,7 +138,7 @@ describe('skills config CLI & integration', () => {
   it('fails `skills config validate` on warnings (unknown keys or global-only keys in local)', () => {
     writeFileSync(
       join(projectDir, 'skills.config.yaml'),
-      'scope: global\nsubmodules: all\nunknownOption: true\n'
+      'scope: global\ngit:\n  submodules: all\nunknownOption: true\n'
     );
     const res = cli(['config', 'validate', '--local']);
     expect(res.exitCode).toBe(1);

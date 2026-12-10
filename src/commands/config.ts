@@ -59,7 +59,7 @@ ${BOLD}Keys:${RESET}
   exclude                   <skill | glob>...
   duplicates                'first' | 'error'
   symlinks                  'follow' | 'reject'
-  submodules                'same-host' | 'all' (global only)
+  git.submodules            'same-host' | 'all' (global only)
   agents.include            <agent>...
   agents.exclude            <agent>...
   agents.default            <agent>...
@@ -134,7 +134,7 @@ const DISPLAY_KEYS = [
   'exclude',
   'duplicates',
   'symlinks',
-  'submodules',
+  'git.submodules',
   'agents.include',
   'agents.exclude',
   'agents.default',

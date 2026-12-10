@@ -39,6 +39,17 @@ export interface AuditConfig {
   exclude?: readonly string[];
 }
 
+/** Git clone settings. */
+export interface GitConfig {
+  /**
+   * Which Git submodules to initialize when cloning a Git repository: `same-host`
+   * only clones submodules on the same host as the repository and skips others
+   * with a `SKILLS_SUBMODULE_OTHER_HOST` warning; `all` clones submodules on any
+   * host. Global-only in YAML config files. @default 'same-host'
+   */
+  submodules?: 'same-host' | 'all';
+}
+
 /** Where a resolved config value came from. */
 export type ConfigValueSource = 'local' | 'global' | 'env' | 'file' | 'default';
 
@@ -81,13 +92,8 @@ export interface InstallSettings {
    * symlink. @default 'follow'
    */
   symlinks?: 'follow' | 'reject';
-  /**
-   * Which Git submodules to initialize when cloning a Git repository: `same-host`
-   * only clones submodules on the same host as the repository and skips others
-   * with a `SKILLS_SUBMODULE_OTHER_HOST` warning; `all` clones submodules on any
-   * host. Global-only in YAML config files. @default 'same-host'
-   */
-  submodules?: 'same-host' | 'all';
+  /** Git clone settings. Global-only in YAML config files. */
+  git?: GitConfig;
 }
 
 /** Which agents may be targeted, and which ones to target when a call names none. */
@@ -274,7 +280,7 @@ export interface ResolveOptions extends BaseOptions {
   ref?: string;
   fullDepth?: boolean;
   includeInternal?: boolean;
-  submodules?: 'same-host' | 'all';
+  git?: GitConfig;
 }
 
 export interface InstallOptions extends BaseOptions, InstallSettings {

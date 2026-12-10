@@ -5,6 +5,7 @@ import type {
   AgentsConfig,
   AuditConfig,
   BaseOptions,
+  GitConfig,
   GitignoreMode,
   InstallMode,
   Scope,
@@ -24,7 +25,7 @@ export interface ResolvedConfig {
   exclude: readonly string[];
   duplicates: 'first' | 'error';
   symlinks: 'follow' | 'reject';
-  submodules: 'same-host' | 'all';
+  git: { submodules: 'same-host' | 'all' };
   telemetry: boolean;
   agents: AgentsConfig;
 }
@@ -89,6 +90,38 @@ function normalizeExcludeList(value: readonly string[] | undefined): readonly st
   return value.map((item) => item.trim());
 }
 
+function validateGitOption(value: GitConfig | undefined): GitConfig | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw diagnostics.SKILLS_INVALID_OPTION_VALUE({
+      option: 'git',
+      expected: "an object { submodules?: 'same-host' | 'all' }",
+    });
+  }
+  if (
+    value.submodules !== undefined &&
+    value.submodules !== 'same-host' &&
+    value.submodules !== 'all'
+  ) {
+    throw diagnostics.SKILLS_INVALID_OPTION_VALUE({
+      option: 'git.submodules',
+      expected: "'same-host' or 'all'",
+    });
+  }
+  return value;
+}
+
+function normalizeGitOption(
+  optionGit: GitConfig | undefined,
+  configGit: GitConfig | undefined
+): { submodules: 'same-host' | 'all' } {
+  const validConfig = validateGitOption(configGit);
+  const validOption = validateGitOption(optionGit);
+  return {
+    submodules: validOption?.submodules ?? validConfig?.submodules ?? 'same-host',
+  };
+}
+
 /**
  * Merge settings for one call. Precedence per key: the call's options, then
  * `options.config`, then defaults (`exclude` unions `config.exclude` and
@@ -116,7 +149,7 @@ export function resolveConfig(options: BaseOptions & Overrides = {}): ResolvedCo
     exclude: [...new Set([...configExclude, ...optionExclude])],
     duplicates: pick('duplicates') ?? 'first',
     symlinks: pick('symlinks') ?? 'follow',
-    submodules: pick('submodules') ?? 'same-host',
+    git: normalizeGitOption(options.git, config.git),
     telemetry: pick('telemetry') ?? true,
     agents: config.agents ?? {},
   };
@@ -143,12 +176,6 @@ export function resolveConfig(options: BaseOptions & Overrides = {}): ResolvedCo
     throw diagnostics.SKILLS_INVALID_OPTION_VALUE({
       option: 'symlinks',
       expected: "'follow' or 'reject'",
-    });
-  }
-  if (resolved.submodules !== 'same-host' && resolved.submodules !== 'all') {
-    throw diagnostics.SKILLS_INVALID_OPTION_VALUE({
-      option: 'submodules',
-      expected: "'same-host' or 'all'",
     });
   }
   assertKnownAgents(resolved.agents.include);
