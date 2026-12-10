@@ -343,7 +343,7 @@ description: Found via conventional skills/ in plugin
           {
             name: 'mixed-plugin',
             source: './mixed',
-            skills: ['./custom-skills/'], // Directory containing <name>/SKILL.md
+            skills: ['./custom-skills/explicit-skill'], // Explicit path
           },
         ],
       })
@@ -540,7 +540,7 @@ description: Should be found
     writeFileSync(
       join(testDir, '.claude-plugin/plugin.json'),
       JSON.stringify({
-        skills: ['invalid-loc/', './valid-loc/'], // First lacks ./
+        skills: ['invalid-loc/bare-skill', './valid-loc/valid-skill'], // First lacks ./
       })
     );
 
@@ -610,5 +610,62 @@ description: Standard location
     const skills = await discoverSkills(testDir);
     const names = skills.map((s) => s.name).sort();
     expect(names).toEqual(['skill-1', 'skill-2']);
+  });
+
+  it('should discover skills from nested non-standard manifest directories', async () => {
+    mkdirSync(join(testDir, '.claude-plugin'), { recursive: true });
+    writeFileSync(
+      join(testDir, '.claude-plugin/plugin.json'),
+      JSON.stringify({
+        name: 'custom-nested-plugin',
+        skills: ['./custom-skills/group-a/', './custom-skills/group-a/subgroup/'],
+      })
+    );
+
+    mkdirSync(join(testDir, 'custom-skills/group-a/skill-1'), { recursive: true });
+    writeFileSync(
+      join(testDir, 'custom-skills/group-a/skill-1/SKILL.md'),
+      '---\nname: skill-1\ndescription: Test\n---\n'
+    );
+    mkdirSync(join(testDir, 'custom-skills/group-a/subgroup/skill-2'), { recursive: true });
+    writeFileSync(
+      join(testDir, 'custom-skills/group-a/subgroup/skill-2/SKILL.md'),
+      '---\nname: skill-2\ndescription: Test\n---\n'
+    );
+    // Conventional skill prevents recursive fallback from masking manifest discovery
+    mkdirSync(join(testDir, 'skills/standard'), { recursive: true });
+    writeFileSync(
+      join(testDir, 'skills/standard/SKILL.md'),
+      '---\nname: standard-skill\ndescription: Standard location\n---\n'
+    );
+
+    const skills = await discoverSkills(testDir);
+    const names = skills.map((s) => s.name).sort();
+    expect(names).toEqual(['skill-1', 'skill-2', 'standard-skill']);
+  });
+
+  it('should not discover undeclared siblings when manifest declares a direct skill path', async () => {
+    mkdirSync(join(testDir, '.claude-plugin'), { recursive: true });
+    writeFileSync(
+      join(testDir, '.claude-plugin/plugin.json'),
+      JSON.stringify({
+        name: 'direct-plugin',
+        skills: ['./custom-skills/declared-skill'],
+      })
+    );
+
+    mkdirSync(join(testDir, 'custom-skills/declared-skill'), { recursive: true });
+    writeFileSync(
+      join(testDir, 'custom-skills/declared-skill/SKILL.md'),
+      '---\nname: declared-skill\ndescription: Declared directly\n---\n'
+    );
+    mkdirSync(join(testDir, 'custom-skills/undeclared-sibling'), { recursive: true });
+    writeFileSync(
+      join(testDir, 'custom-skills/undeclared-sibling/SKILL.md'),
+      '---\nname: undeclared-sibling\ndescription: Should not be discovered\n---\n'
+    );
+
+    const skills = await discoverSkills(testDir);
+    expect(skills.map((s) => s.name)).toEqual(['declared-skill']);
   });
 });
