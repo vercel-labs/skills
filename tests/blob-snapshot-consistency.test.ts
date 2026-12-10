@@ -207,6 +207,185 @@ describe('snapshot content matches the GitHub tree', () => {
   });
 });
 
+describe('GitHub snapshot downloads with exclusions', () => {
+  let project: string;
+  let originalCwd: string;
+
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    const { resetRepoTreeAuthState } = await import('../src/sources/blob.ts');
+    resetRepoTreeAuthState();
+
+    project = await mkdtemp(join(tmpdir(), 'blob-exclusions-'));
+    originalCwd = process.cwd();
+    process.chdir(project);
+
+    const clone = join(project, 'clone');
+    await mkdir(join(clone, 'skills', 'alpha'), { recursive: true });
+    await writeFile(
+      join(clone, 'skills', 'alpha', 'SKILL.md'),
+      SKILL_MD.replace('name: snapshot-test', 'name: alpha')
+    );
+    await writeFile(join(clone, 'skills', 'alpha', 'reference.md'), '# Clone reference\n');
+    const { cloneRepo } = await import('../src/sources/git.ts');
+    vi.mocked(cloneRepo).mockResolvedValue(clone);
+  });
+
+  afterEach(async () => {
+    process.chdir(originalCwd);
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    await rm(project, { recursive: true, force: true });
+  });
+
+  function mockCollection({
+    unavailableSnapshot,
+    literalMetadata,
+  }: { unavailableSnapshot?: string; literalMetadata?: 'missing' | 'stale' } = {}): string[] {
+    const collection = new Map(
+      ['alpha', 'beta', 'gamma', 'corea', 'coreapi'].map((slug) => [
+        slug,
+        [
+          {
+            path: 'SKILL.md',
+            contents: SKILL_MD.replace(
+              'name: snapshot-test',
+              'name: ' + (slug === 'coreapi' ? "'core[api]'" : slug)
+            ),
+          },
+          { path: 'reference.md', contents: '# Snapshot reference for ' + slug + '\n' },
+        ],
+      ])
+    );
+    const tree = [...collection].flatMap(([slug, files]) =>
+      files.map(({ path, contents }) => blob('skills/' + slug + '/' + path, contents))
+    );
+    const downloads: string[] = [];
+    vi.stubGlobal('fetch', async (input: string | URL | Request) => {
+      const url = new URL(String(input));
+      if (url.hostname === 'api.github.com') {
+        return jsonResponse({ sha: 'a'.repeat(40), tree, private: false, full_name: SOURCE });
+      }
+      if (url.hostname === 'raw.githubusercontent.com') {
+        const slug = url.pathname.split('/').at(-2)!;
+        if (slug === 'coreapi' && literalMetadata) {
+          return literalMetadata === 'missing'
+            ? new Response(null, { status: 503 })
+            : new Response(SKILL_MD);
+        }
+        return new Response(collection.get(slug)?.[0]?.contents);
+      }
+      if (url.hostname === 'skills.sh' && url.pathname.startsWith('/api/download/')) {
+        const slug = url.pathname.split('/').at(-1)!;
+        downloads.push(slug);
+        if (slug === unavailableSnapshot) return new Response(null, { status: 404 });
+        return jsonResponse({ files: collection.get(slug), hash: 'snapshot-content-hash' });
+      }
+      throw new Error('Unexpected HTTP request: ' + url);
+    });
+    return downloads;
+  }
+
+  async function add(
+    source: string,
+    options: { exclude: string[]; skill?: string[]; json?: boolean }
+  ) {
+    const { runAdd } = await import('../src/commands/add/add.ts');
+    await runAdd([source], {
+      global: false,
+      yes: true,
+      agent: ['universal'],
+      copy: true,
+      ...options,
+    });
+  }
+
+  it.each([
+    { source: SOURCE + '@alpha', skill: undefined, exclude: 'beta', installed: ['alpha'] },
+    { source: SOURCE, skill: ['alpha'], exclude: 'beta', installed: ['alpha'] },
+    { source: SOURCE + '@a*', skill: undefined, exclude: 'beta', installed: ['alpha'] },
+    { source: SOURCE + '@corea', skill: undefined, exclude: 'core[api]', installed: ['corea'] },
+    {
+      source: SOURCE,
+      skill: undefined,
+      exclude: '{beta,core*}',
+      installed: ['alpha', 'gamma'],
+    },
+  ])(
+    'downloads the selected snapshots for $source --skill $skill --exclude $exclude',
+    async ({ source, skill, exclude, installed }) => {
+      const downloads = mockCollection({ unavailableSnapshot: 'beta' });
+      await add(source, { skill, exclude: [exclude] });
+
+      expect(downloads.sort()).toEqual(installed);
+      for (const slug of installed) {
+        await expect(
+          readFile(join(project, '.agents', 'skills', slug, 'reference.md'), 'utf8')
+        ).resolves.toBe('# Snapshot reference for ' + slug + '\n');
+      }
+    }
+  );
+
+  it.each(['missing', 'stale'] as const)(
+    'uses the clone when %s metadata could change a literal exclusion into a glob',
+    async (literalMetadata) => {
+      const downloads = mockCollection({ literalMetadata });
+      for (const name of ['corea', 'core[api]']) {
+        const dir = join(project, 'clone', 'skills', name);
+        await mkdir(dir, { recursive: true });
+        await writeFile(
+          join(dir, 'SKILL.md'),
+          SKILL_MD.replace('name: snapshot-test', `name: '${name}'`)
+        );
+      }
+
+      await add(SOURCE, { skill: ['alpha', 'corea'], exclude: ['core[api]'] });
+
+      expect(downloads).toEqual([]);
+      await expect(
+        readFile(join(project, '.agents', 'skills', 'corea', 'SKILL.md'), 'utf8')
+      ).resolves.toContain("name: 'corea'");
+    }
+  );
+
+  it('clones when the selected snapshot is unavailable', async () => {
+    const downloads = mockCollection({ unavailableSnapshot: 'alpha' });
+    const { cloneRepo } = await import('../src/sources/git.ts');
+    await add(SOURCE + '@alpha', { exclude: ['beta'] });
+
+    expect(downloads).toEqual(['alpha']);
+    expect(cloneRepo).toHaveBeenCalledOnce();
+    await expect(
+      readFile(join(project, '.agents', 'skills', 'alpha', 'reference.md'), 'utf8')
+    ).resolves.toBe('# Clone reference\n');
+  });
+
+  it.each([
+    { selector: 'alpha', status: 0, reason: 'Excluded by --exclude' },
+    { selector: 'absent', status: 1, reason: 'No matching skill found in source' },
+  ])(
+    'reports the result for @$selector without downloading snapshots',
+    async ({ selector, status, reason }) => {
+      const downloads = mockCollection();
+      const { cloneRepo } = await import('../src/sources/git.ts');
+      const output = vi.spyOn(console, 'log').mockImplementation(() => {});
+      const exit = vi.spyOn(process, 'exit').mockImplementation((() => {
+        throw new Error('process.exit called');
+      }) as never);
+      await expect(
+        add(SOURCE + '@' + selector, { exclude: [selector], json: true })
+      ).rejects.toThrow('process.exit called');
+
+      expect(exit).toHaveBeenNthCalledWith(1, status);
+      expect(JSON.parse(output.mock.calls.at(-1)![0])).toEqual([
+        { name: selector, status: 'skipped', reason },
+      ]);
+      expect(downloads).toEqual([]);
+      expect(cloneRepo).toHaveBeenCalledTimes(status);
+    }
+  );
+});
+
 describe('global add and update with a lagging snapshot', () => {
   let base: string;
   let fixture: string;

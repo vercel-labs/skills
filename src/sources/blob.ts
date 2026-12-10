@@ -69,6 +69,7 @@ export interface GitHubRepoInfo {
 }
 
 export interface BlobInstallResult {
+  /** Downloaded skills, which can be empty if the caller selected none. */
   skills: BlobSkill[];
   tree: RepoTree;
   /** Commit whose tree the snapshots were checked against, when it could be read. */
@@ -476,6 +477,13 @@ function getSkillFolderPath(skillMdPath: string): string {
   return skillMdPath.toLowerCase() === 'skill.md' ? '' : skillMdPath.slice(0, -9);
 }
 
+function gitBlobSha(contents: string): string {
+  return createHash('sha1')
+    .update(`blob ${Buffer.byteLength(contents, 'utf8')}\0`)
+    .update(contents, 'utf8')
+    .digest('hex');
+}
+
 function hasCurrentSnapshot(
   tree: RepoTree,
   skillMdPath: string,
@@ -498,14 +506,7 @@ function hasCurrentSnapshot(
 
   // A complete snapshot can still lag behind the tree used for update tracking.
   // Compare every installed file's Git blob SHA, including files deleted upstream.
-  return files.every((file) => {
-    const gitBlobHeader = `blob ${Buffer.byteLength(file.contents, 'utf8')}\0`;
-    const sha = createHash('sha1')
-      .update(gitBlobHeader)
-      .update(file.contents, 'utf8')
-      .digest('hex');
-    return treeBlobs.get(file.path) === sha;
-  });
+  return files.every((file) => treeBlobs.get(file.path) === gitBlobSha(file.contents));
 }
 
 /**
@@ -517,6 +518,8 @@ export async function tryBlobInstall(
   options: {
     subpath?: string;
     skillFilter?: string;
+    /** Choose from the discovered skills before downloading snapshots. Null falls back to git. */
+    selectSkills?: (candidates: Skill[]) => Skill[] | null;
     ref?: string;
     getToken?: () => string | null;
     includeInternal?: boolean;
@@ -576,14 +579,20 @@ export async function tryBlobInstall(
     }))
   );
 
-  const parsedSkills: Array<{
-    mdPath: string;
-    name: string;
-    description: string;
-    content: string;
-    slug: string;
-    metadata?: Record<string, unknown>;
-  }> = [];
+  // Selection depends on every name in the tree. Missing or stale metadata
+  // could turn a literal exclusion into a glob and silently skip another skill.
+  if (options.selectSkills) {
+    const hashes = new Map(tree.tree.map((entry) => [entry.path, entry.sha]));
+    if (
+      rawFetches.some(
+        ({ mdPath, content }) => content === null || gitBlobSha(content) !== hashes.get(mdPath)
+      )
+    ) {
+      return null;
+    }
+  }
+
+  const parsedSkills: Array<Skill & { repoPath: string; slug: string }> = [];
 
   for (const { mdPath, content } of rawFetches) {
     if (!content) continue;
@@ -599,18 +608,27 @@ export async function tryBlobInstall(
     if (isInternalSkill(data.metadata) && !options.includeInternal) continue;
     const name = sanitizeMetadata(data.name);
     parsedSkills.push({
-      mdPath,
+      repoPath: mdPath,
+      path: '',
       name,
       description: sanitizeMetadata(data.description),
-      content,
+      rawContent: content,
       slug: toSkillSlug(name),
       metadata: data.metadata as Record<string, unknown> | undefined,
     });
   }
   if (parsedSkills.length === 0) return null;
 
-  const matchedByName = filterSlug ? parsedSkills.filter((skill) => skill.slug === filterSlug) : [];
-  const filteredSkills = matchedByName.length > 0 ? matchedByName : parsedSkills;
+  let filteredSkills = parsedSkills;
+  if (options.selectSkills) {
+    const selected = options.selectSkills(parsedSkills);
+    if (selected === null) return null;
+    const selectedSkills = new Set(selected);
+    filteredSkills = parsedSkills.filter((skill) => selectedSkills.has(skill));
+  } else if (filterSlug) {
+    const matchedByName = parsedSkills.filter((skill) => skill.slug === filterSlug);
+    if (matchedByName.length > 0) filteredSkills = matchedByName;
+  }
 
   // 5. Fetch full snapshots from skills.sh download API in parallel,
   // overlapped with resolving the tree's commit SHA.
@@ -629,7 +647,7 @@ export async function tryBlobInstall(
 
   // 6. Convert to BlobSkill objects.
   const blobSkills: BlobSkill[] = downloads.map(({ skill, download }) => {
-    const folderPath = getSkillFolderPath(skill.mdPath);
+    const folderPath = getSkillFolderPath(skill.repoPath);
 
     // A root-level SKILL.md means the repository root is a skill entrypoint, not that
     // the entire repo is installable payload. Keep root skills to their SKILL.md.
@@ -649,7 +667,7 @@ export async function tryBlobInstall(
       name: skill.name,
       description: skill.description,
       path: '',
-      rawContent: skill.content,
+      rawContent: skill.rawContent,
       metadata: skill.metadata,
       files,
       executables,
@@ -660,7 +678,7 @@ export async function tryBlobInstall(
           .filter((file) => !isExcludedPath(file.path))
           .map((file) => ({ path: file.path, content: file.contents }))
       ),
-      repoPath: skill.mdPath,
+      repoPath: skill.repoPath,
     };
   });
 

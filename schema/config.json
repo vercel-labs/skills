@@ -69,6 +69,12 @@
       "default": false,
       "description": "Include skills marked metadata.internal."
     },
+    "exclude": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "default": [],
+      "description": "Skill names or glob patterns to skip when installing."
+    },
     "duplicates": {
       "type": "string",
       "enum": ["first", "error"],
