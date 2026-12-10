@@ -294,7 +294,9 @@ export async function findFlaggedAudits(
   const found = await mapConcurrent(
     [...byRepo],
     async ([repo, { parsed, skills }]) => {
-      if ((await lookupGitHubRepo(parsed))?.private !== false) return [];
+      const isPrivate = (await lookupGitHubRepo(parsed))?.private;
+      if (isPrivate === null) warn(diagnostics.SKILLS_AUDIT_SKIPPED({ source: repo }));
+      if (isPrivate !== false) return [];
       const audits = await fetchAuditData(repo, skills.map(auditSkillSlug));
       return skills.flatMap((skill): Array<[Skill, FlaggedSkillAudit]> => {
         const slug = auditSkillSlug(skill);

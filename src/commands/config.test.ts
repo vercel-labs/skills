@@ -208,4 +208,30 @@ describe('skills config CLI & integration', () => {
       source: 'local',
     });
   });
+
+  it('supports set/get/unset for wellKnown.maxIndexSize in both local and global config and enforces 64MiB cap', () => {
+    expect(cli(['config', 'get', 'wellKnown.maxIndexSize']).stdout.trim()).toBe('1MiB');
+
+    const setGlobal = cli(['config', 'set', '-g', 'wellKnown.maxIndexSize', '4MiB']);
+    expect(setGlobal.exitCode).toBe(0);
+    expect(cli(['config', 'get', 'wellKnown.maxIndexSize']).stdout.trim()).toBe('4MiB');
+
+    const setLocal = cli(['config', 'set', 'wellKnown.maxIndexSize', '8MiB']);
+    expect(setLocal.exitCode).toBe(0);
+    expect(cli(['config', 'get', 'wellKnown.maxIndexSize']).stdout.trim()).toBe('8MiB');
+
+    const listJson = JSON.parse(cli(['config', 'list', '--json']).stdout);
+    expect(listJson.effective['wellKnown.maxIndexSize']).toEqual({
+      value: '8MiB',
+      source: 'local',
+    });
+
+    const overCap = cli(['config', 'set', 'wellKnown.maxIndexSize', '65MiB']);
+    expect(overCap.exitCode).toBe(1);
+    expect(overCap.stderr).toContain('SKILLS_INVALID_OPTION_VALUE');
+
+    const unsetLocal = cli(['config', 'unset', 'wellKnown.maxIndexSize']);
+    expect(unsetLocal.exitCode).toBe(0);
+    expect(cli(['config', 'get', 'wellKnown.maxIndexSize']).stdout.trim()).toBe('4MiB');
+  });
 });

@@ -20,7 +20,7 @@ vi.mock('@clack/prompts', async (importOriginal) => {
     log: {
       info: noop,
       message: noop,
-      warn: noop,
+      warn: vi.fn(),
       error: (...a: unknown[]) => console.log('[clack.error]', ...a),
       step: noop,
       success: noop,
@@ -172,6 +172,21 @@ describe('--rename keeps the local alias out of audit and telemetry', () => {
       message: 'Proceed with installation?',
       initialValue: false,
     });
+  });
+
+  it('warns when GitHub cannot confirm the repo is public, but not for a private repo', async () => {
+    vi.mocked(prompts.log.warn).mockClear();
+    vi.mocked(lookupGitHubRepo).mockResolvedValueOnce({ private: true, fullName: null });
+    await runAdd(['owner/repo'], { yes: true, agent: ['codex'], skill: ['alpha'] });
+    expect(prompts.log.warn).not.toHaveBeenCalled();
+
+    vi.mocked(lookupGitHubRepo).mockResolvedValueOnce({ private: null, fullName: null });
+    await runAdd(['owner/repo'], { yes: true, agent: ['codex'], skill: ['alpha'] });
+
+    expect(fetchAuditData).not.toHaveBeenCalled();
+    expect(prompts.log.warn).toHaveBeenCalledWith(
+      expect.stringContaining('Skipped security assessments for owner/repo')
+    );
   });
 
   it('includes enriched security findings in --json output even with --rename', async () => {

@@ -627,6 +627,9 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
     let hasFlaggedRisk = false;
     try {
       auditData = await auditPromise;
+      if (canFetchAudit && (await repoInfoPromise)?.private === null) {
+        p.log.warn(formatError(diagnostics.SKILLS_AUDIT_SKIPPED({ source: auditRepo })));
+      }
       if (auditData && auditRepo) {
         hasFlaggedRisk = hasFlaggedAudits(auditData, auditSlugs);
         const securityLines = buildSecurityLines(

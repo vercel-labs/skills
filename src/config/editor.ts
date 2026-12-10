@@ -7,6 +7,7 @@ import { agents as agentConfigs } from '../agents/definitions.ts';
 import { diagnostics } from '../diagnostics.ts';
 import { splitExcludePatterns } from '../skills/discovery.ts';
 import { stripTerminalEscapes } from '../skills/sanitize.ts';
+import { WELLKNOWN_MAX_INDEX_EXPECTED, parseWellKnownMaxIndexBytes } from '../sources/wellknown.ts';
 import { CONFIG_SCHEMA_URL } from './paths.ts';
 import { CONFIG_KEY_PATHS, isGlobalOnlyKeyPath, type ConfigKeyPath } from './schema.ts';
 
@@ -153,6 +154,16 @@ export function parseConfigSetValue(key: ConfigKeyPath, rawValues: readonly stri
         throw diagnostics.SKILLS_INVALID_AGENTS({ invalid, valid });
       }
       return items;
+    }
+    case 'wellKnown.maxIndexSize': {
+      const value = single().trim();
+      if (parseWellKnownMaxIndexBytes(value) === null) {
+        throw diagnostics.SKILLS_INVALID_OPTION_VALUE({
+          option: key,
+          expected: WELLKNOWN_MAX_INDEX_EXPECTED,
+        });
+      }
+      return /^\d+$/.test(value) ? Number(value) : value;
     }
   }
 }
@@ -336,6 +347,10 @@ export function buildStarterConfigTemplate(scope: 'local' | 'global'): string {
       '#   exclude: []',
       '#   default: [claude-code]',
       '',
+      '# Well-known discovery endpoints (default: 1MiB, max: 64MiB)',
+      '# wellKnown:',
+      '#   maxIndexSize: 1MiB',
+      '',
     ].join('\n');
   }
 
@@ -365,6 +380,10 @@ export function buildStarterConfigTemplate(scope: 'local' | 'global'): string {
     '#   include: [claude-code, codex]',
     '#   exclude: []',
     '#   default: [claude-code]',
+    '',
+    '# Well-known discovery endpoints (default: 1MiB, max: 64MiB)',
+    '# wellKnown:',
+    '#   maxIndexSize: 1MiB',
     '',
   ].join('\n');
 }

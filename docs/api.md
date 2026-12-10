@@ -156,6 +156,7 @@ const config: SkillsConfig = {
   exclude: ['legacy-*'], // skill names or glob patterns to skip on install
   duplicates: 'first', // 'first' | 'error'
   symlinks: 'follow', // 'follow' | 'reject'
+  wellKnown: { maxIndexSize: '1MiB' }, // size string or positive integer bytes, up to 64MiB
   telemetry: true,
   agents: {
     include: ['claude-code', 'cursor'], // only these may be targeted

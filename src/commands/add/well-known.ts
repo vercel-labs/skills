@@ -211,6 +211,7 @@ const DISCOVERY_ERRORS = [
   [diagnostics.SKILLS_WELLKNOWN_DIGEST_MISMATCH, 'Integrity check failed'],
   [diagnostics.SKILLS_WELLKNOWN_SCOPE_NOT_FOUND, 'No matching skills'],
   [diagnostics.SKILLS_WELLKNOWN_INDEX_RATE_LIMITED, 'Well-known index rate limited'],
+  [diagnostics.SKILLS_WELLKNOWN_INDEX_TOO_LARGE, 'Well-known index too large'],
 ] as const;
 
 /**

@@ -16,7 +16,7 @@ vi.mock('node:child_process', async (importActual) => {
 });
 
 import { resetRepoTreeAuthState } from '../src/sources/blob.ts';
-import { isRepoPrivate } from '../src/sources/parser.ts';
+import { fetchGitHubRepoInfo, isRepoPrivate } from '../src/sources/parser.ts';
 
 function rateLimitResponse(): Response {
   return new Response(JSON.stringify({ message: 'API rate limit exceeded' }), {
@@ -58,5 +58,22 @@ describe('fetchGitHubRepoInfo', () => {
       expect.any(Object),
       expect.any(Function)
     );
+  });
+  it.each([
+    ['rate-limited with no fallback', rateLimitResponse()],
+    ['a server error', new Response('', { status: 502 })],
+    ['a network error', new TypeError('fetch failed')],
+  ])('reports unknown privacy when GitHub gives %s', async (_, outcome) => {
+    const fetchMock = vi.fn();
+    if (outcome instanceof Error) fetchMock.mockRejectedValue(outcome);
+    else fetchMock.mockResolvedValue(outcome);
+    vi.stubGlobal('fetch', fetchMock);
+    mockGhApi(Object.assign(new Error('spawn gh ENOENT'), { code: 'ENOENT' }));
+
+    await expect(fetchGitHubRepoInfo('owner', 'repo')).resolves.toEqual({
+      private: null,
+      fullName: null,
+    });
+    await expect(isRepoPrivate('owner', 'repo')).resolves.toBeNull();
   });
 });

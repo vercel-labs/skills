@@ -6,7 +6,12 @@ import { gzipSync } from 'node:zlib';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { installWellKnownSkillForAgent } from '../src/agents/installer.ts';
 import { diagnostics } from '../src/diagnostics.ts';
-import { WellKnownProvider, WellKnownScopeNotFoundError } from '../src/sources/wellknown.ts';
+import {
+  WellKnownProvider,
+  WellKnownScopeNotFoundError,
+  parseWellKnownMaxIndexBytes,
+  setWellKnownMaxIndexBytes,
+} from '../src/sources/wellknown.ts';
 import { createZip } from './fixtures/zip.ts';
 
 const SCHEMA_V2 = 'https://schemas.agentskills.io/discovery/0.2.0/schema.json';
@@ -55,7 +60,40 @@ function createTarGz(
   return new Uint8Array(gzipSync(Buffer.concat(chunks)));
 }
 
+const INDEXED_SKILL_MD = '---\nname: code-review\ndescription: Review code.\n---\n# Code Review';
+
+/** An index just over the default 1 MiB limit, with one otherwise valid skill. */
+function oversizedIndexResponse(): string {
+  return JSON.stringify({
+    $schema: SCHEMA_V2,
+    padding: 'x'.repeat(1024 * 1024),
+    skills: [
+      {
+        name: 'code-review',
+        type: 'skill-md',
+        description: 'Review code.',
+        url: '/skills/code-review/SKILL.md',
+        digest: digest(INDEXED_SKILL_MD),
+      },
+    ],
+  });
+}
+
+function mockOversizedIndex(): void {
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
+    const href = String(url);
+    if (href === 'https://example.com/.well-known/agent-skills/index.json') {
+      return response(oversizedIndexResponse());
+    }
+    if (href === 'https://example.com/skills/code-review/SKILL.md') {
+      return response(INDEXED_SKILL_MD);
+    }
+    return response('not found', { status: 404 });
+  });
+}
+
 afterEach(() => {
+  setWellKnownMaxIndexBytes(undefined);
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
 });
@@ -242,6 +280,102 @@ describe('WellKnownProvider', () => {
       expect(skills[0]!.files.get('SKILL.md')).toBe(skillMd);
     });
 
+    it('reads a larger index when maxIndexBytes option raises the limit', async () => {
+      mockOversizedIndex();
+
+      const skills = await provider.fetchAllSkills('https://example.com', {
+        maxIndexBytes: 2 * 1024 * 1024,
+      });
+      expect(skills).toHaveLength(1);
+      expect(skills[0]!.installName).toBe('code-review');
+    });
+
+    it('reads a larger index when CLI runtime limit is raised via setWellKnownMaxIndexBytes', async () => {
+      setWellKnownMaxIndexBytes(2 * 1024 * 1024);
+      mockOversizedIndex();
+
+      await expect(provider.fetchAllSkills('https://example.com')).resolves.toHaveLength(1);
+    });
+
+    it('ignores the removed SKILLS_MAX_INDEX_SIZE environment variable', async () => {
+      vi.stubEnv('SKILLS_MAX_INDEX_SIZE', '8MiB');
+      mockOversizedIndex();
+
+      await expect(provider.fetchAllSkills('https://example.com')).rejects.toMatchObject({
+        code: 'SKILLS_WELLKNOWN_INDEX_TOO_LARGE',
+        fix: expect.stringContaining('wellKnown.maxIndexSize'),
+      });
+    });
+
+    it.each([
+      ['2MiB', 2 * 1024 * 1024],
+      ['512KiB', 512 * 1024],
+      ['512KB', 512 * 1000],
+      ['1.5MiB', Math.floor(1.5 * 1024 * 1024)],
+      ['64MiB', 64 * 1024 * 1024],
+      ['2097152', 2097152],
+      [2097152, 2097152],
+      [64 * 1024 * 1024, 64 * 1024 * 1024],
+    ])('parseWellKnownMaxIndexBytes accepts %p -> %i', (input, expected) => {
+      expect(parseWellKnownMaxIndexBytes(input)).toBe(expected);
+    });
+
+    it.each([
+      'not-a-size',
+      '0',
+      '-1',
+      '1.5',
+      '1.5B',
+      '8XiB',
+      '8constructor',
+      '8__proto__',
+      '8toString',
+      'unlimited',
+      '65MiB',
+      '64.1MiB',
+      '1GiB',
+      '9999999999GiB',
+      0,
+      -1,
+      1.5,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      64 * 1024 * 1024 + 1,
+      null,
+      true,
+    ])('parseWellKnownMaxIndexBytes rejects invalid or over-cap value %p', (value) => {
+      expect(parseWellKnownMaxIndexBytes(value)).toBeNull();
+    });
+
+    it('preserves SKILLS_WELLKNOWN_INDEX_TOO_LARGE for a scoped index when a root index exists', async () => {
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
+        const href = String(url);
+        if (href === 'https://example.com/team/a/.well-known/agent-skills/index.json') {
+          return response(oversizedIndexResponse());
+        }
+        if (href === 'https://example.com/.well-known/agent-skills/index.json') {
+          return response({
+            $schema: SCHEMA_V2,
+            skills: [
+              {
+                name: 'root-skill',
+                type: 'skill-md',
+                description: 'Root skill.',
+                url: '/skills/root-skill/SKILL.md',
+                digest: digest(INDEXED_SKILL_MD),
+              },
+            ],
+          });
+        }
+        return response('not found', { status: 404 });
+      });
+
+      await expect(provider.fetchAllSkills('https://example.com/team/a')).rejects.toMatchObject({
+        code: 'SKILLS_WELLKNOWN_INDEX_TOO_LARGE',
+        why: expect.stringContaining('/team/a/.well-known/agent-skills/index.json'),
+      });
+    });
+
     it('supports v0.2.0 archive entries after digest verification', async () => {
       const archive = createTarGz({
         'SKILL.md': '---\nname: archive-skill\ndescription: Archive skill.\n---\n# Archive',
@@ -287,6 +421,28 @@ describe('WellKnownProvider', () => {
         caught = error;
       }
       expect(diagnostics.SKILLS_WELLKNOWN_ARCHIVE_TOO_LARGE.is(caught)).toBe(true);
+    });
+
+    it('rejects oversized index responses with a specific diagnostic', async () => {
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+        response('x'.repeat(2 * 1024 * 1024))
+      );
+
+      await expect(provider.fetchAllSkills('https://example.com')).rejects.toMatchObject({
+        code: 'SKILLS_WELLKNOWN_INDEX_TOO_LARGE',
+        why: expect.stringMatching(/agent-skills\/index\.json.*1 MiB/),
+        fix: expect.stringContaining('wellKnown.maxIndexSize'),
+      });
+    });
+
+    it('rejects an index whose declared content-length exceeds the limit', async () => {
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+        response('{}', { headers: { 'content-length': String(2 * 1024 * 1024) } })
+      );
+
+      await expect(provider.fetchAllSkills('https://example.com')).rejects.toMatchObject({
+        code: 'SKILLS_WELLKNOWN_INDEX_TOO_LARGE',
+      });
     });
 
     it.each(['tar.gz', 'zip'])(

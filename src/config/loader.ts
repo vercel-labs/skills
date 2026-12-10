@@ -9,6 +9,7 @@ import type {
   LoadConfigOptions,
   LoadConfigResult,
   SkillsConfig,
+  WellKnownConfig,
 } from '../api/types.ts';
 import { diagnostics, warn } from '../diagnostics.ts';
 import { stripTerminalEscapes } from '../skills/sanitize.ts';
@@ -120,6 +121,12 @@ function freezeAgents(agents: AgentsConfig): AgentsConfig {
   });
 }
 
+function freezeWellKnown(wellKnown: WellKnownConfig): WellKnownConfig {
+  return Object.freeze({
+    ...(wellKnown.maxIndexSize !== undefined && { maxIndexSize: wellKnown.maxIndexSize }),
+  });
+}
+
 function mergeLayerInto(
   target: SkillsConfig,
   origins: Record<string, ConfigValueSource>,
@@ -184,6 +191,15 @@ function mergeLayerInto(
       origins['agents.default'] = source;
     }
     target.agents = merged;
+  }
+
+  if (incoming.wellKnown !== undefined) {
+    const merged: WellKnownConfig = { ...(target.wellKnown ?? {}) };
+    if (incoming.wellKnown.maxIndexSize !== undefined) {
+      merged.maxIndexSize = incoming.wellKnown.maxIndexSize;
+      origins['wellKnown.maxIndexSize'] = source;
+    }
+    target.wellKnown = merged;
   }
 }
 
@@ -253,6 +269,7 @@ export async function loadConfigLayers(
     'agents.include': 'default',
     'agents.exclude': 'default',
     'agents.default': 'default',
+    'wellKnown.maxIndexSize': 'default',
   };
   const sources: { local?: string; global?: string; file?: string } = {};
 
@@ -311,6 +328,7 @@ export async function loadConfigLayers(
     ...(merged.duplicates !== undefined && { duplicates: merged.duplicates }),
     ...(merged.symlinks !== undefined && { symlinks: merged.symlinks }),
     ...(merged.agents !== undefined && { agents: freezeAgents(merged.agents) }),
+    ...(merged.wellKnown !== undefined && { wellKnown: freezeWellKnown(merged.wellKnown) }),
   });
 
   return Object.freeze({
@@ -363,6 +381,8 @@ export function getEffectiveConfigValue(config: SkillsConfig, key: string): unkn
       return config.agents?.exclude ?? [];
     case 'agents.default':
       return config.agents?.default ?? [];
+    case 'wellKnown.maxIndexSize':
+      return config.wellKnown?.maxIndexSize ?? DEFAULT_CONFIG_VALUES.wellKnown.maxIndexSize;
     default:
       return undefined;
   }
@@ -403,6 +423,8 @@ export function getRawConfigValue(config: SkillsConfig, key: string): unknown {
       return config.agents?.exclude;
     case 'agents.default':
       return config.agents?.default;
+    case 'wellKnown.maxIndexSize':
+      return config.wellKnown?.maxIndexSize;
     default:
       return undefined;
   }

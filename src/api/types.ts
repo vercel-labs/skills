@@ -39,6 +39,17 @@ export interface AuditConfig {
   exclude?: readonly string[];
 }
 
+/** Well-known discovery endpoint settings. */
+export interface WellKnownConfig {
+  /**
+   * Maximum well-known `index.json` response size. Accepts a byte size string
+   * (`B`, `KB`, `KiB`, `MB`, `MiB`, `GB`, `GiB`, e.g. `'8MiB'`, `'512KiB'`) or a
+   * positive integer byte count, up to `64MiB` (`67108864` bytes).
+   * @default '1MiB'
+   */
+  maxIndexSize?: string | number;
+}
+
 /** Where a resolved config value came from. */
 export type ConfigValueSource = 'local' | 'global' | 'env' | 'file' | 'default';
 
@@ -81,6 +92,8 @@ export interface InstallSettings {
    * symlink. @default 'follow'
    */
   symlinks?: 'follow' | 'reject';
+  /** Well-known discovery endpoint settings. */
+  wellKnown?: WellKnownConfig;
 }
 
 /** Which agents may be targeted, and which ones to target when a call names none. */
@@ -266,6 +279,8 @@ export interface ResolveOptions extends BaseOptions {
   ref?: string;
   fullDepth?: boolean;
   includeInternal?: boolean;
+  /** Well-known discovery endpoint settings. */
+  wellKnown?: WellKnownConfig;
 }
 
 export interface InstallOptions extends BaseOptions, InstallSettings {
