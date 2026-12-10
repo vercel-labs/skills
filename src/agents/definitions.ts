@@ -1,5 +1,5 @@
 import { homedir, platform } from 'os';
-import { join } from 'path';
+import { dirname, join, resolve } from 'path';
 import { existsSync, readFileSync, readdirSync } from 'fs';
 import { sanitizeName } from '../skills/sanitize.ts';
 import type { AgentConfig, AgentType } from '../types.ts';
@@ -66,10 +66,57 @@ function packageJsonHasDependency(packageJsonPath: string, dependencyName: strin
   }
 }
 
+// Only expand a standalone home prefix; paths such as ~other-user stay literal.
+function expandHomePrefix(value: string, homeDir: string): string {
+  if (value === '~') return homeDir;
+  if (value.startsWith('~/') || value.startsWith('~\\')) {
+    return join(homeDir, ...value.slice(2).split(/[/\\]+/));
+  }
+  return value;
+}
+
+function getQwenHome(home: string): string {
+  // Qwen resolves QWEN_HOME against cwd, without trimming or expanding env variables.
+  return process.env.QWEN_HOME
+    ? resolve(expandHomePrefix(process.env.QWEN_HOME, home))
+    : join(home, '.qwen');
+}
+
+function getHermesHome(home: string): string {
+  const env = process.env;
+  const isWin = platform() === 'win32';
+  const override = env.HERMES_HOME?.trim();
+  if (override) {
+    // Hermes applies expandvars before expanduser. Leave undefined variables literal.
+    const lookup = (name: string) => (Object.hasOwn(env, name) ? env[name] : undefined);
+    let expanded = override.replace(
+      /\$(?:\{([^}]+)\}|(\w+))/g,
+      (match, braced, name) => lookup(braced ?? name) ?? match
+    );
+    if (isWin) {
+      expanded = expanded.replace(/%([^%]+)%/g, (match, name) => lookup(name) ?? match);
+    }
+    return expandHomePrefix(expanded, home);
+  }
+  const suffix = env.HERMES_DATA_DIR_SUFFIX ?? '';
+  return isWin
+    ? join(env.LOCALAPPDATA?.trim() || join(home, 'AppData', 'Local'), `hermes${suffix}`)
+    : join(home, `.hermes${suffix}`);
+}
+
 export function getOpenClawGlobalSkillsDir(
   homeDir = homedir(),
   pathExists: (path: string) => boolean = existsSync
 ) {
+  const overrideHome = process.env.OPENCLAW_HOME?.trim();
+  if (overrideHome && overrideHome !== 'undefined' && overrideHome !== 'null') {
+    homeDir = resolve(expandHomePrefix(overrideHome, homeDir));
+  }
+  const stateDir = process.env.OPENCLAW_STATE_DIR?.trim();
+  if (stateDir) {
+    return join(resolve(expandHomePrefix(stateDir, homeDir)), 'skills');
+  }
+  // Preserve legacy discovery only when no explicit state directory was selected.
   if (pathExists(join(homeDir, '.openclaw'))) {
     return join(homeDir, '.openclaw/skills');
   }
@@ -287,10 +334,7 @@ const AGENT_SPECS: Record<AgentType, AgentSpec> = {
     displayName: 'OpenClaw',
     skillsDir: 'skills',
     globalSkillsDir: ({ home }) => getOpenClawGlobalSkillsDir(home),
-    detect: ({ home }) =>
-      existsSync(join(home, '.openclaw')) ||
-      existsSync(join(home, '.clawdbot')) ||
-      existsSync(join(home, '.moltbot')),
+    detect: ({ home }) => existsSync(dirname(getOpenClawGlobalSkillsDir(home))),
   },
   cline: {
     displayName: 'Cline',
@@ -460,8 +504,8 @@ const AGENT_SPECS: Record<AgentType, AgentSpec> = {
   'hermes-agent': {
     displayName: 'Hermes Agent',
     skillsDir: '.hermes/skills',
-    globalSkillsDir: ({ home }) => join(envHome('HERMES_HOME', '.hermes', home), 'skills'),
-    detect: ({ home }) => existsSync(envHome('HERMES_HOME', '.hermes', home)),
+    globalSkillsDir: ({ home }) => join(getHermesHome(home), 'skills'),
+    detect: ({ home }) => existsSync(getHermesHome(home)),
   },
   'inference-sh': {
     displayName: 'inference.sh',
@@ -611,8 +655,8 @@ const AGENT_SPECS: Record<AgentType, AgentSpec> = {
   'qwen-code': {
     displayName: 'Qwen Code',
     skillsDir: '.qwen/skills',
-    globalSkillsDir: '.qwen/skills',
-    detect: '.qwen',
+    globalSkillsDir: ({ home }) => join(getQwenHome(home), 'skills'),
+    detect: ({ home }) => existsSync(getQwenHome(home)),
   },
   replit: {
     displayName: 'Replit',
