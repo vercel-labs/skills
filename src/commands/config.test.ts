@@ -190,4 +190,63 @@ describe('skills config CLI & integration', () => {
     expect(listProject.exitCode).toBe(0);
     expect(JSON.parse(listProject.stdout)).toEqual([]);
   });
+
+  it('strips terminal escape sequences from non-JSON `config get` and `config list` while keeping `--json` lossless', () => {
+    const ansiPattern = '\x1b[31mdanger-*\x1b[0m';
+    const osc52Pattern = '\x1b]52;c;cHduZWQ=\x07draft-skill';
+    writeFileSync(
+      join(projectDir, 'skills.config.yaml'),
+      [
+        'exclude:',
+        '  - "\\x1b[31mdanger-*\\x1b[0m"',
+        '  - "\\x1b]52;c;cHduZWQ=\\x07draft-skill"',
+      ].join('\n') + '\n'
+    );
+
+    const getEffective = cli(['config', 'get', 'exclude']);
+    expect(getEffective.exitCode).toBe(0);
+    expect(getEffective.stdout).not.toContain('\x1b');
+    expect(getEffective.stdout).not.toContain('\x07');
+    expect(getEffective.stdout).not.toContain('cHduZWQ=');
+    expect(getEffective.stdout.trim().split('\n')).toEqual(['danger-*', 'draft-skill']);
+
+    const getLocal = cli(['config', 'get', 'exclude', '--local']);
+    expect(getLocal.exitCode).toBe(0);
+    expect(getLocal.stdout).not.toContain('\x1b');
+    expect(getLocal.stdout).not.toContain('\x07');
+    expect(getLocal.stdout).not.toContain('cHduZWQ=');
+    expect(getLocal.stdout.trim().split('\n')).toEqual(['danger-*', 'draft-skill']);
+
+    const listEffective = cli(['config', 'list']);
+    expect(listEffective.exitCode).toBe(0);
+    expect(listEffective.stdout).not.toContain('\x1b[31m');
+    expect(listEffective.stdout).not.toContain(']52;c;');
+    expect(listEffective.stdout).not.toContain('\x07');
+    expect(listEffective.stdout).not.toContain('cHduZWQ=');
+    expect(listEffective.stdout).toContain('danger-*, draft-skill');
+
+    const listLocal = cli(['config', 'list', '--local']);
+    expect(listLocal.exitCode).toBe(0);
+    expect(listLocal.stdout).not.toContain('\x1b[31m');
+    expect(listLocal.stdout).not.toContain(']52;c;');
+    expect(listLocal.stdout).not.toContain('\x07');
+    expect(listLocal.stdout).not.toContain('cHduZWQ=');
+    expect(listLocal.stdout).toContain('danger-*, draft-skill');
+
+    const getJson = cli(['config', 'get', 'exclude', '--json']);
+    expect(getJson.exitCode).toBe(0);
+    expect(JSON.parse(getJson.stdout)).toEqual({
+      key: 'exclude',
+      value: [ansiPattern, osc52Pattern],
+      source: 'local',
+    });
+
+    const getLocalJson = cli(['config', 'get', 'exclude', '--local', '--json']);
+    expect(getLocalJson.exitCode).toBe(0);
+    expect(JSON.parse(getLocalJson.stdout)).toEqual({
+      key: 'exclude',
+      value: [ansiPattern, osc52Pattern],
+      source: 'local',
+    });
+  });
 });
