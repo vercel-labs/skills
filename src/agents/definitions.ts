@@ -677,6 +677,13 @@ export const agents: Record<AgentType, AgentConfig> = {
       return existsSync(join(home, '.roo'));
     },
   },
+  san: {
+    name: 'san',
+    displayName: 'San',
+    skillsDir: '.san/skills',
+    globalSkillsDir: join(home, '.san/skills'),
+    detectInstalled: async () => existsSync(join(home, '.san')),
+  },
   'sarvam-code': {
     name: 'sarvam-code',
     displayName: 'Sarvam Code',
