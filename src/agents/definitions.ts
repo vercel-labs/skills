@@ -75,49 +75,44 @@ function expandHomePrefix(value: string, homeDir: string): string {
   return value;
 }
 
-export function getQwenHome(homeDir = homedir(), env: NodeJS.ProcessEnv = process.env): string {
+function getQwenHome(home: string): string {
   // Qwen resolves QWEN_HOME against cwd, without trimming or expanding env variables.
-  return env.QWEN_HOME ? resolve(expandHomePrefix(env.QWEN_HOME, homeDir)) : join(homeDir, '.qwen');
+  return process.env.QWEN_HOME
+    ? resolve(expandHomePrefix(process.env.QWEN_HOME, home))
+    : join(home, '.qwen');
 }
 
-export function getHermesHome(
-  homeDir = homedir(),
-  env: NodeJS.ProcessEnv = process.env,
-  currentPlatform: NodeJS.Platform = platform()
-): string {
+function getHermesHome(home: string): string {
+  const env = process.env;
+  const isWin = platform() === 'win32';
   const override = env.HERMES_HOME?.trim();
   if (override) {
     // Hermes applies expandvars before expanduser. Leave undefined variables literal.
-    const readEnv = (name: string): string | undefined =>
-      Object.hasOwn(env, name) ? env[name] : undefined;
-    const expanded = override.replace(
+    const lookup = (name: string) => (Object.hasOwn(env, name) ? env[name] : undefined);
+    let expanded = override.replace(
       /\$(?:\{([^}]+)\}|(\w+))/g,
-      (match, braced, name) => readEnv(braced ?? name) ?? match
+      (match, braced, name) => lookup(braced ?? name) ?? match
     );
-    const platformExpanded =
-      currentPlatform === 'win32'
-        ? expanded.replace(/%([^%]+)%/g, (match, name) => readEnv(name) ?? match)
-        : expanded;
-    return expandHomePrefix(platformExpanded, homeDir);
+    if (isWin) {
+      expanded = expanded.replace(/%([^%]+)%/g, (match, name) => lookup(name) ?? match);
+    }
+    return expandHomePrefix(expanded, home);
   }
   const suffix = env.HERMES_DATA_DIR_SUFFIX ?? '';
-  if (currentPlatform === 'win32') {
-    const localAppData = env.LOCALAPPDATA?.trim() || join(homeDir, 'AppData', 'Local');
-    return join(localAppData, `hermes${suffix}`);
-  }
-  return join(homeDir, `.hermes${suffix}`);
+  return isWin
+    ? join(env.LOCALAPPDATA?.trim() || join(home, 'AppData', 'Local'), `hermes${suffix}`)
+    : join(home, `.hermes${suffix}`);
 }
 
 export function getOpenClawGlobalSkillsDir(
   homeDir = homedir(),
-  pathExists: (path: string) => boolean = existsSync,
-  env: NodeJS.ProcessEnv = process.env
+  pathExists: (path: string) => boolean = existsSync
 ) {
-  const overrideHome = env.OPENCLAW_HOME?.trim();
+  const overrideHome = process.env.OPENCLAW_HOME?.trim();
   if (overrideHome && overrideHome !== 'undefined' && overrideHome !== 'null') {
     homeDir = resolve(expandHomePrefix(overrideHome, homeDir));
   }
-  const stateDir = env.OPENCLAW_STATE_DIR?.trim();
+  const stateDir = process.env.OPENCLAW_STATE_DIR?.trim();
   if (stateDir) {
     return join(resolve(expandHomePrefix(stateDir, homeDir)), 'skills');
   }
