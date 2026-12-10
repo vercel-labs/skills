@@ -750,6 +750,19 @@ export const agents: Record<AgentType, AgentConfig> = {
       return existsSync(join(home, '.codeium/windsurf'));
     },
   },
+  'wp-studio': {
+    name: 'wp-studio',
+    displayName: 'WordPress Studio',
+    skillsDir: '.agents/skills',
+    // WordPress Studio loads global skills only from ~/.studio/skills;
+    // skills in ~/.agents/skills must be explicitly linked in Studio settings.
+    globalSkillsDir: join(home, '.studio/skills'),
+    globalReadsCanonical: false,
+    showInUniversalPrompt: false,
+    detectInstalled: async () => {
+      return existsSync(join(home, '.studio'));
+    },
+  },
   zed: {
     name: 'zed',
     displayName: 'Zed',
