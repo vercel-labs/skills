@@ -208,6 +208,26 @@ Instructions here.
     expect(result.exitCode).toBe(0);
   });
 
+  it('does not install into a bare data/ folder with --all (#1356)', () => {
+    const skillDir = join(testDir, 'skills', 'my-skill');
+    mkdirSync(skillDir, { recursive: true });
+    writeFileSync(
+      join(skillDir, 'SKILL.md'),
+      `---
+name: my-skill
+description: My test skill
+---
+`
+    );
+    const projectDir = join(testDir, 'project');
+    mkdirSync(join(projectDir, 'data'), { recursive: true });
+
+    const result = runCli(['add', testDir, '--all'], projectDir);
+    expect(result.exitCode).toBe(0);
+    expect(existsSync(join(projectDir, '.agents', 'skills', 'my-skill', 'SKILL.md'))).toBe(true);
+    expect(existsSync(join(projectDir, 'data', 'skills'))).toBe(false);
+  });
+
   it('records a global install from a local path in the global skill lock', () => {
     const skillDir = join(testDir, 'skills', 'my-skill');
     mkdirSync(skillDir, { recursive: true });

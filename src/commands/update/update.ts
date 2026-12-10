@@ -86,7 +86,12 @@ import {
   type DiscoveredSkillLocation,
   type SkillLocationResolution,
 } from './relocation.ts';
-import { getCanonicalPath, getInstallPath, listInstalledSkills } from '../../agents/installer.ts';
+import {
+  getCanonicalPath,
+  getInstallPath,
+  listInstalledSkills,
+  shouldSkipProjectAgentDir,
+} from '../../agents/installer.ts';
 import { verifyCliArgs } from '../args.ts';
 import {
   wellKnownProvider,
@@ -1944,9 +1949,9 @@ async function updateScopeSkills(
     }
     const targetParts = Object.entries(agents)
       .filter(
-        ([agentType, config]) =>
+        ([agentType]) =>
           !isUniversalAgent(agentType as AgentType) &&
-          existsSync(join(cwd, config.skillsDir.split('/')[0]!))
+          !shouldSkipProjectAgentDir(agentType as AgentType, false, cwd, false)
       )
       .map(([, config]) => config.displayName);
     if (existsSync(join(cwd, '.agents'))) targetParts.unshift('Universal');

@@ -105,6 +105,11 @@ export interface AgentConfig {
   globalSkillsDir: string | undefined;
   /** `cwd` is the project directory for agents detected by project markers. */
   detectInstalled: (cwd?: string) => Promise<boolean>;
+  /**
+   * Custom check for whether this agent is present in a project directory.
+   * Defaults to checking that the top-level directory of `skillsDir` exists in `cwd`.
+   */
+  detectProject?: (cwd: string) => boolean;
   /** Whether to show this agent in the universal agents list. Defaults to true. */
   showInUniversalList?: boolean;
   /** Whether to display this universal agent in the interactive locked section. Defaults to true. */
