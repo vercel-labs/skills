@@ -3,7 +3,12 @@ import { pc } from '../../ui/color.ts';
 import { parseSource } from '../../sources/parser.ts';
 import { searchMultiselect } from '../../ui/search-multiselect.ts';
 import { diagnostics, formatError } from '../../diagnostics.ts';
-import { getSkillDisplayName, isSkillGlob, matchSkillGlob } from '../../skills/discovery.ts';
+import {
+  getSkillDisplayName,
+  isSkillGlob,
+  matchSkillExclusions,
+  matchSkillGlob,
+} from '../../skills/discovery.ts';
 import { getCanonicalPath, getInstallPath, type InstallMode } from '../../agents/installer.ts';
 import {
   wellKnownProvider,
@@ -84,7 +89,7 @@ async function computeFetchedSkillTreeHash(skill: Skill): Promise<string | null>
 async function installPackPointerSkills(
   skills: WellKnownSkill[],
   options: {
-    agents: AgentType[];
+    targets: targets.InstallTarget[];
     global: boolean;
     mode: InstallMode;
     createMissingAgentRoot: (agent: AgentType) => boolean;
@@ -121,10 +126,11 @@ async function installPackPointerSkills(
   const fetchedSources = await pipeline.fetchSources(requests);
   const summaryLines: string[] = [];
 
-  const { agents, global, mode, createMissingAgentRoot, metadata } = options;
+  const { targets: installTargets, global, mode, createMissingAgentRoot, metadata } = options;
+  const targetAgents = [...new Set(installTargets.map((target) => target.agent))];
   const placement: pipeline.InstallPlacement = {
     global,
-    targets: agents.map((agent) => ({ agent })),
+    targets: installTargets,
     mode,
     createMissingAgentRoot,
   };
@@ -177,7 +183,7 @@ async function installPackPointerSkills(
       const installedSkills = outcome.installed.map(({ skill }) => skill);
       const isPrivate = pipeline.isSourcePrivate(repo).catch(() => null);
       await pipeline.trackSourceInstall(source, installedSkills, {
-        agents,
+        agents: targetAgents,
         global,
         metadata,
         isPrivate,
@@ -241,12 +247,24 @@ export async function handleWellKnownSkills(
     return null;
   }
 
+  const excluded = matchSkillExclusions(discoveredSkills, options.exclude, (skill) => [
+    skill.name,
+    skill.installName,
+  ]);
+  const requested = options.skill?.includes('*') ? [] : (options.skill ?? []);
+  const availableSkills = discoveredSkills.filter((skill) => !excluded.has(skill));
+  if (availableSkills.length === 0 && (options.list || requested.length === 0)) {
+    spinner.stop('All discovered skills were excluded');
+    p.outro('All discovered skills were excluded; nothing was installed.');
+    process.exit(0);
+  }
+
   spinner.stop(
-    `Found ${pc.green(discoveredSkills.length)} skill${discoveredSkills.length > 1 ? 's' : ''}`
+    `Found ${pc.green(availableSkills.length)} skill${availableSkills.length > 1 ? 's' : ''}`
   );
 
   // Log discovered skills
-  for (const skill of discoveredSkills) {
+  for (const skill of availableSkills) {
     p.log.info(`Skill: ${pc.cyan(skill.installName)}`);
     p.log.message(pc.dim(skill.description));
     if (skill.filePaths.length > 1) {
@@ -256,7 +274,7 @@ export async function handleWellKnownSkills(
 
   if (options.list) {
     output.showSkillList(
-      discoveredSkills.map((skill) => ({
+      availableSkills.map((skill) => ({
         label: skill.installName,
         description: skill.description,
         extra: skill.filePaths.length > 1 ? `Files: ${skill.filePaths.length}` : undefined,
@@ -269,19 +287,9 @@ export async function handleWellKnownSkills(
   const isPack = isPackUrl(url);
   let selectedEntries: DiscoveredWellKnownSkill[];
 
-  if (
-    options.skill?.includes('*') ||
-    (!options.skill?.length && (discoveredSkills.length === 1 || options.yes))
-  ) {
-    // --skill '*' or non-interactive / single skill selects all skills
-    selectedEntries = discoveredSkills;
-    output.logAutoSelectedSkills(
-      discoveredSkills.map((skill) => ({
-        label: skill.installName,
-        description: skill.description,
-      }))
-    );
-  } else if (options.skill?.length) {
+  if (requested.length > 0) {
+    // Resolve selectors against the complete source, so an excluded exact
+    // match is not replaced by a glob match.
     const matchSelector = (selector: string): DiscoveredWellKnownSkill[] => {
       const lower = selector.toLowerCase();
       const exactMatches = discoveredSkills.filter(
@@ -290,19 +298,33 @@ export async function handleWellKnownSkills(
       if (exactMatches.length > 0 || !isSkillGlob(selector)) return exactMatches;
       return matchSkillGlob(discoveredSkills, selector, (skill) => [skill.installName, skill.name]);
     };
-    const matched = new Set(options.skill.flatMap(matchSelector));
-    selectedEntries = discoveredSkills.filter((skill) => matched.has(skill));
+    const matched = new Set(requested.flatMap(matchSelector));
+    selectedEntries = availableSkills.filter((skill) => matched.has(skill));
+
     if (selectedEntries.length === 0) {
+      const missing = requested.filter((selector) => matchSelector(selector).length === 0);
+      if (missing.length === 0) {
+        p.outro('All requested skills were excluded; nothing was installed.');
+        process.exit(0);
+      }
       failAndExit(
         diagnostics.SKILLS_NO_MATCHING_SKILLS({
-          requested: options.skill,
-          available: discoveredSkills.map((skill) => skill.installName),
+          requested: missing,
+          available: availableSkills.map((skill) => skill.installName),
         })
       );
     }
+  } else if (options.skill?.includes('*') || availableSkills.length === 1 || options.yes) {
+    selectedEntries = availableSkills;
+    output.logAutoSelectedSkills(
+      availableSkills.map((skill) => ({
+        label: skill.installName,
+        description: skill.description,
+      }))
+    );
   } else {
     // Prompt user to select skills
-    const items = discoveredSkills.map((skill) => ({
+    const items = availableSkills.map((skill) => ({
       value: skill,
       label: skill.installName,
       hint:
@@ -311,7 +333,7 @@ export async function handleWellKnownSkills(
     const selected = await searchMultiselect({
       message: 'Select skills to install',
       items,
-      initialSelected: isPack ? discoveredSkills : undefined,
+      initialSelected: isPack ? availableSkills : undefined,
       required: true,
       maxVisible: 20,
       selectAll: true,
@@ -348,21 +370,28 @@ export async function handleWellKnownSkills(
   }
 
   const chosen = await targets.chooseTargetAgents(options, spinner);
-  const { targetAgents, installGlobally } = await targets.finalizeTargetAgents(chosen, {
-    yes: options.yes,
-    explicitlySelected,
-  });
+  const { targetAgents, installTargets, installGlobally } = await targets.finalizeTargetAgents(
+    chosen,
+    {
+      yes: options.yes,
+      subagent: options.subagent,
+      explicitlySelected,
+    }
+  );
 
   // Surface an unusable lock before touching disk rather than after installing.
   if (!installGlobally) await readLocalLock();
 
   const updateNotice = output.startUpdateNotice(installGlobally, selectedSkills);
-  const installTargets = targetAgents.map((agent) => ({ agent }));
   const cwd = process.cwd();
-  const { mode: installMode } = await targets.resolveInstallMode(installTargets, installGlobally, {
-    copy: options.copy,
-    yes: options.yes,
-  });
+  const { mode: installMode, lockedMode: lockedInstallMode } = await targets.resolveInstallMode(
+    installTargets,
+    installGlobally,
+    {
+      copy: options.copy,
+      yes: options.yes,
+    }
+  );
 
   // Build installation summary and check for overwrites / category directory conflicts
   const summaryItems = selectedSkills.map((skill) => {
@@ -378,7 +407,7 @@ export async function handleWellKnownSkills(
     installMode,
     installGlobally,
     cwd,
-    { interactive: !options.yes, useAgentLines: true }
+    { interactive: !options.yes }
   );
 
   await targets.confirmProceed(options.yes);
@@ -394,7 +423,7 @@ export async function handleWellKnownSkills(
   // skill always installs from the pack's copy.
   if (isPack && renamedFrom === undefined) {
     const installedFromSource = await installPackPointerSkills(selectedSkills, {
-      agents: targetAgents,
+      targets: installTargets,
       global: installGlobally,
       mode: installMode,
       createMissingAgentRoot,
@@ -403,7 +432,9 @@ export async function handleWellKnownSkills(
     if (shouldUpdateGitignore && !installGlobally && installedFromSource.size > 0) {
       const writtenPaths = [...installedFromSource].flatMap((skill) => [
         getCanonicalPath(skill.installName, { cwd }),
-        ...targetAgents.map((agent) => getInstallPath(skill.installName, agent, { cwd })),
+        ...installTargets.map((target) =>
+          getInstallPath(skill.installName, target.agent, { cwd, subagent: target.subagent })
+        ),
       ]);
       await output.applyAddGitignore(cwd, writtenPaths);
     }
@@ -434,7 +465,8 @@ export async function handleWellKnownSkills(
     targets: installTargets,
     mode: installMode,
     createMissingAgentRoot,
-    skip: (skill, target) => !!plan.categoryConflicts.get(skill.name)?.has(target.agent),
+    skip: (skill, target) =>
+      !!plan.categoryConflicts.get(skill.name)?.has(targets.targetKey(target)),
   });
   spinner.stop('Installation complete');
   logInfo();
@@ -460,17 +492,17 @@ export async function handleWellKnownSkills(
       const installedWellKnown = sourceSkills
         .filter((skill) => successfulSkillNames.has(skill.name))
         .map((skill) => ({ skill, hash: '' }));
-      await pipeline.recordGlobalWellKnownLock(
-        url,
-        installedWellKnown,
-        pipeline.createLockWriteFailureHandler(getSkillLockPath())
-      );
+      await pipeline.recordGlobalWellKnownLock(url, installedWellKnown, {
+        ...lockedInstallMode,
+        onWriteFailure: pipeline.createLockWriteFailureHandler(getSkillLockPath()),
+      });
     } else {
       // Add to local lock file for project-scoped installs
       const writtenResults = successful.filter((result) => !result.skipped || result.canonicalPath);
       const installed = await pipeline.collectInstalled(sourceSkills, writtenResults);
       await pipeline.recordProjectLock(wellKnownSource, installed, undefined, {
         cwd,
+        ...lockedInstallMode,
         onWriteFailure: pipeline.createLockWriteFailureHandler(getLocalLockPath(cwd)),
       });
       // Update .gitignore for project-scoped installs when --gitignore or config `gitignore: always` is set

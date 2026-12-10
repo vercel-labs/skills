@@ -330,6 +330,31 @@ describe('update-source', () => {
       ).toBe('skills/skill-a');
     });
 
+    it('strips lowercase and mixed-case skill.md filenames when deriving subpaths', () => {
+      expect(
+        buildUpdateInstallSource({
+          source: 'owner/repo',
+          sourceType: 'github',
+          skillPath: 'logs-support/skill.md',
+        })
+      ).toBe('owner/repo/logs-support');
+      expect(
+        buildUpdateInstallSource({
+          source: 'owner/repo',
+          sourceType: 'github',
+          skillPath: 'skill.md',
+        })
+      ).toBe('owner/repo');
+      expect(
+        lockedSubpathForUpdate({
+          source: 'owner/repo',
+          sourceUrl: 'https://gitea.example.com/owner/repo.git',
+          sourceType: 'git',
+          skillPath: 'skills/skill-a/Skill.md',
+        })
+      ).toBe('skills/skill-a');
+    });
+
     it('returns undefined for a skill at the repository root', () => {
       expect(
         lockedSubpathForUpdate({

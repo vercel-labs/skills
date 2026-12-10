@@ -3,7 +3,11 @@
  * and sanitize skill names into safe filesystem directory names.
  */
 
-const GRAPHEME_SEGMENTER = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+let graphemeSegmenter: Intl.Segmenter | undefined;
+
+function getGraphemeSegmenter(): Intl.Segmenter {
+  return (graphemeSegmenter ??= new Intl.Segmenter(undefined, { granularity: 'grapheme' }));
+}
 
 /**
  * Strip all terminal escape sequences and dangerous control characters from untrusted input.
@@ -143,7 +147,7 @@ function sanitizeNonAsciiName(normalized: string): string {
 
   let result = '';
   let byteLength = 0;
-  for (const { segment } of GRAPHEME_SEGMENTER.segment(cleaned)) {
+  for (const { segment } of getGraphemeSegmenter().segment(cleaned)) {
     byteLength += Buffer.byteLength(segment);
     if (byteLength > 255) break;
     result += segment;
