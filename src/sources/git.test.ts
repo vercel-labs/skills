@@ -25,6 +25,7 @@ import {
   isGitHubSsoAuthError,
   isMissingRefError,
   listMappedSubmodulePaths,
+  normalizeSparseSubpath,
   parseGitHubRepoUrl,
 } from './git.ts';
 
@@ -750,5 +751,36 @@ describe('isMissingRefError', () => {
   it('does not match unrelated errors', () => {
     expect(isMissingRefError('fatal: Authentication failed')).toBe(false);
     expect(isMissingRefError('fatal: unable to access: timed out')).toBe(false);
+  });
+});
+
+describe('normalizeSparseSubpath', () => {
+  it('trims leading and trailing slashes from valid subpaths', () => {
+    expect(normalizeSparseSubpath('skills/my-skill')).toBe('skills/my-skill');
+    expect(normalizeSparseSubpath('/skills/my-skill/')).toBe('skills/my-skill');
+    expect(normalizeSparseSubpath('///skills/my-skill///')).toBe('skills/my-skill');
+  });
+
+  it('rejects empty, malformed, traversal, and excessively long subpaths', () => {
+    expect(normalizeSparseSubpath(undefined)).toBeNull();
+    expect(normalizeSparseSubpath('')).toBeNull();
+    expect(normalizeSparseSubpath('///')).toBeNull();
+    expect(normalizeSparseSubpath('skills//my-skill')).toBeNull();
+    expect(normalizeSparseSubpath('skills/./my-skill')).toBeNull();
+    expect(normalizeSparseSubpath('skills/../my-skill')).toBeNull();
+    expect(normalizeSparseSubpath('-leading-dash')).toBeNull();
+    expect(normalizeSparseSubpath('skills\\my-skill')).toBeNull();
+    expect(normalizeSparseSubpath('skills/bad\x00path')).toBeNull();
+    expect(normalizeSparseSubpath('a'.repeat(4097))).toBeNull();
+  });
+
+  it('rejects long internal slash runs followed by a non-slash in linear time', () => {
+    const withinLimit = `a${'/'.repeat(4000)}b`;
+    const overLimit = `a${'/'.repeat(100_000)}b`;
+
+    const start = performance.now();
+    expect(normalizeSparseSubpath(withinLimit)).toBeNull();
+    expect(normalizeSparseSubpath(overLimit)).toBeNull();
+    expect(performance.now() - start).toBeLessThan(100);
   });
 });
