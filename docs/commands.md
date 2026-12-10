@@ -83,9 +83,20 @@ For GitHub tree lookups, `skills` first tries the API anonymously, then an expli
 | `-y, --yes`               | Skip all confirmation prompts                                                                                                                               |
 | `--all`                   | Install all skills to all agents without prompts                                                                                                            |
 | `-q, --quiet`             | Suppress informational output                                                                                                                               |
+| `--exclude <skills...>`   | Skip skill names or glob patterns, even when selected by `--skill` or `--all`                                                                               |
 | `--bypass-audit`          | Skip skills.sh security audit checks                                                                                                                        |
 | `--gitignore`             | Add project-scoped installed skill paths to `.gitignore` (skips target folders already ignored)                                                             |
 | `--no-gitignore`          | Do not modify `.gitignore` (overrides `gitignore: always` in config)                                                                                        |
+
+`--exclude` accepts comma-separated entries and can be repeated. Use
+`--exclude 'draft-one\,two'` to skip the literal name `draft-one,two`.
+Both `--skill` and `--exclude` use Node's glob syntax. To match a comma inside a
+glob alternative, use a quoted extglob such as `'draft-@(one,two|three)'`, which
+matches `draft-one,two` and `draft-three`. You can also set persistent exclusions
+with `exclude` in `skills.config.yaml` or `~/.config/skills/config.yaml`; CLI
+`--exclude` patterns are unioned with configured `exclude` patterns (while local
+config overrides global config per key). Pass `--no-config` to ignore config
+exclusions for a single run.
 
 ### Examples
 
@@ -113,6 +124,9 @@ npx skills add vercel-labs/agent-skills --all
 
 # Install all skills to specific agents
 npx skills add vercel-labs/agent-skills --skill '*' -a claude-code
+
+# Install all skills except those whose names start with legacy-
+npx skills add owner/repo --skill '*' --exclude 'legacy-*'
 
 # Install specific skills to all agents
 npx skills add vercel-labs/agent-skills --agent '*' --skill frontend-design
@@ -517,6 +531,7 @@ npx skills config get agents.default
 npx skills config set mode copy
 npx skills config set -g scope global
 npx skills config set gitignore always
+npx skills config set exclude 'legacy-*' experimental
 npx skills config set -g audit.exclude acme-org/internal-skills
 npx skills config set agents.default claude-code codex
 npx skills config unset mode

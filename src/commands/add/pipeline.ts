@@ -294,13 +294,15 @@ export async function resolveSkills(
     requestedSkills?: string[];
     /** `add` accepts glob selectors; internal and API callers keep exact matching. */
     cliSkillPatterns?: boolean;
+    /** Select snapshots using the whole collection before downloading their files. */
+    selectBlobSkills?: (candidates: Skill[]) => Skill[];
     includeDuplicateNames?: boolean;
     /** Shared clone promise when a fetchSources() batch needs several skills from one repo. */
     sharedClone?: () => Promise<string>;
   },
   spinner: Spinner
 ): Promise<ResolvedSkills> {
-  const { includeInternal } = options;
+  const { includeInternal, selectBlobSkills } = options;
   let skills: Skill[];
   let blobResult: BlobInstallResult | null = null;
   let blobFallback: BlobFallback | undefined;
@@ -371,9 +373,14 @@ export async function resolveSkills(
         blobResult = await tryBlobInstall(ownerRepo, {
           subpath: parsed.subpath,
           skillFilter:
-            options.cliSkillPatterns && parsed.skillFilter && isSkillGlob(parsed.skillFilter)
+            selectBlobSkills ||
+            (options.cliSkillPatterns && parsed.skillFilter && isSkillGlob(parsed.skillFilter))
               ? undefined
               : parsed.skillFilter,
+          selectSkills: selectBlobSkills
+            ? (candidates) =>
+                missingRequestedSkill(candidates) ? null : selectBlobSkills(candidates)
+            : undefined,
           ref: parsed.ref,
           getToken: getGitHubToken,
           includeInternal,
@@ -383,14 +390,15 @@ export async function resolveSkills(
         });
       }
 
-      if (blobResult && missingRequestedSkill(blobResult.skills)) {
+      if (blobResult && !selectBlobSkills && missingRequestedSkill(blobResult.skills)) {
         blobResult = null;
       }
 
       if (blobResult) {
         skills = blobResult.skills;
         commit = blobResult.commit;
-        spinner.stop(`Found ${pc.green(skills.length)} skill${skills.length > 1 ? 's' : ''}`);
+        if (!selectBlobSkills)
+          spinner.stop(`Found ${pc.green(skills.length)} skill${skills.length > 1 ? 's' : ''}`);
       } else {
         // Blob failed — fall back to git clone
         if (blobFallback?.reason === 'rate-limited') {

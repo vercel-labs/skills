@@ -515,21 +515,30 @@ export async function discoverSkills(
   return skills;
 }
 
+function matchSkillName<T>(skills: T[], input: string, namesOf: (skill: T) => string[]): T[] {
+  const lowerInput = input.toLowerCase();
+  const exactMatches = skills.filter((skill) =>
+    namesOf(skill).some((name) => name.toLowerCase() === lowerInput)
+  );
+  if (exactMatches.length > 0) return exactMatches;
+  const normalizedInput = normalizeSkillName(input);
+  return skills.filter((skill) =>
+    namesOf(skill).some((name) => normalizeSkillName(name) === normalizedInput)
+  );
+}
+
 export function filterSkills(skills: Skill[], inputNames: string[]): Skill[] {
   const matched = new Set(
-    inputNames.flatMap((query) => {
-      const lowerQuery = query.toLowerCase();
-      const exactMatches = skills.filter(
-        (skill) => getSkillDisplayName(skill).toLowerCase() === lowerQuery
-      );
-      if (exactMatches.length > 0) return exactMatches;
-      const normalizedQuery = normalizeSkillName(query);
-      return skills.filter(
-        (skill) => normalizeSkillName(getSkillDisplayName(skill)) === normalizedQuery
-      );
-    })
+    inputNames.flatMap((input) =>
+      matchSkillName(skills, input, (skill) => [getSkillDisplayName(skill)])
+    )
   );
   return skills.filter((skill) => matched.has(skill));
+}
+
+function createSkillGlobMatcher(selector: string): (name: string) => boolean {
+  const lowerSelector = selector.toLowerCase();
+  return (name) => posix.matchesGlob(name.toLowerCase(), lowerSelector);
 }
 
 export function matchSkillGlob<T extends { metadata?: unknown }>(
@@ -537,12 +546,87 @@ export function matchSkillGlob<T extends { metadata?: unknown }>(
   selector: string,
   namesOf: (skill: T) => string[]
 ): T[] {
-  const lowerSelector = selector.toLowerCase();
+  const matchesName = createSkillGlobMatcher(selector);
   return skills.filter(
     (skill) =>
       (!isInternalSkill(skill.metadata) || shouldInstallInternalSkills()) &&
-      namesOf(skill).some((name) => posix.matchesGlob(name.toLowerCase(), lowerSelector))
+      namesOf(skill).some(matchesName)
   );
+}
+
+// A ']' can be the first member of a bracket expression, or part of a POSIX
+// class such as [:digit:]. Only a complete expression hides its contents.
+function findCharacterClassEnd(value: string, start: number): number {
+  const firstMember = start + (value[start + 1] === '!' || value[start + 1] === '^' ? 2 : 1);
+  for (let i = firstMember; i < value.length; i++) {
+    if (value[i] === '\\') i++;
+    else if (value[i] === '[' && value[i + 1] === ':') {
+      const close = value.indexOf(':]', i + 2);
+      if (close !== -1 && /^[a-z]+$/i.test(value.slice(i + 2, close))) i = close + 1;
+    } else if (value[i] === ']' && i > firstMember) return i;
+  }
+  return -1;
+}
+
+/** Split comma-separated exclusion patterns without breaking brace/extglob/escaped commas. */
+export function splitExcludePatterns(value: string): string[] {
+  const braces: number[] = [];
+  const extglobs: number[] = [];
+  const commas: number[] = [];
+  for (let i = 0; i < value.length; i++) {
+    const char = value[i]!;
+    if (char === '\\') i++;
+    else if (char === '[') {
+      const end = findCharacterClassEnd(value, i);
+      if (end !== -1) i = end;
+    } else if (char === ',') commas.push(i);
+    else if (char === '{') braces.push(i);
+    else if ('?*+@!'.includes(char) && value[i + 1] === '(') {
+      extglobs.push(i);
+      i++;
+    } else if (char === '}' || char === ')') {
+      const start = (char === '}' ? braces : extglobs).pop();
+      // An unmatched opener is literal. Discard commas only once its group closes.
+      if (start !== undefined) {
+        while (commas.length && commas[commas.length - 1]! > start) commas.pop();
+      }
+    }
+  }
+
+  let start = 0;
+  commas.push(value.length);
+  return commas
+    .map((end) => {
+      const pattern = value.slice(start, end).trim();
+      start = end + 1;
+      return pattern;
+    })
+    .filter(Boolean);
+}
+
+/**
+ * Skills that `add --exclude` removes. Each pattern matches like an `add --skill`
+ * selector: a skill name (exact, then slug) wins over reading the pattern as a
+ * glob. Unlike `--skill`, a glob also matches internal skills: excluding one
+ * can only narrow the installation.
+ */
+export function matchSkillExclusions<T>(
+  skills: T[],
+  patterns: readonly string[] | undefined,
+  namesOf: (skill: T) => string[]
+): Set<T> {
+  const excluded = new Set<T>();
+  for (const pattern of patterns ?? []) {
+    // Unescape commas for literal names and pass the original glob to Node.
+    const name = pattern.replaceAll('\\,', ',');
+    let matches = pattern === '*' ? skills : matchSkillName(skills, name, namesOf);
+    if (matches.length === 0 && isSkillGlob(pattern)) {
+      const matchesName = createSkillGlobMatcher(pattern);
+      matches = skills.filter((skill) => namesOf(skill).some(matchesName));
+    }
+    for (const skill of matches) excluded.add(skill);
+  }
+  return excluded;
 }
 
 export function filterSkillsForAdd(skills: Skill[], selectors: string[]): Skill[] {
