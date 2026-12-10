@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { resolveSkillLocations } from './relocation.ts';
+import { resolveSkillLocations, resolveTreeSkillPath } from './relocation.ts';
 
 const lock = (skillPath: string) => ({
   'swiftui-expert-skill': { skillPath },
@@ -140,5 +140,59 @@ describe('resolveSkillLocations', () => {
 
     expect(result.resolvedPaths.get('beta')).toBe('skills/moved/alpha/SKILL.md');
     expect(result.deletedSkills).toEqual([]);
+  });
+
+  it('resolves a unique case-insensitive path match even when a same-name mirror exists', () => {
+    const result = resolveSkillLocations(
+      ['logs-support'],
+      { 'logs-support': { skillPath: 'logs-support/SKILL.md' } },
+      [
+        { name: 'logs-support', skillPath: 'logs-support/skill.md' },
+        { name: 'logs-support', skillPath: 'mirrors/logs-support/skill.md' },
+      ]
+    );
+
+    expect(result.resolvedPaths.get('logs-support')).toBe('logs-support/skill.md');
+    expect(result.deletedSkills).toEqual([]);
+    expect(result.ambiguousSkills).toEqual([]);
+  });
+
+  it('fails closed as ambiguous when multiple case-colliding paths match', () => {
+    const result = resolveSkillLocations(
+      ['logs-support'],
+      { 'logs-support': { skillPath: 'logs-support/SKILL.md' } },
+      [
+        { name: 'renamed-a', skillPath: 'logs-support/skill.md' },
+        { name: 'renamed-b', skillPath: 'logs-support/Skill.md' },
+        { name: 'logs-support', skillPath: 'mirrors/logs-support/SKILL.md' },
+      ]
+    );
+
+    expect(result.resolvedPaths.size).toBe(0);
+    expect(result.deletedSkills).toEqual([]);
+    expect(result.ambiguousSkills).toEqual(['logs-support']);
+  });
+});
+
+describe('resolveTreeSkillPath', () => {
+  it('prefers an exact path when both exact and case-variant paths exist', () => {
+    const paths = new Set(['logs-support/SKILL.md', 'logs-support/skill.md']);
+    expect(resolveTreeSkillPath(paths, 'logs-support/SKILL.md')).toBe('logs-support/SKILL.md');
+  });
+
+  it('resolves a unique case-insensitive filename or directory match', () => {
+    const paths = new Set(['logs-support/skill.md', 'other/SKILL.md']);
+    expect(resolveTreeSkillPath(paths, 'logs-support/SKILL.md')).toBe('logs-support/skill.md');
+    expect(resolveTreeSkillPath(paths, 'Logs-Support/SKILL.md')).toBe('logs-support/skill.md');
+  });
+
+  it('returns null when multiple case-variants exist without an exact match', () => {
+    const paths = new Set(['logs-support/skill.md', 'logs-support/Skill.md']);
+    expect(resolveTreeSkillPath(paths, 'logs-support/SKILL.md')).toBeNull();
+  });
+
+  it('returns null when no matching path exists', () => {
+    const paths = new Set(['other/skill.md']);
+    expect(resolveTreeSkillPath(paths, 'logs-support/SKILL.md')).toBeNull();
   });
 });

@@ -1,11 +1,13 @@
 import { describe, it, expect, beforeAll, beforeEach, afterEach, afterAll, vi } from 'vitest';
-import { mkdir, mkdtemp, writeFile, rm, symlink } from 'fs/promises';
+import { mkdir, mkdtemp, writeFile, rm, symlink, realpath } from 'fs/promises';
 import { join } from 'path';
-import { tmpdir } from 'os';
+import { tmpdir, platform } from 'os';
+import { withWarnings } from '../src/diagnostics.ts';
 import { createTestHomeEnvironment } from '../src/utils/test-utils.ts';
 
 let listInstalledSkills: typeof import('../src/agents/installer.ts').listInstalledSkills;
 let agentsModule: typeof import('../src/agents/definitions.ts');
+let discoveryModule: typeof import('../src/skills/discovery.ts');
 
 describe('listInstalledSkills', () => {
   let testDir: string;
@@ -20,6 +22,7 @@ describe('listInstalledSkills', () => {
 
     vi.resetModules();
     agentsModule = await import('../src/agents/definitions.ts');
+    discoveryModule = await import('../src/skills/discovery.ts');
     ({ listInstalledSkills } = await import('../src/agents/installer.ts'));
   });
 
@@ -37,6 +40,18 @@ describe('listInstalledSkills', () => {
     vi.unstubAllEnvs();
     await rm(testHome, { recursive: true, force: true });
   });
+
+  const dirLinkType = platform() === 'win32' ? 'junction' : 'dir';
+
+  function trackParsedSkillMdPaths(): string[] {
+    const parsedRealPaths: string[] = [];
+    const originalParseSkillMd = discoveryModule.parseSkillMd;
+    vi.spyOn(discoveryModule, 'parseSkillMd').mockImplementation(async (skillMdPath, options) => {
+      parsedRealPaths.push(await realpath(skillMdPath).catch(() => skillMdPath));
+      return originalParseSkillMd(skillMdPath, options);
+    });
+    return parsedRealPaths;
+  }
 
   // Helper to create a skill directory with SKILL.md
   async function createSkillDir(
@@ -263,32 +278,144 @@ description: Skill reached through a directory symlink
 
     const agentSkillsDir = join(testDir, '.agents', 'skills');
     await mkdir(agentSkillsDir, { recursive: true });
-    await symlink(realSkillDir, join(agentSkillsDir, 'linked-skill'), 'dir');
+    await symlink(realSkillDir, join(agentSkillsDir, 'linked-skill'), dirLinkType);
 
     const skills = await listInstalledSkills({ global: false, cwd: testDir });
     expect(skills).toHaveLength(1);
     expect(skills[0]!.name).toBe('linked-skill');
   });
 
-  it('should ignore dangling symlinks without a reachable SKILL.md', async () => {
-    const agentSkillsDir = join(testDir, '.agents', 'skills');
-    await mkdir(agentSkillsDir, { recursive: true });
-    await symlink(join(testDir, 'does-not-exist'), join(agentSkillsDir, 'broken'), 'dir');
+  it.skipIf(platform() === 'win32')(
+    'should ignore dangling symlinks without a reachable SKILL.md',
+    async () => {
+      const agentSkillsDir = join(testDir, '.agents', 'skills');
+      await mkdir(agentSkillsDir, { recursive: true });
+      await symlink(join(testDir, 'does-not-exist'), join(agentSkillsDir, 'broken'), 'dir');
+
+      const skills = await listInstalledSkills({ global: false, cwd: testDir });
+      expect(skills).toEqual([]);
+    }
+  );
+
+  it.skipIf(platform() === 'win32')(
+    'should ignore symlinks that point to a regular file',
+    async () => {
+      const filePath = join(testDir, 'not-a-skill.md');
+      await writeFile(filePath, '# not a skill');
+
+      const agentSkillsDir = join(testDir, '.agents', 'skills');
+      await mkdir(agentSkillsDir, { recursive: true });
+      await symlink(filePath, join(agentSkillsDir, 'file-link'));
+
+      const skills = await listInstalledSkills({ global: false, cwd: testDir });
+      expect(skills).toEqual([]);
+    }
+  );
+
+  it('does not repeatedly parse the same real SKILL.md reached through multiple agent links', async () => {
+    const skillName = 'linked-canonical-skill';
+    const canonicalSkillDir = await createSkillDir(testDir, skillName, {
+      name: skillName,
+      description: 'Skill shared through multiple agent links',
+    });
+
+    const claudeSkillsDir = join(testDir, '.claude', 'skills');
+    const windsurfSkillsDir = join(testDir, '.windsurf', 'skills');
+    await mkdir(claudeSkillsDir, { recursive: true });
+    await mkdir(windsurfSkillsDir, { recursive: true });
+    await symlink(canonicalSkillDir, join(claudeSkillsDir, skillName), dirLinkType);
+    await symlink(canonicalSkillDir, join(windsurfSkillsDir, skillName), dirLinkType);
+
+    const realCanonicalSkillMdPath = await realpath(join(canonicalSkillDir, 'SKILL.md'));
+    vi.spyOn(agentsModule, 'detectInstalledAgents').mockResolvedValue(['claude-code', 'windsurf']);
+    const parsedRealPaths = trackParsedSkillMdPaths();
 
     const skills = await listInstalledSkills({ global: false, cwd: testDir });
-    expect(skills).toEqual([]);
+
+    expect(skills).toHaveLength(1);
+    expect(skills[0]!.name).toBe(skillName);
+    expect(skills[0]!.agents).toEqual(expect.arrayContaining(['claude-code', 'windsurf']));
+    expect(parsedRealPaths.filter((p) => p === realCanonicalSkillMdPath)).toHaveLength(1);
   });
 
-  it('should ignore symlinks that point to a regular file', async () => {
-    const filePath = join(testDir, 'not-a-skill.md');
-    await writeFile(filePath, '# not a skill');
+  it('deduplicates scans when agent skill directories link to the same physical directory', async () => {
+    const skillDir = await createSkillDir(testDir, 'shared-dir-skill', {
+      name: 'shared-dir-skill',
+      description: 'Skill inside shared physical directory',
+    });
+    const canonicalSkillsDir = join(testDir, '.agents', 'skills');
 
-    const agentSkillsDir = join(testDir, '.agents', 'skills');
-    await mkdir(agentSkillsDir, { recursive: true });
-    await symlink(filePath, join(agentSkillsDir, 'file-link'));
+    await mkdir(join(testDir, '.claude'), { recursive: true });
+    await mkdir(join(testDir, '.windsurf'), { recursive: true });
+    await symlink(canonicalSkillsDir, join(testDir, '.claude', 'skills'), dirLinkType);
+    await symlink(canonicalSkillsDir, join(testDir, '.windsurf', 'skills'), dirLinkType);
+
+    const realSkillMdPath = await realpath(join(skillDir, 'SKILL.md'));
+    vi.spyOn(agentsModule, 'detectInstalledAgents').mockResolvedValue(['claude-code', 'windsurf']);
+    const parsedRealPaths = trackParsedSkillMdPaths();
 
     const skills = await listInstalledSkills({ global: false, cwd: testDir });
-    expect(skills).toEqual([]);
+
+    expect(skills).toHaveLength(1);
+    expect(skills[0]!.name).toBe('shared-dir-skill');
+    expect(skills[0]!.agents).toEqual(expect.arrayContaining(['claude-code', 'windsurf']));
+    expect(parsedRealPaths.filter((p) => p === realSkillMdPath)).toHaveLength(1);
+  });
+
+  it('indexes copied agent directories once and ignores non-skill entries without warnings', async () => {
+    await createSkillDir(testDir, 'canonical-only-a', {
+      name: 'canonical-only-a',
+      description: 'Canonical skill A',
+    });
+    await createSkillDir(testDir, 'canonical-only-b', {
+      name: 'canonical-only-b',
+      description: 'Canonical skill B',
+    });
+    await createSkillDir(testDir, 'case-check', {
+      name: 'case-check',
+      description: 'Lowercase canonical skill',
+    });
+
+    const claudeSkillsDir = join(testDir, '.claude', 'skills');
+    const copiedSkillDir = join(claudeSkillsDir, 'custom-dir-name');
+    await mkdir(copiedSkillDir, { recursive: true });
+    await writeFile(
+      join(copiedSkillDir, 'SKILL.md'),
+      '---\nname: canonical-only-a\ndescription: Copied under custom dir\n---\n'
+    );
+
+    // Subdirectory without SKILL.md (e.g. category folder) should not trigger warnings.
+    await mkdir(join(claudeSkillsDir, 'empty-category'), { recursive: true });
+
+    // Different-cased directory holding a different skill should not falsely match `case-check`.
+    const differentCaseDir = join(claudeSkillsDir, 'Case-Check');
+    await mkdir(differentCaseDir, { recursive: true });
+    await writeFile(
+      join(differentCaseDir, 'SKILL.md'),
+      '---\nname: unrelated-other-skill\ndescription: Different skill\n---\n'
+    );
+
+    if (platform() !== 'win32') {
+      // Dangling symlink in agent dir should be ignored without warnings.
+      await symlink(join(testDir, 'missing-target'), join(claudeSkillsDir, 'broken-link'), 'dir');
+    }
+
+    const realCopiedSkillMd = await realpath(join(copiedSkillDir, 'SKILL.md'));
+    const warnings: string[] = [];
+
+    vi.spyOn(agentsModule, 'detectInstalledAgents').mockResolvedValue(['claude-code']);
+    const parsedRealPaths = trackParsedSkillMdPaths();
+
+    const skills = await withWarnings(
+      (warning) => warnings.push(warning.code),
+      () => listInstalledSkills({ global: false, cwd: testDir })
+    );
+
+    expect(warnings).toEqual([]);
+    expect(parsedRealPaths.filter((p) => p === realCopiedSkillMd)).toHaveLength(1);
+    expect(skills.find((s) => s.name === 'canonical-only-a')?.agents).toEqual(['claude-code']);
+    expect(skills.find((s) => s.name === 'canonical-only-b')?.agents).toEqual([]);
+    expect(skills.find((s) => s.name === 'case-check')?.agents).toEqual([]);
   });
 
   // Issue #225 part 2: Skills in agent-specific directories should be found

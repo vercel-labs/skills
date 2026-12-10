@@ -79,25 +79,6 @@ export function formatEveInstallPromptMessage(skills: Skill[]): string {
   return `Detected an eve project. Install ${subject} for your ${EVE_AGENT_LABEL} to use?`;
 }
 
-/** Builds summary lines showing universal vs symlinked (or copied) agents. */
-export function buildAgentSummaryLines(
-  agentList: AgentType[],
-  installMode: InstallMode,
-  isGlobal: boolean
-): string[] {
-  if (installMode !== 'symlink') {
-    // Copy mode - all agents get copies
-    return formatLabeledLines([
-      [pc.dim('copy →'), agentList.map((agent) => agents[agent].displayName)],
-    ]);
-  }
-  const { universal, symlinked } = splitAgentsByCanonical(agentList, isGlobal);
-  return formatLabeledLines([
-    [pc.green('universal:'), universal],
-    [pc.dim('symlink →'), symlinked],
-  ]);
-}
-
 /**
  * What installing each skill to each target would run into. Both maps are keyed
  * by skill name, then target key: whether a skill is already installed there
@@ -212,7 +193,7 @@ export async function renderInstallSummary(
   installMode: InstallMode,
   isGlobal: boolean,
   cwd: string,
-  options: { interactive: boolean; byPlugin?: boolean; useAgentLines?: boolean }
+  options: { interactive: boolean; byPlugin?: boolean }
 ): Promise<InstallPlan> {
   const skillNames = items.map((item) => item.name);
   const plan = await checkInstallPlan(skillNames, targets, isGlobal);
@@ -226,17 +207,7 @@ export async function renderInstallSummary(
       const conflictsForSkill = plan.categoryConflicts.get(item.name);
       const overwritesForSkill = plan.overwriteStatus.get(item.name);
       const plannedTargets = targets.filter((target) => !conflictsForSkill?.has(targetKey(target)));
-
-      let agentLines: string[] = [];
-      if (!options.useAgentLines) {
-        agentLines = buildTargetSummaryLines(plannedTargets, installMode, isGlobal);
-      } else if (plannedTargets.length > 0) {
-        agentLines = buildAgentSummaryLines(
-          plannedTargets.map((target) => target.agent),
-          installMode,
-          isGlobal
-        );
-      }
+      const agentLines = buildTargetSummaryLines(plannedTargets, installMode, isGlobal);
 
       const overwritingTargets = plannedTargets
         .filter((target) => overwritesForSkill?.get(targetKey(target)))

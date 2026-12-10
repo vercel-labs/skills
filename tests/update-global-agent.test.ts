@@ -87,6 +87,8 @@ describe('global update agent selection', () => {
         .wellKnownDigest;
       expect(readFileSync(installed, 'utf-8')).toContain('# v1');
 
+      // Remove the canonical folder so update falls back to automatic agent selection.
+      rmSync(join(home, '.agents', 'skills', 'scope-skill'), { recursive: true, force: true });
       version = 'v2';
       const update = await runCliAsync(['update', '-g', '-y'], project, env);
       const output = update.stdout + update.stderr;

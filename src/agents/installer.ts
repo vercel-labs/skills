@@ -30,7 +30,7 @@ import {
 import { AGENTS_DIR, SKILLS_SUBDIR } from '../utils/constants.ts';
 import { diagnostics, warn } from '../diagnostics.ts';
 import { parseFrontmatterAsync } from '../skills/frontmatter-fast.ts';
-import { parseSkillMd } from '../skills/discovery.ts';
+import { findSkillMdFile, parseSkillMd } from '../skills/discovery.ts';
 import { isAllowedLinkTarget, isExcluded, isExcludedPath, linkRoot } from '../skills/hash.ts';
 import { sanitizeMetadata, sanitizeName } from '../skills/sanitize.ts';
 
@@ -492,7 +492,8 @@ export function installSkillForAgent(
 export async function setInstalledSkillName(path: string, name: string): Promise<void> {
   const stats = await lstat(path).catch(() => null);
   if (!stats || stats.isSymbolicLink()) return;
-  const file = stats.isDirectory() ? join(path, 'SKILL.md') : path;
+  const file = stats.isDirectory() ? await findSkillMdFile(path) : path;
+  if (!file) return;
   const fileStats = await lstat(file).catch(() => null);
   if (!fileStats?.isFile()) return;
   const [raw, { setFrontmatterName }] = await Promise.all([
@@ -568,8 +569,17 @@ const SKIPPED_SYMLINK = {
  * folder and be recorded as a success.
  */
 async function assertSkillMdCopyable(skillDir: string): Promise<void> {
-  const skillMd = join(skillDir, 'SKILL.md');
   const notCopyable = (reason: string) => diagnostics.SKILLS_SKILL_MD_NOT_COPYABLE({ reason });
+  let skillMd = join(skillDir, 'SKILL.md');
+  try {
+    const entries = await readdir(skillDir);
+    const match =
+      entries.find((name) => name === 'SKILL.md') ??
+      entries.filter((name) => name.toLowerCase() === 'skill.md').sort()[0];
+    if (match) skillMd = join(skillDir, match);
+  } catch {
+    // Let lstat below report missing SKILL.md.
+  }
   const entry = await lstat(skillMd).catch(() => null);
   if (!entry) throw notCopyable('SKILL.md is missing');
   if (!entry.isSymbolicLink()) return;
@@ -1062,14 +1072,18 @@ export async function listInstalledSkills(
     }
   }
 
-  // Shared per-call directory and SKILL.md caches so each directory is read once
-  // and fallback name lookups across agents stay O(S + A) instead of O(S² × A).
+  async function resolveDirPath(dir: string): Promise<string> {
+    return (await cachedRealpath(dir)) ?? dir;
+  }
+
+  // Shared per-call directory and SKILL.md caches keyed by resolved directory path
+  // so linked agent directories share scans and fallback name lookups stay O(S + A).
   const dirEntriesCache = new Map<string, Promise<Dirent[] | null>>();
-  function readDirEntries(dir: string): Promise<Dirent[] | null> {
-    let pending = dirEntriesCache.get(dir);
+  function readResolvedDirEntries(realDir: string): Promise<Dirent[] | null> {
+    let pending = dirEntriesCache.get(realDir);
     if (!pending) {
-      pending = readdir(dir, { withFileTypes: true }).catch(() => null);
-      dirEntriesCache.set(dir, pending);
+      pending = readdir(realDir, { withFileTypes: true }).catch(() => null);
+      dirEntriesCache.set(realDir, pending);
     }
     return pending;
   }
@@ -1077,18 +1091,18 @@ export async function listInstalledSkills(
   const skillCache = new Map<string, Promise<Skill | null>>();
   function loadSkillAtDir(skillDir: string, isSymlink = false): Promise<Skill | null> {
     if (isSymlink) {
-      return cachedRealpath(skillDir).then(async (realDir) => {
-        if (!realDir || realDir === skillDir) return loadSkillAtDir(skillDir, false);
-        const parsed = await loadSkillAtDir(realDir, false);
-        return parsed ? { ...parsed, path: skillDir } : null;
-      });
+      return resolveDirPath(skillDir).then((realDir) => loadSkillAtDir(realDir, false));
     }
     let pending = skillCache.get(skillDir);
     if (!pending) {
-      pending = parseSkillMd(join(skillDir, 'SKILL.md'), {
-        includeInternal: true,
-        silentMissing: true,
-      });
+      pending = findSkillMdFile(skillDir).then((skillMdPath) =>
+        skillMdPath
+          ? parseSkillMd(skillMdPath, {
+              includeInternal: true,
+              silentMissing: true,
+            })
+          : null
+      );
       skillCache.set(skillDir, pending);
     }
     return pending;
@@ -1101,10 +1115,11 @@ export async function listInstalledSkills(
   }
 
   const agentBaseIndexCache = new Map<string, Promise<AgentBaseIndex | null>>();
-  function getAgentBaseIndex(agentBase: string): Promise<AgentBaseIndex | null> {
-    let pending = agentBaseIndexCache.get(agentBase);
+  async function getAgentBaseIndex(agentBase: string): Promise<AgentBaseIndex | null> {
+    const realBase = await resolveDirPath(agentBase);
+    let pending = agentBaseIndexCache.get(realBase);
     if (!pending) {
-      pending = readDirEntries(agentBase).then((entries) => {
+      pending = readResolvedDirEntries(realBase).then((entries) => {
         if (!entries) return null;
         const entriesByName = new Map<string, Dirent>();
         for (const entry of entries) {
@@ -1116,8 +1131,8 @@ export async function listInstalledSkills(
         return {
           entriesByName,
           async hasEntry(name: string): Promise<boolean> {
-            const candidate = join(agentBase, name);
-            if (!isPathSafe(agentBase, candidate)) return false;
+            const candidate = join(realBase, name);
+            if (!isPathSafe(realBase, candidate)) return false;
             const dirent = entriesByName.get(name);
             if (!dirent) return false;
             if (!dirent.isSymbolicLink()) return true;
@@ -1134,9 +1149,9 @@ export async function listInstalledSkills(
             if (!skillNamesPromise) {
               skillNamesPromise = Promise.all(
                 entries.map(async (agentEntry) => {
-                  const candidateDir = join(agentBase, agentEntry.name);
+                  const candidateDir = join(realBase, agentEntry.name);
                   if (!(await isDirEntryOrSymlinkToDir(agentEntry, candidateDir))) return null;
-                  if (!isPathSafe(agentBase, candidateDir)) return null;
+                  if (!isPathSafe(realBase, candidateDir)) return null;
                   const candidateSkill = await loadSkillAtDir(
                     candidateDir,
                     agentEntry.isSymbolicLink()
@@ -1155,7 +1170,7 @@ export async function listInstalledSkills(
           },
         };
       });
-      agentBaseIndexCache.set(agentBase, pending);
+      agentBaseIndexCache.set(realBase, pending);
     }
     return pending;
   }
@@ -1163,7 +1178,8 @@ export async function listInstalledSkills(
   // Scan all scopes in parallel, then record results in deterministic scope/entry order.
   const scopeScanResults = await Promise.all(
     scopes.map(async (scope) => {
-      const entries = await readDirEntries(scope.path);
+      const realScopePath = await resolveDirPath(scope.path);
+      const entries = await readResolvedDirEntries(realScopePath);
       if (!entries) return null;
 
       const linkedSkillsDir =
@@ -1177,7 +1193,10 @@ export async function listInstalledSkills(
           const skillDir = join(scope.path, entry.name);
           if (!(await isDirEntryOrSymlinkToDir(entry, skillDir))) return null;
 
-          const skill = await loadSkillAtDir(skillDir, entry.isSymbolicLink());
+          const skill = await loadSkillAtDir(
+            join(realScopePath, entry.name),
+            entry.isSymbolicLink()
+          );
           if (!skill) {
             return { skillDir, skill: null as Skill | null };
           }

@@ -102,4 +102,123 @@ describe('well-known integrity failures', () => {
     expect(skills).toHaveLength(1);
     expect(skills[0]?.sourceUrl).toBe(`${origin}/.well-known/skills/example/SKILL.md`);
   });
+
+  it.each(['skill-md', 'archive'] as const)(
+    'retries %s artifact once with Accept-Encoding: identity on digest mismatch and succeeds when digest matches',
+    async (type) => {
+      const validBytes =
+        type === 'archive' ? createZip([{ path: 'SKILL.md', contents: content }]) : content;
+      const staleBytes =
+        type === 'archive'
+          ? createZip([{ path: 'SKILL.md', contents: `${content}\n# Stale` }])
+          : `${content}\n# Stale`;
+      const expectedDigest = `sha256:${createHash('sha256').update(validBytes).digest('hex')}`;
+
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+        const url = String(input);
+        if (url === `${origin}/.well-known/agent-skills/index.json`) {
+          return Response.json({
+            $schema: 'https://schemas.agentskills.io/discovery/0.2.0/schema.json',
+            skills: [
+              {
+                name: 'example',
+                description: 'Example',
+                type,
+                url: '/artifact',
+                digest: expectedDigest,
+              },
+            ],
+          });
+        }
+        if (url === `${origin}/artifact`) {
+          const headers = new Headers(init?.headers);
+          if (headers.get('accept-encoding') === 'identity') {
+            return new Response(validBytes);
+          }
+          return new Response(staleBytes);
+        }
+        return new Response(null, { status: 404 });
+      });
+
+      const skills = await new WellKnownProvider().fetchAllSkills(origin);
+
+      expect(skills).toHaveLength(1);
+      expect(skills[0]?.name).toBe('example');
+      expect(skills[0]?.sourceUrl).toBe(`${origin}/artifact`);
+
+      const artifactCalls = fetchSpy.mock.calls.filter(
+        ([url]) => String(url) === `${origin}/artifact`
+      );
+      expect(artifactCalls).toHaveLength(2);
+      expect(new Headers(artifactCalls[0]?.[1]?.headers).get('accept-encoding')).toBeNull();
+      expect(new Headers(artifactCalls[1]?.[1]?.headers).get('accept-encoding')).toBe('identity');
+    }
+  );
+
+  it('still throws digest mismatch if the identity retry also mismatches', async () => {
+    const fetchSpy = serveIndexes({ type: 'archive', valid: false });
+
+    await expect(new WellKnownProvider().fetchAllSkills(origin)).rejects.toThrow(
+      /digest mismatch.*example/i
+    );
+
+    const artifactCalls = fetchSpy.mock.calls.filter(
+      ([url]) => String(url) === `${origin}/artifact`
+    );
+    expect(artifactCalls).toHaveLength(2);
+    expect(new Headers(artifactCalls[1]?.[1]?.headers).get('accept-encoding')).toBe('identity');
+  });
+
+  it('still throws digest mismatch if the identity retry fails with a non-OK response or network error', async () => {
+    const expectedDigest = `sha256:${'0'.repeat(64)}`;
+    let failMode: 'status' | 'network' = 'status';
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url === `${origin}/.well-known/agent-skills/index.json`) {
+        return Response.json({
+          $schema: 'https://schemas.agentskills.io/discovery/0.2.0/schema.json',
+          skills: [
+            {
+              name: 'example',
+              description: 'Example',
+              type: 'skill-md',
+              url: '/artifact',
+              digest: expectedDigest,
+            },
+          ],
+        });
+      }
+      if (url === `${origin}/artifact`) {
+        const headers = new Headers(init?.headers);
+        if (headers.get('accept-encoding') === 'identity') {
+          if (failMode === 'network') throw new Error('network error');
+          return new Response(null, { status: 502 });
+        }
+        return new Response(content);
+      }
+      return new Response(null, { status: 404 });
+    });
+
+    await expect(new WellKnownProvider().fetchAllSkills(origin)).rejects.toThrow(
+      /digest mismatch.*example/i
+    );
+
+    failMode = 'network';
+    await expect(new WellKnownProvider().fetchAllSkills(origin)).rejects.toThrow(
+      /digest mismatch.*example/i
+    );
+  });
+
+  it('does not retry when the initial artifact digest already matches', async () => {
+    const fetchSpy = serveIndexes({ type: 'archive', valid: true });
+
+    const skills = await new WellKnownProvider().fetchAllSkills(origin);
+
+    expect(skills).toHaveLength(1);
+    const artifactCalls = fetchSpy.mock.calls.filter(
+      ([url]) => String(url) === `${origin}/artifact`
+    );
+    expect(artifactCalls).toHaveLength(1);
+  });
 });
