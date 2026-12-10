@@ -16,6 +16,7 @@ import { AGENT_PROJECT_SKILL_DIRS } from '../agents/definitions.ts';
 import { parseFrontmatter } from '../skills/frontmatter.ts';
 import { sanitizeMetadata } from '../skills/sanitize.ts';
 import { getGitHubHost } from './github-host.ts';
+import { getGiteaToken, giteaAuthorizationHeader } from '../lock/global.ts';
 import { GITHUB_FULL_NAME } from './parser.ts';
 import type { Skill } from '../types.ts';
 import { DEFAULT_SKILL_CONTAINER_DEPTH } from '../utils/constants.ts';
@@ -324,6 +325,50 @@ export function fetchRepoTree(
     },
   ]);
   return fetchFirstGitHubApi(ownerRepo, targets, host, getToken);
+}
+
+/**
+ * Fetch the full recursive tree for a Gitea/Forgejo repo over its v1 API.
+ * Tries branches in order: ref (if specified), then HEAD, main, and master.
+ * Returns null on any failure so callers fall back to an authenticated clone.
+ */
+export async function fetchGiteaRepoTree(
+  origin: string,
+  ownerRepo: string,
+  ref?: string,
+  getToken?: () => string | null
+): Promise<RepoTree | null> {
+  const branches = ref ? [ref] : ['HEAD', 'main', 'master'];
+  const authorization = giteaAuthorizationHeader(getToken ? getToken() : getGiteaToken());
+  const base = `${origin.replace(/\/$/, '')}/api/v1/repos/${ownerRepo
+    .split('/')
+    .map(encodeURIComponent)
+    .join('/')}/git/trees`;
+  for (const branch of branches) {
+    const response = await fetchWithTimeout(
+      `${base}/${encodeURIComponent(branch)}?recursive=true`,
+      {
+        Accept: 'application/json',
+        ...(authorization ? { Authorization: authorization } : {}),
+      }
+    );
+    if (!response?.ok) continue;
+    const data = (await response.json().catch(() => null)) as {
+      sha?: unknown;
+      tree?: unknown;
+    } | null;
+    if (!data || typeof data.sha !== 'string' || !Array.isArray(data.tree)) continue;
+    const tree = data.tree.filter(
+      (entry): entry is TreeEntry =>
+        !!entry &&
+        typeof entry === 'object' &&
+        typeof (entry as TreeEntry).path === 'string' &&
+        typeof (entry as TreeEntry).sha === 'string' &&
+        ((entry as TreeEntry).type === 'blob' || (entry as TreeEntry).type === 'tree')
+    );
+    return { sha: data.sha, branch, tree };
+  }
+  return null;
 }
 
 /**
