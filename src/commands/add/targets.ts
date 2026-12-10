@@ -95,11 +95,11 @@ async function selectAgentsWithHistory(
   const { fallbackWhenHistoryEmpty = true, ...promptOptions } = extraOptions ?? {};
   const validValues = items.map((choice) => choice.value);
   const lastSelected = await ignoreFailure(getLastSelectedAgents);
-  const validHistory = (lastSelected?.filter((agent) => validValues.includes(agent as AgentType)) ??
-    []) as AgentType[];
-  const useHistory =
-    lastSelected !== undefined && (!fallbackWhenHistoryEmpty || validHistory.length > 0);
-  const initialSelected = useHistory ? validHistory : fallbackSelected;
+  const validHistory = lastSelected?.filter((agent) => validValues.includes(agent as AgentType));
+  const initialSelected =
+    validHistory && (!fallbackWhenHistoryEmpty || validHistory.length > 0)
+      ? (validHistory as AgentType[])
+      : fallbackSelected.filter((agent) => validValues.includes(agent));
 
   const selected = await searchMultiselect({
     message,
@@ -400,17 +400,12 @@ export function selectAgentsInteractive(options: {
   );
   const universalAgents = getUniversalAgents().filter(isLocked);
   const visibleUniversalAgents = getVisibleUniversalAgents().filter(isLocked);
-  // Respect prior selection when history exists; on first run, pre-select
-  // detected selectable agents instead of leaving them unchecked.
-  const fallbackSelected = (options.installedAgents ?? []).filter((agent) =>
-    otherAgents.includes(agent)
-  );
 
   return promptWithUniversalLocked(otherAgents, {
     global: options.global,
     universalAgents,
     visibleUniversalAgents,
-    fallbackSelected,
+    fallbackSelected: options.installedAgents,
     fallbackWhenHistoryEmpty: false,
   });
 }
