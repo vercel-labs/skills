@@ -33,6 +33,16 @@ npx skills add https://github.com/vercel-labs/agent-skills/tree/main/skills/web-
 # GitLab URL
 npx skills add https://gitlab.com/org/repo
 
+# Gitea / Forgejo URL (bare repo URLs work on gitea.com, codeberg.org, and other gitea.* hosts)
+npx skills add https://codeberg.org/org/repo
+npx skills add https://gitea.example.com/org/repo/src/branch/main/skills/my-skill
+npx skills add https://codeberg.org/org/repo/src/commit/0123456789012345678901234567890123456789/skills/my-skill
+
+# Self-hosted Gitea on any host: use the gitea: prefix or a .git URL
+npx skills add gitea:git.example.com/org/repo
+npx skills add gitea:git.example.com/forge/acme/skills
+npx skills add https://git.example.com/org/repo.git
+
 # Azure Repos (Azure DevOps Services or Server)
 npx skills add https://dev.azure.com/org/project/_git/repo
 npx skills add https://dev.azure.com/org/project/_git/repo?path=/skills/web-design&version=GBmain
