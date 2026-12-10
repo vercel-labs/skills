@@ -175,6 +175,7 @@ describe('git clone fallbacks', () => {
           allowUnsafeHooksPath: true,
           allowUnsafeFsMonitor: true,
         },
+        allowConfig: expect.arrayContaining(['filter.lfs.required']),
         allowEnvironment: expect.arrayContaining([
           'EDITOR',
           'GIT_ASKPASS',

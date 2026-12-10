@@ -175,6 +175,8 @@ function createGitClient(extraEnv?: NodeJS.ProcessEnv) {
     ...extraEnv,
   };
 
+  const parsedEnv = parseEnv(env, process.env);
+
   return simpleGit({
     timeout: { block: CLONE_TIMEOUT_MS },
     // 1. When git-lfs is NOT installed, GIT_LFS_SKIP_SMUDGE has no effect: git sees
@@ -185,6 +187,14 @@ function createGitClient(extraEnv?: NodeJS.ProcessEnv) {
     //    reaches every command writing the working tree (both clone and FETCH_HEAD checkout).
     //    See vercel-labs/skills#2613.
     config: [...GIT_CONFIG_OVERRIDES],
+    // simple-git v4.1+ emits SIMPLE_GIT_UNLISTED_CONFIG warnings for config keys outside
+    // SAFE_CONFIG_KEYS unless listed in allowConfig or covered by an unsafe flag.
+    // Allow our hard-coded `filter.lfs.required` override and any concrete config keys
+    // inherited from the caller's own sanitized environment (GIT_CONFIG_KEY_*).
+    allowConfig: [
+      'filter.lfs.required',
+      ...parsedEnv.config.write.map(({ key }) => key).filter((key) => !key.includes('*')),
+    ],
     // simple-git v4 strips/rejects Git-related env vars (GIT_*, PAGER, SSH_ASKPASS, ...)
     // unless listed in allowEnvironment. Allow every variable we pass so the caller's
     // inherited environment (credentials, proxies, SSH, config) reaches git unchanged.
@@ -200,9 +210,9 @@ function createGitClient(extraEnv?: NodeJS.ProcessEnv) {
     //     inherited environment (credentials, proxies, etc.).
     //   UrlRewrite, ProtocolOverride: caller-controlled GIT_CONFIG_* values such as
     //     `url.<base>.insteadOf` and `protocol.file.allow`.
-    //   parseEnv(env): enables any additional flag required by the caller's own
-    //     sanitized environment (e.g. Exec, TemplateDir) while leaving them
-    //     disabled when unset.
+    //   parseEnv(env, process.env): enables any additional flag required by the caller's
+    //     own sanitized environment (e.g. Exec, TemplateDir) while leaving them disabled
+    //     when unset.
     unsafe: {
       allowUnsafeAskPass: true,
       allowUnsafeConfigEnvCount: true,
@@ -217,7 +227,7 @@ function createGitClient(extraEnv?: NodeJS.ProcessEnv) {
       allowUnsafeUrlRewrite: true,
       allowUnsafeHooksPath: true,
       allowUnsafeFsMonitor: true,
-      ...Object.fromEntries(parseEnv(env).vulnerabilities.map(({ category }) => [category, true])),
+      ...Object.fromEntries(parsedEnv.vulnerabilities.map(({ category }) => [category, true])),
     },
   }).env(env);
 }
