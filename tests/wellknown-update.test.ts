@@ -541,4 +541,29 @@ describe('processWellKnownUpdates in check mode', () => {
       mock.mock.calls.map((call) => String(call[0])).filter((url) => url.endsWith('/SKILL.md'))
     ).toEqual([]);
   });
+
+  it('prints diagnostic details when a well-known index exceeds the size limit', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        async () =>
+          new Response('{}', {
+            status: 200,
+            headers: { 'content-length': String(2 * 1024 * 1024) },
+          })
+      )
+    );
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+    await processWellKnownUpdates(
+      new Map([[BASE_URL, [{ name: 'alpha-skill', digest: DIGEST_A }]]]),
+      false,
+      { reportOutdated: () => {} }
+    );
+
+    const output = log.mock.calls.map(([line]) => String(line ?? '')).join('\n');
+    expect(output).toContain(`Failed to check skills from ${BASE_URL}`);
+    expect(output).toContain('SKILLS_WELLKNOWN_INDEX_TOO_LARGE');
+    expect(output).toContain('wellKnown.maxIndexSize');
+  });
 });

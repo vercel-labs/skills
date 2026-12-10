@@ -1053,6 +1053,9 @@ export async function processWellKnownUpdates(
     const result = results[index]!;
     if (result.status === 'error') {
       console.log(`  ${DIM}✗ Failed to check skills from ${baseUrl}${RESET}`);
+      if (result.error) {
+        console.log(`    ${result.error.replaceAll('\n', '\n    ')}`);
+      }
       continue;
     }
     if (result.status === 'current') {
