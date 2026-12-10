@@ -146,7 +146,7 @@ describe('skills-dir plugin security', () => {
 
       expect(result.exitCode).toBe(0);
       const out = stripAnsi(result.stdout);
-      expect(out).toContain('.claude/skills/existing-skill');
+      expect(out).toContain(join('.claude', 'skills', 'existing-skill'));
       expect(out).toContain('overwrites: Claude Code');
     });
 
@@ -169,8 +169,8 @@ describe('skills-dir plugin security', () => {
 
       expect(result.exitCode).toBe(0);
       const out = stripAnsi(result.stdout);
-      expect(out).toContain('.agents/skills/nested-skill');
-      expect(out).toContain('.agents/skills/existing-skill');
+      expect(out).toContain(join('.agents', 'skills', 'nested-skill'));
+      expect(out).toContain(join('.agents', 'skills', 'existing-skill'));
       expect(out).toContain('overwrites: Claude Code');
     });
   });
