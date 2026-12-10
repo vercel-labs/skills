@@ -1,4 +1,4 @@
-import { readFile, realpath } from 'fs/promises';
+import { readFile, realpath, stat } from 'fs/promises';
 import { dirname, join, normalize, resolve, sep } from 'path';
 import { sanitizeMetadata } from './sanitize.ts';
 
@@ -40,6 +40,56 @@ interface PluginManifest {
 interface MarketplaceManifest {
   metadata?: { pluginRoot?: string };
   plugins?: Array<PluginManifest & { source?: string | { source: string; repo?: string } }>;
+}
+
+export interface SkillsDirPlugin {
+  /** Absolute path of the plugin folder. */
+  root: string;
+  /** Plugin name from the manifest, used as the install directory name. */
+  name: string;
+}
+
+async function hasSkillMd(dir: string): Promise<boolean> {
+  try {
+    return (await stat(join(dir, 'SKILL.md'))).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Find the skills-dir plugin that owns a discovered skill.
+ *
+ * A skills-dir plugin is a folder with `.claude-plugin/plugin.json` and no
+ * `SKILL.md` of its own; Claude Code loads it as `<name>@skills-dir` and every
+ * `skills/<skill>/SKILL.md` inside it belongs to that plugin. A folder with a
+ * root `SKILL.md` keeps the existing one-skill behavior.
+ *
+ * Only folders below `basePath` are considered: the source root is a plugin
+ * repository, not a skills-dir plugin, so its skills keep installing as
+ * individual skills.
+ */
+export async function findSkillsDirPlugin(
+  skillDir: string,
+  basePath: string
+): Promise<SkillsDirPlugin | null> {
+  const limit = resolve(basePath);
+  let dir = resolve(skillDir);
+  if (!isContainedIn(dir, limit)) return null;
+
+  // Stop before the source root; it is a plugin repository, not a skills-dir plugin.
+  while (dirname(dir) !== limit) {
+    dir = dirname(dir);
+    if (!isContainedIn(dir, limit)) return null;
+    if (await hasSkillMd(dir)) return null;
+
+    const manifest = await readContainedJson<PluginManifest>(dir, '.claude-plugin/plugin.json');
+    if (typeof manifest?.name === 'string' && manifest.name.trim()) {
+      return { root: dir, name: manifest.name };
+    }
+  }
+
+  return null;
 }
 
 /**

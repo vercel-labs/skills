@@ -54,6 +54,16 @@ export interface LocalSkillLockEntry {
   wellKnownDigest?: string;
   /** Set when the user chose copies over symlinks, so `update` reinstalls copies. */
   installMode?: 'copy';
+  /**
+   * Per-agent install directory names when an agent installs this skill as a
+   * skills-dir plugin (e.g. `{ "claude-code": "my-plugin" }`).
+   */
+  targetNames?: Record<string, string>;
+  /**
+   * SHA-256 of the complete skills-dir plugin root folder (manifest, hooks,
+   * sibling skills, etc.) pinned for `--frozen-lockfile` and update checks.
+   */
+  pluginHash?: string;
 }
 
 /** Project-scoped lock file (`skills-lock.json`), written with sorted keys for clean diffs. */
@@ -306,7 +316,7 @@ export async function pinLocalSkillCommits(
 export function lockChangeReason(
   lock: LocalSkillLockFile,
   skillName: string,
-  entry: Pick<LocalSkillLockEntry, 'computedHash' | 'version'>
+  entry: Pick<LocalSkillLockEntry, 'computedHash' | 'version' | 'pluginHash' | 'targetNames'>
 ): string | null {
   const locked = lock.skills[skillName];
   if (!locked) return `${skillName} is not in skills-lock.json`;
@@ -318,6 +328,22 @@ export function lockChangeReason(
   }
   if (locked.version !== entry.version) {
     return `${skillName} comes from version ${entry.version ?? 'unknown'}, skills-lock.json has ${locked.version ?? 'unknown'}`;
+  }
+  if (entry.pluginHash !== undefined) {
+    if (!locked.pluginHash) {
+      return `${skillName} installs a skills-dir plugin that is not pinned in skills-lock.json`;
+    }
+    if (locked.pluginHash !== entry.pluginHash) {
+      return `${skillName} plugin contents have changed since skills-lock.json was written`;
+    }
+  }
+  if (entry.targetNames) {
+    for (const [agent, dest] of Object.entries(entry.targetNames)) {
+      const lockedDest = locked.targetNames?.[agent];
+      if (!lockedDest || sanitizeName(lockedDest) !== sanitizeName(dest)) {
+        return `${skillName} plugin destination for ${agent} (${dest}) does not match skills-lock.json`;
+      }
+    }
   }
   return null;
 }

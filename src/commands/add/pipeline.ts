@@ -15,6 +15,7 @@ import {
 } from '../../skills/discovery.ts';
 import {
   getAgentBaseDir,
+  getSkillInstallUnit,
   installSkillForAgent,
   installBlobSkillForAgent,
   installWellKnownSkillForAgent,
@@ -524,8 +525,18 @@ export async function installToTargets(
   skills: Skill[],
   placement: InstallPlacement
 ): Promise<TargetInstallResult[]> {
+  // A skills-dir plugin is one unit: install it once per target even when
+  // several of its skills are selected.
+  const installedPluginUnits = new Map<string, TargetInstallResult>();
   const createsRoot = (agent: AgentType) => placement.createMissingAgentRoot?.(agent) ?? false;
   const cwd = placement.cwd || process.cwd();
+
+  const pluginUnitKey = (skill: Skill, target: InstallTarget): string | null => {
+    const unit = getSkillInstallUnit(skill, target.agent);
+    return unit.plugin
+      ? `${target.agent}:${target.subagent ?? ''}:${unit.sourceDir}:${sanitizeName(unit.name)}`
+      : null;
+  };
 
   const runTargetInstall = async (
     skill: Skill,
@@ -594,13 +605,42 @@ export async function installToTargets(
         if (result.canonicalPath) renamedPaths.add(result.canonicalPath);
         if (result.path) renamedPaths.add(result.path);
       }
-      targetResults[index] = {
+      const targetResult: TargetInstallResult = {
         skill: skillDisplayName,
         agent: targetDisplayName(target),
         agentType: target.agent,
         pluginName: skill.pluginName,
         ...result,
       };
+      targetResults[index] = targetResult;
+      const unitKey = pluginUnitKey(skill, target);
+      if (unitKey) installedPluginUnits.set(unitKey, targetResult);
+    };
+
+    const installOrReuse = async (
+      index: number,
+      target: InstallTarget,
+      canonicalAlreadyPrepared: boolean
+    ): Promise<TargetInstallResult> => {
+      const unitKey = pluginUnitKey(skill, target);
+      const installedUnit = unitKey ? installedPluginUnits.get(unitKey) : undefined;
+      if (installedUnit) {
+        const reused: TargetInstallResult = {
+          ...installedUnit,
+          skill: skillDisplayName,
+          pluginName: skill.pluginName,
+        };
+        targetResults[index] = reused;
+        return reused;
+      }
+      const result = await runTargetInstall(
+        skill,
+        target,
+        createAllRoots,
+        canonicalAlreadyPrepared
+      );
+      recordResult(index, target, result);
+      return targetResults[index]!;
     };
 
     // Group targets that share the same agentBase so concurrent calls never race on the same path.
@@ -623,13 +663,7 @@ export async function installToTargets(
       await Promise.all(
         [...byBase.values()].map(async (bucket) => {
           for (const { index, target } of bucket) {
-            const result = await runTargetInstall(
-              skill,
-              target,
-              createAllRoots,
-              canonicalAlreadyPrepared
-            );
-            recordResult(index, target, result);
+            await installOrReuse(index, target, canonicalAlreadyPrepared);
           }
         })
       );
@@ -641,14 +675,18 @@ export async function installToTargets(
         false
       );
     } else {
-      // Symlink / link mode: group targets by canonical location (all non-Eve targets
-      // share one canonical dir; each Eve target/subagent owns its own). Prepare each
-      // canonical dir once, then create all remaining agent symlinks in parallel.
+      // Symlink / link mode: group targets by canonical location (non-Eve targets
+      // installing the same unit share one canonical dir; each Eve target/subagent
+      // owns its own). Prepare each canonical dir once, then create all remaining
+      // agent symlinks in parallel.
       const canonicalGroups = new Map<string, Array<{ index: number; target: InstallTarget }>>();
       for (let index = 0; index < targets.length; index++) {
         const target = targets[index]!;
+        const unit = getSkillInstallUnit(skill, target.agent);
         const groupKey =
-          target.agent === 'eve' ? `eve:${target.subagent ?? ''}` : 'shared-canonical';
+          target.agent === 'eve'
+            ? `eve:${target.subagent ?? ''}`
+            : `shared:${unit.plugin ? 'plugin' : 'skill'}:${sanitizeName(unit.name)}`;
         const group = canonicalGroups.get(groupKey);
         if (group) group.push({ index, target });
         else canonicalGroups.set(groupKey, [{ index, target }]);
@@ -660,8 +698,7 @@ export async function installToTargets(
           let remainingStart = group.length;
           for (let i = 0; i < group.length; i++) {
             const { index, target } = group[i]!;
-            const result = await runTargetInstall(skill, target, createAllRoots, false);
-            recordResult(index, target, result);
+            const result = await installOrReuse(index, target, false);
             // Only mark canonical as prepared once a target actually populated it
             // (not when skipped due to source/destination overlap).
             if (result.success && result.canonicalPath && !(result.skipped && !result.skipReason)) {
@@ -685,11 +722,15 @@ export async function installToTargets(
     return targetResults;
   };
 
-  // Serialize skills that share the same sanitized folder name; run distinct skills in parallel.
+  // Serialize skills that share an install destination (including sibling skills
+  // of the same skills-dir plugin); run distinct skills in parallel.
   const skillBuckets = new Map<string, Array<{ index: number; skill: Skill }>>();
   for (let index = 0; index < skills.length; index++) {
     const skill = skills[index]!;
-    const key = sanitizeName(skill.name || basename(skill.path));
+    const pluginUnit = placement.targets
+      .map((target) => getSkillInstallUnit(skill, target.agent))
+      .find((unit) => unit.plugin);
+    const key = sanitizeName(pluginUnit ? pluginUnit.name : skill.name || basename(skill.path));
     const bucket = skillBuckets.get(key);
     if (bucket) bucket.push({ index, skill });
     else skillBuckets.set(key, [{ index, skill }]);
@@ -827,9 +868,77 @@ export interface FetchedSource {
 }
 
 /** A skill at least one target accepted, hashed as the lock files record it. */
+/** Per-target plugin destinations and plugin payload hash recorded in lock files. */
+export interface PluginLockFields {
+  targetNames?: Record<string, string>;
+  pluginHash?: string;
+}
+
+/**
+ * Per-target install destinations and plugin payload hash to persist in a lock
+ * entry when at least one succeeded target installed a skills-dir plugin unit.
+ */
+export async function lockedPluginFields(
+  skill: Skill,
+  results: readonly Pick<TargetInstallResult, 'agentType' | 'success' | 'skipped' | 'mode'>[]
+): Promise<PluginLockFields> {
+  const targetNames: Record<string, string> = {};
+  let pluginRoot: string | undefined;
+  for (const r of results) {
+    if (!r.success) continue;
+    // Copy mode skipped for missing project dir wrote nothing; symlink mode still wrote canonicalDir.
+    if (r.skipped && r.mode === 'copy') continue;
+    const unit = getSkillInstallUnit(skill, r.agentType);
+    if (!unit.plugin) continue;
+    targetNames[r.agentType] = sanitizeName(unit.name);
+    pluginRoot ??= unit.sourceDir;
+  }
+  if (!pluginRoot) return {};
+  return {
+    targetNames,
+    pluginHash: await computeSkillFolderHash(pluginRoot),
+  };
+}
+
+/**
+ * Compute the plugin lock fields needed to verify `skill` under `--frozen-lockfile`
+ * for `targetAgents`, or return an error when a pinned plugin target disappeared.
+ */
+export async function frozenPluginLockEntry(
+  skill: Skill,
+  targetAgents: readonly AgentType[],
+  frozenLock: LocalSkillLockFile
+): Promise<{ fields: PluginLockFields; error?: string }> {
+  const locked = frozenLock.skills[skill.name];
+  const targetNames: Record<string, string> = {};
+  let pluginRoot: string | undefined;
+  for (const agent of targetAgents) {
+    const unit = getSkillInstallUnit(skill, agent);
+    if (unit.plugin) {
+      targetNames[agent] = sanitizeName(unit.name);
+      pluginRoot ??= unit.sourceDir;
+    } else if (locked?.targetNames?.[agent]) {
+      return {
+        fields: {},
+        error: `${skill.name} no longer installs as a skills-dir plugin for ${agent} as pinned in skills-lock.json`,
+      };
+    }
+  }
+  if (!pluginRoot) return { fields: {} };
+  return {
+    fields: {
+      targetNames,
+      pluginHash: await computeSkillFolderHash(pluginRoot),
+    },
+  };
+}
+
+/** A skill at least one target accepted, hashed as the lock files record it. */
 export interface InstalledSkill {
   skill: Skill;
   hash: string;
+  targetNames?: Record<string, string>;
+  pluginHash?: string;
 }
 
 export interface FetchedInstallOutcome {
@@ -949,19 +1058,29 @@ export async function collectInstalled(
   skills: Skill[],
   results: TargetInstallResult[]
 ): Promise<InstalledSkill[]> {
-  const matched: Array<{ skill: Skill; target: TargetInstallResult }> = [];
+  const matched: Array<{
+    skill: Skill;
+    target: TargetInstallResult;
+    skillResults: TargetInstallResult[];
+  }> = [];
   for (const skill of skills) {
     const name = getSkillDisplayName(skill);
-    const target =
-      results.find((r) => r.success && r.skill === name && (!r.skipped || r.canonicalPath)) ??
-      results.find((r) => r.success && r.skill === name);
-    if (target) matched.push({ skill, target });
+    const skillResults = results.filter((r) => r.success && r.skill === name);
+    const target = skillResults.find((r) => !r.skipped || r.canonicalPath) ?? skillResults[0];
+    if (target) matched.push({ skill, target, skillResults });
   }
   return Promise.all(
-    matched.map(async ({ skill, target }) => ({
-      skill,
-      hash: await installedSkillHash(skill, target),
-    }))
+    matched.map(async ({ skill, target, skillResults }) => {
+      const [hash, pluginFields] = await Promise.all([
+        installedSkillHash(skill, target),
+        lockedPluginFields(skill, skillResults),
+      ]);
+      return {
+        skill,
+        hash,
+        ...pluginFields,
+      };
+    })
   );
 }
 
@@ -1043,7 +1162,13 @@ export async function installFromSource(
     for (const skill of selected) {
       if (isWellKnownSourceSkill(skill)) continue;
       const computedHash = await sourceSkillHash(skill);
-      const reason = lockChangeReason(frozenLock, skill.name, { computedHash });
+      const pluginCheck = await frozenPluginLockEntry(skill, options.agents, frozenLock);
+      const reason =
+        pluginCheck.error ??
+        lockChangeReason(frozenLock, skill.name, {
+          computedHash,
+          ...pluginCheck.fields,
+        });
       if (reason) changes.push(reason);
     }
     if (changes.length > 0) throw new Error(frozenLockfileError(changes));
@@ -1061,8 +1186,12 @@ export async function installFromSource(
 
   try {
     if (frozenLock) {
-      const changes = outcome.installed.flatMap(({ skill, hash }) => {
-        const reason = lockChangeReason(frozenLock, skill.name, { computedHash: hash });
+      const changes = outcome.installed.flatMap(({ skill, hash, pluginHash, targetNames }) => {
+        const reason = lockChangeReason(frozenLock, skill.name, {
+          computedHash: hash,
+          ...(pluginHash && { pluginHash }),
+          ...(targetNames && { targetNames }),
+        });
         return reason ? [reason] : [];
       });
       if (changes.length > 0) result.error = frozenLockfileError(changes);
@@ -1111,7 +1240,7 @@ export async function recordProjectLock(
   const downloaded = resolved.downloads && downloadLockFields(resolved.downloads, skills);
   const lockEntries: Array<{ name: string; entry: LocalSkillLockEntry }> = [];
 
-  for (const { skill, hash } of installed) {
+  for (const { skill, hash, targetNames, pluginHash } of installed) {
     let entry: LocalSkillLockEntry;
     if (downloaded) {
       const fields = downloaded.get(skill);
@@ -1130,6 +1259,8 @@ export async function recordProjectLock(
         ...(via && { via }),
         ...(subagents && { subagents }),
         ...(installMode && { installMode }),
+        ...(targetNames && { targetNames }),
+        ...(pluginHash && { pluginHash }),
       },
     });
   }
@@ -1177,11 +1308,20 @@ export async function recordGlobalLock(
   skills: Skill[],
   options: {
     installMode?: 'copy';
+    results?: readonly TargetInstallResult[];
     onWriteFailure: LockWriteFailureHandler;
   }
 ): Promise<void> {
   if (!resolved || skills.length === 0) return;
   const installMode = options.installMode && { installMode: options.installMode };
+  const pluginFieldsFor = async (skill: Skill): Promise<PluginLockFields> => {
+    if (!options.results) return {};
+    const displayName = getSkillDisplayName(skill);
+    return lockedPluginFields(
+      skill,
+      options.results.filter((r) => r.skill === displayName)
+    );
+  };
 
   if (resolved.downloads) {
     // Downloads have no upstream tree, so the folder hash is the version.
@@ -1191,14 +1331,19 @@ export async function recordGlobalLock(
         const fields = downloaded.get(skill);
         if (!fields) return null;
         try {
+          const [skillFolderHash, pluginFields] = await Promise.all([
+            sourceSkillHash(skill),
+            pluginFieldsFor(skill),
+          ]);
           return {
             name: skill.name,
             entry: {
               ...fields,
               ...lockedSourceName(skill),
-              skillFolderHash: await sourceSkillHash(skill),
+              skillFolderHash,
               pluginName: skill.pluginName,
               ...installMode,
+              ...pluginFields,
             },
           };
         } catch (error) {
@@ -1267,6 +1412,7 @@ export async function recordGlobalLock(
             skillFolderHash,
             pluginName: skill.pluginName,
             ...installMode,
+            ...(await pluginFieldsFor(skill)),
           },
         };
       } catch (error) {

@@ -684,6 +684,7 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
           selectedSkills.filter((skill) => successfulSkillNames.has(getSkillDisplayName(skill))),
           {
             ...lockedInstallMode,
+            results,
             onWriteFailure: pipeline.createLockWriteFailureHandler(getSkillLockPath()),
           }
         );
@@ -696,10 +697,21 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
           : undefined;
         const recordSubagents =
           eveSubagents && (eveSubagents.length > 1 || eveSubagents.some((name) => name !== ''));
-        const installedSkills = selectedSkills.flatMap((skill) => {
-          const hash = installedSkillHashes.get(getSkillDisplayName(skill));
-          return hash !== undefined ? [{ skill, hash }] : [];
-        });
+        const installedSkills = await Promise.all(
+          selectedSkills.flatMap((skill) => {
+            const displayName = getSkillDisplayName(skill);
+            const hash = installedSkillHashes.get(displayName);
+            if (hash === undefined) return [];
+            return [
+              pipeline
+                .lockedPluginFields(
+                  skill,
+                  results.filter((r) => r.skill === displayName)
+                )
+                .then((pluginFields) => ({ skill, hash, ...pluginFields })),
+            ];
+          })
+        );
         await pipeline.recordProjectLock({ parsed, resolved }, installedSkills, undefined, {
           cwd,
           ...lockedInstallMode,

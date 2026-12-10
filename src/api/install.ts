@@ -2,7 +2,7 @@ import { lstat, readdir } from 'fs/promises';
 import { join, posix } from 'path';
 import type { Diagnostic } from 'nostics';
 import { agents as agentConfigs } from '../agents/definitions.ts';
-import { sanitizeName } from '../agents/installer.ts';
+import { getSkillInstallUnit, sanitizeName } from '../agents/installer.ts';
 import {
   collectInstalled,
   installToTargets,
@@ -177,18 +177,6 @@ export async function installSkills(
         }
       }
 
-      if (config.symlinks === 'reject') {
-        const foundLinks: string[] = [];
-        for (const skill of skills) {
-          for (const linkPath of await findSymlinksInSkill(fetched, skill)) {
-            foundLinks.push(`${getSkillDisplayName(skill)}: ${linkPath}`);
-          }
-        }
-        if (foundLinks.length > 0) {
-          throw diagnostics.SKILLS_SKILL_CONTAINS_SYMLINKS({ links: foundLinks });
-        }
-      }
-
       const namedAgents = (options.agents ?? config.agents.default) as
         readonly AgentType[] | undefined;
       const isGlobal = config.scope === 'global';
@@ -222,6 +210,21 @@ export async function installSkills(
 
       if (targets.length === 0) {
         throw diagnostics.SKILLS_NO_TARGET_AGENTS();
+      }
+
+      if (config.symlinks === 'reject') {
+        const foundLinks: string[] = [];
+        for (const skill of skills) {
+          const pluginUnit = targets
+            .map((agent) => getSkillInstallUnit(skill, agent))
+            .find((unit) => unit.plugin);
+          for (const linkPath of await findSymlinksInSkill(fetched, skill, pluginUnit?.sourceDir)) {
+            foundLinks.push(`${getSkillDisplayName(skill)}: ${linkPath}`);
+          }
+        }
+        if (foundLinks.length > 0) {
+          throw diagnostics.SKILLS_SKILL_CONTAINS_SYMLINKS({ links: foundLinks });
+        }
       }
       options.signal?.throwIfAborted();
 
@@ -307,6 +310,7 @@ export async function installSkills(
           } else {
             await recordGlobalLock(fetched, installedSkills, {
               ...modeOption,
+              results: installResults,
               onWriteFailure: (_skill, error) => {
                 throw error;
               },
@@ -351,16 +355,21 @@ export async function installSkills(
   });
 }
 
-async function findSymlinksInSkill(fetched: FetchedSource, skill: Skill): Promise<string[]> {
-  if ('repoPath' in skill && typeof skill.repoPath === 'string') {
+async function findSymlinksInSkill(
+  fetched: FetchedSource,
+  skill: Skill,
+  overrideDir?: string
+): Promise<string[]> {
+  if (!overrideDir && 'repoPath' in skill && typeof skill.repoPath === 'string') {
     const dir = posix.dirname(skill.repoPath);
     const prefix = dir === '.' ? '' : `${dir}/`;
     return (fetched.resolved?.blobResult?.tree.tree ?? [])
       .filter((entry) => entry.mode === '120000' && entry.path.startsWith(prefix))
       .map((entry) => entry.path.slice(prefix.length));
   }
-  if (!skill.path) return [];
-  if ((await lstat(skill.path)).isSymbolicLink()) return ['.'];
+  const rootDir = overrideDir ?? skill.path;
+  if (!rootDir) return [];
+  if ((await lstat(rootDir)).isSymbolicLink()) return ['.'];
 
   const links: string[] = [];
   const walk = async (dir: string, relPrefix: string): Promise<void> => {
@@ -373,6 +382,6 @@ async function findSymlinksInSkill(fetched: FetchedSource, skill: Skill): Promis
       }
     }
   };
-  await walk(skill.path, '');
+  await walk(rootDir, '');
   return links;
 }
