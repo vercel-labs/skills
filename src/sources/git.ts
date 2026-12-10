@@ -273,18 +273,12 @@ function formatSubmoduleWarningUrl(url: string): string {
   if (url.length <= MAX_SUBMODULE_WARNING_URL_LENGTH) {
     return sanitizeMetadata(url);
   }
+  const lastCode = url.charCodeAt(MAX_SUBMODULE_WARNING_URL_LENGTH - 1);
   const end =
-    url.charCodeAt(MAX_SUBMODULE_WARNING_URL_LENGTH - 1) >= 0xd800 &&
-    url.charCodeAt(MAX_SUBMODULE_WARNING_URL_LENGTH - 1) <= 0xdbff
+    lastCode >= 0xd800 && lastCode <= 0xdbff
       ? MAX_SUBMODULE_WARNING_URL_LENGTH - 1
       : MAX_SUBMODULE_WARNING_URL_LENGTH;
   return `${sanitizeMetadata(url.slice(0, end))}...`;
-}
-
-/** Whether the caller opted in to submodules on hosts other than the cloned repository's. */
-function allowsCrossHostSubmodules(): boolean {
-  const value = process.env.SKILLS_ALLOW_CROSS_HOST_SUBMODULES?.trim().toLowerCase();
-  return value === '1' || value === 'true';
 }
 
 /**
@@ -347,12 +341,34 @@ export function gitRemoteHost(url: string): string | null {
  * cloned from. An unreadable URL never matches.
  */
 export function isSameHostSubmoduleUrl(submoduleUrl: string, repoHost: string | null): boolean {
-  const host = gitRemoteHost(submoduleUrl);
-  return host !== null && repoHost !== null && host === repoHost;
+  return repoHost !== null && gitRemoteHost(submoduleUrl) === repoHost;
 }
 
-/** Read `git config -z --get-regexp` output into a map of submodule name to value. */
-function parseSubmoduleConfig(output: string, suffix: '.url' | '.path'): Map<string, string> {
+type GitClient = ReturnType<typeof createGitClient>;
+
+/**
+ * Run `git config -z --get-regexp` for `submodule.*.<field>` and map each
+ * submodule name to its value. Git exits 1 when no keys match (for example an
+ * empty or stale `.gitmodules`), which maps to an empty map.
+ */
+async function readSubmoduleConfig(
+  git: GitClient,
+  sourceArgs: string[],
+  field: 'url' | 'path'
+): Promise<Map<string, string>> {
+  let output: string;
+  try {
+    output = await git.raw([
+      'config',
+      ...sourceArgs,
+      '-z',
+      '--get-regexp',
+      `^submodule\\..*\\.${field}$`,
+    ]);
+  } catch {
+    return new Map();
+  }
+  const suffix = `.${field}`;
   const values = new Map<string, string>();
   for (const entry of output.split('\0')) {
     const newline = entry.indexOf('\n');
@@ -362,24 +378,6 @@ function parseSubmoduleConfig(output: string, suffix: '.url' | '.path'): Map<str
     values.set(key.slice('submodule.'.length, -suffix.length), entry.slice(newline + 1));
   }
   return values;
-}
-
-type GitClient = ReturnType<typeof createGitClient>;
-
-/**
- * Run `git config --get-regexp` and parse the result. Git exits 1 when no keys
- * match (for example an empty or stale `.gitmodules`), which maps to an empty map.
- */
-async function readSubmoduleConfig(
-  git: GitClient,
-  args: string[],
-  suffix: '.url' | '.path'
-): Promise<Map<string, string>> {
-  try {
-    return parseSubmoduleConfig(await git.raw(args), suffix);
-  } catch {
-    return new Map();
-  }
 }
 
 /**
@@ -400,18 +398,10 @@ async function updateSameHostSubmodules(
   // `init` copies each URL into .git/config, resolving relative URLs against
   // the remote. It does not touch the network.
   await git.raw(['submodule', 'init']);
-  const urls = await readSubmoduleConfig(
-    git,
-    ['config', '--local', '-z', '--get-regexp', '^submodule\\..*\\.url$'],
-    '.url'
-  );
+  const urls = await readSubmoduleConfig(git, ['--local'], 'url');
   if (urls.size === 0) return;
 
-  const paths = await readSubmoduleConfig(
-    git,
-    ['config', '-f', '.gitmodules', '-z', '--get-regexp', '^submodule\\..*\\.path$'],
-    '.path'
-  );
+  const paths = await readSubmoduleConfig(git, ['-f', '.gitmodules'], 'path');
 
   const allowedPaths: string[] = [];
   for (const [name, url] of urls) {
@@ -430,9 +420,10 @@ async function updateSameHostSubmodules(
 
   await git.submoduleUpdate(['--depth', '1', '--', ...allowedPaths]);
 
+  const repoPrefix = resolve(repoDir) + sep;
   for (const path of allowedPaths) {
     const submoduleDir = resolve(repoDir, path);
-    if (!submoduleDir.startsWith(resolve(repoDir) + sep)) continue;
+    if (!submoduleDir.startsWith(repoPrefix)) continue;
     await updateSameHostSubmodules(git, submoduleDir, repoHost, depth + 1);
   }
 }
@@ -458,7 +449,8 @@ async function initializeSubmodules(
       GIT_LITERAL_PATHSPECS: '1',
     });
     await git.cwd(repoDir);
-    if (allowsCrossHostSubmodules()) {
+    const allowCrossHost = process.env.SKILLS_ALLOW_CROSS_HOST_SUBMODULES?.trim().toLowerCase();
+    if (allowCrossHost === '1' || allowCrossHost === 'true') {
       await git.submoduleUpdate(['--init', '--recursive', '--depth', '1']);
       return;
     }
