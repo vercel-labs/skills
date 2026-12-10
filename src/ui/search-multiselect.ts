@@ -232,6 +232,17 @@ export function buildSearchEntries<T>(
   return entries;
 }
 
+/** Narrow a list to items whose label or value matches the query (case-insensitive). */
+export function filterSearchItems<T>(items: SearchItem<T>[], query: string): SearchItem<T>[] {
+  if (!query) return items;
+  const lowerQuery = query.toLowerCase();
+  return items.filter(
+    (item) =>
+      item.label.toLowerCase().includes(lowerQuery) ||
+      String(item.value).toLowerCase().includes(lowerQuery)
+  );
+}
+
 /** Toggle one item, or every item represented by a selectable group heading. */
 export function toggleSearchEntry<T>(selected: Set<T>, entry: SearchEntry<T> | undefined): void {
   if (entry?.type === 'group') {
@@ -321,23 +332,20 @@ export async function searchMultiselect<T>(
     // Locked items are always included in the result
     const lockedValues = lockedSection ? lockedSection.items.map((i) => i.value) : [];
 
-    const filter = (item: SearchItem<T>, q: string): boolean => {
-      if (!q) return true;
-      const lowerQ = q.toLowerCase();
-      return (
-        item.label.toLowerCase().includes(lowerQ) ||
-        String(item.value).toLowerCase().includes(lowerQ)
-      );
-    };
+    const getFiltered = (): SearchItem<T>[] => filterSearchItems(items, query);
 
-    const getFiltered = (): SearchItem<T>[] => {
-      return items.filter((item) => filter(item, query));
-    };
+    // While filtering, groups stay temporarily expanded so matches inside
+    // collapsed groups remain visible without mutating the user's collapse set.
+    const canCollapse = (): boolean => selectGroups && !query;
 
     const render = (state: 'active' | 'submit' | 'cancel' = 'active'): void => {
       const lines: string[] = [];
       const filtered = getFiltered();
-      const entries = buildSearchEntries(filtered, selectGroups, collapsedGroups);
+      const entries = buildSearchEntries(
+        filtered,
+        selectGroups,
+        query ? undefined : collapsedGroups
+      );
       const hasSelectAll = selectAll && items.length > 0;
       const entryCursor = cursor - (hasSelectAll ? 1 : 0);
 
@@ -368,7 +376,11 @@ export async function searchMultiselect<T>(
           const searchLine = `${S_BAR}  ${pc.dim('Search:')} ${query}${pc.inverse(' ')}`;
           lines.push(searchLine);
           lines.push(
-            `${S_BAR}  ${pc.dim('↑↓ move, space select, ctrl+a select all, enter confirm')}`
+            `${S_BAR}  ${pc.dim(
+              canCollapse()
+                ? '↑↓ move, ←→ collapse/expand, space select, ctrl+a select all, enter confirm'
+                : '↑↓ move, space select, ctrl+a select all, enter confirm'
+            )}`
           );
           lines.push(`${S_BAR}`);
         }
@@ -447,9 +459,8 @@ export async function searchMultiselect<T>(
 
         const buildItemLines = (visibleLimit: number): string[] => {
           if (filtered.length === 0) {
-            const lockedMatches = query
-              ? lockedSection?.items.filter((item) => filter(item, query))
-              : undefined;
+            const lockedMatches =
+              query && lockedSection ? filterSearchItems(lockedSection.items, query) : undefined;
             const emptyMessage = lockedMatches?.length
               ? `Already included: ${lockedMatches.map((item) => item.label).join(', ')}`
               : 'No matches found';
@@ -615,7 +626,11 @@ export async function searchMultiselect<T>(
     const keypressHandler = (_str: string, key: readline.Key): void => {
       if (!key) return;
 
-      const entries = buildSearchEntries(getFiltered(), selectGroups, collapsedGroups);
+      const entries = buildSearchEntries(
+        getFiltered(),
+        selectGroups,
+        query ? undefined : collapsedGroups
+      );
       const hasSelectAll = selectAll && items.length > 0;
       const cursorOffset = hasSelectAll ? 1 : 0;
       const entry = entries[cursor - cursorOffset];
@@ -642,7 +657,7 @@ export async function searchMultiselect<T>(
         return;
       }
 
-      if (selectGroups && key.name === 'right') {
+      if (canCollapse() && key.name === 'right') {
         if (entry?.type === 'group' && entry.collapsed) {
           collapsedGroups.delete(entry.group);
           render();
@@ -650,7 +665,7 @@ export async function searchMultiselect<T>(
         return;
       }
 
-      if (selectGroups && key.name === 'left') {
+      if (canCollapse() && key.name === 'left') {
         const group = entry?.type === 'group' ? entry.group : entry?.item.group;
         if (group) {
           collapsedGroups.add(group);

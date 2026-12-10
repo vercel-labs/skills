@@ -5,6 +5,7 @@ import { diagnostics, formatError } from '../diagnostics.ts';
 import { parseCliArgs } from './args.ts';
 import {
   fetchSearchMatches,
+  getSearchApiBase,
   normalizeSearchOwner,
   searchRankedSkills,
   type SearchSkill,
@@ -240,6 +241,7 @@ export async function runFind(
       return;
     }
 
+    const searchApiBase = getSearchApiBase();
     console.log(`${DIM}Install with${RESET} npx skills add <owner/repo@skill>\n`);
     for (const [index, skill] of results.entries()) {
       if (index === exactCount) {
@@ -253,7 +255,7 @@ export async function runFind(
       const installs = formatInstalls(skill.installs);
       const badge = installs ? ` ${CYAN}${installs}${RESET}` : '';
       console.log(
-        `${TEXT}${pkg}@${skill.name}${RESET}${badge}\n${DIM}└ https://skills.sh/${skill.slug}${RESET}\n`
+        `${TEXT}${pkg}@${skill.name}${RESET}${badge}\n${DIM}└ ${searchApiBase}/${skill.slug}${RESET}\n`
       );
     }
     return;
@@ -285,11 +287,12 @@ ${DIM}Usage: npx skills find <query> [--owner <owner>]${RESET}`
   const { source, options: addOptions } = parseAddOptions([pkg, '--skill', selected.name]);
   await runAdd(source, addOptions);
 
-  // Only link to skills.sh/<slug> when the repository is confirmed public (isPrivate === false)
+  // Only link to <base>/<slug> when the repository is confirmed public (isPrivate === false)
   const ownerRepo = parseOwnerRepoFromPackage(pkg);
   const isPublic = ownerRepo && (await isRepoPrivate(ownerRepo.owner, ownerRepo.repo)) === false;
+  const searchApiBase = getSearchApiBase();
   const footerLink = isPublic
-    ? `View the skill at${RESET} ${TEXT}https://skills.sh/${selected.slug}`
-    : `Discover more skills at${RESET} ${TEXT}https://skills.sh`;
+    ? `View the skill at${RESET} ${TEXT}${searchApiBase}/${selected.slug}`
+    : `Discover more skills at${RESET} ${TEXT}${searchApiBase}`;
   console.log(`\n${DIM}${footerLink}${RESET}\n`);
 }

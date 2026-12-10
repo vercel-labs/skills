@@ -1,9 +1,9 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { defineDiagnostics, Diagnostic, type InferDiagnosticCodes } from 'nostics';
 import { ansiFormatter } from 'nostics/formatters/ansi';
+import { sanitizeMetadata } from './skills/sanitize.ts';
 import { pc } from './ui/color.ts';
 import type { HiddenContentKind } from './skills/hidden-content.ts';
-import { sanitizeMetadata } from './skills/sanitize.ts';
 
 // An empty fix is omitted from the output.
 const availableSkills = (names: string[]) =>
@@ -261,7 +261,7 @@ const baseDiagnostics = defineDiagnostics({
       why: 'Archive missing root SKILL.md',
     },
     SKILLS_WELLKNOWN_ARCHIVE_UNSAFE_PATH: {
-      why: (p: { path: string }) => `Unsafe archive path: ${p.path}`,
+      why: (p: { path: string }) => `Unsafe archive path: ${sanitizeMetadata(p.path)}`,
     },
     SKILLS_WELLKNOWN_ARCHIVE_TOO_LARGE: {
       why: 'Archive exceeds maximum unpacked size',
@@ -295,7 +295,7 @@ const baseDiagnostics = defineDiagnostics({
       why: 'Attempted to clean up directory outside of temp directory',
     },
     SKILLS_BROKEN_SYMLINK: {
-      why: (p: { path: string }) => `Skipping broken symlink: ${p.path}`,
+      why: (p: { path: string }) => `Skipping broken symlink: ${sanitizeMetadata(p.path)}`,
       data: (p: { path: string }) => ({ path: p.path }),
     },
     SKILLS_LOCK_MISSING_SOURCE_URL: {
@@ -320,12 +320,13 @@ const baseDiagnostics = defineDiagnostics({
     },
     SKILLS_SYMLINK_OUTSIDE_SKILL: {
       why: (p: { path: string }) =>
-        `Skipping symlink that points outside the skill directory: ${p.path}`,
+        `Skipping symlink that points outside the skill directory: ${sanitizeMetadata(p.path)}`,
       data: (p: { path: string }) => ({ path: p.path }),
     },
 
     SKILLS_SYMLINK_CYCLE: {
-      why: (p: { path: string }) => `Skipping symlink that creates a directory cycle: ${p.path}`,
+      why: (p: { path: string }) =>
+        `Skipping symlink that creates a directory cycle: ${sanitizeMetadata(p.path)}`,
       data: (p: { path: string }) => ({ path: p.path }),
     },
     SKILLS_SKILL_MD_NOT_COPYABLE: {
@@ -546,7 +547,7 @@ export const gitCloneDiagnostics = defineDiagnostics({
 export const rejectedArchiveDiagnostics = defineDiagnostics({
   codes: {
     SKILLS_ARCHIVE_UNSAFE_PATH: {
-      why: (p: { path: string }) => `Archive contains unsafe path: ${p.path}`,
+      why: (p: { path: string }) => `Archive contains unsafe path: ${sanitizeMetadata(p.path)}`,
     },
     SKILLS_ARCHIVE_ENCRYPTED_ENTRY: {
       why: 'Encrypted zip entries are not supported',

@@ -89,19 +89,23 @@ async function selectAgentsWithHistory(
   extraOptions?: {
     required?: boolean;
     lockedSection?: { title: string; items: AgentChoice[]; hiddenCount: number };
+    fallbackWhenHistoryEmpty?: boolean;
   }
 ): Promise<AgentType[] | symbol> {
+  const { fallbackWhenHistoryEmpty = true, ...promptOptions } = extraOptions ?? {};
   const validValues = items.map((choice) => choice.value);
   const lastSelected = await ignoreFailure(getLastSelectedAgents);
-  const validHistory = (lastSelected?.filter((agent) => validValues.includes(agent as AgentType)) ??
-    []) as AgentType[];
-  const initialSelected = validHistory.length > 0 ? validHistory : fallbackSelected;
+  const validHistory = lastSelected?.filter((agent) => validValues.includes(agent as AgentType));
+  const initialSelected =
+    validHistory && (!fallbackWhenHistoryEmpty || validHistory.length > 0)
+      ? (validHistory as AgentType[])
+      : fallbackSelected.filter((agent) => validValues.includes(agent));
 
   const selected = await searchMultiselect({
     message,
     items,
     initialSelected,
-    ...extraOptions,
+    ...promptOptions,
   });
 
   if (!isCancelled(selected)) {
@@ -353,6 +357,7 @@ export function promptWithUniversalLocked(
     universalAgents: AgentType[];
     visibleUniversalAgents: AgentType[];
     fallbackSelected?: AgentType[];
+    fallbackWhenHistoryEmpty?: boolean;
   }
 ): Promise<AgentType[] | symbol> {
   const items: AgentChoice[] = selectableAgents.map((agent) => ({
@@ -367,6 +372,7 @@ export function promptWithUniversalLocked(
   };
   return selectAgentsWithHistory(AGENT_SELECT_MESSAGE, items, options.fallbackSelected ?? [], {
     lockedSection,
+    fallbackWhenHistoryEmpty: options.fallbackWhenHistoryEmpty,
   });
 }
 
@@ -375,9 +381,11 @@ export function promptWithUniversalLocked(
  * Shows universal agents as locked (always selected), and other agents as selectable.
  * In global mode, universal agents that do not read ~/.agents/skills (e.g. Antigravity)
  * need their own global directory, so they are offered as selectable agents instead.
+ * On first run (no prior history), pre-selects detected selectable agents.
  */
 export function selectAgentsInteractive(options: {
   global?: boolean;
+  installedAgents?: AgentType[];
   agentsConfig?: AgentsConfig;
 }): Promise<AgentType[] | symbol> {
   const isAvailable = (agent: AgentType) =>
@@ -397,6 +405,8 @@ export function selectAgentsInteractive(options: {
     global: options.global,
     universalAgents,
     visibleUniversalAgents,
+    fallbackSelected: options.installedAgents,
+    fallbackWhenHistoryEmpty: false,
   });
 }
 
@@ -453,10 +463,14 @@ export async function chooseTargetAgents(
     ...(automatic && { automatic }),
   });
 
-  const promptInteractive = async (): Promise<TargetAgentSelection> => {
+  const promptInteractive = async (installedAgents: AgentType[]): Promise<TargetAgentSelection> => {
     // Ask the scope first: a global prompt offers agents with their own global dir.
     scope ??= await promptForInstallScope(onCancel);
-    const selected = await selectAgentsInteractive({ global: scope, agentsConfig });
+    const selected = await selectAgentsInteractive({
+      global: scope,
+      installedAgents,
+      agentsConfig,
+    });
     return isCancelled(selected) ? cancelWith(onCancel) : makeSelection(selected, true);
   };
 
@@ -473,7 +487,7 @@ export async function chooseTargetAgents(
       ? true
       : await p.confirm({ message: eve.promptMessage, initialValue: true });
     if (p.isCancel(installToEve)) await cancelWith(onCancel);
-    if (!installToEve) return promptInteractive();
+    if (!installToEve) return promptInteractive(installed);
     p.log.info(`Installing to: ${pc.cyan(EVE_AGENT_LABEL)}`);
     return makeSelection(['eve'], !options.yes);
   }
@@ -493,5 +507,5 @@ export async function chooseTargetAgents(
     return makeSelection(filterAllowed(ensureUniversalAgents(installed)), false, 'detected');
   }
 
-  return promptInteractive();
+  return promptInteractive(installed);
 }

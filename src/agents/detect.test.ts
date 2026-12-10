@@ -1,9 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ambientAgentEnvKeys } from '../utils/test-utils.ts';
 
 describe('detectAgent', () => {
   beforeEach(() => {
     vi.resetModules();
     vi.unstubAllEnvs();
+    for (const name of ambientAgentEnvKeys()) {
+      vi.stubEnv(name, undefined);
+    }
   });
 
   afterEach(() => {
