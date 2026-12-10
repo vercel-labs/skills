@@ -433,7 +433,7 @@ export async function handleWellKnownSkills(
       const writtenPaths = [...installedFromSource].flatMap((skill) => [
         getCanonicalPath(skill.installName, { cwd }),
         ...installTargets.map((target) =>
-          getInstallPath(skill.installName, target.agent, { cwd, eveSubagent: target.subagent })
+          getInstallPath(skill.installName, target.agent, { cwd, subagent: target.subagent })
         ),
       ]);
       await output.applyAddGitignore(cwd, writtenPaths);

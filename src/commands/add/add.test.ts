@@ -20,7 +20,7 @@ import {
 } from '../../skills/discovery.ts';
 import { parseAddOptions } from './add.ts';
 import { getLockSource, getProjectLockSourceUrl } from './pipeline.ts';
-import { buildSummaryPathLines, formatEveInstallPromptMessage } from './output.ts';
+import { buildSummaryPathLines, formatProjectExclusivePromptMessage } from './output.ts';
 import { defaultInstallMode, type InstallTarget } from './targets.ts';
 
 function countPathLinesForSkill(text: string, skillName: string): number {
@@ -1869,9 +1869,9 @@ describe('buildSummaryPathLines', () => {
   });
 });
 
-describe('formatEveInstallPromptMessage', () => {
+describe('formatProjectExclusivePromptMessage', () => {
   it('describes selected skills as for the eve agent to use', () => {
-    const message = formatEveInstallPromptMessage([
+    const message = formatProjectExclusivePromptMessage('eve', [
       { name: 'eve-skill', description: 'Skill for eve wording', path: '/tmp/eve-skill' },
     ]);
 

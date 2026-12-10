@@ -3,7 +3,7 @@ import { existsSync } from 'fs';
 import { mkdir, mkdtemp, readdir, readFile, writeFile } from 'fs/promises';
 import { dirname, join, normalize, relative, resolve, sep } from 'path';
 import { tmpdir } from 'os';
-import { agents } from '../agents/definitions.ts';
+import { agents, getUseSupportedAgents } from '../agents/definitions.ts';
 import { tryBlobInstall, type BlobInstallResult, type BlobSkill } from '../sources/blob.ts';
 import type { Diagnostic } from 'nostics';
 import { diagnostics, formatError } from '../diagnostics.ts';
@@ -79,12 +79,6 @@ export type AgentSpawn = (
 ) => AgentProcess;
 
 const BLOB_ALLOWED_OWNERS = ['vercel', 'vercel-labs', 'heygen-com', 'remotion-dev'];
-const USE_AGENT_COMMANDS: Partial<Record<AgentType, string>> = {
-  'claude-code': 'claude',
-  codex: 'codex',
-  'sarvam-code': 'sarvam-code',
-};
-const SUPPORTED_USE_AGENTS = Object.keys(USE_AGENT_COMMANDS) as AgentType[];
 
 const USE_OPTIONS = {
   help: { type: 'boolean', short: 'h' },
@@ -103,7 +97,7 @@ const defaultSpawn: AgentSpawn = (command, args) =>
 function unsupportedAgent(agent: AgentType): Diagnostic {
   return diagnostics.SKILLS_USE_AGENT_UNSUPPORTED({
     agent: agents[agent].displayName,
-    supported: SUPPORTED_USE_AGENTS,
+    supported: getUseSupportedAgents(),
   });
 }
 
@@ -114,7 +108,7 @@ Generate a prompt for using one skill without installing it.
 
 Options:
   -s, --skill <skill>   Select the skill to use
-  -a, --agent <agent>   Start one supported agent interactively (${SUPPORTED_USE_AGENTS.join(', ')})
+  -a, --agent <agent>   Start one supported agent interactively (${getUseSupportedAgents().join(', ')})
   --full-depth          Search nested directories like skills add --full-depth
   --bypass-audit        Skip skills.sh security audit checks
   -h, --help            Show this help message
@@ -415,7 +409,7 @@ export async function runUse(
     }
 
     const useAgent = options.agent?.[0] as AgentType | undefined;
-    if (useAgent && !USE_AGENT_COMMANDS[useAgent]) {
+    if (useAgent && !agents[useAgent].useCommand) {
       fail(unsupportedAgent(useAgent));
     }
 
@@ -459,7 +453,7 @@ export async function launchAgentInteractively(
   prompt: string,
   spawnImpl: AgentSpawn = defaultSpawn
 ): Promise<number> {
-  const command = USE_AGENT_COMMANDS[agent];
+  const command = agents[agent].useCommand;
   if (!command) throw unsupportedAgent(agent);
 
   return new Promise<number>((resolve, reject) => {

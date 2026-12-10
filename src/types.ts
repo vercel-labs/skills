@@ -97,6 +97,24 @@ export interface Skill {
   skillMdFile?: string;
 }
 
+export interface AgentSubagentConfig {
+  /** Discover named subagents in a project directory (sorted). */
+  discover: (cwd?: string) => string[];
+  /** Resolve the skills directory for a named subagent relative to project `cwd`. */
+  getSkillsDir: (subagent: string, cwd?: string) => string;
+  /** Display hint for a subagent's skills path in prompts (e.g. `agent/subagents/<name>/skills`). */
+  formatHint: (safeName: string) => string;
+  /** Prompt message when asking which subagents to install into. */
+  promptMessage: string;
+}
+
+export interface AgentProjectExclusiveConfig {
+  /** Display label used when logging auto-selection (e.g. "eve agent"). */
+  targetLabel: string;
+  /** Format the interactive confirmation prompt for a detected exclusive project agent. */
+  formatInstallPrompt: (skillSubject: string) => string;
+}
+
 export interface AgentConfig {
   name: string;
   displayName: string;
@@ -122,6 +140,26 @@ export interface AgentConfig {
   globalReadsCanonical?: boolean;
   /** Whether automatic project installs may create this agent's missing skills root. */
   createProjectSkillsDirByDefault?: boolean;
+  /** CLI command spawned by `skills use --agent <id>` when supported. */
+  useCommand?: string;
+  /** Exclude this agent from the one-time `find-skills` follow-up install. */
+  excludeFromFindSkills?: boolean;
+  /**
+   * Whether this agent owns its own canonical copy rather than sharing `.agents/skills`.
+   * In symlink mode the canonical copy lives in the agent's own skills directory.
+   */
+  ownsCanonicalDir?: boolean;
+  /** Optional transform applied to `SKILL.md` contents when copying/writing for this agent. */
+  transformSkillMd?: (content: string) => Promise<string>;
+  /** Whether unpackaged blob skills (without SKILL.md) install as a flat `<name>.md` file. */
+  supportsFlatMarkdownSkill?: boolean;
+  /** Project-scoped subagent discovery and path resolution, if the agent supports subagents. */
+  subagents?: AgentSubagentConfig;
+  /**
+   * When detected in a project, offer/prefer this agent as the sole project target
+   * instead of listing it in the general interactive agent picker.
+   */
+  projectExclusive?: AgentProjectExclusiveConfig;
 }
 
 export interface ParsedSource {

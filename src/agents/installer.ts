@@ -21,14 +21,14 @@ import type { WellKnownSkill } from '../sources/wellknown.ts';
 import {
   agents,
   detectInstalledAgents,
+  getAgentIds,
+  getAgentSkillsDirMap,
   isUniversalAgent,
   readsCanonicalGlobally,
-  getEveSubagents,
-  EVE_SUBAGENTS_DIR,
+  supportsGlobalInstall,
 } from './definitions.ts';
 import { AGENTS_DIR, SKILLS_SUBDIR } from '../utils/constants.ts';
 import { diagnostics, warn } from '../diagnostics.ts';
-import { parseFrontmatterAsync } from '../skills/frontmatter-fast.ts';
 import { findSkillMdFile, parseSkillMd } from '../skills/discovery.ts';
 import { isAllowedLinkTarget, isExcluded, isExcludedPath, linkRoot } from '../skills/hash.ts';
 import { sanitizeMetadata, sanitizeName } from '../skills/sanitize.ts';
@@ -46,7 +46,7 @@ interface InstallOptions {
   global?: boolean;
   cwd?: string;
   mode?: InstallMode;
-  eveSubagent?: string;
+  subagent?: string;
   /** Create a missing agent-specific project root because the user selected this agent. */
   createMissingAgentRoot?: boolean;
   /** Internal: canonical directory was already prepared for this skill in the current install pass. */
@@ -125,48 +125,39 @@ export function getCanonicalSkillsDir(global: boolean, cwd?: string): string {
 }
 
 /**
- * Resolve the skills directory for a specific Eve subagent, relative to the
- * project root: `agent/subagents/<name>/skills`. The subagent name is
- * sanitized to prevent directory traversal when it originates from user input.
- */
-export function getEveSubagentSkillsDir(subagent: string, cwd?: string): string {
-  const baseDir = cwd || process.cwd();
-  return join(baseDir, EVE_SUBAGENTS_DIR, sanitizeName(subagent), 'skills');
-}
-
-/**
  * Gets the base directory for an agent's skills, respecting universal agents.
  * Universal agents always use the canonical directory, which prevents
  * redundant symlinks and double-listing of skills.
  *
- * For Eve, an optional `eveSubagent` targets a subagent's skills directory
- * (`agent/subagents/<name>/skills`) instead of the root agent's `agent/skills`.
+ * For subagent-capable agents, an optional `subagent` targets that subagent's
+ * project-scoped skills directory instead of the root agent's directory.
  */
 export function getAgentBaseDir(
   agentType: AgentType,
   global: boolean,
   cwd?: string,
-  eveSubagent?: string
+  subagent?: string
 ): string {
   if (global ? readsCanonicalGlobally(agentType) : isUniversalAgent(agentType)) {
     return getCanonicalSkillsDir(global, cwd);
   }
 
-  // Eve subagents are inherently project-scoped — they live under the project's
-  // agent/ directory, so the `global` flag does not apply here.
-  if (agentType === 'eve' && eveSubagent) {
-    return getEveSubagentSkillsDir(eveSubagent, cwd);
+  const agent = agents[agentType];
+
+  // Subagents are inherently project-scoped, so the `global` flag does not apply.
+  if (subagent && agent.subagents) {
+    return agent.subagents.getSkillsDir(subagent, cwd);
   }
 
-  const agent = agents[agentType];
   const baseDir = global ? homedir() : cwd || process.cwd();
 
   if (global) {
-    if (agent.globalSkillsDir === undefined) {
+    const globalDir = agent.globalSkillsDir;
+    if (globalDir === undefined) {
       // This should be caught by callers checking support
       return join(baseDir, agent.skillsDir);
     }
-    return agent.globalSkillsDir;
+    return globalDir;
   }
 
   return join(baseDir, agent.skillsDir);
@@ -356,7 +347,7 @@ function resolveInstallTarget(rawName: string, agentType: AgentType, options: In
   const cwd = options.cwd || process.cwd();
   const installMode = options.mode ?? 'symlink';
 
-  if (isGlobal && agents[agentType].globalSkillsDir === undefined) {
+  if (isGlobal && !supportsGlobalInstall(agentType)) {
     return globalUnsupported(agentType, installMode);
   }
 
@@ -364,12 +355,12 @@ function resolveInstallTarget(rawName: string, agentType: AgentType, options: In
   const skillName = sanitizeName(rawName);
 
   // Agent-specific location (for symlink)
-  const agentBase = getAgentBaseDir(agentType, isGlobal, cwd, options.eveSubagent);
+  const agentBase = getAgentBaseDir(agentType, isGlobal, cwd, options.subagent);
   const agentDir = join(agentBase, skillName);
 
-  // Canonical location: .agents/skills/<skill-name>
+  // Canonical location: .agents/skills/<skill-name> (or the agent's own dir when it owns its canonical copy)
   const canonicalBase =
-    agentType === 'eve' && installMode === 'symlink'
+    agents[agentType].ownsCanonicalDir && installMode === 'symlink'
       ? agentBase
       : getCanonicalSkillsDir(isGlobal, cwd);
   const canonicalDir = join(canonicalBase, skillName);
@@ -501,40 +492,6 @@ export async function setInstalledSkillName(path: string, name: string): Promise
   ]);
   const renamed = setFrontmatterName(raw, name);
   if (renamed !== raw) await writeFile(file, renamed, 'utf-8');
-}
-
-async function stripIgnoredEveFrontmatter(raw: string): Promise<string> {
-  const { data, content } = await parseFrontmatterAsync(raw);
-  const eveData: Record<string, unknown> = {};
-
-  if (typeof data.name === 'string') {
-    eveData.name = data.name;
-  }
-  if (typeof data.description === 'string') {
-    eveData.description = data.description;
-  }
-  if (typeof data.license === 'string') {
-    eveData.license = data.license;
-  }
-  if (data.compatibility !== undefined) {
-    eveData.compatibility = data.compatibility;
-  }
-  if (typeof data.version === 'string' || typeof data.version === 'number') {
-    eveData.version = data.version;
-  }
-  if (data.metadata && typeof data.metadata === 'object' && !Array.isArray(data.metadata)) {
-    eveData.metadata = data.metadata;
-  }
-
-  const keys = Object.keys(eveData);
-  if (keys.length === 0) {
-    return content.replace(/^\r?\n/u, '');
-  }
-
-  // Real nested YAML, not inline JSON
-  const { stringify } = await import('yaml');
-  const frontmatter = stringify(eveData).trimEnd();
-  return `---\n${frontmatter}\n---\n${content.replace(/^\r?\n/u, '')}`;
 }
 
 /**
@@ -669,11 +626,9 @@ export async function copyDirectory(
           return;
         }
 
-        if (agentType === 'eve' && entry.name.toLowerCase() === 'skill.md') {
-          await writeFile(
-            destPath,
-            await stripIgnoredEveFrontmatter(await readFile(srcPath, 'utf-8'))
-          );
+        const transformSkillMd = agentType ? agents[agentType].transformSkillMd : undefined;
+        if (transformSkillMd && entry.name.toLowerCase() === 'skill.md') {
+          await writeFile(destPath, await transformSkillMd(await readFile(srcPath, 'utf-8')));
           return;
         }
 
@@ -685,34 +640,35 @@ export async function copyDirectory(
   );
 }
 
-function isEvePackagedSkill(files: Array<{ path: string; contents?: string }>): boolean {
+function isPackagedSkill(files: Array<{ path: string; contents?: string }>): boolean {
   return files.some((file) => basename(file.path).toLowerCase() === 'skill.md');
 }
 
-function toEveFlatSkillFileName(installName: string): string {
+function toFlatSkillFileName(installName: string): string {
   return `${sanitizeName(installName)}.md`;
 }
 
-async function getEveFlatSkillMarkdown(
-  files: Array<{ path: string; contents: string }>
+async function getFlatSkillMarkdown(
+  files: Array<{ path: string; contents: string }>,
+  transformSkillMd?: (content: string) => Promise<string>
 ): Promise<string> {
   const skillFile = files.find((file) => basename(file.path).toLowerCase() === 'skill.md');
-  if (skillFile) return stripIgnoredEveFrontmatter(skillFile.contents);
-
-  const markdownFile = files.find((file) => extname(file.path).toLowerCase() === '.md');
-  return markdownFile ? stripIgnoredEveFrontmatter(markdownFile.contents) : '';
+  const raw =
+    skillFile?.contents ??
+    files.find((file) => extname(file.path).toLowerCase() === '.md')?.contents;
+  if (raw === undefined) return '';
+  return transformSkillMd ? transformSkillMd(raw) : raw;
 }
 
 export async function isSkillInstalled(
   skillName: string,
   agentType: AgentType,
-  options: { global?: boolean; cwd?: string; eveSubagent?: string } = {}
+  options: { global?: boolean; cwd?: string; subagent?: string } = {}
 ): Promise<boolean> {
-  const agent = agents[agentType];
   const sanitized = sanitizeName(skillName);
 
   // Agent doesn't support global installation
-  if (options.global && agent.globalSkillsDir === undefined) {
+  if (options.global && !supportsGlobalInstall(agentType)) {
     return false;
   }
 
@@ -720,7 +676,7 @@ export async function isSkillInstalled(
     agentType,
     options.global ?? false,
     options.cwd,
-    options.eveSubagent
+    options.subagent
   );
 
   const skillDir = join(targetBase, sanitized);
@@ -740,7 +696,7 @@ export async function isSkillInstalled(
 export function getInstallPath(
   skillName: string,
   agentType: AgentType,
-  options: { global?: boolean; cwd?: string; eveSubagent?: string } = {}
+  options: { global?: boolean; cwd?: string; subagent?: string } = {}
 ): string {
   const sanitized = sanitizeName(skillName);
 
@@ -748,7 +704,7 @@ export function getInstallPath(
     agentType,
     options.global ?? false,
     options.cwd,
-    options.eveSubagent
+    options.subagent
   );
   const installPath = join(targetBase, sanitized);
 
@@ -760,16 +716,16 @@ export function getInstallPath(
 }
 
 /**
- * Gets the canonical .agents/skills/<skill> path
+ * Gets the canonical .agents/skills/<skill> path (or the agent's own dir when it owns its canonical copy).
  */
 export function getCanonicalPath(
   skillName: string,
-  options: { global?: boolean; cwd?: string; agent?: AgentType; eveSubagent?: string } = {}
+  options: { global?: boolean; cwd?: string; agent?: AgentType; subagent?: string } = {}
 ): string {
   const sanitized = sanitizeName(skillName);
   const canonicalBase =
-    options.agent === 'eve'
-      ? getAgentBaseDir('eve', options.global ?? false, options.cwd, options.eveSubagent)
+    options.agent && agents[options.agent].ownsCanonicalDir
+      ? getAgentBaseDir(options.agent, options.global ?? false, options.cwd, options.subagent)
       : getCanonicalSkillsDir(options.global ?? false, options.cwd);
   const canonicalPath = join(canonicalBase, sanitized);
 
@@ -808,13 +764,14 @@ async function writeSkillFiles(
     await Promise.all([...parentDirs].map((dir) => mkdir(dir, { recursive: true })));
   }
 
+  const transformSkillMd = agents[agentType].transformSkillMd;
   await Promise.all(
     safeFiles.map(async ({ filePath, fullPath, content }) => {
-      const stripEve =
-        agentType === 'eve' &&
+      const shouldTransform =
+        transformSkillMd !== undefined &&
         typeof content === 'string' &&
         basename(filePath).toLowerCase() === 'skill.md';
-      await writeFile(fullPath, stripEve ? await stripIgnoredEveFrontmatter(content) : content, {
+      await writeFile(fullPath, shouldTransform ? await transformSkillMd(content) : content, {
         mode: executables?.has(filePath) ? 0o755 : undefined,
       });
     })
@@ -867,19 +824,20 @@ export async function installBlobSkillForAgent(
   agentType: AgentType,
   options: InstallOptions = {}
 ): Promise<InstallResult> {
-  if (agentType === 'eve' && !isEvePackagedSkill(skill.files)) {
+  const agent = agents[agentType];
+  if (agent.supportsFlatMarkdownSkill && !isPackagedSkill(skill.files)) {
     const installMode = options.mode ?? 'symlink';
     const isGlobal = options.global ?? false;
-    if (isGlobal && agents.eve.globalSkillsDir === undefined) {
+    if (isGlobal && agent.globalSkillsDir === undefined) {
       return globalUnsupported(agentType, installMode);
     }
     const agentBase = getAgentBaseDir(
       agentType,
       isGlobal,
       options.cwd || process.cwd(),
-      options.eveSubagent
+      options.subagent
     );
-    const flatSkillPath = join(agentBase, toEveFlatSkillFileName(skill.installName));
+    const flatSkillPath = join(agentBase, toFlatSkillFileName(skill.installName));
     if (!isPathSafe(agentBase, flatSkillPath)) {
       return installFailure(flatSkillPath, installMode, UNSAFE_NAME_ERROR);
     }
@@ -887,7 +845,11 @@ export async function installBlobSkillForAgent(
     try {
       await mkdir(agentBase, { recursive: true });
       await rm(flatSkillPath, { recursive: true, force: true });
-      await writeFile(flatSkillPath, await getEveFlatSkillMarkdown(skill.files), 'utf-8');
+      await writeFile(
+        flatSkillPath,
+        await getFlatSkillMarkdown(skill.files, agent.transformSkillMd),
+        'utf-8'
+      );
       return { success: true, path: flatSkillPath, mode: 'copy' };
     } catch (error) {
       return installFailure(flatSkillPath, installMode, error);
@@ -1037,21 +999,25 @@ export async function listInstalledSkills(
     // Add canonical directory
     addScope({ global: isGlobal, path: getCanonicalSkillsDir(isGlobal, cwd) });
 
+    // Resolve all agent skills dirs for this scope once (one shared homedir() lookup,
+    // no Proxy AgentConfig materialization for undetected agents).
+    const skillsDirs = getAgentSkillsDirMap(isGlobal, cwd);
+
     // Add each installed agent's skills directory
     for (const agentType of agentsToCheck) {
-      const agent = agents[agentType];
-      if (isGlobal && agent.globalSkillsDir === undefined) {
+      const agentDir = skillsDirs.get(agentType);
+      if (!agentDir) {
         continue;
       }
-      const agentDir = isGlobal ? agent.globalSkillsDir! : join(cwd, agent.skillsDir);
       addAgentDir(isGlobal, agentDir, agentType);
 
-      // Eve subagents keep their skills under agent/subagents/<name>/skills.
-      // These are project-scoped, so only scan them for the project scope.
-      if (agentType === 'eve' && !isGlobal) {
-        for (const subagent of getEveSubagents(cwd)) {
-          const subagentDir = getEveSubagentSkillsDir(subagent, cwd);
-          addAgentDir(isGlobal, subagentDir, agentType);
+      // Project-scoped subagent directories for agents that support subagents.
+      if (!isGlobal) {
+        const subagents = agents[agentType].subagents;
+        if (subagents) {
+          for (const subagent of subagents.discover(cwd)) {
+            addAgentDir(isGlobal, subagents.getSkillsDir(subagent, cwd), agentType);
+          }
         }
       }
     }
@@ -1060,13 +1026,11 @@ export async function listInstalledSkills(
     // skills were installed with `--agent <name>` but the agent is no longer
     // detected (e.g. ~/.openclaw was removed).  Only add dirs that actually
     // exist on disk to avoid unnecessary readdir errors.
-    const allAgentTypes = Object.keys(agents) as AgentType[];
-    for (const agentType of allAgentTypes) {
+    for (const agentType of getAgentIds()) {
       if (agentFilterSet && !agentFilterSet.has(agentType)) continue;
       if (agentsToCheckSet.has(agentType)) continue;
-      const agent = agents[agentType];
-      if (isGlobal && agent.globalSkillsDir === undefined) continue;
-      const agentDir = isGlobal ? agent.globalSkillsDir! : join(cwd, agent.skillsDir);
+      const agentDir = skillsDirs.get(agentType);
+      if (!agentDir) continue;
       addAgentDir(isGlobal, agentDir, agentType, true);
     }
   }

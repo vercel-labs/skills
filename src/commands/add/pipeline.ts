@@ -14,6 +14,7 @@ import {
   filterSkillsForAdd,
   isSkillGlob,
 } from '../../skills/discovery.ts';
+import { agents } from '../../agents/definitions.ts';
 import {
   getAgentBaseDir,
   installSkillForAgent,
@@ -553,7 +554,7 @@ export async function installToTargets(
       global: placement.global,
       cwd: placement.cwd,
       mode: placement.mode,
-      eveSubagent: subagent,
+      subagent,
       createMissingAgentRoot: createAllRoots || createsRoot(agent),
       canonicalAlreadyPrepared,
     };
@@ -657,14 +658,15 @@ export async function installToTargets(
         false
       );
     } else {
-      // Symlink / link mode: group targets by canonical location (all non-Eve targets
-      // share one canonical dir; each Eve target/subagent owns its own). Prepare each
-      // canonical dir once, then create all remaining agent symlinks in parallel.
+      // Symlink / link mode: group targets by canonical location (standard targets
+      // share one canonical dir; targets that own their canonical dir each prepare
+      // their own). Prepare each canonical dir once, then link remaining agents in parallel.
       const canonicalGroups = new Map<string, Array<{ index: number; target: InstallTarget }>>();
       for (let index = 0; index < targets.length; index++) {
         const target = targets[index]!;
-        const groupKey =
-          target.agent === 'eve' ? `eve:${target.subagent ?? ''}` : 'shared-canonical';
+        const groupKey = agents[target.agent].ownsCanonicalDir
+          ? `${target.agent}:${target.subagent ?? ''}`
+          : 'shared-canonical';
         const group = canonicalGroups.get(groupKey);
         if (group) group.push({ index, target });
         else canonicalGroups.set(groupKey, [{ index, target }]);
@@ -848,18 +850,18 @@ export interface FetchedSource {
 }
 
 /**
- * Eve subagent placement to record in skills-lock.json (`''` = root agent).
- * Derived from successful targets so failed subagents are not recorded, and
- * omitted for non-Eve or plain root-only installs.
+ * Subagent placement to record in skills-lock.json (`''` = root agent).
+ * Derived from successful subagent-capable targets so failed subagents are not
+ * recorded, and omitted for non-subagent or plain root-only installs.
  */
-export function lockedEveSubagents(
+export function lockedSubagents(
   results: TargetInstallResult[],
   skillName: string
 ): { subagents?: string[] } {
   const subagents = [
     ...new Set(
       results
-        .filter((r) => r.success && r.skill === skillName && r.agentType === 'eve')
+        .filter((r) => r.success && r.skill === skillName && agents[r.agentType].subagents)
         .map((r) => r.subagent ?? '')
     ),
   ];
@@ -1002,7 +1004,7 @@ export async function collectInstalled(
     matched.map(async ({ skill, target }) => ({
       skill,
       hash: await installedSkillHash(skill, target),
-      ...lockedEveSubagents(results, target.skill),
+      ...lockedSubagents(results, target.skill),
     }))
   );
 }
