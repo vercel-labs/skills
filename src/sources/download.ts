@@ -8,6 +8,8 @@ import type { Diagnostic } from 'nostics';
 import { readZipArchive } from './archive.ts';
 import { diagnostics, rejectedArchiveDiagnostics } from '../diagnostics.ts';
 import { parseFrontmatterAsync } from '../skills/frontmatter-fast.ts';
+import { isGiteaHost } from './github-host.ts';
+import { giteaAuthorizationHeader } from '../lock/global.ts';
 
 const DEFAULT_DOWNLOAD_MAX_BYTES = 10 * 1024 * 1024;
 const DEFAULT_EXTRACT_MAX_BYTES = 25 * 1024 * 1024;
@@ -60,8 +62,22 @@ function isRejectedArchive(error: unknown): error is Diagnostic {
   return rejectedArchiveDiagnostics.is(error);
 }
 
+/** GITEA_TOKEN header for downloads from a known Gitea/Forgejo host, if configured. */
+function giteaDownloadHeaders(url: string): Record<string, string> | undefined {
+  let hostname: string;
+  try {
+    hostname = new URL(url).hostname;
+  } catch {
+    return undefined;
+  }
+  if (!isGiteaHost(hostname)) return undefined;
+  const authorization = giteaAuthorizationHeader();
+  return authorization ? { Authorization: authorization } : undefined;
+}
+
 async function downloadToFile(url: string, targetFile: string, maxBytes: number): Promise<void> {
   const response = await fetch(url, {
+    headers: giteaDownloadHeaders(url),
     signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
     redirect: 'follow',
   });

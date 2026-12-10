@@ -165,6 +165,29 @@ describe('direct downloads in the lock', () => {
     expect(clone).not.toHaveBeenCalled();
   });
 
+  it('sends GITEA_TOKEN when downloading from a private Gitea instance', async () => {
+    vi.stubEnv('GITEA_TOKEN', 'test-token-123');
+    const url = 'https://gitea.example.com/acme/skills/archive/v1.0.0.tar.gz';
+    const seenHeaders: unknown[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      seenHeaders.push(init?.headers);
+      if (String(input) !== url) return new Response('not found', { status: 404 });
+      return new Response(
+        await packArchive({ 'skills/alpha/SKILL.md': skillMd('alpha', 'private') }),
+        { status: 200 }
+      );
+    });
+
+    await add(url);
+
+    expect(installed('alpha')).toContain('# private');
+    expect(lock().skills.alpha).toMatchObject({ sourceUrl: url, sourceType: 'download' });
+    expect(seenHeaders).toContainEqual({
+      Authorization: `Basic ${Buffer.from('test-token-123:').toString('base64')}`,
+    });
+    expect(seenHeaders.flat().join(' ')).not.toContain('test-token-123');
+  });
+
   it('restores a downloaded skill whose folder is gone', async () => {
     served.set(SKILL_URL, skillMd('alpha'));
     await add(SKILL_URL);
