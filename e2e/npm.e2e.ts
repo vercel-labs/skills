@@ -112,4 +112,59 @@ describe('npm packages (sync)', () => {
     expect(entries(sandbox.path('.agents', 'skills'))).toEqual([]);
     expect(entries(sandbox.path('.claude', 'skills'))).toEqual([]);
   });
+
+  it('preserves npm skills when the project manifest becomes invalid', async () => {
+    const sandbox = await npmProject('npm-invalid-manifest');
+    const fixture = join(sandbox.root, 'fixture-pkg');
+    const skillDir = join(fixture, 'skills', 'root-helper');
+    await mkdir(skillDir, { recursive: true });
+    await writeFile(
+      join(fixture, 'package.json'),
+      JSON.stringify({ name: 'root-skill-fixture', version: '1.0.0' })
+    );
+    const skill = '---\nname: root-helper\ndescription: A local npm skill\n---\n\n# root-helper\n';
+    await writeFile(join(skillDir, 'SKILL.md'), skill);
+    await sandbox.run('npm', ['install', ...NPM_FLAGS, '--install-links', fixture]);
+    await sandbox.writeProjectFile('.gitignore', 'node_modules/\n');
+    const args = [
+      'sync',
+      '-y',
+      '-a',
+      'claude-code',
+      '--copy',
+      '--no-remote',
+      '--no-frozen-lockfile',
+    ];
+    await sandbox.skills(args);
+
+    const installed = sandbox.path('.claude', 'skills', 'root-helper', 'SKILL.md');
+    const lock = sandbox.path('skills-lock.json');
+    const gitignore = sandbox.path('.gitignore');
+    expect(readFileSync(installed, 'utf8')).toBe(skill);
+    expect(sandbox.projectLock().skills['root-helper']).toMatchObject({
+      source: 'root-skill-fixture',
+      sourceType: 'node_modules',
+    });
+    expect(readFileSync(gitignore, 'utf8')).toContain('/.claude/skills/root-helper');
+    const source = sandbox.path(
+      'node_modules',
+      'root-skill-fixture',
+      'skills',
+      'root-helper',
+      'SKILL.md'
+    );
+    const files = [installed, lock, gitignore, source];
+    const before = files.map((file) => readFileSync(file, 'utf8'));
+
+    await sandbox.writeProjectFile('package.json', '{"dependencies":');
+    const result = await sandbox.skills(args, { check: false });
+
+    expect.soft(result.code).toBe(1);
+    expect.soft(result.output).toContain('SKILLS_INVALID_ROOT_PACKAGE_JSON');
+    expect.soft(result.output).toContain(join(realpathSync(sandbox.project), 'package.json'));
+    expect.soft(result.output).toContain('Unexpected end of JSON input');
+    expect(files.map((file) => (existsSync(file) ? readFileSync(file, 'utf8') : null))).toEqual(
+      before
+    );
+  });
 });

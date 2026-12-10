@@ -172,12 +172,8 @@ function allowedByFilters(
   );
 }
 
-async function readPackageJson(dir: string): Promise<PackageJson | null> {
-  try {
-    return JSON.parse(await readFile(join(dir, 'package.json'), 'utf-8')) as PackageJson;
-  } catch {
-    return null;
-  }
+async function readPackageJson(dir: string): Promise<PackageJson> {
+  return JSON.parse(await readFile(join(dir, 'package.json'), 'utf-8')) as PackageJson;
 }
 
 async function linksIntoNodeModules(destPath: string): Promise<boolean> {
@@ -258,7 +254,7 @@ async function discoverPackageSkills(
   packageName: string,
   depth: number
 ): Promise<PackageSkill[]> {
-  const pkg = await readPackageJson(pkgDir);
+  const pkg = await readPackageJson(pkgDir).catch(() => null);
   if (!pkg) return []; // not installed
 
   const rootSkill = (await hasSkillMd(pkgDir))
@@ -361,8 +357,35 @@ async function discoverNodeModuleSkills(
   // Identical requests from several packages are deduplicated into one
   const remoteByKey = new Map<string, FieldRemoteRequest>();
 
-  const rootPkg = await readPackageJson(cwd);
-  if (!rootPkg) return { skills: [], remote: [], warnings, errors };
+  const manifestPath = join(cwd, 'package.json');
+  let rootPkg: PackageJson;
+  try {
+    rootPkg = await readPackageJson(cwd);
+  } catch (error) {
+    // readFile also returns ENOENT for a dangling symlink.
+    const missing =
+      (error as NodeJS.ErrnoException).code === 'ENOENT' &&
+      (await lstat(manifestPath).catch((statError: NodeJS.ErrnoException) => statError.code)) ===
+        'ENOENT';
+    if (!missing) {
+      errors.push(
+        diagnostics.SKILLS_INVALID_ROOT_PACKAGE_JSON({
+          path: manifestPath,
+          reason: pipeline.errorMessage(error),
+        })
+      );
+    }
+    return { skills: [], remote: [], warnings, errors };
+  }
+  if (rootPkg === null || typeof rootPkg !== 'object' || Array.isArray(rootPkg)) {
+    errors.push(
+      diagnostics.SKILLS_INVALID_ROOT_PACKAGE_JSON({
+        path: manifestPath,
+        reason: 'Expected a JSON object',
+      })
+    );
+    return { skills: [], remote: [], warnings, errors };
+  }
 
   const skills: PackageSkill[] = [];
   const seenSkillPaths = new Set<string>();
@@ -380,7 +403,7 @@ async function discoverNodeModuleSkills(
   const projects = [{ name: '.', dir: cwd, pkg: rootPkg, depth: 0 }];
   if (recursive) {
     for (const dir of await findWorkspacePackages(cwd, rootPkg)) {
-      const workspacePkg = await readPackageJson(dir);
+      const workspacePkg = await readPackageJson(dir).catch(() => null);
       if (workspacePkg) {
         projects.push({
           name: workspacePkg.name ?? toRelPosix(cwd, dir),
@@ -420,7 +443,8 @@ async function discoverNodeModuleSkills(
 
     // The project's own field must be valid; a dependency's only produces warnings
     const problems = declarer.name === '.' ? errors : warnings;
-    const field = (await readPackageJson(realDir))?.skills;
+    const pkg = declarer.dir === cwd ? rootPkg : await readPackageJson(realDir).catch(() => null);
+    const field = pkg?.skills;
     if (field === undefined) continue;
     if (!Array.isArray(field)) {
       // A dependency may use the key for something else
@@ -654,9 +678,9 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
   const discovery = await discoverNodeModuleSkills(cwd, options.recursive ?? false);
 
   if (discovery.errors.length > 0) {
-    spinner.stop(pc.red('Invalid skills field'));
+    spinner.stop(pc.red('Could not discover skills from package.json'));
     for (const error of discovery.errors) p.log.error(formatError(error));
-    p.outro(pc.red('Fix the "skills" field in package.json and run sync again.'));
+    p.outro(pc.red('Fix the package.json error and run sync again.'));
     process.exitCode = 1;
     return;
   }
