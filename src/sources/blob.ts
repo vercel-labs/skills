@@ -366,7 +366,18 @@ export function getSkillFolderHashFromTree(tree: RepoTree, skillPath: string): s
     .replace(/\/?skill\.md$/i, '')
     .replace(/\/$/, '');
   if (!folderPath) return tree.sha;
-  return tree.tree.find((entry) => entry.type === 'tree' && entry.path === folderPath)?.sha ?? null;
+
+  const exact = tree.tree.find((entry) => entry.type === 'tree' && entry.path === folderPath);
+  if (exact) return exact.sha;
+
+  // Locks written before skill discovery preserved on-disk casing can hold a
+  // differently-cased folder path (`skills/x` for a repo's `Skills/x`). Fall
+  // back to a unique case-insensitive match so those skills stay trackable.
+  const lowerFolderPath = folderPath.toLowerCase();
+  const matches = tree.tree.filter(
+    (entry) => entry.type === 'tree' && entry.path.toLowerCase() === lowerFolderPath
+  );
+  return matches.length === 1 ? matches[0]!.sha : null;
 }
 
 /**

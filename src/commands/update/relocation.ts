@@ -32,12 +32,19 @@ export function resolveSkillLocations(
   discovered: DiscoveredSkillLocation[]
 ): SkillLocationResolution {
   const discoveredPaths = new Set<string>();
+  const pathsByLowerPath = new Map<string, Set<string>>();
   const pathsByName = new Map<string, Set<string>>();
 
   for (const skill of discovered) {
     const normalizedPath = normalizeSkillPath(skill.skillPath);
     const nameKey = normalizeSkillName(skill.name);
     discoveredPaths.add(normalizedPath);
+
+    const lowerPath = normalizedPath.toLowerCase();
+    const casePaths = pathsByLowerPath.get(lowerPath) ?? new Set<string>();
+    casePaths.add(normalizedPath);
+    pathsByLowerPath.set(lowerPath, casePaths);
+
     const paths = pathsByName.get(nameKey) ?? new Set<string>();
     paths.add(normalizedPath);
     pathsByName.set(nameKey, paths);
@@ -59,13 +66,18 @@ export function resolveSkillLocations(
       continue;
     }
 
-    const candidates = [...(pathsByName.get(normalizeSkillName(sourceName)) ?? [])];
-    if (candidates.length > 1) {
-      ambiguousSkills.push(name);
-    } else if (candidates.length === 1) {
-      resolvedPaths.set(name, candidates[0]!);
-    } else {
+    // Locks written before skill discovery preserved on-disk casing can differ
+    // from the repo only in casing; match by case-insensitive path before
+    // falling back to name-based relocation.
+    const candidates =
+      pathsByLowerPath.get(normalizedLockedPath.toLowerCase()) ??
+      pathsByName.get(normalizeSkillName(sourceName));
+    if (!candidates || candidates.size === 0) {
       deletedSkills.push(name);
+    } else if (candidates.size > 1) {
+      ambiguousSkills.push(name);
+    } else {
+      resolvedPaths.set(name, [...candidates][0]!);
     }
   }
 
