@@ -394,7 +394,7 @@ export const agents: Record<AgentType, AgentConfig> = {
   goose: {
     name: 'goose',
     displayName: 'Goose',
-    skillsDir: '.goose/skills',
+    skillsDir: '.agents/skills',
     globalSkillsDir: join(configHome, 'goose/skills'),
     detectInstalled: async () => {
       return existsSync(join(configHome, 'goose'));
@@ -845,6 +845,7 @@ const LEGACY_AGENT_PROJECT_SKILL_DIRS = [
   '.codex/skills',
   '.factory/skills',
   '.github/skills',
+  '.goose/skills',
   '.kilo/skills',
   '.kilocode/skills',
   '.opencode/skills',

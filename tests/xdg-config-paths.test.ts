@@ -16,7 +16,12 @@
 import { describe, it, expect } from 'vitest';
 import { homedir } from 'os';
 import { join } from 'path';
-import { agents } from '../src/agents/definitions.ts';
+import {
+  AGENT_PROJECT_SKILL_DIRS,
+  agents,
+  isUniversalAgent,
+  readsCanonicalGlobally,
+} from '../src/agents/definitions.ts';
 
 describe('XDG config paths', () => {
   const home = homedir();
@@ -60,6 +65,13 @@ describe('XDG config paths', () => {
   });
 
   describe('Goose', () => {
+    it('uses universal .agents/skills for project skills and keeps legacy discovery path', () => {
+      expect(agents.goose.skillsDir).toBe('.agents/skills');
+      expect(isUniversalAgent('goose')).toBe(true);
+      expect(readsCanonicalGlobally('goose')).toBe(true);
+      expect(AGENT_PROJECT_SKILL_DIRS).toContain('.goose/skills');
+    });
+
     it('uses ~/.config/goose/skills for global skills', () => {
       const expected = join(home, '.config', 'goose', 'skills');
       expect(agents.goose.globalSkillsDir).toBe(expected);

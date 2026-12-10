@@ -81,7 +81,6 @@ discover `SKILL.md` files outside these container directories (e.g. under
 - `.devin/skills/`
 - `agent/skills/`
 - `.forge/skills/`
-- `.goose/skills/`
 - `.grok/skills/`
 - `.hermes/skills/`
 - `.inferencesh/skills/`
