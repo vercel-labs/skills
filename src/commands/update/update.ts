@@ -6,6 +6,7 @@ import * as p from '@clack/prompts';
 import {
   readSkillLock,
   getGitHubToken,
+  getGiteaToken,
   getSkillLockPath,
   addSkillToLock,
   type SkillLockEntry,
@@ -46,13 +47,15 @@ import {
   parseSkillMd,
 } from '../../skills/discovery.ts';
 import {
+  fetchGiteaRepoTree,
   fetchRepoTree,
   findSkillMdPaths,
   getSkillFolderHashFromTree,
   type RepoTree,
 } from '../../sources/blob.ts';
 import { httpConcurrency, mapConcurrent } from '../../utils/concurrency.ts';
-import { parseSource } from '../../sources/parser.ts';
+import { getOwnerRepo, parseSource } from '../../sources/parser.ts';
+import { isGiteaHost } from '../../sources/github-host.ts';
 import {
   buildInstallTargets,
   defaultInstallMode,
@@ -1636,10 +1639,32 @@ export async function pinProjectSkillCommits(names: string[], cwd: string): Prom
   return pinLocalSkillCommits(groupsOfPins.flat(), cwd);
 }
 
+/** API origin and repo path for a locked Gitea/Forgejo git entry, or null. */
+function giteaEntrySource(entry: SkillLockEntry): { origin: string; ownerRepo: string } | null {
+  const sourceUrl = entry.sourceUrl || entry.source;
+  if (!sourceUrl) return null;
+  let parsed;
+  try {
+    parsed = parseSource(sourceUrl);
+  } catch {
+    return null;
+  }
+  if (parsed.type !== 'git') return null;
+  let url: URL;
+  try {
+    url = new URL(parsed.url);
+  } catch {
+    return null;
+  }
+  if (!isGiteaHost(url.hostname)) return null;
+  const ownerRepo = getOwnerRepo(parsed);
+  return ownerRepo ? { origin: url.origin, ownerRepo } : null;
+}
+
 /**
- * GitHub sources are checked through the Trees API unless a locked skill path
- * no longer exists there (a rename), in which case the repo is cloned to
- * relocate it. Other sources are always cloned.
+ * GitHub and Gitea sources are checked through their Trees APIs unless a
+ * locked skill path no longer exists there (a rename), in which case the
+ * repo is cloned to relocate it. Other sources are always cloned.
  */
 async function fetchGlobalSource(
   entry: SkillLockEntry,
@@ -1648,23 +1673,35 @@ async function fetchGlobalSource(
 ): Promise<SourceCheckout> {
   let note: string | undefined;
   try {
-    if (entry.sourceType === 'github' && !discover) {
-      const tree = await fetchRepoTree(entry.source, entry.ref, getGitHubToken);
-      if (tree) {
-        const treePaths = new Set(
-          tree.tree.filter((item) => item.type === 'blob').map((item) => item.path)
-        );
-        if (
-          lockedSkillPaths.every(
-            (skillPath) => !skillPath || resolveTreeSkillPath(treePaths, skillPath) !== null
-          )
-        ) {
-          return { kind: 'tree', tree, treePaths };
-        }
-        note = 'Skill paths changed; resolving via Git clone';
-      } else {
-        note = 'GitHub API unavailable; checking via Git clone';
+    const giteaSource = entry.sourceType === 'git' ? giteaEntrySource(entry) : null;
+    const tree = !discover
+      ? entry.sourceType === 'github'
+        ? await fetchRepoTree(entry.source, entry.ref, getGitHubToken)
+        : giteaSource
+          ? await fetchGiteaRepoTree(
+              giteaSource.origin,
+              giteaSource.ownerRepo,
+              entry.ref,
+              getGiteaToken
+            )
+          : null
+      : null;
+    if (tree) {
+      const treePaths = new Set(
+        tree.tree.filter((item) => item.type === 'blob').map((item) => item.path)
+      );
+      if (
+        lockedSkillPaths.every(
+          (skillPath) => !skillPath || resolveTreeSkillPath(treePaths, skillPath) !== null
+        )
+      ) {
+        return { kind: 'tree', tree, treePaths };
       }
+      note = 'Skill paths changed; resolving via Git clone';
+    } else if (!discover && entry.sourceType === 'github') {
+      note = 'GitHub API unavailable; checking via Git clone';
+    } else if (!discover && giteaSource) {
+      note = 'Gitea API unavailable; checking via Git clone';
     }
     const tempDir = await cloneRepo(entry.sourceUrl || entry.source, entry.ref);
     return { kind: 'clone', tempDir, note };
