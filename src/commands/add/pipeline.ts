@@ -392,13 +392,14 @@ export async function resolveSkills(
     if (!options.fullDepth) {
       const mapped = new Set(await listMappedSubmodulePaths(repoDir));
       if (submodules.every((path) => mapped.has(path))) {
+        const realRepoDir = await realpath(repoDir);
         const searchPath = parsed.subpath ? join(repoDir, parsed.subpath) : repoDir;
         const fetchedSearched = await fetch(
-          await searchedSubmodules(repoDir, searchPath, submodules)
+          await searchedSubmodules(repoDir, realRepoDir, searchPath, submodules)
         );
         if (
           fetchedSearched &&
-          !(await hasUnfetchedSubmoduleLink(repoDir, symlinks, submodules, fetched))
+          !(await hasUnfetchedSubmoduleLink(realRepoDir, symlinks, submodules, fetched))
         ) {
           const warnings: Diagnostic<unknown>[] = [];
           const searched = await withWarnings(
@@ -408,7 +409,7 @@ export async function resolveSkills(
           if (
             searched.length > 0 &&
             !missingRequestedSkill(searched) &&
-            (await fetch(await submodulesInSkills(repoDir, submodules, searched)))
+            (await fetch(await submodulesInSkills(realRepoDir, submodules, searched)))
           ) {
             for (const warning of warnings) {
               warn(warning);
@@ -1498,65 +1499,46 @@ function isInside(path: string, dir: string): boolean {
   return rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
 }
 
-type RepoPathResolution =
-  | { kind: 'inside'; path: string }
-  | { kind: 'submodule' }
-  | { kind: 'outside' }
-  | { kind: 'cycle' };
-
 /**
  * Resolve a repo-relative path strictly within `realRepoDir` without probing
  * symlink targets outside the clone. Returns `'submodule'` when resolution
- * enters any unfetched submodule path, `'outside'` if any symlink escapes the
- * clone, and `'inside'` otherwise.
+ * enters any unfetched submodule path, `null` if any symlink escapes the
+ * clone or cycles, and `{ kind: 'inside', path }` otherwise.
  */
 async function resolveRepoPath(
   realRepoDir: string,
   relPath: string,
   unfetchedSubmodules: ReadonlySet<string>
-): Promise<RepoPathResolution> {
+): Promise<{ kind: 'inside'; path: string } | { kind: 'submodule' } | null> {
   const queue = relPath.split(/[\\/]/).filter((part) => part && part !== '.');
   const resolved: string[] = [];
   let symlinkHops = 0;
+  let missing = false;
 
   while (queue.length > 0) {
     const part = queue.shift()!;
-    if (part === '.') continue;
     if (part === '..') {
-      if (resolved.length === 0) return { kind: 'outside' };
+      if (resolved.length === 0) return null;
       resolved.pop();
       continue;
     }
     resolved.push(part);
-    const currentRel = resolved.join('/');
-    if (unfetchedSubmodules.has(currentRel)) {
+    if (unfetchedSubmodules.has(resolved.join('/'))) {
       return { kind: 'submodule' };
     }
+    if (missing) continue;
     const currentAbs = join(realRepoDir, ...resolved);
     const entry = await lstat(currentAbs).catch(() => null);
     if (!entry) {
       // Missing path inside the clone: check remaining segments lexically only.
-      while (queue.length > 0) {
-        const next = queue.shift()!;
-        if (next === '.') continue;
-        if (next === '..') {
-          if (resolved.length === 0) return { kind: 'outside' };
-          resolved.pop();
-          continue;
-        }
-        resolved.push(next);
-        if (unfetchedSubmodules.has(resolved.join('/'))) {
-          return { kind: 'submodule' };
-        }
-      }
-      return { kind: 'inside', path: join(realRepoDir, ...resolved) };
+      missing = true;
+      continue;
     }
     if (entry.isSymbolicLink()) {
-      symlinkHops++;
-      if (symlinkHops > 40) return { kind: 'cycle' };
+      if (++symlinkHops > 40) return null;
       const target = await readlink(currentAbs).catch(() => null);
       if (!target || isAbsolute(target) || /^[a-z]:[\\/]/i.test(target)) {
-        return { kind: 'outside' };
+        return null;
       }
       resolved.pop();
       queue.unshift(...target.split(/[\\/]/).filter((p) => p && p !== '.'));
@@ -1567,36 +1549,35 @@ async function resolveRepoPath(
 }
 
 async function hasUnfetchedSubmoduleLink(
-  repoDir: string,
+  realRepoDir: string,
   symlinks: string[],
   submodules: string[],
   fetched: ReadonlySet<string>
 ): Promise<boolean> {
   const unfetched = new Set(submodules.filter((path) => !fetched.has(path)));
   if (unfetched.size === 0 || symlinks.length === 0) return false;
-  const realRepoDir = await realpath(repoDir);
   for (const path of symlinks) {
     const result = await resolveRepoPath(realRepoDir, path, unfetched);
-    if (result.kind === 'submodule') return true;
+    if (result?.kind === 'submodule') return true;
   }
   return false;
 }
 
 async function searchedSubmodules(
   repoDir: string,
+  realRepoDir: string,
   searchPath: string,
   submodules: string[]
 ): Promise<string[]> {
-  const realRepoDir = await realpath(repoDir);
   const submoduleSet = new Set(submodules);
   const searchDirs: SkillSearchDir[] = [];
   for (const { dir, depth } of await getSkillSearchDirs(searchPath)) {
     if (!isInside(dir, repoDir)) continue;
     const result = await resolveRepoPath(realRepoDir, relative(repoDir, dir), submoduleSet);
-    if (result.kind === 'submodule') {
+    if (result?.kind === 'submodule') {
       return submodules;
     }
-    if (result.kind === 'inside') {
+    if (result?.kind === 'inside') {
       searchDirs.push({ dir: result.path, depth });
     }
   }
@@ -1611,11 +1592,10 @@ async function searchedSubmodules(
 }
 
 async function submodulesInSkills(
-  repoDir: string,
+  realRepoDir: string,
   submodules: string[],
   skills: Skill[]
 ): Promise<string[]> {
-  const realRepoDir = await realpath(repoDir);
   const skillDirs = await Promise.all(
     skills.map((skill) => realpath(skill.path).catch(() => skill.path))
   );

@@ -149,16 +149,13 @@ export async function parseSkillMd(
 }
 
 interface CandidateSkillDir {
-  skillDir: string;
   skillMdPath: string;
   realSkillMd: string;
 }
 
 async function findSkillDirs(
   dir: string,
-  resolveContainedSkillMd: (
-    skillDir: string
-  ) => Promise<{ skillMdPath: string; realSkillMd: string } | null>,
+  resolveContainedSkillMd: (skillDir: string) => Promise<CandidateSkillDir | null>,
   depth = 0,
   maxDepth = 5
 ): Promise<CandidateSkillDir[]> {
@@ -172,7 +169,7 @@ async function findSkillDirs(
     if (skillMdEntry && (skillMdEntry.isFile() || skillMdEntry.isSymbolicLink())) {
       const contained = await resolveContainedSkillMd(dir);
       if (contained) {
-        currentDir.push({ skillDir: dir, ...contained });
+        currentDir.push(contained);
       }
     }
 
@@ -231,41 +228,37 @@ function createDirEntriesReader(): DirEntriesReader {
 // Resolve a relative container path to its real on-disk casing via readdir
 // rather than realpath so case-insensitive filesystems preserve repo casing
 // without dereferencing symlinks or rewriting the basePath prefix.
+// When `isWithinRealBase` is omitted (e.g. submodule pre-scanning), missing
+// paths and symlinks keep their remaining segments for lexical resolution.
 async function resolveRealCase(
   base: string,
   relPath: string,
   readDirEntries: DirEntriesReader,
-  options?: {
-    isWithinRealBase?: (realTarget: string) => boolean;
-    keepMissing?: boolean;
-  }
+  isWithinRealBase?: (realTarget: string) => boolean
 ): Promise<string | null> {
   const segments = relPath.split(/[\\/]/).filter((segment) => segment && segment !== '.');
   let current = base;
   for (let i = 0; i < segments.length; i++) {
     const segment = segments[i]!;
     const entries = await readDirEntries(current);
-    if (!entries) {
-      return options?.keepMissing ? join(current, ...segments.slice(i)) : null;
-    }
-
     const lower = segment.toLowerCase();
-    const dirs = entries.filter((entry) => entry.isDirectory() || entry.isSymbolicLink());
     const match =
-      dirs.find((entry) => entry.name === segment) ??
-      dirs.find((entry) => entry.name.toLowerCase() === lower);
+      entries?.find(
+        (entry) => (entry.isDirectory() || entry.isSymbolicLink()) && entry.name === segment
+      ) ??
+      entries?.find(
+        (entry) =>
+          (entry.isDirectory() || entry.isSymbolicLink()) && entry.name.toLowerCase() === lower
+      );
     if (!match) {
-      return options?.keepMissing ? join(current, ...segments.slice(i)) : null;
+      return isWithinRealBase ? null : join(current, ...segments.slice(i));
     }
 
     const next = join(current, match.name);
     if (match.isSymbolicLink()) {
-      if (options?.isWithinRealBase) {
-        const realNext = await realpath(next).catch(() => null);
-        if (!realNext || !options.isWithinRealBase(realNext)) return null;
-      } else {
-        return join(next, ...segments.slice(i + 1));
-      }
+      if (!isWithinRealBase) return join(next, ...segments.slice(i + 1));
+      const realNext = await realpath(next).catch(() => null);
+      if (!realNext || !isWithinRealBase(realNext)) return null;
     }
     current = next;
   }
@@ -280,16 +273,12 @@ export async function getSkillSearchDirs(
   }
 ): Promise<SkillSearchDir[]> {
   const readDirEntries = options?.readDirEntries ?? createDirEntriesReader();
-  const keepMissing = !options?.isWithinRealBase;
   const [skillsShSearchDirs, pluginSkillPaths, resolvedContainerDirs] = await Promise.all([
     getSkillsShSearchDirs(searchPath),
     getPluginSkillPaths(searchPath),
     Promise.all(
       [...STANDARD_SKILL_DIRS, ...AGENT_PROJECT_SKILL_DIRS].map((dir) =>
-        resolveRealCase(searchPath, dir, readDirEntries, {
-          isWithinRealBase: options?.isWithinRealBase,
-          keepMissing,
-        })
+        resolveRealCase(searchPath, dir, readDirEntries, options?.isWithinRealBase)
       )
     ),
   ]);
@@ -311,7 +300,6 @@ export async function getSkillSearchDirs(
   ];
 
   // Deduplicate while preserving priority order.
-  const result: SkillSearchDir[] = [];
   const byDir = new Map<string, SkillSearchDir>();
   for (const entry of candidates) {
     const existing = byDir.get(entry.dir);
@@ -319,10 +307,9 @@ export async function getSkillSearchDirs(
       if (entry.depth > existing.depth) existing.depth = entry.depth;
     } else {
       byDir.set(entry.dir, entry);
-      result.push(entry);
     }
   }
-  return result;
+  return [...byDir.values()];
 }
 
 export async function discoverSkills(
@@ -353,9 +340,7 @@ export async function discoverSkills(
   //    suppress nested skill discovery, or alter lazy submodule fetches.
   // 2. Enables deduplication of internal symlink aliases (e.g. `.claude` -> `.agents`)
   //    so one skill tree exposed at two paths collapses to one discovery entry.
-  const resolveContainedSkillMd = async (
-    skillDir: string
-  ): Promise<{ skillMdPath: string; realSkillMd: string } | null> => {
+  const resolveContainedSkillMd = async (skillDir: string): Promise<CandidateSkillDir | null> => {
     if (realBase === null) return null;
     const skillMdPath = resolve(skillDir, 'SKILL.md');
     const realSkillMd = await realpath(skillMdPath).catch(() => null);
@@ -424,13 +409,9 @@ export async function discoverSkills(
   const collectSkillDirsIn = async (
     dir: string,
     maxDepth: number,
-    depth = 1,
-    prefetchedEntries?: Dirent[] | null
+    depth = 1
   ): Promise<CandidateSkillDir[]> => {
-    const entries =
-      prefetchedEntries !== undefined
-        ? prefetchedEntries
-        : await readdir(dir, { withFileTypes: true }).catch(() => null);
+    const entries = await readDirEntries(dir);
     if (!entries || entries.length === 0) return [];
 
     const childDirs = entries.filter((entry) => entry.isDirectory());
@@ -441,7 +422,7 @@ export async function discoverSkills(
         const childDir = join(dir, entry.name);
         const containedSkillMd = await resolveContainedSkillMd(childDir);
         if (containedSkillMd) {
-          return [{ skillDir: childDir, ...containedSkillMd }];
+          return [containedSkillMd];
         }
         if (depth >= maxDepth || SKIP_DIRS.includes(entry.name)) return [];
         return collectSkillDirsIn(childDir, maxDepth, depth + 1);
@@ -485,15 +466,16 @@ export async function discoverSkills(
       await Promise.all(
         options.knownSkillDirs.map(async (dir): Promise<CandidateSkillDir | null> => {
           if (!realBase || !isSubpathSafe(basePath, dir)) return null;
-          const skillDir = await resolveRealCase(basePath, normalize(dir), readDirEntries, {
-            isWithinRealBase,
-          });
+          const skillDir = await resolveRealCase(
+            basePath,
+            normalize(dir),
+            readDirEntries,
+            isWithinRealBase
+          );
           if (!skillDir) return null;
           const realDir = await realpath(skillDir).catch(() => null);
           if (!realDir || !isWithinRealBase(realDir)) return null;
-          const containedSkillMd = await resolveContainedSkillMd(skillDir);
-          if (!containedSkillMd) return null;
-          return { skillDir, ...containedSkillMd };
+          return resolveContainedSkillMd(skillDir);
         })
       )
     ).filter((candidate): candidate is CandidateSkillDir => candidate !== null);
@@ -506,19 +488,11 @@ export async function discoverSkills(
       isWithinRealBase,
     });
 
-    // Pre-fetch priority directory listings in parallel, then walk and register in priority order.
-    const priorityEntries = await Promise.all(
-      prioritySearchDirs.map(async ({ dir }) => {
-        const realDir = await realpath(dir).catch(() => null);
-        if (!realDir || !isWithinRealBase(realDir)) return null;
-        return readDirEntries(dir);
-      })
-    );
     const walkedPerPriority = await Promise.all(
-      prioritySearchDirs.map(({ dir, depth }, index) => {
-        const entries = priorityEntries[index];
-        if (!entries) return Promise.resolve<CandidateSkillDir[]>([]);
-        return collectSkillDirsIn(dir, depth, 1, entries);
+      prioritySearchDirs.map(async ({ dir, depth }) => {
+        const realDir = await realpath(dir).catch(() => null);
+        if (!realDir || !isWithinRealBase(realDir)) return [];
+        return collectSkillDirsIn(dir, depth);
       })
     );
     await registerCandidates(walkedPerPriority.flat());
