@@ -84,16 +84,21 @@ export function shouldSkipProjectAgentDir(
   cwd: string,
   createMissingAgentRoot: boolean
 ): boolean {
+  const agentConfig = agents[agentType];
   if (
     isGlobal ||
     isUniversalAgent(agentType) ||
     createMissingAgentRoot ||
-    agents[agentType].createProjectSkillsDirByDefault
+    agentConfig.createProjectSkillsDirByDefault
   ) {
     return false;
   }
 
-  const agentRoot = agents[agentType].skillsDir.split('/')[0]!;
+  if (agentConfig.detectProject) {
+    return !agentConfig.detectProject(cwd);
+  }
+
+  const agentRoot = agentConfig.skillsDir.split('/')[0]!;
   return !existsSync(join(cwd, agentRoot));
 }
 

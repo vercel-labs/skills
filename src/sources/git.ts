@@ -1,4 +1,5 @@
 import { simpleGit } from 'simple-git';
+import { parseEnv } from '@simple-git/argv-parser';
 import { join, normalize, resolve, sep } from 'path';
 import { existsSync } from 'fs';
 import { mkdtemp, mkdir, rm } from 'fs/promises';
@@ -8,6 +9,7 @@ import { promisify } from 'util';
 import { diagnostics } from '../diagnostics.ts';
 import { isGitHubHost } from './github-host.ts';
 import { markClone, unmarkClone } from './clone-marker.ts';
+import { gitEnvForOtherRepo, NO_REPO_EXECUTABLES, parseGitConfigParameters } from './git-env.ts';
 
 const DEFAULT_CLONE_TIMEOUT_MS = 300_000; // 5 minutes
 const NETWORK_GIT_PROTOCOLS = 'https:http:ssh:git';
@@ -29,6 +31,7 @@ const GIT_CONFIG_OVERRIDES = [
   'filter.lfs.clean=',
   'filter.lfs.process=',
   'core.longpaths=true',
+  ...NO_REPO_EXECUTABLES,
 ] as const;
 
 const SAFE_GIT_CONFIG_ARGS = GIT_CONFIG_OVERRIDES.flatMap((entry) => ['-c', entry]);
@@ -60,7 +63,7 @@ function execGitInRepo(
       {
         encoding: 'utf8',
         timeout: CLONE_TIMEOUT_MS,
-        env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', ...extraEnv },
+        env: { ...gitEnvForOtherRepo(), GIT_OPTIONAL_LOCKS: '0', ...extraEnv },
       },
       (error, stdout) => {
         if (error) reject(error);
@@ -160,7 +163,7 @@ export function isGitHubHttpsCloneUrl(url: string): boolean {
 
 function createGitClient(extraEnv?: NodeJS.ProcessEnv) {
   const env: NodeJS.ProcessEnv = {
-    ...process.env,
+    ...gitEnvForOtherRepo(),
     GIT_TERMINAL_PROMPT: '0',
     GIT_ALLOW_PROTOCOL: NETWORK_GIT_PROTOCOLS,
     // When git-lfs IS installed, tell it not to download LFS content during checkout (#952).
@@ -191,12 +194,15 @@ function createGitClient(extraEnv?: NodeJS.ProcessEnv) {
     // inherited from the caller's own environment; clone URLs and refs are validated and
     // follow `--`, so they can never reach these options:
     //   Filter: the hard-coded `filter.lfs.*` overrides above.
+    //   HooksPath, FsMonitor: the hard-coded `NO_REPO_EXECUTABLES` overrides above.
     //   SshCommand: the hard-coded GIT_SSH_COMMAND SSH fallback.
     //   AskPass, Editor, Pager, GitProxy, CredentialHelper, ConfigEnvCount, ConfigPaths:
     //     inherited environment (credentials, proxies, etc.).
     //   UrlRewrite, ProtocolOverride: caller-controlled GIT_CONFIG_* values such as
     //     `url.<base>.insteadOf` and `protocol.file.allow`.
-    // Pack, Exec, TemplateDir, HooksPath, Submodule, Alias and other argv-only flags stay off.
+    //   parseEnv(env): enables any additional flag required by the caller's own
+    //     sanitized environment (e.g. Exec, TemplateDir) while leaving them
+    //     disabled when unset.
     unsafe: {
       allowUnsafeAskPass: true,
       allowUnsafeConfigEnvCount: true,
@@ -209,6 +215,9 @@ function createGitClient(extraEnv?: NodeJS.ProcessEnv) {
       allowUnsafeSshCommand: true,
       allowUnsafeProtocolOverride: true,
       allowUnsafeUrlRewrite: true,
+      allowUnsafeHooksPath: true,
+      allowUnsafeFsMonitor: true,
+      ...Object.fromEntries(parseEnv(env).vulnerabilities.map(({ category }) => [category, true])),
     },
   }).env(env);
 }
@@ -254,7 +263,14 @@ function hasExplicitFileProtocolOptIn(env: NodeJS.ProcessEnv): boolean {
       }
     }
   }
-  return /(?:^|')protocol\.file\.allow=always(?:'|$)/i.test(env.GIT_CONFIG_PARAMETERS ?? '');
+  const params = env.GIT_CONFIG_PARAMETERS;
+  if (!params) return false;
+  return (
+    parseGitConfigParameters(params)?.some(
+      ({ key, value }) =>
+        key.toLowerCase() === 'protocol.file.allow' && value?.toLowerCase() === 'always'
+    ) ?? false
+  );
 }
 
 async function initializeSubmodules(repoDir: string, extraEnv?: NodeJS.ProcessEnv): Promise<void> {
@@ -284,7 +300,8 @@ async function initializeSubmodules(repoDir: string, extraEnv?: NodeJS.ProcessEn
 async function tryGhClone(repo: GitHubRepoInfo, tempDir: string, ref?: string): Promise<boolean> {
   let cloneTarget = repo.slug;
   const host = repo.sshUrl.match(/^git@([^:]+):/)?.[1] || 'github.com';
-  const baseEnv = { ...process.env, GIT_TERMINAL_PROMPT: '0' };
+  const callerEnv = gitEnvForOtherRepo();
+  const baseEnv = { ...callerEnv, GIT_TERMINAL_PROMPT: '0' };
 
   try {
     const { stdout, stderr } = await execFileAsync('gh', ['auth', 'status', '-h', host], {
@@ -301,7 +318,16 @@ async function tryGhClone(repo: GitHubRepoInfo, tempDir: string, ref?: string): 
   const gitFlags = ref ? ['--depth=1', '--branch', ref] : ['--depth=1'];
   await execFileAsync('gh', ['repo', 'clone', cloneTarget, tempDir, '--', ...gitFlags], {
     timeout: CLONE_TIMEOUT_MS,
-    env: { ...baseEnv, GIT_ALLOW_PROTOCOL: NETWORK_GIT_PROTOCOLS },
+    env: {
+      ...baseEnv,
+      GIT_ALLOW_PROTOCOL: NETWORK_GIT_PROTOCOLS,
+      GIT_CONFIG_PARAMETERS: [
+        callerEnv.GIT_CONFIG_PARAMETERS,
+        ...NO_REPO_EXECUTABLES.map((entry) => `'${entry}'`),
+      ]
+        .filter(Boolean)
+        .join(' '),
+    },
   });
   return true;
 }
@@ -354,7 +380,7 @@ async function trySparseClone(
   if (!REMOTE_GIT_URL_RE.test(url)) return false;
 
   const env: NodeJS.ProcessEnv = {
-    ...process.env,
+    ...gitEnvForOtherRepo(),
     GIT_TERMINAL_PROMPT: '0',
     GIT_ALLOW_PROTOCOL: TOP_LEVEL_GIT_PROTOCOLS,
     GIT_LFS_SKIP_SMUDGE: '1',
@@ -558,7 +584,7 @@ export async function getRemoteHeadCommit(url: string, ref?: string): Promise<st
       encoding: 'utf8',
       timeout: Math.min(CLONE_TIMEOUT_MS, 15_000),
       env: {
-        ...process.env,
+        ...gitEnvForOtherRepo(),
         GIT_TERMINAL_PROMPT: '0',
         GIT_ALLOW_PROTOCOL: TOP_LEVEL_GIT_PROTOCOLS,
         LC_ALL: 'C',

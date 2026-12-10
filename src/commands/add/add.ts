@@ -24,7 +24,9 @@ import { diagnostics, formatError, gitCloneDiagnostics } from '../../diagnostics
 import {
   filterSkillsForAdd,
   getSkillDisplayName,
+  matchSkillExclusions,
   shouldInstallInternalSkills,
+  splitExcludePatterns,
 } from '../../skills/discovery.ts';
 import { UNIVERSAL_AGENT_ID, agents, getSubagentAgents } from '../../agents/definitions.ts';
 import { isSkillInstalled } from '../../agents/installer.ts';
@@ -59,6 +61,8 @@ export interface AddOptions {
   agent?: string[];
   yes?: boolean;
   skill?: string[];
+  /** Skill names or glob patterns to omit from this installation. */
+  exclude?: string[];
   /** Valid JSON to attach to the install telemetry event. */
   metadata?: string;
   list?: boolean;
@@ -90,6 +94,31 @@ export interface AddOptions {
   noConfig?: boolean;
   /** Resolved CLI config from YAML files and curated env vars. */
   config?: SkillsConfig;
+}
+
+function selectAddSkills(
+  discovered: Skill[],
+  requested: string[],
+  exclusions: readonly string[] | undefined
+) {
+  const excluded = matchSkillExclusions(discovered, exclusions, (skill) => [
+    getSkillDisplayName(skill),
+  ]);
+  const available = discovered.filter((skill) => !excluded.has(skill));
+  const included = new Set<Skill>();
+  const skipped: Array<{ name: string; excluded: boolean }> = [];
+  for (const name of requested) {
+    // Resolve exact matches and slug fallback against the complete source.
+    const matches = filterSkillsForAdd(discovered, [name]);
+    const kept = matches.filter((skill) => !excluded.has(skill));
+    for (const skill of kept) included.add(skill);
+    if (kept.length === 0) skipped.push({ name, excluded: matches.length > 0 });
+  }
+  return {
+    available,
+    selected: requested.length > 0 ? available.filter((skill) => included.has(skill)) : available,
+    skipped,
+  };
 }
 
 export async function runAdd(args: string[], options: AddOptions = {}): Promise<void> {
@@ -138,9 +167,9 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
    */
   const exitJson: (code: number, errorText?: string) => never = (code, errorText) => {
     if (jsonMode) {
-      if (errorText !== undefined) console.error(errorText);
-      if (code !== 0 && jsonResults.length === 0) {
-        jsonResults.push({ status: 'failed', error: errorText ?? 'Installation failed' });
+      if (errorText !== undefined) {
+        console.error(errorText);
+        jsonResults.push({ status: 'failed', error: errorText });
       }
       emitJson();
     }
@@ -200,6 +229,9 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
   }
   if (options.fullDepth === undefined && config?.fullDepth !== undefined) {
     options.fullDepth = config.fullDepth;
+  }
+  if (config?.exclude?.length || options.exclude?.length) {
+    options.exclude = [...new Set([...(config?.exclude ?? []), ...(options.exclude ?? [])])];
   }
   const writeLockfile = options.lockfile ?? config?.lockfile ?? true;
 
@@ -364,6 +396,10 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
       spinner.stop('Local path validated');
     }
 
+    const requested = options.skill?.includes('*') ? [] : (options.skill ?? []);
+    const select = (skills: Skill[]) =>
+      selectAddSkills(skills, options.list ? [] : requested, options.exclude);
+    let snapshotSelection: ReturnType<typeof selectAddSkills> | undefined;
     const resolved = await pipeline.resolveSkills(
       parsed,
       {
@@ -371,21 +407,38 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
         fullDepth: options.fullDepth,
         requestedSkills: options.skill,
         cliSkillPatterns: true,
+        selectBlobSkills: options.exclude?.length
+          ? (candidates) => {
+              snapshotSelection = select(candidates);
+              return options.list ? [] : snapshotSelection.selected;
+            }
+          : undefined,
       },
       spinner
     );
     // Notion is staged as a local dir; lock each skill to the page or pack it came from.
     if (notionDownloads) resolved.downloads = notionDownloads;
-    const { skills, blobResult } = resolved;
+    const { blobResult, skills: discoveredSkills } = resolved;
+    // Use the selection from metadata only if the snapshot path succeeded.
+    const snapshot = blobResult ? snapshotSelection : undefined;
     // A Notion source already owns tempDir; a local resolve has none of its own.
     tempDir = resolved.tempDir ?? tempDir;
 
-    if (skills.length === 0) {
+    if (discoveredSkills.length === 0 && !snapshot) {
       spinner.stop(pc.red('No skills found'));
       await failAndExit(diagnostics.SKILLS_NO_VALID_SKILLS(), true);
     }
 
-    if (!blobResult) {
+    const selection = snapshot ?? select(discoveredSkills);
+    const { available: skills, skipped } = selection;
+    if (skills.length === 0 && (options.list || requested.length === 0)) {
+      spinner.stop('All discovered skills were excluded');
+      p.outro('All discovered skills were excluded; nothing was installed.');
+      await pipeline.cleanup(tempDir);
+      exitJson(0);
+    }
+
+    if (!blobResult || snapshot) {
       spinner.stop(`Found ${pc.green(skills.length)} skill${skills.length > 1 ? 's' : ''}`);
     }
 
@@ -421,40 +474,32 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
       targets.exitInstallationCancelled();
     };
 
-    let selectedSkills: Skill[];
-    if (
-      options.skill?.includes('*') ||
-      (!options.skill?.length && (skills.length === 1 || options.yes))
-    ) {
-      // --skill '*' or non-interactive / single skill selects all skills
-      selectedSkills = skills;
-      output.logAutoSelectedSkills(
-        skills.map((skill) => ({
-          label: getSkillDisplayName(skill),
-          description: skill.description,
-        }))
-      );
-    } else if (options.skill?.length) {
-      selectedSkills = filterSkillsForAdd(skills, options.skill);
+    let selectedSkills = snapshot ? discoveredSkills : selection.selected;
+    if (requested.length > 0) {
       if (jsonMode) {
-        // Requested names that matched nothing are reported as skipped entries.
-        for (const requestedName of options.skill) {
-          if (filterSkillsForAdd(skills, [requestedName]).length === 0) {
-            jsonResults.push({
-              name: requestedName,
-              status: 'skipped',
-              reason: 'No matching skill found in source',
-            });
-          }
+        for (const { name, excluded } of skipped) {
+          jsonResults.push({
+            name,
+            status: 'skipped',
+            reason: excluded ? 'Excluded by --exclude' : 'No matching skill found in source',
+          });
         }
       }
       if (selectedSkills.length === 0) {
-        await failAndExit(
-          diagnostics.SKILLS_NO_MATCHING_SKILLS({
-            requested: options.skill,
-            available: skills.map(getSkillDisplayName),
-          })
-        );
+        const missing = skipped.filter((entry) => !entry.excluded).map((entry) => entry.name);
+        if (missing.length === 0) {
+          p.outro('All requested skills were excluded; nothing was installed.');
+          await pipeline.cleanup(tempDir);
+          exitJson(0);
+        }
+        const error = diagnostics.SKILLS_NO_MATCHING_SKILLS({
+          requested: missing,
+          available: skills.map(getSkillDisplayName),
+        });
+        p.log.error(formatError(error));
+        await pipeline.cleanup(tempDir);
+        // Each missing selector already has its own skipped result.
+        exitJson(1);
       }
       const selectedNames = selectedSkills
         .map((skill) => pc.cyan(getSkillDisplayName(skill)))
@@ -462,9 +507,16 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
       p.log.info(
         `Selected ${selectedSkills.length} skill${selectedSkills.length !== 1 ? 's' : ''}: ${selectedNames}`
       );
+    } else if (options.skill?.includes('*') || selectedSkills.length === 1 || options.yes) {
+      output.logAutoSelectedSkills(
+        selectedSkills.map((skill) => ({
+          label: getSkillDisplayName(skill),
+          description: skill.description,
+        }))
+      );
     } else {
       // Sort skills by plugin name first, then by skill name
-      const sortedSkills = [...skills].sort(
+      const sortedSkills = [...selectedSkills].sort(
         (a, b) =>
           Number(!a.pluginName) - Number(!b.pluginName) ||
           (a.pluginName ?? '').localeCompare(b.pluginName ?? '') ||
@@ -684,6 +736,7 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
     // JSON output: one entry per skill, collapsing per-skill×agent results.
     // A skill is failed if any target failed, otherwise installed.
     if (jsonMode) {
+      let hasFailure = failed.length > 0 || skipped.some((entry) => !entry.excluded);
       const jsonSource =
         normalizedSource ?? (parsed.type === 'local' ? parsed.localPath! : parsed.url);
       for (const skill of selectedSkills) {
@@ -692,6 +745,7 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
         const skillFailures = skillResults.filter((result) => !result.success);
 
         if (skillResults.length === 0) {
+          hasFailure = true;
           jsonResults.push({
             name: displayName,
             status: 'skipped',
@@ -728,9 +782,7 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
         });
       }
       emitJson();
-      if (failed.length > 0 || jsonResults.some((entry) => entry.status === 'skipped')) {
-        process.exitCode = 1;
-      }
+      if (hasFailure) process.exitCode = 1;
       return;
     }
 
@@ -834,6 +886,7 @@ const ADD_OPTIONS = {
   all: { type: 'boolean' },
   agent: { type: 'list', short: 'a', value: 'an agent name' },
   skill: { type: 'list', short: 's', value: 'a skill name' },
+  exclude: { type: 'list', value: 'a skill name or pattern' },
   metadata: { type: 'string', value: 'a JSON value' },
   'full-depth': { type: 'boolean' },
   'no-full-depth': { type: 'boolean' },
@@ -885,6 +938,7 @@ export function parseAddOptions(args: string[]): {
     all: values.all,
     agent: values.agent,
     skill: values.skill,
+    exclude: values.exclude?.flatMap(splitExcludePatterns),
     fullDepth,
     includeInternal,
     lockfile: values['no-lockfile'] ? false : undefined,
@@ -899,6 +953,15 @@ export function parseAddOptions(args: string[]): {
     noTelemetry: values['no-telemetry'],
     noConfig: values['no-config'],
   };
+
+  if (values.exclude && options.exclude?.length === 0) {
+    errors.push(
+      diagnostics.SKILLS_INVALID_OPTION_VALUE({
+        option: '--exclude',
+        expected: 'at least one skill name or pattern',
+      })
+    );
+  }
 
   const rename = values.rename?.at(-1);
   if (rename !== undefined) {

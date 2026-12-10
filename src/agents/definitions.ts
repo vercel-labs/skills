@@ -112,6 +112,31 @@ export function isPositAssistantInstalled(
   return pathExists(join(homeDir, '.posit/assistant')) || pathExists(join(homeDir, '.positai'));
 }
 
+export function isAstrBotProjectInstalled(
+  cwd = process.cwd(),
+  pathExists: (path: string) => boolean = existsSync
+) {
+  // Project-local markers only — not ASTRBOT_ROOT, ~/.astrbot, or bare data/.
+  if (pathExists(join(cwd, 'astrbot'))) {
+    return true;
+  }
+  return pathExists(join(cwd, 'data', 'plugins'));
+}
+
+export function isAstrBotInstalled(
+  cwd = process.cwd(),
+  homeDir = homedir(),
+  pathExists: (path: string) => boolean = existsSync
+) {
+  if (process.env.ASTRBOT_ROOT?.trim()) {
+    return true;
+  }
+  if (pathExists(join(homeDir, '.astrbot'))) {
+    return true;
+  }
+  return isAstrBotProjectInstalled(cwd, pathExists);
+}
+
 /**
  * Directory (relative to an Eve project root) that holds subagents.
  * Each subagent owns its own skills at `agent/subagents/<name>/skills`,
@@ -228,8 +253,8 @@ const AGENT_SPECS: Record<AgentType, AgentSpec> = {
     displayName: 'AstrBot',
     skillsDir: 'data/skills',
     globalSkillsDir: '.astrbot/data/skills',
-    detect: ({ cwd, home }) =>
-      existsSync(join(cwd, 'data/skills')) || existsSync(join(home, '.astrbot')),
+    detect: ({ cwd, home }) => isAstrBotInstalled(cwd, home),
+    detectProject: (cwd) => isAstrBotProjectInstalled(cwd),
   },
   'autohand-code': {
     displayName: 'Autohand Code CLI',
