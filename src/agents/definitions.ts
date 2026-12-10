@@ -165,6 +165,7 @@ export const agents: Record<AgentType, AgentConfig> = {
     detectInstalled: async (cwd = process.cwd()) => {
       return isAstrBotInstalled(cwd);
     },
+    detectProject: (cwd) => isAstrBotProjectInstalled(cwd),
   },
   'autohand-code': {
     name: 'autohand-code',
