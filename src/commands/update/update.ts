@@ -34,6 +34,7 @@ import {
 import {
   cloneRepo,
   cleanupTempDir,
+  fetchSubmodules,
   getGitTreeHash,
   getHeadCommit,
   getRemoteHeadCommit,
@@ -1571,6 +1572,7 @@ export async function pinProjectSkillCommits(names: string[], cwd: string): Prom
     const tempDir = cloneUrl ? await cloneRepo(cloneUrl, firstEntry.ref).catch(() => null) : null;
     if (!tempDir) return [];
     return withTempDir(tempDir, async () => {
+      await fetchSubmodules(tempDir);
       const commit = await getHeadCommit(tempDir);
       if (!commit) return [];
       const pins: Array<{ name: string; entry: LocalSkillLockEntry; commit: string }> = [];
@@ -1626,6 +1628,7 @@ async function fetchGlobalSource(
       }
     }
     const tempDir = await cloneRepo(entry.sourceUrl || entry.source, entry.ref);
+    await fetchSubmodules(tempDir);
     return { kind: 'clone', tempDir, note };
   } catch {
     return { kind: 'error', reason: 'fetch-failed' };
@@ -2046,9 +2049,9 @@ async function updateScopeSkills(
       if (unchangedProjectGroups.has(index)) return { kind: 'unchanged' };
       if (cloneSource === null) return { kind: 'error', reason: 'missing-source-url' };
       const tempDir = await cloneRepo(cloneSource, firstEntry.ref).catch(() => null);
-      return tempDir === null
-        ? { kind: 'error', reason: 'fetch-failed' }
-        : { kind: 'clone', tempDir, cloneSource };
+      if (tempDir === null) return { kind: 'error', reason: 'fetch-failed' };
+      await fetchSubmodules(tempDir);
+      return { kind: 'clone', tempDir, cloneSource };
     },
     allGitHubApiChecks ? httpConcurrency() : undefined
   );

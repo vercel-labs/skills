@@ -5,6 +5,7 @@ import { agents, getEveSubagents } from '../../agents/definitions.ts';
 import {
   cloneRepo,
   cleanupTempDir,
+  fetchSubmodules,
   getHeadCommit,
   isCommitSha,
   isGitPathMissing,
@@ -142,6 +143,7 @@ export async function pruneSkipReason(
   if (!originalCheckout) return 'the original installed commit cannot be retrieved';
 
   try {
+    await fetchSubmodules(originalCheckout);
     const headCommit = (await getHeadCommit(originalCheckout))?.toLowerCase();
     if (headCommit !== entry.commit.toLowerCase()) {
       return 'the original installed commit cannot be verified';

@@ -1,18 +1,29 @@
 import { p, isQuiet, silentSpinner, diagnosticDetail } from '../../ui/prompts.ts';
 import { pc } from '../../ui/color.ts';
-import { readFile } from 'fs/promises';
+import { lstat, readFile, readlink, realpath } from 'fs/promises';
 import { sep, join, dirname, basename, relative, isAbsolute } from 'path';
 import { getOwnerRepo, parseOwnerRepo, isRepoPrivate } from '../../sources/parser.ts';
 import { stripTerminalEscapes } from '../../skills/sanitize.ts';
 import type { Diagnostic } from 'nostics';
-import { diagnostics, warn } from '../../diagnostics.ts';
-import { cloneRepo, cleanupTempDir, getHeadCommit } from '../../sources/git.ts';
+import { diagnostics, warn, withWarnings } from '../../diagnostics.ts';
+import {
+  cloneRepo,
+  cleanupTempDir,
+  fetchSubmodules,
+  getHeadCommit,
+  listCloneLinks,
+  listMappedSubmodulePaths,
+} from '../../sources/git.ts';
 import {
   discoverSkills,
   getSkillDisplayName,
   filterSkills,
   filterSkillsForAdd,
+  getSkillSearchDirs,
   isSkillGlob,
+  isSubpathSafe,
+  type DiscoverSkillsOptions,
+  type SkillSearchDir,
 } from '../../skills/discovery.ts';
 import {
   getAgentBaseDir,
@@ -264,6 +275,21 @@ export function downloadLockFields<T extends Skill>(
 
 // Ref-counted temp directories shared across requests in a single fetchSources() batch.
 const sharedTempDirRefs = new Map<string, number>();
+const sharedCloneLocks = new Map<string, Promise<unknown>>();
+const sharedCloneSubmoduleState = new Map<string, { fetched: Set<string>; fetchFailed: boolean }>();
+
+async function withSharedCloneLock<T>(repoDir: string, fn: () => Promise<T>): Promise<T> {
+  const prev = sharedCloneLocks.get(repoDir) ?? Promise.resolve();
+  const next = prev.catch(() => {}).then(fn);
+  sharedCloneLocks.set(repoDir, next);
+  try {
+    return await next;
+  } finally {
+    if (sharedCloneLocks.get(repoDir) === next) {
+      sharedCloneLocks.delete(repoDir);
+    }
+  }
+}
 
 async function releaseTempDir(tempDir: string | null): Promise<void> {
   if (!tempDir) return;
@@ -317,17 +343,89 @@ export async function resolveSkills(
           .length === 0
     );
 
-  const discover = async (
-    dir: string,
-    spinnerMessage = 'Discovering skills…'
-  ): Promise<Skill[]> => {
-    spinner.start(spinnerMessage);
-    discoveredRoot = dir;
-    const found = await discoverSkills(dir, parsed.subpath, options);
+  const discoverAt = (rootDir: string, overrides: DiscoverSkillsOptions = {}): Promise<Skill[]> => {
+    discoveredRoot = rootDir;
+    return discoverSkills(rootDir, parsed.subpath, { ...options, ...overrides });
+  };
+
+  const discover = async (rootDir: string): Promise<Skill[]> => {
+    const found = await discoverAt(rootDir);
     if (!options.fullDepth && missingRequestedSkill(found)) {
-      return discoverSkills(dir, parsed.subpath, { ...options, fullDepth: true });
+      return discoverAt(rootDir, { fullDepth: true });
     }
     return found;
+  };
+
+  const discoverClone = async (repoDir: string): Promise<Skill[]> => {
+    if (parsed.subpath && !isSubpathSafe(repoDir, parsed.subpath)) {
+      return discover(repoDir);
+    }
+    const links = await listCloneLinks(repoDir);
+    if (links === null) {
+      await fetchSubmodules(repoDir);
+      return discover(repoDir);
+    }
+    const { submodules, symlinks } = links;
+    if (submodules.length === 0) {
+      return discover(repoDir);
+    }
+    let state = options.sharedClone ? sharedCloneSubmoduleState.get(repoDir) : undefined;
+    if (!state) {
+      state = { fetched: new Set<string>(), fetchFailed: false };
+      if (options.sharedClone) sharedCloneSubmoduleState.set(repoDir, state);
+    }
+    const { fetched } = state;
+    const fetch = async (paths: string[]): Promise<boolean> => {
+      const pending = paths.filter((path) => !fetched.has(path));
+      if (state.fetchFailed || pending.length === 0) {
+        return !state.fetchFailed;
+      }
+      const all = fetched.size === 0 && pending.length === submodules.length;
+      for (const path of pending) {
+        fetched.add(path);
+      }
+      spinner.message('Fetching submodules…');
+      if (!(await fetchSubmodules(repoDir, all ? undefined : pending))) {
+        state.fetchFailed = true;
+        if (!all) {
+          await fetchSubmodules(repoDir, undefined, { warnOnFailure: false });
+        }
+      }
+      spinner.message('Discovering skills…');
+      return !state.fetchFailed;
+    };
+    if (!options.fullDepth) {
+      const mapped = new Set(await listMappedSubmodulePaths(repoDir));
+      if (submodules.every((path) => mapped.has(path))) {
+        const realRepoDir = await realpath(repoDir);
+        const searchPath = parsed.subpath ? join(repoDir, parsed.subpath) : repoDir;
+        const fetchedSearched = await fetch(
+          await searchedSubmodules(repoDir, realRepoDir, searchPath, submodules)
+        );
+        if (
+          fetchedSearched &&
+          !(await hasUnfetchedSubmoduleLink(realRepoDir, symlinks, submodules, fetched))
+        ) {
+          const warnings: Diagnostic<unknown>[] = [];
+          const searched = await withWarnings(
+            (warning) => warnings.push(warning),
+            () => discoverAt(repoDir, { skipFullSearch: true })
+          );
+          if (
+            searched.length > 0 &&
+            !missingRequestedSkill(searched) &&
+            (await fetch(await submodulesInSkills(realRepoDir, submodules, searched)))
+          ) {
+            for (const warning of warnings) {
+              warn(warning);
+            }
+            return searched;
+          }
+        }
+      }
+    }
+    await fetch(submodules);
+    return discover(repoDir);
   };
 
   const cloneAndDiscover = async (spinnerAlreadyStarted = false): Promise<Skill[]> => {
@@ -340,11 +438,15 @@ export async function resolveSkills(
         : await cloneRepo(parsed.url, parsed.ref);
     commit = (await getHeadCommit(tempDir)) ?? undefined;
     spinner.stop('Repository cloned');
-    return discover(tempDir);
+    spinner.start('Discovering skills…');
+    return options.sharedClone
+      ? withSharedCloneLock(tempDir, () => discoverClone(tempDir!))
+      : discoverClone(tempDir);
   };
 
   try {
     if (parsed.type === 'local') {
+      spinner.start('Discovering skills…');
       skills = await discover(parsed.localPath!);
     } else if (parsed.type === 'well-known' || parsed.type === 'download') {
       spinner.start('Downloading source...');
@@ -355,7 +457,8 @@ export async function resolveSkills(
       tempDir = downloaded.tempDir;
       downloads = [{ url: parsed.url, rootDir: downloaded.rootDir }];
       spinner.stop(`Downloaded ${downloaded.kind === 'skill-md' ? 'SKILL.md file' : 'archive'}`);
-      skills = await discover(downloaded.rootDir, 'Discovering skills...');
+      spinner.start('Discovering skills...');
+      skills = await discover(downloaded.rootDir);
     } else if (parsed.type === 'github' && !options.fullDepth) {
       // Try the blob-based fast install for GitHub sources; skip for --full-depth.
       // Eligible per repo (a BLOB_ALLOWED_REPOS entry = self-hosted download URL) or
@@ -1440,11 +1543,122 @@ export async function sourceSkillHash(skill: Skill, skillFileName?: string): Pro
 
 export async function cleanup(tempDir: string | null): Promise<void> {
   if (!tempDir) return;
+  sharedCloneSubmoduleState.delete(tempDir);
   try {
     await cleanupTempDir(tempDir);
   } catch {
     // Ignore cleanup errors
   }
+}
+
+function isInside(path: string, dir: string): boolean {
+  const rel = relative(dir, path);
+  return rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+}
+
+/**
+ * Resolve a repo-relative path strictly within `realRepoDir` without probing
+ * symlink targets outside the clone. Returns `'submodule'` when resolution
+ * enters any unfetched submodule path, `null` if any symlink escapes the
+ * clone or cycles, and `{ kind: 'inside', path }` otherwise.
+ */
+async function resolveRepoPath(
+  realRepoDir: string,
+  relPath: string,
+  unfetchedSubmodules: ReadonlySet<string>
+): Promise<{ kind: 'inside'; path: string } | { kind: 'submodule' } | null> {
+  const queue = relPath.split(/[\\/]/).filter((part) => part && part !== '.');
+  const resolved: string[] = [];
+  let symlinkHops = 0;
+  let missing = false;
+
+  while (queue.length > 0) {
+    const part = queue.shift()!;
+    if (part === '..') {
+      if (resolved.length === 0) return null;
+      resolved.pop();
+      continue;
+    }
+    resolved.push(part);
+    if (unfetchedSubmodules.has(resolved.join('/'))) {
+      return { kind: 'submodule' };
+    }
+    if (missing) continue;
+    const currentAbs = join(realRepoDir, ...resolved);
+    const entry = await lstat(currentAbs).catch(() => null);
+    if (!entry) {
+      // Missing path inside the clone: check remaining segments lexically only.
+      missing = true;
+      continue;
+    }
+    if (entry.isSymbolicLink()) {
+      if (++symlinkHops > 40) return null;
+      const target = await readlink(currentAbs).catch(() => null);
+      if (!target || isAbsolute(target) || /^[a-z]:[\\/]/i.test(target)) {
+        return null;
+      }
+      resolved.pop();
+      queue.unshift(...target.split(/[\\/]/).filter((p) => p && p !== '.'));
+    }
+  }
+
+  return { kind: 'inside', path: join(realRepoDir, ...resolved) };
+}
+
+async function hasUnfetchedSubmoduleLink(
+  realRepoDir: string,
+  symlinks: string[],
+  submodules: string[],
+  fetched: ReadonlySet<string>
+): Promise<boolean> {
+  const unfetched = new Set(submodules.filter((path) => !fetched.has(path)));
+  if (unfetched.size === 0 || symlinks.length === 0) return false;
+  for (const path of symlinks) {
+    const result = await resolveRepoPath(realRepoDir, path, unfetched);
+    if (result?.kind === 'submodule') return true;
+  }
+  return false;
+}
+
+async function searchedSubmodules(
+  repoDir: string,
+  realRepoDir: string,
+  searchPath: string,
+  submodules: string[]
+): Promise<string[]> {
+  const submoduleSet = new Set(submodules);
+  const searchDirs: SkillSearchDir[] = [];
+  for (const { dir, depth } of await getSkillSearchDirs(searchPath)) {
+    if (!isInside(dir, repoDir)) continue;
+    const result = await resolveRepoPath(realRepoDir, relative(repoDir, dir), submoduleSet);
+    if (result?.kind === 'submodule') {
+      return submodules;
+    }
+    if (result?.kind === 'inside') {
+      searchDirs.push({ dir: result.path, depth });
+    }
+  }
+  return submodules.filter((path) => {
+    const submodule = join(realRepoDir, path);
+    return searchDirs.some(
+      ({ dir, depth }) =>
+        isInside(dir, submodule) ||
+        (isInside(submodule, dir) && relative(dir, submodule).split(sep).length <= depth)
+    );
+  });
+}
+
+async function submodulesInSkills(
+  realRepoDir: string,
+  submodules: string[],
+  skills: Skill[]
+): Promise<string[]> {
+  const skillDirs = await Promise.all(
+    skills.map((skill) => realpath(skill.path).catch(() => skill.path))
+  );
+  return submodules.filter((path) =>
+    skillDirs.some((dir) => isInside(join(realRepoDir, path), dir))
+  );
 }
 
 /** An explicitly named skill opts into internal discovery; bulk globs do not. */

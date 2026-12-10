@@ -257,29 +257,11 @@ function hasExplicitFileProtocolOptIn(env: NodeJS.ProcessEnv): boolean {
   return /(?:^|')protocol\.file\.allow=always(?:'|$)/i.test(env.GIT_CONFIG_PARAMETERS ?? '');
 }
 
-async function initializeSubmodules(repoDir: string, extraEnv?: NodeJS.ProcessEnv): Promise<void> {
-  // Real clones always create `.git`; skip spawning `git submodule update` when
-  // the cloned repository declares no `.gitmodules`.
-  if (existsSync(join(repoDir, '.git')) && !existsSync(join(repoDir, '.gitmodules'))) {
-    return;
-  }
-  try {
-    // An untrusted repository's .gitmodules must not clone local repositories,
-    // so `file` is allowed only when the caller explicitly opted in with
-    // `protocol.file.allow=always`. Other transports (ext, fd) stay blocked.
-    const allowFile = hasExplicitFileProtocolOptIn({ ...process.env, ...extraEnv });
-    const git = createGitClient({
-      ...extraEnv,
-      GIT_ALLOW_PROTOCOL: allowFile ? TOP_LEVEL_GIT_PROTOCOLS : NETWORK_GIT_PROTOCOLS,
-    });
-    await git.cwd(repoDir);
-    await git.submoduleUpdate(['--init', '--recursive', '--depth', '1']);
-  } catch {
-    console.warn(
-      'Warning: failed to initialize Git submodules; installed skills may be incomplete.'
-    );
-  }
+function nonInteractiveSshEnv(): NodeJS.ProcessEnv {
+  return { GIT_SSH_COMMAND: process.env.GIT_SSH_COMMAND ?? 'ssh -o BatchMode=yes' };
 }
+
+const sshFallbackDirs = new Set<string>();
 
 async function tryGhClone(repo: GitHubRepoInfo, tempDir: string, ref?: string): Promise<boolean> {
   let cloneTarget = repo.slug;
@@ -435,7 +417,6 @@ async function cloneIntoTempDir(
   const tempDir = await mkdtemp(join(tmpdir(), 'skills-'));
   const sparseSubpath = normalizeSparseSubpath(options?.subpath);
   if (sparseSubpath && (await trySparseClone(url, tempDir, sparseSubpath, ref))) {
-    await initializeSubmodules(tempDir);
     return tempDir;
   }
 
@@ -450,7 +431,6 @@ async function cloneIntoTempDir(
       tempDir,
       cloneOptions
     );
-    await initializeSubmodules(tempDir);
     return tempDir;
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : String(error);
@@ -462,7 +442,6 @@ async function cloneIntoTempDir(
       try {
         await resetTempDir(tempDir);
         await cloneAtSha(url, ref!, tempDir);
-        await initializeSubmodules(tempDir);
         return tempDir;
       } catch {
         // Fall through to standard error handling below.
@@ -482,7 +461,6 @@ async function cloneIntoTempDir(
       try {
         await resetTempDir(tempDir);
         if (await tryGhClone(repo, tempDir, ref)) {
-          await initializeSubmodules(tempDir);
           return tempDir;
         }
       } catch {
@@ -491,9 +469,7 @@ async function cloneIntoTempDir(
 
       try {
         await resetTempDir(tempDir);
-        const sshEnv = {
-          GIT_SSH_COMMAND: process.env.GIT_SSH_COMMAND ?? 'ssh -o BatchMode=yes',
-        };
+        const sshEnv = nonInteractiveSshEnv();
         try {
           await createGitClient(sshEnv).clone(repo.sshUrl, tempDir, cloneOptions);
         } catch (sshError) {
@@ -502,7 +478,7 @@ async function cloneIntoTempDir(
           await resetTempDir(tempDir);
           await cloneAtSha(repo.sshUrl, ref!, tempDir, sshEnv);
         }
-        await initializeSubmodules(tempDir, sshEnv);
+        sshFallbackDirs.add(normalize(resolve(tempDir)));
         return tempDir;
       } catch {
         // Fall through to the targeted auth error below.
@@ -524,6 +500,99 @@ async function cloneIntoTempDir(
 export function getGitTreeHash(repoDir: string, skillPath: string): Promise<string | null> {
   const folderPath = skillPath.replace(/\\/g, '/').split('/').slice(0, -1).join('/');
   return revParse(repoDir, folderPath ? `HEAD:${folderPath}` : 'HEAD^{tree}');
+}
+
+const SUBMODULE_PATH_BATCH = 100;
+
+export async function fetchSubmodules(
+  repoDir: string,
+  paths?: string[],
+  { warnOnFailure = true }: { warnOnFailure?: boolean } = {}
+): Promise<boolean> {
+  if (paths?.length === 0) {
+    return true;
+  }
+  // Real clones always create `.git`; skip spawning `git submodule update` when
+  // the cloned repository declares no `.gitmodules`.
+  if (existsSync(join(repoDir, '.git')) && !existsSync(join(repoDir, '.gitmodules'))) {
+    return true;
+  }
+  const batches: string[][] = [];
+  if (paths) {
+    for (let start = 0; start < paths.length; start += SUBMODULE_PATH_BATCH) {
+      batches.push(['--', ...paths.slice(start, start + SUBMODULE_PATH_BATCH)]);
+    }
+  } else {
+    batches.push([]);
+  }
+  try {
+    const sshEnv = sshFallbackDirs.has(normalize(resolve(repoDir)))
+      ? nonInteractiveSshEnv()
+      : undefined;
+    // An untrusted repository's .gitmodules must not clone local repositories,
+    // so `file` is allowed only when the caller explicitly opted in with
+    // `protocol.file.allow=always`. Other transports (ext, fd) stay blocked.
+    const allowFile = hasExplicitFileProtocolOptIn({ ...process.env, ...sshEnv });
+    const git = createGitClient({
+      ...sshEnv,
+      GIT_ALLOW_PROTOCOL: allowFile ? TOP_LEVEL_GIT_PROTOCOLS : NETWORK_GIT_PROTOCOLS,
+    });
+    await git.cwd(repoDir);
+    for (const batch of batches) {
+      await git.submoduleUpdate(['--init', '--recursive', '--depth', '1', ...batch]);
+    }
+    return true;
+  } catch {
+    if (warnOnFailure) {
+      console.warn(
+        'Warning: failed to initialize Git submodules; installed skills may be incomplete.'
+      );
+    }
+    return false;
+  }
+}
+
+export async function listCloneLinks(
+  repoDir: string
+): Promise<{ submodules: string[]; symlinks: string[] } | null> {
+  try {
+    const git = createGitClient();
+    await git.cwd(repoDir);
+    const tree = await git.raw(['ls-tree', '-r', '-z', '--full-tree', 'HEAD']);
+    const submodules: string[] = [];
+    const symlinks: string[] = [];
+    for (const entry of tree.split('\0')) {
+      if (entry.startsWith('160000 ')) {
+        submodules.push(entry.slice(entry.indexOf('\t') + 1));
+      } else if (entry.startsWith('120000 ')) {
+        symlinks.push(entry.slice(entry.indexOf('\t') + 1));
+      }
+    }
+    return { submodules, symlinks };
+  } catch {
+    return null;
+  }
+}
+
+export async function listMappedSubmodulePaths(repoDir: string): Promise<string[]> {
+  try {
+    const git = createGitClient();
+    await git.cwd(repoDir);
+    const config = await git.raw([
+      'config',
+      '--file',
+      '.gitmodules',
+      '--null',
+      '--get-regexp',
+      '^submodule\\..*\\.path$',
+    ]);
+    return config
+      .split('\0')
+      .filter((entry) => entry.includes('\n'))
+      .map((entry) => entry.slice(entry.indexOf('\n') + 1));
+  } catch {
+    return [];
+  }
 }
 
 /** The commit checked out in a cloned repository, or null when it cannot be read. */
@@ -642,6 +711,7 @@ export async function cleanupTempDir(dir: string): Promise<void> {
     throw diagnostics.SKILLS_CLEANUP_OUTSIDE_TEMP_DIR();
   }
 
+  sshFallbackDirs.delete(normalizedDir);
   await unmarkClone(dir);
   await rm(dir, { recursive: true, force: true });
 }
