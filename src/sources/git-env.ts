@@ -20,21 +20,20 @@ const CALLER_PATH_VARS = new Set([
 // Path-bearing Git config keys carried via GIT_CONFIG_COUNT / GIT_CONFIG_PARAMETERS.
 // Resolving relative values against the caller's cwd prevents a cloned repo from
 // supplying e.g. `.template/config` during submodule checkout.
-const CALLER_PATH_CONFIG_KEYS = new Set(['init.templatedir', 'include.path']);
-
 function isCallerPathConfigKey(key: string): boolean {
   const lower = key.toLowerCase();
   return (
-    CALLER_PATH_CONFIG_KEYS.has(lower) ||
+    lower === 'init.templatedir' ||
+    lower === 'include.path' ||
     (lower.startsWith('includeif.') &&
       lower.endsWith('.path') &&
       lower.length > 'includeif..path'.length)
   );
 }
 
-function resolveCallerConfigPath(value: string, baseCwd: string): string {
+function resolveCallerConfigPath(value: string): string {
   if (!value || value.startsWith('~') || isAbsolute(value)) return value;
-  return resolve(baseCwd, value);
+  return resolve(value);
 }
 
 function isGitSpace(ch: string | undefined): boolean {
@@ -81,7 +80,6 @@ function readSingleQuotedToken(
  * string is malformed so callers can fail closed.
  */
 export function parseGitConfigParameters(raw: string): GitConfigParameter[] | null {
-  if (raw === '') return [];
   const entries: GitConfigParameter[] = [];
   let pos = 0;
 
@@ -125,28 +123,21 @@ function sqQuote(value: string): string {
   return `'${value.replace(/'/g, "'\\''").replace(/!/g, "'\\!'")}'`;
 }
 
-function formatGitConfigParameters(entries: readonly GitConfigParameter[]): string {
-  return entries
-    .map(({ key, value }) =>
-      value === undefined ? `${sqQuote(key)}=` : `${sqQuote(key)}=${sqQuote(value)}`
-    )
-    .join(' ');
-}
-
 /**
  * Normalize relative paths for path-bearing keys in `GIT_CONFIG_PARAMETERS`.
  * Returns `undefined` when the value cannot be parsed cleanly under Git's
  * quoting rules so callers drop it rather than forwarding un-rebased paths.
  */
-function normalizeConfigParameters(raw: string, baseCwd: string): string | undefined {
+function normalizeConfigParameters(raw: string): string | undefined {
   const entries = parseGitConfigParameters(raw);
   if (!entries) return undefined;
-  const normalized = entries.map((entry) => {
-    if (entry.value === undefined || !isCallerPathConfigKey(entry.key)) return entry;
-    const resolved = resolveCallerConfigPath(entry.value, baseCwd);
-    return resolved === entry.value ? entry : { key: entry.key, value: resolved };
-  });
-  return formatGitConfigParameters(normalized);
+  return entries
+    .map(({ key, value }) => {
+      if (value === undefined) return `${sqQuote(key)}=`;
+      const resolved = isCallerPathConfigKey(key) ? resolveCallerConfigPath(value) : value;
+      return `${sqQuote(key)}=${sqQuote(resolved)}`;
+    })
+    .join(' ');
 }
 
 const FALLBACK_REPO_LOCAL_VARS = new Set([
@@ -184,7 +175,7 @@ function getRepoLocalVars(): ReadonlySet<string> {
   }
 }
 
-export function gitEnvForOtherRepo(baseCwd = process.cwd()): NodeJS.ProcessEnv {
+export function gitEnvForOtherRepo(): NodeJS.ProcessEnv {
   const vars = getRepoLocalVars();
   const env: NodeJS.ProcessEnv = {};
   const keyToEnvName = new Map<string, string>();
@@ -193,13 +184,12 @@ export function gitEnvForOtherRepo(baseCwd = process.cwd()): NodeJS.ProcessEnv {
     if (vars.has(key)) continue;
     keyToEnvName.set(key, name);
     if (key === 'GIT_CONFIG_PARAMETERS' && value) {
-      const normalized = normalizeConfigParameters(value, baseCwd);
+      const normalized = normalizeConfigParameters(value);
       if (normalized !== undefined) {
         env[name] = normalized;
       }
     } else {
-      env[name] =
-        value && CALLER_PATH_VARS.has(key) && !isAbsolute(value) ? resolve(baseCwd, value) : value;
+      env[name] = value && CALLER_PATH_VARS.has(key) && !isAbsolute(value) ? resolve(value) : value;
     }
   }
 
@@ -216,7 +206,7 @@ export function gitEnvForOtherRepo(baseCwd = process.cwd()): NodeJS.ProcessEnv {
       const configKey = env[kName];
       const configValue = env[vName];
       if (configKey && configValue && isCallerPathConfigKey(configKey)) {
-        env[vName] = resolveCallerConfigPath(configValue, baseCwd);
+        env[vName] = resolveCallerConfigPath(configValue);
       }
     }
   }
