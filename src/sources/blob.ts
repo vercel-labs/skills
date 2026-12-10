@@ -366,7 +366,18 @@ export function getSkillFolderHashFromTree(tree: RepoTree, skillPath: string): s
     .replace(/\/?skill\.md$/i, '')
     .replace(/\/$/, '');
   if (!folderPath) return tree.sha;
-  return tree.tree.find((entry) => entry.type === 'tree' && entry.path === folderPath)?.sha ?? null;
+
+  const exact = tree.tree.find((entry) => entry.type === 'tree' && entry.path === folderPath);
+  if (exact) return exact.sha;
+
+  // Locks written before skill discovery preserved on-disk casing can hold a
+  // differently-cased folder path (`skills/x` for a repo's `Skills/x`). Fall
+  // back to a unique case-insensitive match so those skills stay trackable.
+  const lowerFolderPath = folderPath.toLowerCase();
+  const matches = tree.tree.filter(
+    (entry) => entry.type === 'tree' && entry.path.toLowerCase() === lowerFolderPath
+  );
+  return matches.length === 1 ? matches[0]!.sha : null;
 }
 
 /**
@@ -527,7 +538,13 @@ export async function tryBlobInstall(
 
   // 2. Discover SKILL.md paths, including container dirs declared in skills.sh.json.
   // Checking the tree first avoids an extra request when the repo has no config file.
-  const configPath = `${options.subpath ? `${options.subpath.replace(/\/+$/, '')}/` : ''}${SKILLS_SH_CONFIG_FILE}`;
+  let trimmedSubpath = '';
+  if (options.subpath) {
+    let end = options.subpath.length;
+    while (end > 0 && options.subpath.charCodeAt(end - 1) === 47) end--;
+    trimmedSubpath = options.subpath.slice(0, end);
+  }
+  const configPath = `${trimmedSubpath ? `${trimmedSubpath}/` : ''}${SKILLS_SH_CONFIG_FILE}`;
   const configContent = tree.tree.some(
     (entry) => entry.type === 'blob' && entry.path === configPath
   )

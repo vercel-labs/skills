@@ -503,13 +503,22 @@ function authError(url: string, repo: GitHubRepoInfo | null, message: string, ca
   return diagnostics.SKILLS_GIT_AUTH_FAILED({ url, sshUrl: repo?.sshUrl, host, cause });
 }
 
-function normalizeSparseSubpath(subpath: string | undefined): string | null {
-  if (!subpath) return null;
-  const trimmed = subpath.replace(/^\/+|\/+$/g, '');
+const MAX_SPARSE_SUBPATH_LENGTH = 4096;
+
+export function normalizeSparseSubpath(subpath: string | undefined): string | null {
+  if (!subpath || subpath.length > MAX_SPARSE_SUBPATH_LENGTH) return null;
+
+  let start = 0;
+  let end = subpath.length;
+  while (start < end && subpath.charCodeAt(start) === 47) start++;
+  while (end > start && subpath.charCodeAt(end - 1) === 47) end--;
+  if (start === end) return null;
+
+  const trimmed = subpath.slice(start, end);
   if (
-    !trimmed ||
     trimmed.includes('\\') ||
     trimmed.startsWith('-') ||
+    trimmed.includes('//') ||
     /[\u0000-\u001f\u007f]/.test(trimmed) ||
     trimmed.split('/').some((segment) => segment === '' || segment === '.' || segment === '..')
   ) {
