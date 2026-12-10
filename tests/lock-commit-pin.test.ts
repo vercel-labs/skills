@@ -131,6 +131,61 @@ describe('lock commit pin', () => {
     expect(installedBody()).toContain('v2');
   });
 
+  it('restores a prefixed Gitea repository behind a proxy at its locked revision', () => {
+    const source = 'https://git.example.test/forge/acme/skills.git';
+    env.GIT_CONFIG_VALUE_0 = source;
+    const v1 = publish('v1', ['alpha', 'beta']);
+    const link = `gitea:${source.slice(0, -4)}`;
+
+    const added = cli('add', link, '--skill', 'alpha', '-a', 'universal', '-y');
+    expect(added.exitCode, added.stdout + added.stderr).toBe(0);
+    expect(lockEntry()).toMatchObject({
+      source,
+      sourceUrl: source,
+      sourceType: 'git',
+      commit: v1,
+      skillPath: 'skills/alpha/SKILL.md',
+    });
+    expect(existsSync(join(project, '.agents', 'skills', 'beta'))).toBe(false);
+    const before = readFileSync(lockPath(), 'utf-8');
+
+    publish('v2', ['alpha', 'beta']);
+    clearInstall();
+    const restored = cli('install', '--frozen-lockfile', '-a', 'universal');
+    expect(restored.exitCode, restored.stdout + restored.stderr).toBe(0);
+    expect(installedBody()).toContain('v1');
+    expect(readFileSync(lockPath(), 'utf-8')).toBe(before);
+  });
+
+  it('updates a proxy-hosted Gitea tree install from its complete locked URL', () => {
+    env.HOME = join(root, 'home');
+    const source = 'https://gitea.example.test/forge/acme/skills.git';
+    env.GIT_CONFIG_VALUE_0 = source;
+    const globalEntry = () =>
+      JSON.parse(
+        readFileSync(join(env.HOME!, '.local', 'state', 'skills', '.skill-lock.json'), 'utf-8')
+      ).skills.alpha;
+    const v1 = publish('v1');
+    const added = cli(
+      'add',
+      `${source.slice(0, -4)}/src/branch/main/skills/alpha`,
+      '-g',
+      '-a',
+      'universal',
+      '-y'
+    );
+    expect(added.exitCode, added.stdout + added.stderr).toBe(0);
+    expect(globalEntry()).toMatchObject({ source, sourceUrl: source, ref: 'main', commit: v1 });
+
+    const v2 = publish('v2');
+    const updated = cli('update', '-g', '-y');
+    expect(updated.exitCode, updated.stdout + updated.stderr).toBe(0);
+    expect(globalEntry()).toMatchObject({ source, sourceUrl: source, ref: 'main', commit: v2 });
+    expect(
+      readFileSync(join(env.HOME!, '.agents', 'skills', 'alpha', 'SKILL.md'), 'utf-8')
+    ).toContain('v2');
+  });
+
   it('pins an older lock entry without a commit on update', () => {
     const v1 = publish('v1');
     expect(add().exitCode).toBe(0);

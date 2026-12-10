@@ -25,6 +25,7 @@ vi.mock('../src/agents/detect.ts', () => ({
 import { runAdd } from '../src/commands/add/add.ts';
 import { runUpdate } from '../src/commands/update/update.ts';
 import { runInstallFromLock } from '../src/commands/install.ts';
+import * as git from '../src/sources/git.ts';
 
 const SKILL_URL = 'https://downloads.example.com/skills/alpha.md';
 const ARCHIVE_URL = 'https://downloads.example.com/skills/pack.tgz';
@@ -133,6 +134,35 @@ describe('direct downloads in the lock', () => {
       alpha: { sourceType: 'download', sourceUrl: ARCHIVE_URL, skillPath: 'skills/alpha/SKILL.md' },
       beta: { sourceType: 'download', sourceUrl: ARCHIVE_URL, skillPath: 'skills/beta/SKILL.md' },
     });
+  });
+
+  it.each([
+    ['https://gitea.example.com/forge/acme/skills/releases/download/v1.0.0/review.tgz', 'archive'],
+    ['https://codeberg.org/acme/skills/raw/tag/v1.0.0/SKILL.md', 'raw'],
+  ])('installs and restores only the requested Gitea download: %s', async (url, kind) => {
+    const clone = vi
+      .spyOn(git, 'cloneRepo')
+      .mockRejectedValue(new Error('Must download, not clone'));
+    const content = skillMd('alpha', 'release v1.0.0');
+    served.set(
+      url,
+      kind === 'archive' ? await packArchive({ 'skills/alpha/SKILL.md': content }) : content
+    );
+
+    await add(url);
+    expect(installed('alpha')).toBe(content);
+    expect(lock().skills.alpha).toMatchObject({
+      source: url,
+      sourceUrl: url,
+      sourceType: 'download',
+    });
+    const before = readFileSync(join(project, 'skills-lock.json'), 'utf-8');
+    await rm(join(project, '.agents', 'skills', 'alpha'), { recursive: true });
+
+    await runInstallFromLock([]);
+    expect(installed('alpha')).toBe(content);
+    expect(readFileSync(join(project, 'skills-lock.json'), 'utf-8')).toBe(before);
+    expect(clone).not.toHaveBeenCalled();
   });
 
   it('restores a downloaded skill whose folder is gone', async () => {

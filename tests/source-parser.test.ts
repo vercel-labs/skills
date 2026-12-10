@@ -344,6 +344,115 @@ describe('parseSource', () => {
     });
   });
 
+  describe('Gitea and Forgejo URL tests', () => {
+    it.each([
+      [
+        'https://codeberg.org/owner/repo#main@my%20skill',
+        {
+          type: 'git',
+          url: 'https://codeberg.org/owner/repo.git',
+          ref: 'main',
+          skillFilter: 'my skill',
+        },
+      ],
+      [
+        'https://gitea.example.com:3000/owner/repo/src/branch/main/skills/my-skill?plain=1#other@review',
+        {
+          type: 'git',
+          url: 'https://gitea.example.com:3000/owner/repo.git',
+          ref: 'main',
+          subpath: 'skills/my-skill',
+          skillFilter: 'review',
+        },
+      ],
+      [
+        'gitea:codeberg.org/acme/skills/src/tag/release.git',
+        {
+          type: 'git',
+          url: 'https://codeberg.org/acme/skills.git',
+          ref: 'release.git',
+        },
+      ],
+      [
+        'https://codeberg.org/acme/skills/src/commit/0123456789012345678901234567890123456789/skills/review.git',
+        {
+          type: 'git',
+          url: 'https://codeberg.org/acme/skills.git',
+          ref: '0123456789012345678901234567890123456789',
+          subpath: 'skills/review.git',
+        },
+      ],
+      ['gitea:owner/repo', { type: 'git', url: 'https://gitea.com/owner/repo.git' }],
+    ])('parses %s as generic git', (url, expected) => {
+      expect(parseSource(url)).toEqual(expected);
+    });
+
+    it.each([
+      [
+        'https://gitea.example.com/scm/forge/src/branch/acme/skills.git#main@review',
+        {
+          type: 'git',
+          url: 'https://gitea.example.com/scm/forge/src/branch/acme/skills.git',
+          ref: 'main',
+          skillFilter: 'review',
+        },
+      ],
+      [
+        'gitea:git.example.com/scm/forge/raw/acme/skills.git',
+        { type: 'git', url: 'https://git.example.com/scm/forge/raw/acme/skills.git' },
+      ],
+    ])('preserves the complete proxy clone URL: %s', (url, expected) => {
+      expect(parseSource(url)).toEqual(expected);
+    });
+
+    it.each([
+      'https://gitea.example.com/forge/acme/skills/archive/feature/review.zip',
+      'https://gitea.example.com/acme/skills/raw/tag/v1.0.0/SKILL.md#overview',
+      'https://gitea.example.com/acme/skills/releases/latest/download/review.tgz',
+    ])('downloads the requested Gitea artifact without changing its URL: %s', (url) => {
+      expect(parseSource(url)).toEqual({ type: 'download', url });
+      expect(parseAddSource(url)).toEqual({ type: 'download', url });
+    });
+
+    it('downloads a prefixed legacy raw URL with a slash ref and fragment', () => {
+      const url = 'https://git.example.com/acme/skills/raw/feature/review/SKILL.md#overview';
+      expect(parseSource(`gitea:${url}`)).toEqual({ type: 'download', url });
+    });
+
+    it('keeps an archive-like tree subpath in the repository', () => {
+      expect(
+        parseSource('https://codeberg.org/acme/skills/src/branch/main/skills/archive/v1.0.0.zip')
+      ).toEqual({
+        type: 'git',
+        url: 'https://codeberg.org/acme/skills.git',
+        ref: 'main',
+        subpath: 'skills/archive/v1.0.0.zip',
+      });
+    });
+
+    it('keeps a bare repo URL on an unknown host as well-known', () => {
+      expect(parseSource('https://git.example.com/owner/repo')).toEqual({
+        type: 'well-known',
+        url: 'https://git.example.com/owner/repo',
+      });
+    });
+
+    it.each([
+      'https://codeberg.org/acme/skills/src/branch/main/../../../archive/v1.zip',
+      'gitea:git.example.com/acme/skills/src/branch/main/%2e%2e/%2e%2e/archive/v1.zip',
+    ])('rejects traversal instead of downloading an archive: %s', (url) => {
+      expect(() => parseSource(url)).toThrow(/Unsafe subpath/);
+    });
+
+    it.each([
+      'gitea:',
+      'gitea:ftp://git.example.com/owner/repo',
+      'gitea:git.example.com/owner/repo/src/branch',
+    ])('rejects unsupported Gitea input instead of falling back to GitHub: %s', (input) => {
+      expect(() => parseSource(input)).toThrow(/gitea: must be/);
+    });
+  });
+
   describe('Generic URL tests', () => {
     it('reads a nonempty #@ selector for well-known add URLs', () => {
       const url = 'https://registry.example.com/pack?version=1%2F2';
