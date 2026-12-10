@@ -141,6 +141,26 @@ describe('findFlaggedAudits', () => {
     expect(flagged).toEqual([]);
   });
 
+  it('warns only when GitHub cannot confirm a repository is public', async () => {
+    const consoleWarn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    lookupGitHubRepo.mockResolvedValueOnce({ private: null, fullName: null });
+    lookupGitHubRepo.mockResolvedValueOnce({ private: true, fullName: null });
+    lookupGitHubRepo.mockResolvedValueOnce(null);
+
+    const flagged = await flaggedFor([
+      { parsed: parseSource('acme/unknown'), skills: [skill('alpha')] },
+      { parsed: parseSource('acme/private'), skills: [skill('beta')] },
+      { parsed: parseSource('acme/hidden'), skills: [skill('gamma')] },
+    ]);
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(flagged).toEqual([]);
+    expect(consoleWarn).toHaveBeenCalledTimes(1);
+    expect(String(consoleWarn.mock.calls[0]![0])).toContain(
+      'Skipped security assessments for acme/unknown'
+    );
+  });
+
   it('skips sources without audits and runs with telemetry disabled', async () => {
     await flaggedFor([
       { parsed: parseSource('./local-skills'), skills: [skill('alpha')] },

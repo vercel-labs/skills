@@ -139,6 +139,24 @@ describe('fetchGitHubRepoInfo', () => {
     await expect(isRepoPrivate('owner', 'missing')).resolves.toBeNull();
   });
 
+  it.each([
+    ['rate-limited with no fallback', rateLimitResponse()],
+    ['a server error', new Response('', { status: 502 })],
+    ['a network error', new TypeError('fetch failed')],
+  ])('reports unknown privacy when GitHub gives %s', async (_, outcome) => {
+    const fetchMock = vi.fn();
+    if (outcome instanceof Error) fetchMock.mockRejectedValue(outcome);
+    else fetchMock.mockResolvedValue(outcome);
+    vi.stubGlobal('fetch', fetchMock);
+    mockGhApi(Object.assign(new Error('spawn gh ENOENT'), { code: 'ENOENT' }));
+
+    await expect(fetchGitHubRepoInfo('owner', 'repo')).resolves.toEqual({
+      private: null,
+      fullName: null,
+    });
+    await expect(isRepoPrivate('owner', 'repo')).resolves.toBeNull();
+  });
+
   it('rejects an invalid owner/repo without any request', async () => {
     const fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);

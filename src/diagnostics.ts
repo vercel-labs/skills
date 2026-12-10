@@ -260,6 +260,12 @@ const baseDiagnostics = defineDiagnostics({
         url: p.url,
       }),
     },
+    SKILLS_AUDIT_SKIPPED: {
+      why: (p: { source: string }) =>
+        `Skipped security assessments for ${p.source}: GitHub did not confirm it is public, often because of a rate limit`,
+      fix: 'Set GITHUB_TOKEN or run gh auth login so GitHub can confirm it',
+      data: (p: { source: string }) => ({ source: p.source }),
+    },
     SKILLS_CLEANUP_OUTSIDE_TEMP_DIR: {
       why: 'Attempted to clean up directory outside of temp directory',
     },
