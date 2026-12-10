@@ -1,4 +1,4 @@
-const FRONTMATTER_RE = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/;
+const FRONTMATTER_RE = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/;
 const SIMPLE_KEY_NAME_RE = /^[A-Za-z_][A-Za-z0-9_.-]*$/;
 const UNSUPPORTED_LINE_TERMINATOR_RE = /[\r\u0085\u2028\u2029]/;
 const MAX_FAST_LINE_LENGTH = 8192;
@@ -8,6 +8,31 @@ const YAML_KEYWORD_RE = /^(?:true|false|null|~|yes|no|on|off)$/i;
 const YAML_NUMBER_LIKE_RE = /^[+-]?(?:\d|\.\d|0x|0o|\.inf|\.nan)/i;
 
 const BAIL = Symbol('bail');
+
+/**
+ * Byte offset of the opening `---` delimiter after an optional UTF-8 BOM,
+ * blank lines, and leading HTML comment blocks (`<!-- ... -->`). Uses a linear
+ * scan so adversarial whitespace or unclosed comments cannot trigger regex
+ * backtracking.
+ */
+export function frontmatterOffset(raw: string): number {
+  let i = raw.startsWith('\uFEFF') ? 1 : 0;
+  while (i < raw.length) {
+    const ch = raw[i]!;
+    if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n') {
+      i++;
+      continue;
+    }
+    if (raw.startsWith('<!--', i)) {
+      const end = raw.indexOf('-->', i + 4);
+      if (end === -1) return 0;
+      i = end + 3;
+      continue;
+    }
+    break;
+  }
+  return i === 0 || raw[i - 1] === '\n' || raw[i - 1] === '\uFEFF' ? i : 0;
+}
 
 function parseSimpleKeyValue(content: string): { key: string; rawVal: string | undefined } | null {
   const colonIndex = content.indexOf(':');
@@ -140,7 +165,8 @@ export function tryFastParseSimpleYaml(body: string): Record<string, unknown> | 
 }
 
 export function matchFrontmatter(raw: string): { yamlBody: string; content: string } | null {
-  const match = FRONTMATTER_RE.exec(raw);
+  const offset = frontmatterOffset(raw);
+  const match = FRONTMATTER_RE.exec(offset === 0 ? raw : raw.slice(offset));
   if (!match) return null;
   return { yamlBody: match[1]!, content: match[2] ?? '' };
 }

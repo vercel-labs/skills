@@ -5,6 +5,7 @@ import { dirname, join, relative, resolve, sep } from 'path';
 import { isMap, parseDocument, type Document } from 'yaml';
 import { agents as agentConfigs } from '../agents/definitions.ts';
 import { diagnostics } from '../diagnostics.ts';
+import { splitExcludePatterns } from '../skills/discovery.ts';
 import { stripTerminalEscapes } from '../skills/sanitize.ts';
 import { CONFIG_SCHEMA_URL } from './paths.ts';
 import { CONFIG_KEY_PATHS, isGlobalOnlyKeyPath, type ConfigKeyPath } from './schema.ts';
@@ -122,6 +123,16 @@ export function parseConfigSetValue(key: ConfigKeyPath, rawValues: readonly stri
         throw diagnostics.SKILLS_INVALID_OPTION_VALUE({
           option: key,
           expected: 'one or more owner/repo or owner/repo@skill entries',
+        });
+      }
+      return items;
+    }
+    case 'exclude': {
+      const items = [...new Set(rawValues.flatMap(splitExcludePatterns))];
+      if (items.length === 0) {
+        throw diagnostics.SKILLS_INVALID_OPTION_VALUE({
+          option: key,
+          expected: 'one or more skill names or glob patterns',
         });
       }
       return items;
@@ -316,6 +327,9 @@ export function buildStarterConfigTemplate(scope: 'local' | 'global'): string {
       '#   exclude:',
       '#     - owner/repo',
       '',
+      '# Skill names or glob patterns to skip when installing',
+      '# exclude: []',
+      '',
       '# Target agent rules',
       '# agents:',
       '#   include: [claude-code, codex]',
@@ -342,6 +356,7 @@ export function buildStarterConfigTemplate(scope: 'local' | 'global'): string {
     '# Strictness & discovery',
     '# fullDepth: false',
     '# includeInternal: false',
+    '# exclude: []',
     '# duplicates: first   # first | error',
     '# symlinks: follow    # follow | reject',
     '',

@@ -10,6 +10,7 @@ import {
 import { diagnostics, warn, withWarnings } from '../diagnostics.ts';
 import { readSkillLock } from '../lock/global.ts';
 import { readLocalLock } from '../lock/local.ts';
+import { withGitHubRepoInfoCache } from '../sources/parser.ts';
 import type { AgentType } from '../types.ts';
 import { flushTelemetry, setVersion } from '../utils/telemetry.ts';
 import { assertKnownAgents, isAgentAllowed, resolveConfig } from './config.ts';
@@ -20,7 +21,9 @@ export function removeSkills(
   names: readonly string[],
   options: RemoveOptions = {}
 ): Promise<RemoveResult> {
-  return withWarnings(options.onWarning, async () => {
+  return withWarnings(options.onWarning, () => withGitHubRepoInfoCache(run));
+
+  async function run(): Promise<RemoveResult> {
     const config = resolveConfig(options);
     if (!Array.isArray(names) || names.some((name) => typeof name !== 'string' || !name)) {
       throw diagnostics.SKILLS_INVALID_OPTION_VALUE({
@@ -108,5 +111,5 @@ export function removeSkills(
       notFound: Object.freeze(notFound),
       failed: Object.freeze(failed),
     });
-  });
+  }
 }

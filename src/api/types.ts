@@ -65,6 +65,8 @@ export interface InstallSettings {
   fullDepth?: boolean;
   /** Include skills marked `metadata.internal`. @default false */
   includeInternal?: boolean;
+  /** Skill names or glob patterns to skip when installing. @default [] */
+  exclude?: readonly string[];
   /**
    * When a source has several folders declaring the same skill name: `first`
    * installs the first one found (as `skills add` does); `error` makes
