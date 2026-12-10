@@ -776,8 +776,8 @@ export const agents: Record<AgentType, AgentConfig> = {
   zencoder: {
     name: 'zencoder',
     displayName: 'Zencoder',
-    skillsDir: '.zencoder/skills',
-    globalSkillsDir: join(home, '.zencoder/skills'),
+    skillsDir: '.agents/skills',
+    globalSkillsDir: join(home, '.agents/skills'),
     detectInstalled: async () => {
       return existsSync(join(home, '.zencoder'));
     },
@@ -850,6 +850,7 @@ const LEGACY_AGENT_PROJECT_SKILL_DIRS = [
   '.kilocode/skills',
   '.opencode/skills',
   '.pi/skills',
+  '.zencoder/skills',
 ];
 
 /** Agent project skill dirs searched during discovery. The root `skills/` dir is handled separately. */
