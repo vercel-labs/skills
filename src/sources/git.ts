@@ -293,20 +293,137 @@ const MAX_SUBMODULE_DEPTH = 8;
 /** Maximum length of an untrusted submodule URL sanitized for warning output. */
 const MAX_SUBMODULE_WARNING_URL_LENGTH = 512;
 
-/**
- * Bound and sanitize a repository-controlled submodule URL before embedding it
- * in a warning diagnostic, avoiding unbounded work or oversized warning output.
- */
-function formatSubmoduleWarningUrl(url: string): string {
-  if (url.length <= MAX_SUBMODULE_WARNING_URL_LENGTH) {
-    return sanitizeMetadata(url);
+function isRemoteHelperName(url: string, start: number, end: number): boolean {
+  for (let i = start; i < end; i++) {
+    const code = url.charCodeAt(i);
+    const ok =
+      (code >= 0x61 && code <= 0x7a) || // a-z
+      (code >= 0x41 && code <= 0x5a) || // A-Z
+      (code >= 0x30 && code <= 0x39) || // 0-9
+      code === 0x2e || // .
+      code === 0x5f || // _
+      code === 0x2b || // +
+      code === 0x2d; // -
+    if (!ok) return false;
   }
-  const lastCode = url.charCodeAt(MAX_SUBMODULE_WARNING_URL_LENGTH - 1);
+  return end > start;
+}
+
+function isValidSchemePrefix(url: string, start: number, end: number): boolean {
+  for (let i = start; i < end; i++) {
+    const code = url.charCodeAt(i);
+    if (
+      code === 0x2f /* / */ ||
+      code === 0x3f /* ? */ ||
+      code === 0x23 /* # */ ||
+      code === 0x3a /* : */ ||
+      code === 0x40 /* @ */
+    ) {
+      return false;
+    }
+  }
+  return end > start;
+}
+
+function isLocalPath(url: string, start: number): boolean {
+  const len = url.length - start;
+  if (len <= 0) return false;
+  const c0 = url.charCodeAt(start);
+  if (c0 === 0x2f /* / */) return true;
+  if (c0 === 0x2e /* . */) {
+    if (len === 1) return true;
+    const c1 = url.charCodeAt(start + 1);
+    if (c1 === 0x2f || c1 === 0x5c /* \ */) return true;
+    if (c1 === 0x2e) {
+      if (len === 2) return true;
+      const c2 = url.charCodeAt(start + 2);
+      if (c2 === 0x2f || c2 === 0x5c) return true;
+    }
+  }
+  if (
+    len >= 3 &&
+    ((c0 >= 0x41 && c0 <= 0x5a) || (c0 >= 0x61 && c0 <= 0x7a)) &&
+    url.charCodeAt(start + 1) === 0x3a /* : */ &&
+    (url.charCodeAt(start + 2) === 0x2f || url.charCodeAt(start + 2) === 0x5c)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Strip embedded userinfo (`user@` / `user:pass@`) from a URL or Git remote
+ * string in linear O(n) time, including malformed or whitespace-containing URLs
+ * that `new URL()` cannot parse.
+ */
+function redactUrlUserinfo(url: string): string {
+  // Preserve Git remote-helper prefixes (`helper::address`) and inspect the
+  // address portion that follows.
+  let start = 0;
+  while (start < url.length) {
+    const helperSep = url.indexOf('::', start);
+    if (helperSep <= start || !isRemoteHelperName(url, start, helperSep)) break;
+    start = helperSep + 2;
+  }
+
+  // Scheme URL: `<scheme>://<authority>[/<path>][?<query>][#<fragment>]`
+  const schemeSep = url.indexOf('://', start);
+  if (schemeSep > start && isValidSchemePrefix(url, start, schemeSep)) {
+    const authorityStart = schemeSep + 3;
+    let authorityEnd = url.length;
+    for (let i = authorityStart; i < url.length; i++) {
+      const code = url.charCodeAt(i);
+      if (code === 0x2f /* / */ || code === 0x3f /* ? */ || code === 0x23 /* # */) {
+        authorityEnd = i;
+        break;
+      }
+    }
+    if (authorityEnd > authorityStart) {
+      const atIndex = url.lastIndexOf('@', authorityEnd - 1);
+      if (atIndex >= authorityStart) {
+        return url.slice(0, authorityStart) + url.slice(atIndex + 1);
+      }
+    }
+    return url;
+  }
+
+  // Local paths (absolute, relative, or Windows drive) do not carry userinfo.
+  if (isLocalPath(url, start)) {
+    return url;
+  }
+
+  // SCP-like syntax: `[user[:pass]@]host:path` (colon before the first slash).
+  const firstSlash = url.indexOf('/', start);
+  const headEnd = firstSlash === -1 ? url.length : firstSlash;
+  if (headEnd > start) {
+    const lastColon = url.lastIndexOf(':', headEnd - 1);
+    if (lastColon > start) {
+      const atIndex = url.lastIndexOf('@', lastColon - 1);
+      if (atIndex >= start) {
+        return url.slice(0, start) + url.slice(atIndex + 1);
+      }
+    }
+  }
+
+  return url;
+}
+
+/**
+ * Redact userinfo, bound length, and sanitize a repository-controlled submodule
+ * URL before embedding it in a warning diagnostic, avoiding credential leaks,
+ * unbounded work, or oversized warning output.
+ */
+export function formatSubmoduleWarningUrl(url: string): string {
+  const redacted = redactUrlUserinfo(url);
+  if (redacted.length <= MAX_SUBMODULE_WARNING_URL_LENGTH) {
+    return redactUrlUserinfo(sanitizeMetadata(redacted));
+  }
+  const lastCode = redacted.charCodeAt(MAX_SUBMODULE_WARNING_URL_LENGTH - 1);
   const end =
     lastCode >= 0xd800 && lastCode <= 0xdbff
       ? MAX_SUBMODULE_WARNING_URL_LENGTH - 1
       : MAX_SUBMODULE_WARNING_URL_LENGTH;
-  return `${sanitizeMetadata(url.slice(0, end))}...`;
+  return `${redactUrlUserinfo(sanitizeMetadata(redacted.slice(0, end)))}...`;
 }
 
 /**
@@ -430,6 +547,7 @@ async function updateSameHostSubmodules(
   if (urls.size === 0) return;
 
   const paths = await readSubmoduleConfig(git, ['-f', '.gitmodules'], 'path');
+  let declaredUrls: Map<string, string> | undefined;
 
   const allowedPaths: string[] = [];
   for (const [name, url] of urls) {
@@ -441,7 +559,12 @@ async function updateSameHostSubmodules(
     await git.raw(['config', '--local', '--remove-section', `submodule.${name}`]);
     await git.raw(['config', '--local', `submodule.${name}.active`, 'false']);
     if (path) {
-      warn(diagnostics.SKILLS_SUBMODULE_OTHER_HOST({ url: formatSubmoduleWarningUrl(url) }));
+      declaredUrls ??= await readSubmoduleConfig(git, ['-f', '.gitmodules'], 'url');
+      warn(
+        diagnostics.SKILLS_SUBMODULE_OTHER_HOST({
+          url: formatSubmoduleWarningUrl(declaredUrls.get(name) ?? url),
+        })
+      );
     }
   }
   if (allowedPaths.length === 0) return;

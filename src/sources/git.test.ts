@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { rmSync, writeFileSync } from 'fs';
-import { devNull } from 'os';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { devNull, tmpdir } from 'os';
 import { join, resolve } from 'path';
+import { pathToFileURL } from 'url';
 
 const simpleGitMock = vi.hoisted(() => vi.fn());
 const execFileMock = vi.hoisted(() => vi.fn());
@@ -20,6 +21,7 @@ vi.mock('child_process', async () => {
 
 import {
   cloneRepo,
+  formatSubmoduleWarningUrl,
   getGitTreeHash,
   gitRemoteHost,
   isCommitSha,
@@ -58,12 +60,22 @@ function cloneWithGitmodules() {
 /** Answers the submodule config reads with `git config -z --get-regexp` output. */
 function mockSubmoduleConfig(
   client: ReturnType<typeof createGitClientMock>,
-  submodules: Array<{ name: string; url: string; path: string }>
+  submodules: Array<{ name: string; url: string; path: string; declaredUrl?: string | null }>
 ) {
   client.raw.mockImplementation(async (args: string[]) => {
     if (args[0] !== 'config' || !args.includes('--get-regexp')) return '';
-    const key = args.includes('.gitmodules') ? 'path' : 'url';
-    return submodules.map((s) => `submodule.${s.name}.${key}\n${s[key]}\0`).join('');
+    const pattern = args[args.length - 1] ?? '';
+    const key = pattern.includes('\\.path$') ? 'path' : 'url';
+    const fromGitmodules = args.includes('.gitmodules');
+    return submodules
+      .flatMap((s) => {
+        if (key === 'url' && fromGitmodules) {
+          if (s.declaredUrl === null) return [];
+          return [`submodule.${s.name}.url\n${s.declaredUrl ?? s.url}\0`];
+        }
+        return [`submodule.${s.name}.${key}\n${s[key]}\0`];
+      })
+      .join('');
   });
 }
 
@@ -383,6 +395,167 @@ describe('git clone fallbacks', () => {
       }
     }
   );
+
+  it('prefers declared .gitmodules URLs and redacts credentials in skipped submodule warnings', async () => {
+    const submoduleClient = createGitClientMock(vi.fn());
+    mockSubmoduleConfig(submoduleClient, [
+      {
+        name: 'rel-space',
+        url: 'https://user:ORIGIN_SECRET@git.example/org/sub repo.git',
+        declaredUrl: '../sub repo.git',
+        path: 'vendor/rel-space',
+      },
+      {
+        name: 'gitmodules-cred',
+        url: 'https://alice:GITMODULES_SECRET@other.example/sub.git',
+        declaredUrl: 'https://alice:GITMODULES_SECRET@other.example/sub.git',
+        path: 'vendor/gitmodules-cred',
+      },
+      {
+        name: 'fallback-cred',
+        url: 'https://user:FALLBACK_SECRET@git.example/org/bad repo.git',
+        declaredUrl: null,
+        path: 'vendor/fallback-cred',
+      },
+    ]);
+    simpleGitMock
+      .mockReturnValueOnce(createGitClientMock(cloneWithGitmodules()))
+      .mockReturnValueOnce(submoduleClient);
+    const warnings: Array<{ url: string; message: string }> = [];
+
+    const tempDir = await withWarnings(
+      (warning) => {
+        if (diagnostics.SKILLS_SUBMODULE_OTHER_HOST.is(warning)) {
+          warnings.push({ url: warning.data.url, message: warning.message });
+        }
+      },
+      () => cloneRepo('https://user:ORIGIN_SECRET@git.example/org/repo.git')
+    );
+    createdDirs.push(tempDir);
+
+    expect(submoduleClient.submoduleUpdate).not.toHaveBeenCalled();
+    expect(warnings.map((w) => w.url)).toEqual([
+      '../sub repo.git',
+      'https://other.example/sub.git',
+      'https://git.example/org/bad repo.git',
+    ]);
+    for (const warning of warnings) {
+      expect(warning.url).not.toContain('ORIGIN_SECRET');
+      expect(warning.url).not.toContain('GITMODULES_SECRET');
+      expect(warning.url).not.toContain('FALLBACK_SECRET');
+      expect(warning.message).not.toContain('ORIGIN_SECRET');
+      expect(warning.message).not.toContain('GITMODULES_SECRET');
+      expect(warning.message).not.toContain('FALLBACK_SECRET');
+    }
+  });
+
+  it('does not leak origin credentials when real git submodule init resolves a whitespace-bearing relative URL', async () => {
+    const { execFile: realExecFile } =
+      await vi.importActual<typeof import('child_process')>('child_process');
+    const { simpleGit: realSimpleGit } =
+      await vi.importActual<typeof import('simple-git')>('simple-git');
+    simpleGitMock.mockImplementation((...args: Parameters<typeof realSimpleGit>) =>
+      realSimpleGit(...args)
+    );
+
+    const runGit = (args: string[], env: NodeJS.ProcessEnv): Promise<string> =>
+      new Promise((resolveOut, rejectOut) => {
+        realExecFile('git', args, { env, encoding: 'utf8' }, (error, stdout) => {
+          if (error) rejectOut(error);
+          else resolveOut(stdout);
+        });
+      });
+
+    const fixtureRoot = mkdtempSync(join(tmpdir(), 'skills-submodule-cred-test-'));
+    createdDirs.push(fixtureRoot);
+    const parentDir = join(fixtureRoot, 'parent');
+    mkdirSync(parentDir);
+
+    const globalConfig = join(fixtureRoot, 'global.gitconfig');
+    const originSecret = 'ORIGIN_SECRET_TOKEN_98765';
+    const gitmodulesSecret = 'GITMODULES_SECRET_TOKEN_54321';
+    const originUrl = `https://user:${originSecret}@git.example/org/parent.git`;
+    writeFileSync(
+      globalConfig,
+      `[url "${pathToFileURL(parentDir).href}"]\n  insteadOf = ${originUrl}\n`
+    );
+
+    const gitEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      GIT_CONFIG_GLOBAL: globalConfig,
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_AUTHOR_NAME: 'skills-test',
+      GIT_AUTHOR_EMAIL: 'skills-test@example.com',
+      GIT_COMMITTER_NAME: 'skills-test',
+      GIT_COMMITTER_EMAIL: 'skills-test@example.com',
+    };
+
+    await runGit(['-C', parentDir, 'init', '-q'], gitEnv);
+    writeFileSync(join(parentDir, 'SKILL.md'), '---\nname: parent\ndescription: parent\n---\n');
+    await runGit(['-C', parentDir, 'add', 'SKILL.md'], gitEnv);
+    await runGit(['-C', parentDir, 'commit', '-q', '-m', 'init'], gitEnv);
+    const headSha = (await runGit(['-C', parentDir, 'rev-parse', 'HEAD'], gitEnv)).trim();
+
+    await runGit(
+      ['-C', parentDir, 'config', '-f', '.gitmodules', 'submodule.bad.path', 'vendor/bad'],
+      gitEnv
+    );
+    await runGit(
+      ['-C', parentDir, 'config', '-f', '.gitmodules', 'submodule.bad.url', '../sub repo.git'],
+      gitEnv
+    );
+    await runGit(
+      ['-C', parentDir, 'update-index', '--add', '--cacheinfo', `160000,${headSha},vendor/bad`],
+      gitEnv
+    );
+    await runGit(
+      ['-C', parentDir, 'config', '-f', '.gitmodules', 'submodule.cred.path', 'vendor/cred'],
+      gitEnv
+    );
+    await runGit(
+      [
+        '-C',
+        parentDir,
+        'config',
+        '-f',
+        '.gitmodules',
+        'submodule.cred.url',
+        `https://alice:${gitmodulesSecret}@other.example/sub.git`,
+      ],
+      gitEnv
+    );
+    await runGit(
+      ['-C', parentDir, 'update-index', '--add', '--cacheinfo', `160000,${headSha},vendor/cred`],
+      gitEnv
+    );
+    await runGit(['-C', parentDir, 'add', '.gitmodules'], gitEnv);
+    await runGit(['-C', parentDir, 'commit', '-q', '-m', 'add submodules'], gitEnv);
+
+    vi.stubEnv('GIT_CONFIG_GLOBAL', globalConfig);
+    vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1');
+
+    const warnings: Array<{ url: string; message: string }> = [];
+    const cloneDir = await withWarnings(
+      (warning) => {
+        if (diagnostics.SKILLS_SUBMODULE_OTHER_HOST.is(warning)) {
+          warnings.push({ url: warning.data.url, message: warning.message });
+        }
+      },
+      () => cloneRepo(originUrl)
+    );
+    createdDirs.push(cloneDir);
+
+    expect(warnings.map((w) => w.url).sort()).toEqual([
+      '../sub repo.git',
+      'https://other.example/sub.git',
+    ]);
+    for (const warning of warnings) {
+      expect(warning.url).not.toContain(originSecret);
+      expect(warning.url).not.toContain(gitmodulesSecret);
+      expect(warning.message).not.toContain(originSecret);
+      expect(warning.message).not.toContain(gitmodulesSecret);
+    }
+  });
 
   it('does not warn when .gitmodules has no initialized submodules', async () => {
     const submoduleClient = createGitClientMock(vi.fn());
@@ -1134,6 +1307,94 @@ describe('normalizeSparseSubpath', () => {
     const start = performance.now();
     expect(normalizeSparseSubpath(withinLimit)).toBeNull();
     expect(normalizeSparseSubpath(overLimit)).toBeNull();
+    expect(performance.now() - start).toBeLessThan(100);
+  });
+});
+
+describe('formatSubmoduleWarningUrl', () => {
+  it.each([
+    ['https://user:SECRET@host.example/org/repo.git', 'https://host.example/org/repo.git'],
+    ['https://token@host.example/org/repo.git', 'https://host.example/org/repo.git'],
+    ['http://user:p@ss@host.example/org/repo.git', 'http://host.example/org/repo.git'],
+    ['https://user:p@ss@host.example/org/repo@v2', 'https://host.example/org/repo@v2'],
+    ['https://host.example/org/repo@v2', 'https://host.example/org/repo@v2'],
+    [
+      'https://user:SECRET@host.example:8443/org/repo.git',
+      'https://host.example:8443/org/repo.git',
+    ],
+    ['https://user:SECRET@[::1]:8443/org/repo.git', 'https://[::1]:8443/org/repo.git'],
+    ['https://user:SECRET@host.example/a b.git', 'https://host.example/a b.git'],
+    ['https://user:SEC RET@host.example/repo.git', 'https://host.example/repo.git'],
+    ['https://user:SECRET\\@attacker.example/x.git', 'https://attacker.example/x.git'],
+    ['https://user:SECRET\t@attacker.example/x.git', 'https://attacker.example/x.git'],
+    ['https://user:SECRET@host.example?foo=bar', 'https://host.example?foo=bar'],
+    ['https://user:SECRET@host.example#frag', 'https://host.example#frag'],
+    ['ssh://git:SECRET@attacker.example/x.git', 'ssh://attacker.example/x.git'],
+    [
+      'file://user:SECRET@attacker.example/share/repo.git',
+      'file://attacker.example/share/repo.git',
+    ],
+    ['file:///srv/git/user@host/repo.git', 'file:///srv/git/user@host/repo.git'],
+    ['user:SECRET@attacker.example:org/repo.git', 'attacker.example:org/repo.git'],
+    ['token@attacker.example:org/repo.git', 'attacker.example:org/repo.git'],
+    ['user:p@ss@attacker.example:org/repo.git', 'attacker.example:org/repo.git'],
+    ['user:SECRET@attacker.example:org/a b.git', 'attacker.example:org/a b.git'],
+    ['user:SECRET@[::1]:org/repo.git', '[::1]:org/repo.git'],
+    ['user:SECRET@attacker.example:repo@v2.git', 'attacker.example:repo@v2.git'],
+    ['attacker.example:repo@v2.git', 'attacker.example:repo@v2.git'],
+    [
+      'helper::https://user:SECRET@attacker.example/x.git',
+      'helper::https://attacker.example/x.git',
+    ],
+    ['helper::user:SECRET@attacker.example:x.git', 'helper::attacker.example:x.git'],
+    ['../org/repo@v2', '../org/repo@v2'],
+    ['/srv/git/user@host/repo:1', '/srv/git/user@host/repo:1'],
+    ['C:\\repos\\user@corp\\repo', 'C:\\repos\\user@corp\\repo'],
+    ['\x1b[31mhttps://user:SECRET@attacker.example/evil.git', 'https://attacker.example/evil.git'],
+    ['https://user:SECRET\x1b[0m@attacker.example/evil.git', 'https://attacker.example/evil.git'],
+    [
+      'https://user:SECRET\x1b]0;a/b\x07@attacker.example/evil.git',
+      'https://attacker.example/evil.git',
+    ],
+    ['user:SECRET\x1b]0;a/b\x07@attacker.example:evil.git', 'attacker.example:evil.git'],
+  ])('redacts credentials and sanitizes %j -> %j', (input, expected) => {
+    const formatted = formatSubmoduleWarningUrl(input);
+    expect(formatted).toBe(expected);
+    expect(formatted).not.toContain('SECRET');
+    expect(formatted).not.toContain('\x1b');
+    expect(formatted).not.toContain('\x07');
+  });
+
+  it('redacts userinfo longer than the warning URL length bound before truncating', () => {
+    const secret = 'S'.repeat(1000);
+    const httpsResult = formatSubmoduleWarningUrl(
+      `https://user:${secret}@attacker.example/repo.git`
+    );
+    expect(httpsResult).toBe('https://attacker.example/repo.git');
+    expect(httpsResult).not.toContain('SSSS');
+
+    const scpResult = formatSubmoduleWarningUrl(`user:${secret}@attacker.example:org/repo.git`);
+    expect(scpResult).toBe('attacker.example:org/repo.git');
+    expect(scpResult).not.toContain('SSSS');
+
+    const longPathResult = formatSubmoduleWarningUrl(
+      `https://user:SECRET@attacker.example/${'a'.repeat(1000)}`
+    );
+    expect(longPathResult.startsWith('https://attacker.example/')).toBe(true);
+    expect(longPathResult.endsWith('...')).toBe(true);
+    expect(longPathResult.length).toBeLessThanOrEqual(515);
+    expect(longPathResult).not.toContain('SECRET');
+  });
+
+  it('redacts pathological inputs in linear time', () => {
+    const manyAts = `https://${'@'.repeat(50_000)}attacker.example/repo.git`;
+    const longUser = `https://user:${'a'.repeat(50_000)}@attacker.example/repo.git`;
+    const manyHelpers = `${'a::'.repeat(20_000)}https://user:SECRET@attacker.example/repo.git`;
+
+    const start = performance.now();
+    expect(formatSubmoduleWarningUrl(manyAts)).toBe('https://attacker.example/repo.git');
+    expect(formatSubmoduleWarningUrl(longUser)).toBe('https://attacker.example/repo.git');
+    expect(formatSubmoduleWarningUrl(manyHelpers).endsWith('...')).toBe(true);
     expect(performance.now() - start).toBeLessThan(100);
   });
 });
