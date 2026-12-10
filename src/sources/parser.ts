@@ -3,6 +3,7 @@ import { lstatSync } from 'fs';
 import { isAbsolute, resolve, sep } from 'path';
 import type { ParsedSource } from '../types.ts';
 import { diagnostics } from '../diagnostics.ts';
+import type { GitHubRepoInfo } from './blob.ts';
 import { getGitHubHost, isGitHubHost } from './github-host.ts';
 import { isCommitSha } from './git.ts';
 
@@ -84,9 +85,6 @@ export function parseOwnerRepo(ownerRepo: string): { owner: string; repo: string
   return match ? { owner: match[1]!, repo: match[2]! } : null;
 }
 
-type GitHubRepoInfo = { private: boolean; fullName: string | null };
-
-const REPO_INFO_CACHE_LIMIT = 128;
 const repoInfoCacheStorage = new AsyncLocalStorage<Map<string, Promise<GitHubRepoInfo | null>>>();
 const inFlightRepoInfo = new Map<string, Promise<GitHubRepoInfo | null>>();
 
@@ -114,14 +112,10 @@ async function loadGitHubRepoInfo(slug: string): Promise<GitHubRepoInfo | null> 
  * (GitHub follows renames and transfers). Returns null when the repo does not
  * exist, is not visible with the available credentials, or the API is unreachable.
  */
-export function fetchGitHubRepoInfo(
-  owner: string,
-  repo: string,
-  options?: { bypassCache?: boolean }
-) {
+export function fetchGitHubRepoInfo(owner: string, repo: string, options?: { fresh?: boolean }) {
   const slug = `${owner}/${repo}`;
   if (!GITHUB_FULL_NAME.test(slug)) return Promise.resolve(null);
-  if (options?.bypassCache) return loadGitHubRepoInfo(slug);
+  if (options?.fresh) return loadGitHubRepoInfo(slug);
 
   const key = slug.toLowerCase();
   const scopedCache = repoInfoCacheStorage.getStore();
@@ -129,28 +123,15 @@ export function fetchGitHubRepoInfo(
   if (cached) return cached;
 
   const promise = loadGitHubRepoInfo(slug);
+  const cache = scopedCache ?? inFlightRepoInfo;
+  cache.set(key, promise);
 
-  if (scopedCache) {
-    scopedCache.set(key, promise);
-    if (scopedCache.size > REPO_INFO_CACHE_LIMIT) {
-      const oldestKey = scopedCache.keys().next().value;
-      if (oldestKey) scopedCache.delete(oldestKey);
-    }
-    void promise.then((info) => {
-      // Do not pin null results in the operation cache so transient HTTP or
-      // network errors can retry.
-      if (info === null && scopedCache.get(key) === promise) {
-        scopedCache.delete(key);
-      }
-    });
-  } else {
-    inFlightRepoInfo.set(key, promise);
-    void promise.finally(() => {
-      if (inFlightRepoInfo.get(key) === promise) {
-        inFlightRepoInfo.delete(key);
-      }
-    });
-  }
+  const evict = () => {
+    if (cache.get(key) === promise) cache.delete(key);
+  };
+  // Outside a cache scope, only deduplicate in-flight requests. Inside one,
+  // still evict null results so transient HTTP or network errors can retry.
+  void promise.then(scopedCache ? (info) => info === null && evict() : evict, evict);
 
   return promise;
 }
@@ -164,7 +145,7 @@ export async function isRepoPrivate(
   repo: string,
   options?: { fresh?: boolean }
 ): Promise<boolean | null> {
-  return (await fetchGitHubRepoInfo(owner, repo, { bypassCache: options?.fresh }))?.private ?? null;
+  return (await fetchGitHubRepoInfo(owner, repo, options))?.private ?? null;
 }
 
 /**

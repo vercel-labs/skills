@@ -339,41 +339,65 @@ async function main(): Promise<void> {
   ]);
   const inAgent = await isRunningInAgent();
 
-  await withGitHubRepoInfoCache(async () => {
-    switch (command) {
-      case 'find':
-      case 'search':
-      case 'f':
-      case 's': {
-        const [{ runFind, parseFindOptions }, { loadCliConfig }] = await Promise.all([
-          import('./commands/find.ts'),
-          import('./config/cli.ts'),
-        ]);
-        const parsedFind = parseFindOptions(restArgs);
-        if (parsedFind.errors.length === 0) {
-          await loadCliConfig(restArgs);
-          if (!inAgent) {
-            showLogo();
-            console.log();
-          }
+  await withGitHubRepoInfoCache(() => runCommand(command, restArgs, inAgent));
+}
+
+async function runCommand(command: string, restArgs: string[], inAgent: boolean): Promise<void> {
+  switch (command) {
+    case 'find':
+    case 'search':
+    case 'f':
+    case 's': {
+      const [{ runFind, parseFindOptions }, { loadCliConfig }] = await Promise.all([
+        import('./commands/find.ts'),
+        import('./config/cli.ts'),
+      ]);
+      const parsedFind = parseFindOptions(restArgs);
+      if (parsedFind.errors.length === 0) {
+        await loadCliConfig(restArgs);
+        if (!inAgent) {
+          showLogo();
+          console.log();
         }
-        await runFind(restArgs, parsedFind);
-        break;
       }
-      case 'init': {
-        const { runInit, parseInitOptions } = await import('./commands/init.ts');
-        const initOptions = parseInitOptions(restArgs);
-        if (!inAgent) showLogo();
-        console.log();
-        runInit(restArgs, initOptions);
-        break;
-      }
-      // Pre-1.9 name, kept as a compatibility alias
-      case 'experimental_install': {
-        const [{ runInstallFromLock, parseInstallOptions }, { loadCliConfig }] = await Promise.all([
-          import('./commands/install.ts'),
-          import('./config/cli.ts'),
-        ]);
+      await runFind(restArgs, parsedFind);
+      break;
+    }
+    case 'init': {
+      const { runInit, parseInitOptions } = await import('./commands/init.ts');
+      const initOptions = parseInitOptions(restArgs);
+      if (!inAgent) showLogo();
+      console.log();
+      runInit(restArgs, initOptions);
+      break;
+    }
+    // Pre-1.9 name, kept as a compatibility alias
+    case 'experimental_install': {
+      const [{ runInstallFromLock, parseInstallOptions }, { loadCliConfig }] = await Promise.all([
+        import('./commands/install.ts'),
+        import('./config/cli.ts'),
+      ]);
+      const { options: installOptions } = parseInstallOptions(restArgs);
+      const { config } = await loadCliConfig(restArgs, {
+        noConfig: installOptions.noConfig,
+        noTelemetry: installOptions.noTelemetry,
+      });
+      if (!inAgent) showLogo();
+      await runInstallFromLock(restArgs, config, installOptions);
+      break;
+    }
+    case 'i':
+    case 'install':
+    case 'a':
+    case 'add': {
+      const [{ runAdd, parseAddOptions }, { loadCliConfig }] = await Promise.all([
+        import('./commands/add/add.ts'),
+        import('./config/cli.ts'),
+      ]);
+      const { source: addSource, options: addOpts, errors } = parseAddOptions(restArgs);
+      // `skills install` with no source restores skills-lock.json, like `npm install`
+      if ((command === 'i' || command === 'install') && addSource.length === 0) {
+        const { runInstallFromLock, parseInstallOptions } = await import('./commands/install.ts');
         const { options: installOptions } = parseInstallOptions(restArgs);
         const { config } = await loadCliConfig(restArgs, {
           noConfig: installOptions.noConfig,
@@ -383,117 +407,95 @@ async function main(): Promise<void> {
         await runInstallFromLock(restArgs, config, installOptions);
         break;
       }
-      case 'i':
-      case 'install':
-      case 'a':
-      case 'add': {
-        const [{ runAdd, parseAddOptions }, { loadCliConfig }] = await Promise.all([
-          import('./commands/add/add.ts'),
-          import('./config/cli.ts'),
-        ]);
-        const { source: addSource, options: addOpts, errors } = parseAddOptions(restArgs);
-        // `skills install` with no source restores skills-lock.json, like `npm install`
-        if ((command === 'i' || command === 'install') && addSource.length === 0) {
-          const { runInstallFromLock, parseInstallOptions } = await import('./commands/install.ts');
-          const { options: installOptions } = parseInstallOptions(restArgs);
-          const { config } = await loadCliConfig(restArgs, {
-            noConfig: installOptions.noConfig,
-            noTelemetry: installOptions.noTelemetry,
-          });
-          if (!inAgent) showLogo();
-          await runInstallFromLock(restArgs, config, installOptions);
-          break;
-        }
-        if (errors.length > 0) {
-          const { formatError } = await import('./diagnostics.ts');
-          for (const error of errors) console.error(`Error: ${formatError(error)}`);
-          // JSON mode promises exactly one JSON value on stdout, even here
-          if (addOpts.json) console.log('[]');
-          process.exitCode = 1;
-          break;
-        }
-        // JSON mode must keep stdout parseable — no logo
-        if (!inAgent && !addOpts.json && !addOpts.quiet) showLogo();
-        const { config } = await loadCliConfig(restArgs, {
-          noConfig: addOpts.noConfig,
-          noTelemetry: addOpts.noTelemetry,
-          auditOverride: addOpts.audit,
-        });
-        await runAdd(addSource, { ...addOpts, config });
-        break;
-      }
-      case 'use': {
-        const [{ runUse, parseUseOptions }, { loadCliConfig }] = await Promise.all([
-          import('./commands/use.ts'),
-          import('./config/cli.ts'),
-        ]);
-        const {
-          source: useSource,
-          options: useOptions,
-          errors: useErrors,
-        } = parseUseOptions(restArgs);
-        const { config } = await loadCliConfig(restArgs, {
-          noConfig: useOptions.noConfig,
-          auditOverride: useOptions.audit,
-        });
-        await runUse(useSource, { ...useOptions, config }, useErrors);
-        break;
-      }
-      case 'remove':
-      case 'rm':
-      case 'r': {
-        const [{ removeCommand, parseRemoveOptions }, { loadCliConfig }] = await Promise.all([
-          import('./commands/remove.ts'),
-          import('./config/cli.ts'),
-        ]);
-        const { skills, options: removeOptions } = parseRemoveOptions(restArgs);
-        const { config } = await loadCliConfig(restArgs, {
-          noConfig: removeOptions.noConfig,
-          noTelemetry: removeOptions.noTelemetry,
-        });
-        await removeCommand(skills, { ...removeOptions, config });
-        break;
-      }
-      case 'sync':
-      // Pre-1.9 name, kept as a compatibility alias
-      case 'experimental_sync': {
-        const [{ runSync, parseSyncOptions }, { loadCliConfig }] = await Promise.all([
-          import('./commands/sync.ts'),
-          import('./config/cli.ts'),
-        ]);
-        const { options: syncOptions } = parseSyncOptions(restArgs);
-        const { config } = await loadCliConfig(restArgs, {
-          noConfig: syncOptions.noConfig,
-          noTelemetry: syncOptions.noTelemetry,
-        });
-        if (!inAgent) showLogo();
-        await runSync(restArgs, { ...syncOptions, config });
-        break;
-      }
-      case 'check':
-      case 'update':
-      case 'upgrade': {
-        const [{ runUpdate }, { loadCliConfig }] = await Promise.all([
-          import('./commands/update/update.ts'),
-          import('./config/cli.ts'),
-        ]);
-        const auditOverride = restArgs.includes('--audit')
-          ? true
-          : restArgs.includes('--bypass-audit')
-            ? false
-            : undefined;
-        const { config } = await loadCliConfig(restArgs, { auditOverride });
-        await runUpdate(restArgs, command === 'check' ? 'check' : 'update', config);
-        break;
-      }
-
-      default: {
-        const { diagnostics, formatError } = await import('./diagnostics.ts');
-        console.log(formatError(diagnostics.SKILLS_UNKNOWN_COMMAND({ command })));
+      if (errors.length > 0) {
+        const { formatError } = await import('./diagnostics.ts');
+        for (const error of errors) console.error(`Error: ${formatError(error)}`);
+        // JSON mode promises exactly one JSON value on stdout, even here
+        if (addOpts.json) console.log('[]');
         process.exitCode = 1;
+        break;
       }
+      // JSON mode must keep stdout parseable — no logo
+      if (!inAgent && !addOpts.json && !addOpts.quiet) showLogo();
+      const { config } = await loadCliConfig(restArgs, {
+        noConfig: addOpts.noConfig,
+        noTelemetry: addOpts.noTelemetry,
+        auditOverride: addOpts.audit,
+      });
+      await runAdd(addSource, { ...addOpts, config });
+      break;
     }
-  });
+    case 'use': {
+      const [{ runUse, parseUseOptions }, { loadCliConfig }] = await Promise.all([
+        import('./commands/use.ts'),
+        import('./config/cli.ts'),
+      ]);
+      const {
+        source: useSource,
+        options: useOptions,
+        errors: useErrors,
+      } = parseUseOptions(restArgs);
+      const { config } = await loadCliConfig(restArgs, {
+        noConfig: useOptions.noConfig,
+        auditOverride: useOptions.audit,
+      });
+      await runUse(useSource, { ...useOptions, config }, useErrors);
+      break;
+    }
+    case 'remove':
+    case 'rm':
+    case 'r': {
+      const [{ removeCommand, parseRemoveOptions }, { loadCliConfig }] = await Promise.all([
+        import('./commands/remove.ts'),
+        import('./config/cli.ts'),
+      ]);
+      const { skills, options: removeOptions } = parseRemoveOptions(restArgs);
+      const { config } = await loadCliConfig(restArgs, {
+        noConfig: removeOptions.noConfig,
+        noTelemetry: removeOptions.noTelemetry,
+      });
+      await removeCommand(skills, { ...removeOptions, config });
+      break;
+    }
+    case 'sync':
+    // Pre-1.9 name, kept as a compatibility alias
+    case 'experimental_sync': {
+      const [{ runSync, parseSyncOptions }, { loadCliConfig }] = await Promise.all([
+        import('./commands/sync.ts'),
+        import('./config/cli.ts'),
+      ]);
+      const { options: syncOptions } = parseSyncOptions(restArgs);
+      const { config } = await loadCliConfig(restArgs, {
+        noConfig: syncOptions.noConfig,
+        noTelemetry: syncOptions.noTelemetry,
+      });
+      if (!inAgent) showLogo();
+      await runSync(restArgs, { ...syncOptions, config });
+      break;
+    }
+    case 'check':
+    case 'update':
+    case 'upgrade': {
+      const [{ runUpdate }, { loadCliConfig }] = await Promise.all([
+        import('./commands/update/update.ts'),
+        import('./config/cli.ts'),
+      ]);
+      const auditOverride = restArgs.includes('--audit')
+        ? true
+        : restArgs.includes('--bypass-audit')
+          ? false
+          : undefined;
+      const { config } = await loadCliConfig(restArgs, { auditOverride });
+      await runUpdate(restArgs, command === 'check' ? 'check' : 'update', config);
+      break;
+    }
+
+    default: {
+      const { diagnostics, formatError } = await import('./diagnostics.ts');
+      console.log(formatError(diagnostics.SKILLS_UNKNOWN_COMMAND({ command })));
+      process.exitCode = 1;
+    }
+  }
 }
 
 // Exit by draining the event loop rather than process.exit(): on Windows,
