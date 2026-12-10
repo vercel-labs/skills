@@ -31,7 +31,7 @@ type AgentSpec = Omit<AgentConfig, 'name' | 'globalSkillsDir' | 'detectInstalled
 
 // Match xdg-basedir (not env-paths) to match OpenCode/Amp/Goose behavior on all platforms.
 function getConfigHome(home: string): string {
-  return process.env.XDG_CONFIG_HOME || join(home, '.config');
+  return process.env.XDG_CONFIG_HOME?.trim() || join(home, '.config');
 }
 
 function createDetectContext(cwd: string): DetectContext {
