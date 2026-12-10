@@ -17,7 +17,7 @@ import * as skillLock from '../src/lock/global.ts';
 import * as remove from '../src/commands/remove.ts';
 import * as installer from '../src/agents/installer.ts';
 import * as p from '@clack/prompts';
-import { readFileSync } from 'fs';
+import { existsSync, readFileSync } from 'fs';
 import { stripAnsi } from '../src/utils/test-utils.ts';
 import { join, resolve } from 'path';
 import { diagnostics } from '../src/diagnostics.ts';
@@ -170,11 +170,17 @@ function fetchedParsed() {
   return vi.mocked(add.fetchSources).mock.calls.flatMap(([requests]) => requests);
 }
 
+/** No folder of `skill-a` is left on disk, so update places it like `add -y`. */
+function skillFoldersGone(): void {
+  vi.mocked(existsSync).mockImplementation((path) => !String(path).match(/[\\/]skill-a$/));
+}
+
 describe('Update Cleanup Unit Tests', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(skills.filterSkills).mockImplementation(filterSkills);
     vi.mocked(securityAudit.findFlaggedAudits).mockResolvedValue(new Map());
+    vi.mocked(existsSync).mockReturnValue(true);
     process.exitCode = undefined;
     process.env.DISABLE_TELEMETRY = '1';
     vi.mocked(addTargets.nonInteractiveTargetAgents).mockResolvedValue(['cursor']);
@@ -789,6 +795,7 @@ describe('Update Cleanup Unit Tests', () => {
     });
 
     it('reinstalls into the Eve subagents recorded at install time', async () => {
+      skillFoldersGone();
       vi.mocked(localLock.readLocalLock).mockResolvedValue({
         version: 2,
         skills: {
@@ -861,6 +868,63 @@ describe('Update Cleanup Unit Tests', () => {
       expect(localLock.addSkillToLocalLock).not.toHaveBeenCalled();
       expect(logSpy.mock.calls.flat().join('\n')).toContain('cursor: EACCES');
       logSpy.mockRestore();
+    });
+
+    it('compares root blob installs using only the installed skill file', async () => {
+      vi.mocked(localLock.readLocalLock).mockResolvedValue({
+        version: 2,
+        skills: {
+          'root-skill': {
+            source: 'owner/repo',
+            sourceType: 'github',
+            skillPath: 'SKILL.md',
+            computedHash: 'same-hash',
+            computedHashScope: 'skill-file',
+          },
+        },
+      });
+      vi.mocked(git.cloneRepo).mockResolvedValue('/tmp/repo');
+      vi.mocked(skills.discoverSkills).mockResolvedValue([
+        { name: 'root-skill', path: '/tmp/repo', description: 'Root', rawContent: '' },
+      ]);
+      vi.mocked(localLock.computeSkillFileHash).mockResolvedValue('same-hash');
+
+      const result = await updateProjectSkills({ yes: true });
+
+      expect(localLock.computeSkillFileHash).toHaveBeenCalledWith('/tmp/repo', 'SKILL.md');
+      expect(localLock.computeSkillFolderHash).not.toHaveBeenCalled();
+      expect(add.installToTargets).not.toHaveBeenCalled();
+      expect(result).toEqual({ successCount: 0, failCount: 0, foundCount: 1 });
+    });
+
+    it('records a folder hash without a scope after reinstalling a root blob skill', async () => {
+      vi.mocked(localLock.readLocalLock).mockResolvedValue({
+        version: 2,
+        skills: {
+          'root-skill': {
+            source: 'owner/repo',
+            sourceType: 'github',
+            skillPath: 'SKILL.md',
+            computedHash: 'old-file-hash',
+            computedHashScope: 'skill-file',
+          },
+        },
+      });
+      vi.mocked(git.cloneRepo).mockResolvedValue('/tmp/repo');
+      vi.mocked(skills.discoverSkills).mockResolvedValue([
+        { name: 'root-skill', path: '/tmp/repo', description: 'Root', rawContent: '' },
+      ]);
+      vi.mocked(localLock.computeSkillFileHash).mockResolvedValue('new-file-hash');
+      vi.mocked(localLock.computeSkillFolderHash).mockResolvedValue('folder-hash');
+
+      const result = await updateProjectSkills({ yes: true });
+
+      expect(add.installToTargets).toHaveBeenCalledTimes(1);
+      const [name, entry] = vi.mocked(localLock.addSkillToLocalLock).mock.calls[0]!;
+      expect(name).toBe('root-skill');
+      expect(entry.computedHash).toBe('folder-hash');
+      expect(entry).not.toHaveProperty('computedHashScope');
+      expect(result.successCount).toBe(1);
     });
 
     it('pins public GitHub project updates to github.com when GH_HOST points elsewhere', async () => {
@@ -1576,6 +1640,7 @@ describe('Update Cleanup Unit Tests', () => {
     });
 
     it('reinstalls a copied global skill as a copy', async () => {
+      skillFoldersGone();
       // Two target dirs, so the default would be a symlink.
       vi.mocked(addTargets.nonInteractiveTargetAgents).mockResolvedValue(['cursor', 'claude-code']);
       vi.mocked(skillLock.readSkillLock).mockResolvedValue({
@@ -1610,6 +1675,7 @@ describe('Update Cleanup Unit Tests', () => {
     ] as const)(
       'selects $expected for a global update with $detected',
       async ({ detected, expected, notices }) => {
+        skillFoldersGone();
         vi.mocked(addTargets.nonInteractiveTargetAgents).mockResolvedValue([...detected]);
         vi.mocked(skillLock.readSkillLock).mockResolvedValue({
           version: 3,
@@ -2289,6 +2355,125 @@ describe('Update Cleanup Unit Tests', () => {
 
       expect(git.getRemoteHeadCommit).not.toHaveBeenCalled();
       expect(git.cloneRepo).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('skillPath casing self-healing (#1220)', () => {
+    it('updates via GitHub Trees API and heals skillPath when repo file casing differs', async () => {
+      vi.mocked(skillLock.readSkillLock).mockResolvedValue({
+        version: 3,
+        skills: {
+          'logs-support': {
+            source: 'owner/repo',
+            sourceUrl: 'https://github.com/owner/repo.git',
+            sourceType: 'github',
+            skillPath: 'logs-support/SKILL.md',
+            skillFolderHash: 'old-sha',
+            installedAt: '2026-01-01T00:00:00.000Z',
+            updatedAt: '2026-01-01T00:00:00.000Z',
+          },
+        },
+      });
+      vi.mocked(blob.fetchRepoTree).mockResolvedValue({
+        sha: 'rootsha',
+        branch: 'main',
+        tree: [
+          { path: 'logs-support', type: 'tree', sha: 'new-sha' },
+          { path: 'logs-support/skill.md', type: 'blob', sha: 'blobsha' },
+        ],
+      });
+      vi.mocked(blob.findSkillMdPaths).mockReturnValue(['logs-support/skill.md']);
+      vi.mocked(blob.getSkillFolderHashFromTree).mockReturnValue('new-sha');
+
+      const result = await updateGlobalSkills({ yes: true });
+
+      expect(result.successCount).toBe(1);
+      expect(git.cloneRepo).not.toHaveBeenCalled();
+      expect(blob.getSkillFolderHashFromTree).toHaveBeenCalledWith(
+        expect.anything(),
+        'logs-support/skill.md'
+      );
+      expect(fetchedParsed()[0]?.parsed.subpath).toBe('logs-support');
+      expect(skillLock.addSkillToLock).toHaveBeenCalledWith(
+        'logs-support',
+        expect.objectContaining({
+          skillPath: 'logs-support/skill.md',
+          skillFolderHash: 'new-sha',
+        })
+      );
+    });
+
+    it('heals skillPath in place when hash is unchanged during update but not during check', async () => {
+      vi.mocked(skillLock.readSkillLock).mockResolvedValue({
+        version: 3,
+        skills: {
+          'logs-support': {
+            source: 'owner/repo',
+            sourceUrl: 'https://github.com/owner/repo.git',
+            sourceType: 'github',
+            skillPath: 'Logs-Support/SKILL.md',
+            skillFolderHash: 'same-sha',
+            installedAt: '2026-01-01T00:00:00.000Z',
+            updatedAt: '2026-01-01T00:00:00.000Z',
+          },
+        },
+      });
+      vi.mocked(blob.fetchRepoTree).mockResolvedValue({
+        sha: 'rootsha',
+        branch: 'main',
+        tree: [
+          { path: 'logs-support', type: 'tree', sha: 'same-sha' },
+          { path: 'logs-support/skill.md', type: 'blob', sha: 'blobsha' },
+        ],
+      });
+      vi.mocked(blob.findSkillMdPaths).mockReturnValue(['logs-support/skill.md']);
+      vi.mocked(blob.getSkillFolderHashFromTree).mockReturnValue('same-sha');
+
+      const reported: string[] = [];
+      await updateGlobalSkills({ reportOutdated: (name) => reported.push(name) });
+      expect(reported).toEqual([]);
+      expect(skillLock.addSkillToLock).not.toHaveBeenCalled();
+
+      await updateGlobalSkills({ yes: true });
+      expect(git.cloneRepo).not.toHaveBeenCalled();
+      expect(skillLock.addSkillToLock).toHaveBeenCalledWith(
+        'logs-support',
+        expect.objectContaining({
+          skillPath: 'logs-support/skill.md',
+          skillFolderHash: 'same-sha',
+        })
+      );
+    });
+
+    it('falls back to clone when multiple case-variant paths exist in the GitHub tree', async () => {
+      vi.mocked(skillLock.readSkillLock).mockResolvedValue({
+        version: 3,
+        skills: {
+          'logs-support': {
+            source: 'owner/repo',
+            sourceUrl: 'https://github.com/owner/repo.git',
+            sourceType: 'github',
+            skillPath: 'logs-support/SKILL.md',
+            skillFolderHash: 'old-sha',
+            installedAt: '2026-01-01T00:00:00.000Z',
+            updatedAt: '2026-01-01T00:00:00.000Z',
+          },
+        },
+      });
+      vi.mocked(blob.fetchRepoTree).mockResolvedValue({
+        sha: 'rootsha',
+        branch: 'main',
+        tree: [
+          { path: 'logs-support/skill.md', type: 'blob', sha: 'blob1' },
+          { path: 'logs-support/Skill.md', type: 'blob', sha: 'blob2' },
+        ],
+      });
+      vi.mocked(git.cloneRepo).mockResolvedValue('/tmp/repo');
+      vi.mocked(skills.discoverSkills).mockResolvedValue([]);
+
+      await updateGlobalSkills({ yes: true });
+
+      expect(git.cloneRepo).toHaveBeenCalled();
     });
   });
 });
