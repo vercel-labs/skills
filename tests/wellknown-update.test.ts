@@ -14,6 +14,7 @@ import { addSkillToLock, getSkillLockPath } from '../src/lock/global.ts';
 import * as installer from '../src/agents/installer.ts';
 import {
   computeWellKnownSkillDigest,
+  setWellKnownMaxIndexBytes,
   wellKnownProvider,
   type WellKnownSkill,
 } from '../src/sources/wellknown.ts';
@@ -88,6 +89,8 @@ async function digestOf(name: string, contents = V1_CONTENTS): Promise<string> {
 }
 
 afterEach(() => {
+  setWellKnownMaxIndexBytes(undefined);
+  vi.unstubAllEnvs();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -148,6 +151,54 @@ describe('checkWellKnownForUpdates', () => {
       { name: 'alpha-skill', digest: 'sha256:whatever' },
     ]);
     expect(result.status).toBe('error');
+  });
+
+  it('surfaces oversized index diagnostics on update checks and ignores SKILLS_MAX_INDEX_SIZE', async () => {
+    vi.stubEnv('SKILLS_MAX_INDEX_SIZE', '8MiB');
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        async () =>
+          new Response('{}', {
+            status: 200,
+            headers: { 'content-length': String(2 * 1024 * 1024) },
+          })
+      )
+    );
+
+    const result = await checkWellKnownForUpdates(BASE_URL, [
+      { name: 'alpha-skill', digest: 'sha256:whatever' },
+    ]);
+    expect(result.status).toBe('error');
+    if (result.status !== 'error') return;
+    expect(result.error).toContain('SKILLS_WELLKNOWN_INDEX_TOO_LARGE');
+    expect(result.error).toContain('wellKnown.maxIndexSize');
+  });
+
+  it('honors configured runtime wellKnown.maxIndexSize on update checks', async () => {
+    setWellKnownMaxIndexBytes(2 * 1024 * 1024);
+    const oversizedV2 = JSON.stringify({
+      ...v2Index([{ name: 'alpha-skill', digest: DIGEST_A }]),
+      padding: 'x'.repeat(1024 * 1024),
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: unknown) => {
+        const href = String(input);
+        if (href === `${BASE_URL}/.well-known/agent-skills/index.json`) {
+          return new Response(oversizedV2, {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        return new Response(null, { status: 404 });
+      })
+    );
+
+    const result = await checkWellKnownForUpdates(BASE_URL, [
+      { name: 'alpha-skill', digest: DIGEST_A },
+    ]);
+    expect(result).toEqual({ status: 'current', newSkills: [] });
   });
 
   it('returns current when v1 content digests match', async () => {
@@ -489,5 +540,30 @@ describe('processWellKnownUpdates in check mode', () => {
     expect(
       mock.mock.calls.map((call) => String(call[0])).filter((url) => url.endsWith('/SKILL.md'))
     ).toEqual([]);
+  });
+
+  it('prints diagnostic details when a well-known index exceeds the size limit', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        async () =>
+          new Response('{}', {
+            status: 200,
+            headers: { 'content-length': String(2 * 1024 * 1024) },
+          })
+      )
+    );
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+    await processWellKnownUpdates(
+      new Map([[BASE_URL, [{ name: 'alpha-skill', digest: DIGEST_A }]]]),
+      false,
+      { reportOutdated: () => {} }
+    );
+
+    const output = log.mock.calls.map(([line]) => String(line ?? '')).join('\n');
+    expect(output).toContain(`Failed to check skills from ${BASE_URL}`);
+    expect(output).toContain('SKILLS_WELLKNOWN_INDEX_TOO_LARGE');
+    expect(output).toContain('wellKnown.maxIndexSize');
   });
 });

@@ -18,6 +18,14 @@ Ensure the repository contains valid `SKILL.md` files with both `name` and `desc
 
 Ensure you have write access to the target directory.
 
+### Well-known index too large
+
+Well-known `index.json` responses are capped at 1 MiB by default. To raise the limit (up to 64 MiB), set `wellKnown.maxIndexSize` in local or global YAML config:
+
+```bash
+npx skills config set wellKnown.maxIndexSize 8MiB
+```
+
 ## Environment Variables
 
 | Variable                  | Description                                                                |

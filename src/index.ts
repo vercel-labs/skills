@@ -54,4 +54,5 @@ export type {
   SourceInfo,
   SourceType,
   WarningHandler,
+  WellKnownConfig,
 } from './api/types.ts';
