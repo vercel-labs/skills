@@ -2,6 +2,8 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { defineDiagnostics, Diagnostic, type InferDiagnosticCodes } from 'nostics';
 import { ansiFormatter } from 'nostics/formatters/ansi';
 import { sanitizeMetadata } from './skills/sanitize.ts';
+import { isGitHubHost } from './sources/github-host.ts';
+import { isGiteaHost } from './sources/gitea-host.ts';
 import { pc } from './ui/color.ts';
 
 // An empty fix is omitted from the output.
@@ -477,16 +479,24 @@ export const gitCloneDiagnostics = defineDiagnostics({
         `      - For HTTPS: gh auth status (if using GitHub CLI)`,
     },
     SKILLS_GIT_AUTH_FAILED: {
-      why: (p: { url: string; sshUrl?: string; host: string }) =>
-        p.sshUrl
+      why: (p: { url: string; sshUrl?: string; host: string }) => {
+        const ghHint = isGitHubHost(p.host) ? ` or \`gh auth status -h ${p.host}\`` : '';
+        const giteaHint = isGiteaHost(p.host) ? ' or set GITEA_TOKEN' : '';
+        return p.sshUrl
           ? `Authentication failed for ${p.url}.\n` +
-            `  - For private repos, ensure you have access\n` +
-            `  - Retry with SSH: npx skills add ${p.sshUrl}\n` +
-            `  - Check access with: gh auth status -h ${p.host} or ssh -T git@${p.host}`
+              `  - For private repos, ensure you have access\n` +
+              `  - Retry with SSH: npx skills add ${p.sshUrl}\n` +
+              `  - Check access with: ssh -T git@${p.host}${ghHint}` +
+              (isGiteaHost(p.host)
+                ? `\n  - For HTTPS: configure git credentials or set GITEA_TOKEN`
+                : '')
           : `Authentication failed for ${p.url}.\n` +
-            `  - For private repos, ensure you have access\n` +
-            `  - For SSH: Check your keys with 'ssh -T git@github.com'\n` +
-            `  - For HTTPS: Run 'gh auth login' or configure git credentials`,
+              `  - For private repos, ensure you have access\n` +
+              `  - For SSH: Check your keys with 'ssh -T git@${p.host}'\n` +
+              `  - For HTTPS: configure git credentials${giteaHint}${
+                isGitHubHost(p.host) ? ` or run 'gh auth login'` : ''
+              }`;
+      },
     },
     SKILLS_GIT_SAML_SSO_BLOCKED: {
       why: (p: { url: string; sshUrl: string; host: string }) =>
