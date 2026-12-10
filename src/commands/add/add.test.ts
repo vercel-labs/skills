@@ -1,5 +1,5 @@
 import { execFileSync } from 'child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join, resolve } from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -1342,5 +1342,71 @@ describe('add command --gitignore', () => {
     expect(existsSync(join(projectDir, '.agents/skills/beta/SKILL.md'))).toBe(true);
     expect(existsSync(join(projectDir, '.agents/skills/gamma'))).toBe(false);
     expect(existsSync(join(projectDir, '.agents/skills/legacy-one/SKILL.md'))).toBe(true);
+  });
+
+  it('handles read-only locks, global overwrite warnings, and invalid skills-lock.json files', () => {
+    // 1. Read-only project lock exits 1 and reports lock write failure
+    const lockFailProject = join(testDir, 'lock-fail');
+    const lockFailSkill = join(lockFailProject, 'src', 'alpha');
+    mkdirSync(lockFailSkill, { recursive: true });
+    writeFileSync(join(lockFailSkill, 'SKILL.md'), '---\nname: alpha\ndescription: alpha\n---\n');
+    const roLock = join(lockFailProject, 'skills-lock.json');
+    writeFileSync(roLock, JSON.stringify({ version: 1, skills: {} }));
+    chmodSync(roLock, 0o444);
+    try {
+      const res = runCli(['add', lockFailSkill, '-a', 'universal', '-y'], lockFailProject);
+      expect(res.exitCode).toBe(1);
+      expect(res.stdout).toContain('could not record it in');
+      expect(existsSync(join(lockFailProject, '.agents', 'skills', 'alpha', 'SKILL.md'))).toBe(
+        true
+      );
+    } finally {
+      chmodSync(roLock, 0o644);
+    }
+
+    // 2. Global install overwrite warning for an agent with its own global dir
+    const overwriteHome = join(testDir, 'overwrite-home');
+    const overwriteProject = join(testDir, 'overwrite-project');
+    mkdirSync(overwriteHome, { recursive: true });
+    mkdirSync(overwriteProject, { recursive: true });
+    runCli(['add', lockFailSkill, '-y', '-g', '--agent', 'claude-code'], overwriteProject, {
+      HOME: overwriteHome,
+    });
+    const secondAdd = runCli(
+      ['add', lockFailSkill, '-y', '-g', '--agent', 'claude-code'],
+      overwriteProject,
+      { HOME: overwriteHome }
+    );
+    expect(secondAdd.stdout).toMatch(/overwrites:\s+Claude Code/);
+
+    // 3. Invalid skills-lock.json: list warns & keeps lock untouched; add treats invalid source lock as empty
+    const conflictedLock =
+      '<<<<<<< HEAD\n{ "version": 2, "skills": {} }\n=======\n{ "version": 2, "skills": {} }\n>>>>>>> feature-branch\n';
+    const invProject = join(testDir, 'invalid-lock-project');
+    const invSource = join(testDir, 'invalid-lock-source');
+    mkdirSync(join(invProject, '.agents', 'skills', 'alpha'), { recursive: true });
+    writeFileSync(
+      join(invProject, '.agents', 'skills', 'alpha', 'SKILL.md'),
+      '---\nname: alpha\ndescription: alpha\n---\n'
+    );
+    mkdirSync(join(invSource, 'skills', 'beta'), { recursive: true });
+    writeFileSync(
+      join(invSource, 'skills', 'beta', 'SKILL.md'),
+      '---\nname: beta\ndescription: beta\n---\n'
+    );
+    const invLockPath = join(invProject, 'skills-lock.json');
+    writeFileSync(invLockPath, conflictedLock);
+
+    const listRes = runCli(['list'], invProject);
+    expect(listRes.exitCode).toBe(0);
+    expect(listRes.stderr).toContain(`Warning: [SKILLS_INVALID_LOCAL_LOCK] Invalid ${invLockPath}`);
+    expect(listRes.stdout).toContain('alpha');
+    expect(readFileSync(invLockPath, 'utf-8')).toBe(conflictedLock);
+
+    writeFileSync(join(invSource, 'skills-lock.json'), conflictedLock);
+    rmSync(invLockPath);
+    const addRes = runCli(['add', invSource, '--skill', 'beta', '-y'], invProject);
+    expect(addRes.exitCode).toBe(0);
+    expect(existsSync(join(invProject, '.agents', 'skills', 'beta', 'SKILL.md'))).toBe(true);
   });
 });

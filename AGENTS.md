@@ -85,18 +85,16 @@ src/
 Unit tests sit next to their module as `*.test.ts`.
 
 tests/
-├── full-depth-discovery.test.ts # --full-depth skill discovery tests
-├── openclaw-paths.test.ts       # OpenClaw-specific path tests
-├── plugin-manifest-discovery.test.ts # Plugin manifest skill discovery
-├── sanitize-name.test.ts     # Tests for sanitizeName (path traversal prevention)
-├── skill-matching.test.ts    # Tests for filterSkills (multi-word skill name matching)
-├── source-parser.test.ts     # Tests for URL/path parsing
-├── installer-symlink.test.ts # Tests for symlink installation
-├── list-installed.test.ts    # Tests for listing installed skills
-├── wellknown-provider.test.ts # Tests for well-known provider
-├── xdg-config-paths.test.ts   # XDG global path handling tests
-├── api.test.ts                # Programmatic API tests
-└── dist.test.ts               # Tests for built distribution
+├── skill-discovery.test.ts      # Skill discovery, depth bounds, casing, and subpath safety
+├── plugin-manifest-discovery.test.ts # Plugin manifest skill discovery and groupings
+├── sanitize-terminal.test.ts    # Terminal escape and skill name sanitization
+├── skill-matching.test.ts       # Tests for filterSkills (multi-word skill name matching)
+├── source-parser.test.ts        # Tests for URL/path parsing
+├── installer-symlink.test.ts    # Skill installation (symlink/copy, category & symlink safety)
+├── list-installed.test.ts       # Tests for listing installed skills
+├── wellknown-provider.test.ts   # Well-known provider, archive, integrity, and pack pointers
+├── api.test.ts                  # Programmatic API tests
+└── dist.test.ts                 # Tests for built distribution
 
 e2e/                 # Production e2e: packed tarball vs. live sources (`pnpm test:e2e`)
 ├── setup.ts         # globalSetup: build, `pnpm pack`, `npm install` into a clean prefix

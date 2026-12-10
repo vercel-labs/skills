@@ -1,16 +1,20 @@
 import { createHash } from 'node:crypto';
-import { mkdtemp, rm, stat } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { installWellKnownSkillForAgent } from '../src/agents/installer.ts';
+import { getPackSkillPointer } from '../src/commands/add/well-known.ts';
 import { diagnostics } from '../src/diagnostics.ts';
+import { readZipArchive } from '../src/sources/archive.ts';
+import { collectSkillsShFiles, computeSkillsShTreeHash } from '../src/sources/skills-sh.ts';
 import {
   WellKnownProvider,
   WellKnownScopeNotFoundError,
   parseWellKnownMaxIndexBytes,
   setWellKnownMaxIndexBytes,
+  type WellKnownSkill,
 } from '../src/sources/wellknown.ts';
 import { createZip } from './fixtures/zip.ts';
 
@@ -504,5 +508,159 @@ describe('WellKnownProvider', () => {
         }
       }
     );
+
+    it('rejects long unsafe zip paths with repeated unterminated escapes in linear time', () => {
+      const unsafePath = '../' + '\x1b]\x1bP\x1b^\x1b_'.repeat(7_500) + 'SKILL.md';
+      const archive = createZip([{ path: unsafePath, contents: '# unsafe' }]);
+
+      let thrown: unknown;
+      const start = performance.now();
+      try {
+        readZipArchive(archive, { maxExtractedBytes: 1024, maxEntries: 10 });
+      } catch (error) {
+        thrown = error;
+      }
+      const elapsedMs = performance.now() - start;
+
+      expect(thrown).toEqual(expect.objectContaining({ code: 'SKILLS_ARCHIVE_UNSAFE_PATH' }));
+      const message = thrown instanceof Error ? thrown.message : String(thrown);
+      expect(message).not.toContain('\x1b');
+      expect(message).toContain('../SKILL.md');
+      expect(elapsedMs).toBeLessThan(500);
+    });
+
+    it.each(['skill-md', 'archive'] as const)(
+      'retries %s artifact once with Accept-Encoding: identity on digest mismatch and succeeds when digest matches',
+      async (type) => {
+        const origin = 'https://skills.example.com';
+        const content = '---\nname: example\ndescription: Example skill.\n---\n# Example';
+        const validBytes =
+          type === 'archive' ? createZip([{ path: 'SKILL.md', contents: content }]) : content;
+        const staleBytes =
+          type === 'archive'
+            ? createZip([{ path: 'SKILL.md', contents: `${content}\n# Stale` }])
+            : `${content}\n# Stale`;
+        const expectedDigest = digest(validBytes);
+
+        const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+          const url = String(input);
+          if (url === `${origin}/.well-known/agent-skills/index.json`) {
+            return Response.json({
+              $schema: SCHEMA_V2,
+              skills: [
+                {
+                  name: 'example',
+                  description: 'Example',
+                  type,
+                  url: '/artifact',
+                  digest: expectedDigest,
+                },
+              ],
+            });
+          }
+          if (url === `${origin}/artifact`) {
+            const headers = new Headers(init?.headers);
+            return new Response(
+              headers.get('accept-encoding') === 'identity' ? validBytes : staleBytes
+            );
+          }
+          return new Response(null, { status: 404 });
+        });
+
+        const skills = await new WellKnownProvider().fetchAllSkills(origin);
+        expect(skills).toHaveLength(1);
+        expect(skills[0]?.name).toBe('example');
+        expect(skills[0]?.sourceUrl).toBe(`${origin}/artifact`);
+
+        const artifactCalls = fetchSpy.mock.calls.filter(
+          ([url]) => String(url) === `${origin}/artifact`
+        );
+        expect(artifactCalls).toHaveLength(2);
+        expect(new Headers(artifactCalls[0]?.[1]?.headers).get('accept-encoding')).toBeNull();
+        expect(new Headers(artifactCalls[1]?.[1]?.headers).get('accept-encoding')).toBe('identity');
+      }
+    );
+
+    it('still throws digest mismatch if the identity retry also mismatches', async () => {
+      const origin = 'https://skills.example.com';
+      const content = '---\nname: example\ndescription: Example skill.\n---\n# Example';
+      const bytes = createZip([{ path: 'SKILL.md', contents: content }]);
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+        const url = String(input);
+        if (url === `${origin}/.well-known/agent-skills/index.json`) {
+          return Response.json({
+            $schema: SCHEMA_V2,
+            skills: [
+              {
+                name: 'example',
+                description: 'Example',
+                type: 'archive',
+                url: '/artifact',
+                digest: `sha256:${'0'.repeat(64)}`,
+              },
+            ],
+          });
+        }
+        if (url === `${origin}/artifact`) return new Response(bytes);
+        return new Response(null, { status: 404 });
+      });
+
+      await expect(new WellKnownProvider().fetchAllSkills(origin)).rejects.toThrow(
+        /digest mismatch.*example/i
+      );
+      const artifactCalls = fetchSpy.mock.calls.filter(
+        ([url]) => String(url) === `${origin}/artifact`
+      );
+      expect(artifactCalls).toHaveLength(2);
+      expect(new Headers(artifactCalls[1]?.[1]?.headers).get('accept-encoding')).toBe('identity');
+    });
+
+    it('reads pack skill pointers and computes skills.sh tree hashes', async () => {
+      const hash = 'a'.repeat(64);
+      const packSkill = {
+        name: 'stageshow',
+        description: 'Faux product UI',
+        content: '',
+        installName: 'stageshow',
+        sourceUrl: 'https://skills.sh/p/abc/.well-known/skills/stageshow/SKILL.md',
+        providerId: 'well-known',
+        sourceIdentifier: 'skills.sh',
+        files: new Map([['SKILL.md', '---\nname: stageshow\n---\n']]),
+        indexEntry: {
+          name: 'stageshow',
+          description: 'Faux product UI',
+          files: ['SKILL.md'],
+          source: { repo: 'benjitaylor/skills', skill: 'stageshow', treeHash: hash },
+        },
+      } as WellKnownSkill;
+      expect(getPackSkillPointer(packSkill)).toEqual({
+        repo: 'benjitaylor/skills',
+        skill: 'stageshow',
+        treeHash: hash,
+      });
+
+      const dir = await mkdtemp(join(tmpdir(), 'skills-sh-hash-'));
+      try {
+        await writeFile(join(dir, 'SKILL.md'), '---\nname: demo\n---\n');
+        await mkdir(join(dir, 'kit'));
+        await writeFile(join(dir, 'kit', 'a.tsx'), 'export const a = 1;');
+        await writeFile(join(dir, 'logo.png'), Buffer.from([0x89, 0x50]));
+        await mkdir(join(dir, 'node_modules'));
+        await writeFile(join(dir, 'node_modules', 'x.js'), 'ignored');
+        await symlink(join(dir, 'kit', 'a.tsx'), join(dir, 'link.tsx'));
+        const files = await collectSkillsShFiles(dir);
+        expect(files.map((f) => f.path).sort()).toEqual(['SKILL.md', 'kit/a.tsx']);
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+
+      expect(
+        computeSkillsShTreeHash([
+          { path: 'SKILL.md', contents: '---\nname: demo\n---\n' },
+          { path: 'kit/a.tsx', contents: 'export const a = 1;' },
+          { path: 'é.md', contents: 'ünï\0code' },
+        ])
+      ).toBe('bdba12bbdf840b14d7670ebaa0585309bf922a4b0a070f220038cffbd90569cc');
+    });
   });
 });

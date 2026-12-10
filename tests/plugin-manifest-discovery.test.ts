@@ -3,9 +3,10 @@
  */
 import { mkdirSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
-import { join } from 'path';
+import { join, resolve } from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { discoverSkills } from '../src/skills/discovery.ts';
+import { getPluginGroupings } from '../src/skills/plugin-manifest.ts';
 
 describe('discoverSkills with plugin manifests', () => {
   let testDir: string;
@@ -254,5 +255,44 @@ description: Standard location
 
     const skills = await discoverSkills(testDir);
     expect(skills.map((s) => s.name)).toEqual(['declared-skill']);
+  });
+
+  it('strips terminal escapes from manifest plugin names in linear time', async () => {
+    mkdirSync(join(testDir, '.claude-plugin'), { recursive: true });
+    mkdirSync(join(testDir, 'skills', 'x'), { recursive: true });
+    mkdirSync(join(testDir, 'skills', 'y'), { recursive: true });
+    mkdirSync(join(testDir, 'skills', 'z'), { recursive: true });
+    writeFileSync(
+      join(testDir, '.claude-plugin', 'marketplace.json'),
+      JSON.stringify({
+        plugins: [
+          { name: 'evil\x1b[2Jplugin', source: './', skills: ['./skills/x'] },
+          { name: '\x1b[2J   ', source: './', skills: ['./skills/y'] },
+          {
+            name: 'long-' + '\x1b]\x1bP\x1b^\x1b_'.repeat(12_500) + '-plugin',
+            source: './',
+            skills: ['./skills/z'],
+          },
+          {
+            name: '\x1b]'.repeat(25_000) + 'unused',
+            source: './',
+            skills: [],
+          },
+        ],
+      })
+    );
+
+    const start = performance.now();
+    const groupings = await getPluginGroupings(testDir);
+    const elapsedMs = performance.now() - start;
+
+    const pluginName = groupings.get(resolve(testDir, 'skills/x'));
+    const longPluginName = groupings.get(resolve(testDir, 'skills/z'));
+    expect(pluginName).not.toContain('\x1b');
+    expect(pluginName).toBe('evilplugin');
+    expect(groupings.has(resolve(testDir, 'skills/y'))).toBe(false);
+    expect(longPluginName).not.toContain('\x1b');
+    expect(longPluginName).toBe('long--plugin');
+    expect(elapsedMs).toBeLessThan(500);
   });
 });

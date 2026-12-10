@@ -352,5 +352,24 @@ describe(
       expect(lstatSync(canonical, { throwIfNoEntry: false })).toBeUndefined();
       expect(existsSync(join(source, 'SKILL.md'))).toBe(true);
     });
+
+    it('remove --all --global removes nothing when no global skills are tracked (#604)', () => {
+      const fakeHome = join(testDir, 'home-untracked-global');
+      const manualDir = join(fakeHome, '.agents', 'skills', 'manual-skill');
+      mkdirSync(manualDir, { recursive: true });
+      writeFileSync(
+        join(manualDir, 'SKILL.md'),
+        '---\nname: manual-skill\ndescription: manual-skill skill\n---\n\n# manual-skill\n'
+      );
+      const project = join(testDir, 'project-untracked-global');
+      mkdirSync(project, { recursive: true });
+
+      const result = runCli(['remove', '--all', '--global', '-y'], project, { HOME: fakeHome });
+
+      expect(result.exitCode).toBe(0);
+      expect(result.stdout).toContain('No globally managed skills found to remove');
+      expect(result.stdout + result.stderr).toContain('Skipped 1 untracked skill(s)');
+      expect(existsSync(manualDir)).toBe(true);
+    });
   }
 );

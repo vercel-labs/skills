@@ -304,4 +304,24 @@ describe('project update reads locked skill paths', () => {
       readFileSync(join(project, '.claude', 'skills', 'alpha', 'SKILL.md'), 'utf-8')
     ).toContain('# alpha updated');
   });
+
+  it('check reports local changes and update reinstalls a skill whose folder was deleted', () => {
+    expect(add().exitCode).toBe(0);
+
+    // Local edit -> check exits 1 and reports local changes without claiming an upstream update
+    const skillMd = join(project, '.claude', 'skills', 'alpha', 'SKILL.md');
+    writeFileSync(skillMd, readFileSync(skillMd, 'utf-8') + 'edited\n');
+    const checkResult = runCli(['check'], project);
+    expect(checkResult.exitCode).toBe(1);
+    expect(checkResult.stdout).toContain('alpha has local changes');
+    expect(checkResult.stdout).not.toContain('alpha has an update');
+    expect(readFileSync(skillMd, 'utf-8')).toContain('edited');
+
+    // Missing skill folder -> update restores it from the locked source
+    rmSync(join(project, '.claude', 'skills', 'alpha'), { recursive: true });
+    const updateResult = update();
+    expect(updateResult.exitCode).toBe(0);
+    expect(updateResult.stdout).toContain('Updated alpha');
+    expect(existsSync(skillMd)).toBe(true);
+  });
 });

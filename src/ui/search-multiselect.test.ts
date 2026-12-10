@@ -1,9 +1,12 @@
 import { stripVTControlCharacters } from 'node:util';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  approxStringWidth,
   buildSearchEntries,
   cancelSymbol,
+  formatDetailLines,
   searchMultiselect,
+  toggleAllItems,
   toggleSearchEntry,
   type SearchItem,
 } from './search-multiselect.ts';
@@ -139,4 +142,141 @@ describe('searchMultiselect keyboard navigation', () => {
       }
     }
   );
+
+  it('measures CJK width, wraps detail lines, and toggles Select All items', () => {
+    expect(approxStringWidth('中')).toBe(2);
+    expect(approxStringWidth('中文')).toBe(4);
+
+    const lines = formatDetailLines('One two three four five six seven eight nine', 16, 2);
+    expect(lines).toHaveLength(2);
+    expect(lines[1]).toMatch(/…$/);
+    expect(lines.every((line) => approxStringWidth(line) <= 16)).toBe(true);
+
+    const toggleItems = [
+      { value: 'review', label: 'code-review' },
+      { value: 'design', label: 'codebase-design' },
+    ];
+    const selected = new Set<string>();
+    toggleAllItems(selected, toggleItems);
+    expect(selected).toEqual(new Set(['review', 'design']));
+    toggleAllItems(selected, toggleItems);
+    expect(selected).toEqual(new Set());
+  });
+
+  it('redraws in one write, reports locked agent matches, and updates Select All count', async () => {
+    const write = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    try {
+      // Single-write redraw on navigation
+      const navPrompt = searchMultiselect({
+        message: 'Select skills',
+        items: [
+          { value: 'one', label: 'one' },
+          { value: 'two', label: 'two' },
+        ],
+      });
+      write.mockClear();
+      process.stdin.emit('keypress', '', { name: 'down' });
+      expect(write).toHaveBeenCalledTimes(1);
+      process.stdin.emit('keypress', '', { name: 'escape' });
+      await expect(navPrompt).resolves.toBe(cancelSymbol);
+
+      // Locked agent search hint
+      const lockedPrompt = searchMultiselect({
+        message: 'Select agents',
+        items: [{ value: 'cursor', label: 'Cursor' }],
+        lockedSection: {
+          title: 'Universal (.agents/skills)',
+          items: [
+            { value: 'codex', label: 'Codex' },
+            { value: 'opencode', label: 'OpenCode' },
+          ],
+        },
+      });
+      const type = (query: string) => {
+        for (const sequence of query) {
+          process.stdin.emit('keypress', sequence, { sequence });
+        }
+        return stripVTControlCharacters(String(write.mock.calls.at(-1)?.[0]));
+      };
+      try {
+        const match = type('codex');
+        expect(match).toContain('Already included: Codex');
+        expect(match).not.toContain('No matches found');
+        expect(type('zz')).toContain('No matches found');
+      } finally {
+        process.stdin.emit('keypress', '', { name: 'return' });
+        await expect(lockedPrompt).resolves.toEqual(['codex', 'opencode']);
+      }
+
+      // Select All rendering & count updates
+      const selectAllPrompt = searchMultiselect({
+        message: 'Select skills',
+        items: [
+          { value: 'one', label: 'one' },
+          { value: 'two', label: 'two' },
+        ],
+        selectAll: true,
+        required: true,
+      });
+      const initial = stripVTControlCharacters(String(write.mock.calls.at(-1)?.[0]));
+      expect(initial).toContain('Select All (0/2)');
+      expect(initial).toMatch(/Select All \(0\/2\)\n│\s+─+/);
+
+      process.stdin.emit('keypress', '', { name: 'space' });
+      expect(stripVTControlCharacters(String(write.mock.calls.at(-1)?.[0]))).toContain(
+        'Select All (2/2)'
+      );
+
+      process.stdin.emit('keypress', '', { name: 'down' });
+      process.stdin.emit('keypress', '', { name: 'space' });
+      expect(stripVTControlCharacters(String(write.mock.calls.at(-1)?.[0]))).toContain(
+        'Select All (1/2)'
+      );
+
+      process.stdin.emit('keypress', '', { name: 'escape' });
+      await expect(selectAllPrompt).resolves.toBe(cancelSymbol);
+    } finally {
+      write.mockRestore();
+    }
+  });
+
+  it('keeps the full prompt inside a short terminal viewport', async () => {
+    const write = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    const originalRows = Object.getOwnPropertyDescriptor(process.stdout, 'rows');
+    const originalColumns = Object.getOwnPropertyDescriptor(process.stdout, 'columns');
+    Object.defineProperty(process.stdout, 'rows', { configurable: true, value: 12 });
+    Object.defineProperty(process.stdout, 'columns', { configurable: true, value: 80 });
+
+    const prompt = searchMultiselect({
+      message: 'Select skills',
+      items: Array.from({ length: 20 }, (_, index) => ({
+        value: `skill-${index + 1}`,
+        label: `skill-${index + 1}`,
+        group: 'Example Skills',
+        detail: `Description for skill ${index + 1}`,
+      })),
+      selectAll: true,
+      selectGroups: true,
+      searchable: false,
+      showDetail: true,
+      showSelectedSummary: false,
+      maxVisible: 20,
+    });
+
+    try {
+      const initial = stripVTControlCharacters(String(write.mock.calls.at(-1)?.[0]));
+      expect(initial).toContain('Select All (0/20)');
+      expect(initial).toContain('↓');
+      expect(initial).not.toContain('Description');
+      expect(initial.trimEnd().split('\n')).toHaveLength(11);
+    } finally {
+      process.stdin.emit('keypress', '', { name: 'escape' });
+      await expect(prompt).resolves.toBe(cancelSymbol);
+      write.mockRestore();
+      if (originalRows) Object.defineProperty(process.stdout, 'rows', originalRows);
+      else delete (process.stdout as { rows?: number }).rows;
+      if (originalColumns) Object.defineProperty(process.stdout, 'columns', originalColumns);
+      else delete (process.stdout as { columns?: number }).columns;
+    }
+  });
 });

@@ -10,6 +10,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
+import { sanitizeName } from '../src/agents/installer.ts';
 import { rejectedArchiveDiagnostics } from '../src/diagnostics.ts';
 import { stripTerminalEscapes } from '../src/skills/sanitize.ts';
 
@@ -83,5 +84,12 @@ describe('terminal sinks', () => {
     expect(diagnostic.why).not.toContain('\x1b');
     expect(diagnostic.why).toContain('../evil');
     expect(elapsedMs).toBeLessThan(500);
+  });
+
+  it('drops unattached combining marks in sanitizeName and falls back when nothing else remains', () => {
+    expect(sanitizeName('\u0301')).toBe('unnamed-skill');
+    expect(sanitizeName('\u0301-\u0302')).toBe('unnamed-skill');
+    expect(sanitizeName('\u0301代码')).toBe('代码');
+    expect(sanitizeName('代码 \u0301审查')).toBe('代码-审查');
   });
 });
