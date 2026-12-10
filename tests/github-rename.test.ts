@@ -27,6 +27,11 @@ vi.mock('@clack/prompts', () => {
 vi.mock('../src/utils/telemetry.ts', () => ({
   track: vi.fn(),
   setVersion: vi.fn(),
+  isEnabled: vi.fn(() => false),
+}));
+
+vi.mock('../src/security/audit.ts', async (importActual) => ({
+  ...(await importActual<typeof import('../src/security/audit.ts')>()),
   fetchAuditData: vi.fn().mockResolvedValue(null),
 }));
 
@@ -55,12 +60,7 @@ import { runAdd } from '../src/commands/add/add.ts';
 import { resolveSource } from '../src/api/resolve.ts';
 import { cloneRepo } from '../src/sources/git.ts';
 import { track } from '../src/utils/telemetry.ts';
-import {
-  fetchGitHubRepoInfo,
-  lookupGitHubRepo,
-  parseSource,
-  withCanonicalGitHubRepo,
-} from '../src/sources/parser.ts';
+import { lookupGitHubRepo, parseSource, withCanonicalGitHubRepo } from '../src/sources/parser.ts';
 
 const renamed = { private: false, fullName: 'new-owner/new-repo' };
 
@@ -92,39 +92,6 @@ describe('withCanonicalGitHubRepo', () => {
     expect(withCanonicalGitHubRepo(gitlab, renamed.fullName)).toBe(gitlab);
     const enterprise = parseSource('old-owner/old-repo', { githubHost: 'ghe.example.com' });
     expect(withCanonicalGitHubRepo(enterprise, renamed.fullName)).toBe(enterprise);
-  });
-});
-
-describe('fetchGitHubRepoInfo', () => {
-  afterEach(() => {
-    vi.unstubAllGlobals();
-  });
-
-  it('returns the canonical name GitHub reports', async () => {
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValue(
-        new Response(JSON.stringify({ private: false, full_name: 'new-owner/new-repo' }))
-      );
-    vi.stubGlobal('fetch', fetchMock);
-    await expect(fetchGitHubRepoInfo('old-owner', 'old-repo')).resolves.toEqual(renamed);
-    expect(fetchMock).toHaveBeenCalledWith('https://api.github.com/repos/old-owner/old-repo');
-  });
-
-  it('returns null when the repo is not visible', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('', { status: 404 })));
-    await expect(fetchGitHubRepoInfo('old-owner', 'old-repo')).resolves.toBeNull();
-  });
-
-  it('ignores a malformed full_name', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn().mockResolvedValue(new Response(JSON.stringify({ private: true, full_name: '../x' })))
-    );
-    await expect(fetchGitHubRepoInfo('old-owner', 'old-repo')).resolves.toEqual({
-      private: true,
-      fullName: null,
-    });
   });
 });
 

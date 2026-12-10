@@ -19,18 +19,16 @@ const NTN_MAX_BUFFER_BYTES = 10 * 1024 * 1024;
 const NOTION_DOWNLOAD_MAX_BYTES = 50 * 1024 * 1024;
 const NOTION_EXTRACT_MAX_BYTES = 100 * 1024 * 1024;
 const NOTION_EXTRACT_MAX_FILES = 5000;
+const NOTION_PACK_URL_PREFIX = 'notion://packs/';
+const NOTION_HOSTNAME_RE = /(^|\.)notion\.(so|com)$/;
+const NOTION_PAGE_ID_RE =
+  /(?:^|-)([0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
 
 export interface NotionPack {
   id: string;
   name: string;
   description: string;
   version_id: string;
-}
-
-interface NotionPackListResponse {
-  results: NotionPack[];
-  next_cursor: string | null;
-  has_more: boolean;
 }
 
 interface NotionDirectory {
@@ -45,18 +43,16 @@ export interface NotionDownloadRoot {
   rootDir: string;
 }
 
-export interface PreparedNotionPackSource {
-  rootDir: string;
-  tempDir: string;
-  packCount: number;
-  skillCount: number;
-  /** One per selected pack, so each skill can be locked to its pack. */
-  downloads: NotionDownloadRoot[];
-}
-
 export interface PreparedNotionSkillSource {
   rootDir: string;
   tempDir: string;
+  downloads: NotionDownloadRoot[];
+}
+
+export interface PreparedNotionPackSource extends PreparedNotionSkillSource {
+  packCount: number;
+  skillCount: number;
+  /** One per selected pack, so each skill can be locked to its pack. */
   downloads: NotionDownloadRoot[];
 }
 
@@ -68,100 +64,64 @@ export interface NotionPackSelectorOptions {
 
 export type NtnRunner = (args: string[]) => Promise<string>;
 
-interface FetchNotionPacksOptions {
+interface NtnApiOptions {
   runNtn?: NtnRunner;
 }
 
-interface PrepareNotionPackSourceOptions extends NotionPackSelectorOptions {
-  runNtn?: NtnRunner;
+interface NotionDownloadOptions extends NtnApiOptions {
   download?: (url: string) => Promise<DownloadedSource>;
+}
+
+interface PrepareNotionPackSourceOptions extends NotionPackSelectorOptions, NotionDownloadOptions {
   discover?: typeof discoverSkills;
 }
 
-interface PrepareNotionSkillSourceOptions {
-  runNtn?: NtnRunner;
-  download?: (url: string) => Promise<DownloadedSource>;
-}
+type ResponseKind = 'response' | 'list response';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function assertString(value: unknown, field: string): string {
+function missingFieldError(field: string, response: ResponseKind = 'response'): Diagnostic {
+  return diagnostics.SKILLS_NOTION_RESPONSE_MISSING_FIELD({ response, field });
+}
+
+function invalidFieldError(field: string, response: ResponseKind = 'response'): Diagnostic {
+  return diagnostics.SKILLS_NOTION_RESPONSE_INVALID_FIELD({ response, field });
+}
+
+function requireString(value: unknown, field: string): string {
   if (typeof value !== 'string' || value.length === 0) {
-    throw diagnostics.SKILLS_NOTION_RESPONSE_MISSING_FIELD({ response: 'response', field });
+    throw missingFieldError(field);
   }
   return value;
 }
 
-function optionalMetadata(value: unknown, field: string): string {
-  if (value === undefined || value === null) return '';
-  if (typeof value !== 'string') {
-    throw diagnostics.SKILLS_NOTION_RESPONSE_INVALID_FIELD({ response: 'response', field });
-  }
-  return sanitizeMetadata(value);
+function formatWorkspaceSuffix(workspace: string | null): string {
+  return workspace ? ` in workspace ${pc.cyan(workspace)}` : '';
 }
 
-function parsePack(value: unknown): NotionPack | null {
-  if (!isRecord(value)) {
-    throw diagnostics.SKILLS_NOTION_INVALID_PACK();
-  }
-
-  if (typeof value.name !== 'string') {
-    throw diagnostics.SKILLS_NOTION_RESPONSE_MISSING_FIELD({
-      response: 'response',
-      field: 'pack.name',
-    });
-  }
-  const name = sanitizeMetadata(value.name);
-  if (!name) return null;
-
-  return {
-    id: assertString(value.id, 'pack.id'),
-    name,
-    description: optionalMetadata(value.description, 'pack.description'),
-    version_id: assertString(value.version_id, 'pack.version_id'),
-  };
+function pluralSuffix(count: number): string {
+  return count === 1 ? '' : 's';
 }
 
-function parsePackList(value: unknown): NotionPackListResponse {
-  if (!isRecord(value) || !Array.isArray(value.results)) {
-    throw diagnostics.SKILLS_NOTION_INVALID_LIST_RESPONSE();
-  }
-  if (typeof value.has_more !== 'boolean') {
-    throw diagnostics.SKILLS_NOTION_RESPONSE_MISSING_FIELD({
-      response: 'list response',
-      field: 'has_more',
-    });
-  }
-
-  const nextCursor = value.next_cursor;
-  if (nextCursor !== null && typeof nextCursor !== 'string') {
-    throw diagnostics.SKILLS_NOTION_RESPONSE_INVALID_FIELD({
-      response: 'list response',
-      field: 'next_cursor',
-    });
-  }
-
-  const results = value.results.map(parsePack).filter((pack) => pack !== null);
-
-  return {
-    results,
-    next_cursor: nextCursor,
-    has_more: value.has_more,
-  };
+function normalizeSelector(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '');
 }
 
-function parseDirectory(value: unknown, label: string): NotionDirectory {
-  if (!isRecord(value)) {
-    throw diagnostics.SKILLS_NOTION_INVALID_DIRECTORY_RESPONSE({ label });
+/** Directory downloads must use https:, or http: only for loopback hosts (local test servers). */
+function isAllowedDirectoryUrl(value: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return false;
   }
-
-  return {
-    id: assertString(value.id, `${label} directory id`),
-    version_id: assertString(value.version_id, `${label} directory version_id`),
-    url: assertString(value.url, `${label} directory url`),
-  };
+  if (url.protocol === 'https:') return true;
+  return url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
 }
 
 function downloadNotionDirectory(url: string): Promise<DownloadedSource> {
@@ -172,14 +132,51 @@ function downloadNotionDirectory(url: string): Promise<DownloadedSource> {
   });
 }
 
-function debugNtn(args: string[]): void {
-  if (process.env.SKILLS_DEBUG === '1') {
-    console.error(`[notion] ntn ${args.join(' ')}`);
+function parsePack(value: unknown): NotionPack | null {
+  if (!isRecord(value)) throw diagnostics.SKILLS_NOTION_INVALID_PACK();
+  if (typeof value.name !== 'string') throw missingFieldError('pack.name');
+  const name = sanitizeMetadata(value.name);
+  if (!name) return null;
+
+  if (
+    value.description !== undefined &&
+    value.description !== null &&
+    typeof value.description !== 'string'
+  ) {
+    throw invalidFieldError('pack.description');
   }
+  const description =
+    typeof value.description === 'string' ? sanitizeMetadata(value.description) : '';
+
+  return {
+    id: requireString(value.id, 'pack.id'),
+    name,
+    description,
+    version_id: requireString(value.version_id, 'pack.version_id'),
+  };
+}
+
+function parseDirectory(value: unknown, label: string): NotionDirectory {
+  if (!isRecord(value)) {
+    throw diagnostics.SKILLS_NOTION_INVALID_DIRECTORY_RESPONSE({ label });
+  }
+  const url = requireString(value.url, `${label} directory url`);
+  if (!isAllowedDirectoryUrl(url)) {
+    throw diagnostics.SKILLS_NOTION_INVALID_DIRECTORY_RESPONSE({ label });
+  }
+
+  return {
+    id: requireString(value.id, `${label} directory id`),
+    version_id: requireString(value.version_id, `${label} directory version_id`),
+    url,
+  };
 }
 
 export async function runNtnApi(args: string[]): Promise<string> {
-  debugNtn(args);
+  if (process.env.SKILLS_DEBUG === '1') {
+    console.error(`[notion] ntn ${args.join(' ')}`);
+  }
+
   return new Promise((resolve, reject) => {
     const child = spawn('ntn', args, {
       env: process.env,
@@ -197,7 +194,8 @@ export async function runNtnApi(args: string[]): Promise<string> {
       callback();
     };
     const fail = (error: Diagnostic): void => finish(() => reject(error));
-    const append = (chunks: Buffer[], chunk: Buffer): void => {
+
+    const appendChunk = (chunks: Buffer[], chunk: Buffer): void => {
       outputBytes += chunk.length;
       if (outputBytes > NTN_MAX_BUFFER_BYTES) {
         child.kill('SIGTERM');
@@ -212,8 +210,9 @@ export async function runNtnApi(args: string[]): Promise<string> {
       fail(diagnostics.SKILLS_NOTION_API_TIMEOUT({ seconds: NTN_TIMEOUT_MS / 1000 }));
     }, NTN_TIMEOUT_MS);
 
-    child.stdout.on('data', (chunk: Buffer) => append(stdoutChunks, chunk));
-    child.stderr.on('data', (chunk: Buffer) => append(stderrChunks, chunk));
+    child.stdout.on('data', (chunk: Buffer) => appendChunk(stdoutChunks, chunk));
+    child.stderr.on('data', (chunk: Buffer) => appendChunk(stderrChunks, chunk));
+
     child.on('error', (error: NodeJS.ErrnoException) => {
       if (error.code === 'ENOENT') {
         fail(diagnostics.SKILLS_NOTION_CLI_MISSING({ cause: error }));
@@ -226,13 +225,13 @@ export async function runNtnApi(args: string[]): Promise<string> {
         })
       );
     });
+
     child.on('close', (code) => {
-      const stdout = Buffer.concat(stdoutChunks).toString('utf8');
-      const stderr = stripTerminalEscapes(Buffer.concat(stderrChunks).toString('utf8')).trim();
       if (code === 0) {
-        finish(() => resolve(stdout));
+        finish(() => resolve(Buffer.concat(stdoutChunks).toString('utf8')));
         return;
       }
+      const stderr = stripTerminalEscapes(Buffer.concat(stderrChunks).toString('utf8')).trim();
       fail(diagnostics.SKILLS_NOTION_API_FAILED({ stderr, exitCode: code }));
     });
   });
@@ -254,27 +253,36 @@ async function fetchNotionJson(
   }
 }
 
-export async function fetchNotionPacks(
-  options: FetchNotionPacksOptions = {}
-): Promise<NotionPack[]> {
-  const runNtn = options.runNtn ?? runNtnApi;
+export async function fetchNotionPacks(options: NtnApiOptions = {}): Promise<NotionPack[]> {
   const packs: NotionPack[] = [];
   const seenCursors = new Set<string>();
   let cursor: string | null = null;
 
   do {
-    const args = ['/v1/ai/plugins', 'page_size==100'];
-    if (cursor) args.push(`start_cursor==${cursor}`);
-    const value = await fetchNotionJson(args, 'the Notion packs list', runNtn);
+    const queryArgs = [
+      '/v1/ai/plugins',
+      'page_size==100',
+      ...(cursor ? [`start_cursor==${cursor}`] : []),
+    ];
+    const value = await fetchNotionJson(queryArgs, 'the Notion packs list', options.runNtn);
+    if (!isRecord(value) || !Array.isArray(value.results)) {
+      throw diagnostics.SKILLS_NOTION_INVALID_LIST_RESPONSE();
+    }
+    if (typeof value.has_more !== 'boolean') {
+      throw missingFieldError('has_more', 'list response');
+    }
+    const nextCursor = value.next_cursor;
+    if (nextCursor !== null && typeof nextCursor !== 'string') {
+      throw invalidFieldError('next_cursor', 'list response');
+    }
 
-    const page = parsePackList(value);
-    packs.push(...page.results);
+    packs.push(...value.results.map(parsePack).filter((pack) => pack !== null));
 
-    if (!page.has_more) break;
-    if (!page.next_cursor || seenCursors.has(page.next_cursor)) {
+    if (!value.has_more) break;
+    if (!nextCursor || seenCursors.has(nextCursor)) {
       throw diagnostics.SKILLS_NOTION_INVALID_CURSOR();
     }
-    cursor = page.next_cursor;
+    cursor = nextCursor;
     seenCursors.add(cursor);
   } while (cursor);
 
@@ -283,14 +291,13 @@ export async function fetchNotionPacks(
 
 export async function fetchNotionPackDirectory(
   pack: NotionPack,
-  options: FetchNotionPacksOptions = {}
+  options: NtnApiOptions = {}
 ): Promise<NotionDirectory> {
   const value = await fetchNotionJson(
     [`/v1/ai/plugins/${encodeURIComponent(pack.id)}`],
     `Notion pack ${JSON.stringify(pack.name)}`,
     options.runNtn
   );
-
   const directory = parseDirectory(value, 'pack');
   if (directory.id !== pack.id || directory.version_id !== pack.version_id) {
     throw diagnostics.SKILLS_NOTION_PACK_CHANGED({ pack: pack.name });
@@ -298,68 +305,29 @@ export async function fetchNotionPackDirectory(
   return directory;
 }
 
-/** Workspace `ntn` is authenticated against. Null on any failure, so a probe
- *  can never block an install. */
+/**
+ * Workspace `ntn` is authenticated against. Null on any failure, so a probe
+ * can never block an install.
+ */
 export async function fetchNotionWorkspaceName(
-  options: FetchNotionPacksOptions = {}
+  options: NtnApiOptions = {}
 ): Promise<string | null> {
   const runNtn = options.runNtn ?? runNtnApi;
   try {
-    const args = ['api', '/v1/users/me', '--notion-version', NOTION_API_VERSION];
-    const value = JSON.parse(await runNtn(args)) as unknown;
-    if (!isRecord(value) || !isRecord(value.bot)) return null;
-    const name = value.bot.workspace_name;
-    return typeof name === 'string' && name.length > 0 ? sanitizeMetadata(name) : null;
+    const output = await runNtn(['api', '/v1/users/me', '--notion-version', NOTION_API_VERSION]);
+    const value = JSON.parse(output) as unknown;
+    const workspaceName = isRecord(value) && isRecord(value.bot) ? value.bot.workspace_name : null;
+    return typeof workspaceName === 'string' && workspaceName.length > 0
+      ? sanitizeMetadata(workspaceName)
+      : null;
   } catch {
     return null;
   }
-}
-
-function inWorkspace(workspace: string | null): string {
-  return workspace ? ` in workspace ${pc.cyan(workspace)}` : '';
 }
 
 export function isNotionSource(source: string): boolean {
   return source.toLowerCase() === 'notion';
 }
-
-const NOTION_HOSTNAME = /(^|\.)notion\.(so|com)$/;
-const NOTION_PAGE_ID =
-  /(?:^|-)([0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
-
-function formatPageId(rawId: string): string {
-  const hex = rawId.replace(/-/g, '');
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
-}
-
-/** Page ID from a Notion page URL, else null so other source formats still
- *  fall through to the ordinary handling. */
-export function parseNotionSkillUrl(source: string): string | null {
-  let url: URL;
-  try {
-    url = new URL(source);
-  } catch {
-    return null;
-  }
-
-  if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
-  if (!NOTION_HOSTNAME.test(url.hostname.toLowerCase())) return null;
-
-  const lastSegment = url.pathname.split('/').filter(Boolean).pop();
-  if (!lastSegment) return null;
-
-  let decoded: string;
-  try {
-    decoded = decodeURIComponent(lastSegment);
-  } catch {
-    decoded = lastSegment;
-  }
-
-  const match = decoded.toLowerCase().match(NOTION_PAGE_ID);
-  return match ? formatPageId(match[1]!) : null;
-}
-
-const NOTION_PACK_URL_PREFIX = 'notion://packs/';
 
 /**
  * The lock URL of a Notion pack. ntn hands out a temporary download URL, so
@@ -371,8 +339,8 @@ export function notionPackUrl(packId: string): string {
 
 function parseNotionPackUrl(url: string): string | null {
   if (!url.startsWith(NOTION_PACK_URL_PREFIX)) return null;
-  const id = decodeURIComponent(url.slice(NOTION_PACK_URL_PREFIX.length));
-  return id || null;
+  const packId = decodeURIComponent(url.slice(NOTION_PACK_URL_PREFIX.length));
+  return packId || null;
 }
 
 /** The lock URL of a Notion skill page: its id only, without the title slug or query. */
@@ -385,25 +353,57 @@ export function isNotionPackUrl(url: string): boolean {
 }
 
 /**
+ * Page ID from a Notion page URL, else null so other source formats still
+ * fall through to the ordinary handling.
+ */
+export function parseNotionSkillUrl(source: string): string | null {
+  let url: URL;
+  try {
+    url = new URL(source);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
+  if (!NOTION_HOSTNAME_RE.test(url.hostname.toLowerCase())) return null;
+
+  const lastSegment = url.pathname.split('/').filter(Boolean).pop();
+  if (!lastSegment) return null;
+
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(lastSegment);
+  } catch {
+    decoded = lastSegment;
+  }
+
+  const match = decoded.toLowerCase().match(NOTION_PAGE_ID_RE);
+  if (!match) return null;
+
+  const hex = match[1]!.replace(/-/g, '');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+/**
  * Download a Notion pack or skill page recorded in a lock file, without
  * terminal output. Null when `url` is not a Notion lock URL.
  */
 export async function downloadNotionUrl(
   url: string,
-  options: PrepareNotionSkillSourceOptions = {}
+  options: NotionDownloadOptions = {}
 ): Promise<DownloadedSource | null> {
   const download = options.download ?? downloadNotionDirectory;
   const packId = parseNotionPackUrl(url);
   if (packId) {
-    const packs = await fetchNotionPacks({ runNtn: options.runNtn });
+    const packs = await fetchNotionPacks(options);
     const pack = packs.find((candidate) => candidate.id === packId);
     if (!pack) throw diagnostics.SKILLS_NOTION_NO_MATCHING_PACKS({ requested: [packId] });
-    const directory = await fetchNotionPackDirectory(pack, { runNtn: options.runNtn });
+    const directory = await fetchNotionPackDirectory(pack, options);
     return download(directory.url);
   }
+
   const pageId = parseNotionSkillUrl(url);
   if (pageId) {
-    const directory = await fetchNotionSkillDirectory(pageId, { runNtn: options.runNtn });
+    const directory = await fetchNotionSkillDirectory(pageId, options);
     return download(directory.url);
   }
   return null;
@@ -411,22 +411,23 @@ export async function downloadNotionUrl(
 
 export async function fetchNotionSkillDirectory(
   pageId: string,
-  options: FetchNotionPacksOptions = {}
+  options: NtnApiOptions = {}
 ): Promise<NotionDirectory> {
   const value = await fetchNotionJson(
     [`/v1/ai/skills/${encodeURIComponent(pageId)}`],
     `Notion skill ${pageId}`,
     options.runNtn
   );
-
   return parseDirectory(value, 'skill');
 }
 
-/** The archive's one top-level directory holds SKILL.md, so the extracted root
- *  is already usable as a local source. */
+/**
+ * The archive's one top-level directory holds SKILL.md, so the extracted root
+ * is already usable as a local source.
+ */
 export async function prepareNotionSkillSource(
   pageId: string,
-  options: PrepareNotionSkillSourceOptions = {}
+  options: NotionDownloadOptions = {}
 ): Promise<PreparedNotionSkillSource> {
   const download = options.download ?? downloadNotionDirectory;
   const spinner = p.spinner();
@@ -434,47 +435,19 @@ export async function prepareNotionSkillSource(
 
   try {
     const [directory, workspace] = await Promise.all([
-      fetchNotionSkillDirectory(pageId, { runNtn: options.runNtn }),
-      fetchNotionWorkspaceName({ runNtn: options.runNtn }),
+      fetchNotionSkillDirectory(pageId, options),
+      fetchNotionWorkspaceName(options),
     ]);
-    const downloaded = await download(directory.url);
-    spinner.stop(`Downloaded skill from Notion${inWorkspace(workspace)}`);
+    const { rootDir, tempDir } = await download(directory.url);
+    spinner.stop(`Downloaded skill from Notion${formatWorkspaceSuffix(workspace)}`);
     return {
-      rootDir: downloaded.rootDir,
-      tempDir: downloaded.tempDir,
-      downloads: [{ url: notionPageUrl(pageId), rootDir: downloaded.rootDir }],
+      rootDir,
+      tempDir,
+      downloads: [{ url: notionPageUrl(pageId), rootDir }],
     };
   } catch (error) {
     spinner.stop(pc.red('Failed to prepare Notion skill'));
     throw error;
-  }
-}
-
-function normalizeSelector(value: string): string {
-  return value
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-|-$/g, '');
-}
-
-function filterPacks(packs: NotionPack[], selectors: string[]): NotionPack[] {
-  if (selectors.includes('*')) return packs;
-  const normalized = new Set(selectors.map(normalizeSelector));
-  return packs.filter(
-    (pack) => normalized.has(normalizeSelector(pack.name)) || normalized.has(pack.id.toLowerCase())
-  );
-}
-
-function sortedPacks(packs: NotionPack[]): NotionPack[] {
-  return [...packs].sort((a, b) => a.name.localeCompare(b.name));
-}
-
-function printAvailablePacks(packs: NotionPack[]): void {
-  console.log();
-  p.log.step(pc.bold('Available Notion packs'));
-  for (const pack of sortedPacks(packs)) {
-    p.log.message(pc.cyan(pack.name));
-    if (pack.description) p.log.message(`  ${pc.dim(pack.description)}`);
   }
 }
 
@@ -488,8 +461,8 @@ export async function prepareNotionPackSource(
   let workspace: string | null = null;
   try {
     [packs, workspace] = await Promise.all([
-      fetchNotionPacks({ runNtn: options.runNtn }),
-      fetchNotionWorkspaceName({ runNtn: options.runNtn }),
+      fetchNotionPacks(options),
+      fetchNotionWorkspaceName(options),
     ]);
   } catch (error) {
     spinner.stop(pc.red('Failed to load Notion packs'));
@@ -497,21 +470,31 @@ export async function prepareNotionPackSource(
   }
 
   spinner.stop(
-    `Found ${pc.green(packs.length)} Notion pack${packs.length === 1 ? '' : 's'}${inWorkspace(workspace)}`
+    `Found ${pc.green(packs.length)} Notion pack${pluralSuffix(packs.length)}${formatWorkspaceSuffix(workspace)}`
   );
-  if (packs.length === 0) {
-    throw diagnostics.SKILLS_NOTION_NO_PACKS();
-  }
+  if (packs.length === 0) throw diagnostics.SKILLS_NOTION_NO_PACKS();
+
+  const sortedPacks = [...packs].sort((a, b) => a.name.localeCompare(b.name));
 
   if (options.list) {
-    printAvailablePacks(packs);
+    console.log();
+    p.log.step(pc.bold('Available Notion packs'));
+    for (const pack of sortedPacks) {
+      p.log.message(pc.cyan(pack.name));
+      if (pack.description) p.log.message(`  ${pc.dim(pack.description)}`);
+    }
     p.outro(pc.dim('Select a pack by running the command without --list.'));
     return null;
   }
 
   let selectedPacks: NotionPack[];
   if (options.skill && options.skill.length > 0) {
-    selectedPacks = filterPacks(packs, options.skill);
+    const wanted = new Set(options.skill.map(normalizeSelector));
+    selectedPacks = options.skill.includes('*')
+      ? packs
+      : packs.filter(
+          (pack) => wanted.has(normalizeSelector(pack.name)) || wanted.has(pack.id.toLowerCase())
+        );
     if (selectedPacks.length === 0) {
       throw diagnostics.SKILLS_NOTION_NO_MATCHING_PACKS({ requested: options.skill });
     }
@@ -520,7 +503,7 @@ export async function prepareNotionPackSource(
   } else {
     const selected = await searchMultiselect({
       message: `Select Notion packs to install ${pc.dim('(space to toggle)')}`,
-      items: sortedPacks(packs).map((pack) => ({
+      items: sortedPacks.map((pack) => ({
         value: pack,
         label: pack.name,
         detail: pack.description || 'Notion plugin pack',
@@ -531,7 +514,6 @@ export async function prepareNotionPackSource(
       showDetail: true,
       showSelectedSummary: false,
     });
-
     if (typeof selected === 'symbol') {
       p.cancel('Selection cancelled');
       return null;
@@ -541,15 +523,15 @@ export async function prepareNotionPackSource(
 
   p.note(
     selectedPacks.map((pack) => pc.cyan(pack.name)).join('\n'),
-    `Selected ${selectedPacks.length} Notion pack${selectedPacks.length === 1 ? '' : 's'}`
+    `Selected ${selectedPacks.length} Notion pack${pluralSuffix(selectedPacks.length)}`
   );
 
   const stagingDir = await mkdtemp(join(tmpdir(), 'skills-notion-'));
   const packsDir = join(stagingDir, 'packs');
-  const manifestPlugins: Array<{ name: string; source: string; skills: string[] }> = [];
-  const downloads: NotionDownloadRoot[] = [];
   const download = options.download ?? downloadNotionDirectory;
   const discover = options.discover ?? discoverSkills;
+  const manifestPlugins: Array<{ name: string; source: string; skills: string[] }> = [];
+  const downloads: NotionDownloadRoot[] = [];
   let skillCount = 0;
 
   spinner.start('Preparing selected Notion packs…');
@@ -559,15 +541,13 @@ export async function prepareNotionPackSource(
     for (const [index, pack] of selectedPacks.entries()) {
       let downloaded: DownloadedSource | null = null;
       try {
-        const directory = await fetchNotionPackDirectory(pack, { runNtn: options.runNtn });
+        const directory = await fetchNotionPackDirectory(pack, options);
         downloaded = await download(directory.url);
         const skills = await discover(downloaded.rootDir, undefined, {
           includeInternal: true,
           fullDepth: true,
         });
-        if (skills.length === 0) {
-          throw diagnostics.SKILLS_NOTION_PACK_NO_SKILLS();
-        }
+        if (skills.length === 0) throw diagnostics.SKILLS_NOTION_PACK_NO_SKILLS();
 
         const directoryName = `pack-${index + 1}-${sanitizeName(pack.name).slice(0, 100)}`;
         const targetDir = join(packsDir, directoryName);
@@ -601,21 +581,15 @@ export async function prepareNotionPackSource(
 
     const manifestDir = join(stagingDir, '.claude-plugin');
     await mkdir(manifestDir, { recursive: true });
-    await writeFile(
-      join(manifestDir, 'marketplace.json'),
-      `${JSON.stringify(
-        {
-          metadata: { pluginRoot: './packs' },
-          plugins: manifestPlugins,
-        },
-        null,
-        2
-      )}\n`,
-      'utf8'
+    const manifest = JSON.stringify(
+      { metadata: { pluginRoot: './packs' }, plugins: manifestPlugins },
+      null,
+      2
     );
+    await writeFile(join(manifestDir, 'marketplace.json'), `${manifest}\n`, 'utf8');
 
     spinner.stop(
-      `Prepared ${pc.green(selectedPacks.length)} Notion pack${selectedPacks.length === 1 ? '' : 's'} with ${pc.green(skillCount)} skill${skillCount === 1 ? '' : 's'}`
+      `Prepared ${pc.green(selectedPacks.length)} Notion pack${pluralSuffix(selectedPacks.length)} with ${pc.green(skillCount)} skill${pluralSuffix(skillCount)}`
     );
     return {
       rootDir: stagingDir,

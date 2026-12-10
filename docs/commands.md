@@ -24,6 +24,9 @@ npx skills add owner/repo@v1.2.3 --skill my-skill
 # Full GitHub URL
 npx skills add https://github.com/vercel-labs/agent-skills
 
+# Select a skill from a well-known pack
+npx skills add 'https://vercel.com#@deploy-to-vercel'
+
 # Direct path to a skill in a repo
 npx skills add https://github.com/vercel-labs/agent-skills/tree/main/skills/web-design-guidelines
 
@@ -36,6 +39,9 @@ npx skills add https://dev.azure.com/org/project/_git/repo?path=/skills/web-desi
 
 # Any git URL
 npx skills add git@github.com:vercel-labs/agent-skills.git
+
+# A website that publishes /.well-known/agent-skills/index.json (https:// is optional)
+npx skills add example.com
 
 # Local path
 npx skills add ./my-local-skills
@@ -77,6 +83,9 @@ For GitHub tree lookups, `skills` first tries the API anonymously, then an expli
 | `-y, --yes`               | Skip all confirmation prompts                                                                                                                               |
 | `--all`                   | Install all skills to all agents without prompts                                                                                                            |
 | `-q, --quiet`             | Suppress informational output                                                                                                                               |
+| `--bypass-audit`          | Skip skills.sh security audit checks                                                                                                                        |
+| `--gitignore`             | Add project-scoped installed skill paths to `.gitignore` (skips target folders already ignored)                                                             |
+| `--no-gitignore`          | Do not modify `.gitignore` (overrides `gitignore: always` in config)                                                                                        |
 
 ### Examples
 
@@ -126,7 +135,7 @@ npx skills add vercel-labs/json-render --skill shadcn --rename json-render-shadc
 
 The new name is used for the skill folder, the lock file key, and the `name` field in the installed `SKILL.md`, so agents invoke the skill by the new name. The name must contain only lowercase letters, digits, `.`, `_`, and `-`. `--rename` works with one skill only: select it with `--skill` or `<source>@<skill>`.
 
-The lock entry records the original name in `skillName`. `skills update`, `skills check`, `skills experimental_install`, and `skills experimental_sync` use it to find the skill in its source, and keep the new name. `skills list` shows the original name next to the source. To go back to the original name, remove the renamed skill and add it again without `--rename`.
+The lock entry records the original name in `skillName`. `skills update`, `skills check`, `skills install`, and `skills sync` use it to find the skill in its source, and keep the new name. `skills list` shows the original name next to the source. To go back to the original name, remove the renamed skill and add it again without `--rename`.
 
 ### Installation Scope
 
@@ -154,6 +163,8 @@ npx skills use vercel-labs/agent-skills --skill web-design-guidelines --agent cl
 ```
 
 `skills use` resolves sources the same way as `skills add`, writes the selected skill files to a temporary directory, and prints only the generated prompt to stdout unless `--agent` is provided. With `--agent`, it starts one supported agent interactively with the generated prompt.
+
+Before that, a skill from a public GitHub repository that the security audits on [skills.sh](https://skills.sh) flag is reported on stderr with finding details and direct review links, as `skills add` and `skills update` show. When `--agent` is used in an interactive terminal, `skills use` asks before starting the agent. Pass `--bypass-audit` (or set `DO_NOT_TRACK=1` / `DISABLE_TELEMETRY=1`) to skip security audit checks.
 
 ## `skills list`
 
@@ -233,8 +244,10 @@ npx skills update -p -y --discover
 | `-g, --global`  | Only update global skills                                                 |
 | `-p, --project` | Only update project skills                                                |
 | `-y, --yes`     | Skip scope prompt (auto-detect: project if in a project dir, else global) |
+| `--source`      | Only check or update skills from this lock source (`owner/repo` or URL)   |
 | `--prune`       | Remove verified, unchanged project skills deleted upstream                |
 | `--discover`    | Install new skills from tracked Git sources                               |
+| `--bypass-audit`| Skip skills.sh security audit checks                                      |
 | `[skills...]`   | Update specific skills by name instead of all                             |
 
 `--discover` uses the regular `add` search to find new skills in tracked Git sources at their
@@ -246,7 +259,7 @@ showing their existing installation suggestion; direct downloads are not scanned
 
 A skill installed from a direct download is downloaded again and reinstalled when its content hash differs from the lock, or when its folder is missing.
 
-After updating, a skill from a public GitHub repository that the security audits on [skills.sh](https://skills.sh) flag (medium risk or higher, or Socket alerts) is listed with a link to its audit page. `DISABLE_TELEMETRY=1` turns these audit requests off.
+Before reinstalling, `skills update` checks each update from a public GitHub repository against the security audits on [skills.sh](https://skills.sh). When they flag it (medium risk or higher, Socket alerts, or a warn/fail status), it shows the finding details and review links and asks before installing that skill. With `-y`, or without a terminal, it installs the update and shows the warning. Pass `--bypass-audit` (or set `DO_NOT_TRACK=1` / `DISABLE_TELEMETRY=1`) to skip these audit checks.
 
 Run `npx skills update -p -y --prune` to remove verified, unchanged project skills deleted upstream.
 The option only removes project skills when the original Git commit is available and every
@@ -315,22 +328,18 @@ the lock does not track, such as skills you wrote by hand, are listed as
 skipped and never deleted. To remove one of them, name it:
 `npx skills remove my-skill`.
 
-## Experimental commands
-
-These commands are still experimental. Their names, options, and behavior may change.
-
 <a id="skills-sync"></a>
 
-### `skills experimental_sync`
+## `skills sync`
 
-Sync skills from npm packages and `package.json` declarations. `sync` remains
-supported as a compatibility alias for users of skills@1.7.3.
+Sync skills from npm packages and `package.json` declarations. Before 1.9 this
+command was `skills experimental_sync`, which remains supported as an alias.
 
 Install a package that ships skills, then sync them into your project:
 
 ```bash
 npm install -D skills agent-browser
-npx skills experimental_sync -y
+npx skills sync -y
 ```
 
 Sync reads installed dependencies declared in your project's `package.json`, including
@@ -344,7 +353,7 @@ The `.agents/skills/` directory is the shared location. Selecting Claude Code al
 creates links under `.claude/skills/` pointing to the shared skills:
 
 ```bash
-npx skills experimental_sync -a claude-code -y
+npx skills sync -a claude-code -y
 ```
 
 Outside an agent, sync detects installed agents. When run inside a coding agent,
@@ -358,7 +367,7 @@ To run sync after dependency installation, add a `prepare` script:
 ```json
 {
   "scripts": {
-    "prepare": "skills experimental_sync -y"
+    "prepare": "skills sync -y"
   }
 }
 ```
@@ -399,13 +408,29 @@ When two skills share a name, sync applies these rules in order:
 | `--no-remote`             | Skip installing and removing remote skills                  |
 | `--include <patterns...>` | Include skills by package or `package#skill` pattern        |
 | `--exclude <patterns...>` | Exclude skills by package or `package#skill` pattern        |
-| `-r, --recursive`         | Also read dependencies of workspace packages                |
-| `--frozen-lockfile`       | Fail instead of changing `skills-lock.json` (default in CI) |
-| `--no-frozen-lockfile`    | Allow `skills-lock.json` to change in CI                    |
+| `-r, --recursive`         | Also read dependencies of workspace packages                                     |
+| `--frozen-lockfile`       | Fail instead of changing `skills-lock.json` (default in CI)                      |
+| `--no-frozen-lockfile`    | Allow `skills-lock.json` to change in CI                                         |
+| `--gitignore [mode]`      | Manage `.gitignore` for synced skills: `auto`, `always`, `never` (default `auto`) |
+| `--no-gitignore`          | Do not modify `.gitignore`                                                       |
 
 The include/exclude filters apply to both packaged and remote skills. For remote
 skills, the package pattern matches the package declaring the entry (`.` for the
 project's own field). Eve always receives copies because it rewrites skill frontmatter.
+
+By default (`--gitignore auto`), sync maintains a `# skills:start` / `# skills:end`
+section in `.gitignore` with the vendored skill paths when running inside a Git
+repository or when `.gitignore` already exists. If a target folder (such as
+`.agents/skills/` or `.claude/skills/`) is already ignored by existing `.gitignore`
+rules, sync skips appending entries under it. Stale entries are removed when synced
+skills are pruned, while existing entries for other agents remain intact for active
+skills so teammates using different agents do not conflict. Pass `--gitignore` (or
+`--gitignore always`) to manage `.gitignore` even outside a Git repository, or
+`--no-gitignore` (`--gitignore never`) to leave `.gitignore` untouched. You can
+also configure the default in `skills.config.yaml` via `gitignore: auto | always | false`
+(with `gitignore: always` also enabling automatic `.gitignore` updates for
+project-scoped `skills add`). Under `--frozen-lockfile`, `auto` mode leaves
+`.gitignore` unchanged.
 
 With `--frozen-lockfile`, sync installs only what `skills-lock.json` already records.
 It exits with code 1 and changes nothing when a packaged skill is missing from the
@@ -427,14 +452,19 @@ so the check can fail when the source moves on.
 Sync without `--frozen-lockfile` does not add the `commit` for a skill that
 is already installed, because it leaves installed remote skills as they are.
 
-### Restore skills from the project lock file
+<a id="skills-install"></a>
+
+## `skills install`
+
+Restore skills from the project lock file:
 
 ```bash
-npx skills experimental_install
+npx skills install
 ```
 
-`skills install` and `skills i` without a source are aliases for this command. With
-a source, they behave like `skills add`.
+`skills i` is an alias. With a source, `skills install` behaves like `skills add`.
+Before 1.9 this command was `skills experimental_install`, which remains supported
+as an alias.
 
 Restore supported sources recorded in `skills-lock.json` into `.agents/skills/` and
 link them into agent directories. Skills already in `.agents/skills/` whose files match
@@ -465,3 +495,38 @@ not installed, or when its files did not match the version 1 hash. A source whos
 left untouched, and the command exits with code 1. A missing or empty lock is also
 an error. This is the default in CI; pass `--no-frozen-lockfile` to refresh the lock
 from CI instead.
+
+## `skills config`
+
+View, edit, and validate local (`./skills.config.yaml`) and global (`$XDG_CONFIG_HOME/skills/config.yaml`, fallback `~/.config/skills/config.yaml`) YAML configuration.
+
+Precedence is: `CLI flags > Env vars > Local config > Global config > Defaults`.
+
+Write/edit subcommands target local `./skills.config.yaml` by default; pass `-g` / `--global` to target the global config (mirroring `git config`). Global-only keys (`scope`, `telemetry`, `audit`) are ignored with a warning if placed in local config.
+
+```bash
+# Show effective merged config with source origin (local / global / env / default)
+npx skills config
+npx skills config list [--local | --global] [--json]
+
+# Read one key (dot-notation for nested keys)
+npx skills config get mode
+npx skills config get agents.default
+
+# Write or remove keys (preserves YAML comments)
+npx skills config set mode copy
+npx skills config set -g scope global
+npx skills config set gitignore always
+npx skills config set -g audit.exclude acme-org/internal-skills
+npx skills config set agents.default claude-code codex
+npx skills config unset mode
+
+# Create a starter file, open in $VISUAL/$EDITOR, print paths, or validate strictly
+npx skills config init [--local | -g]
+npx skills config edit [--local | -g]
+npx skills config path [--local | -g]
+npx skills config validate [--local | -g]
+```
+
+Pass `--no-config` (or set `SKILLS_NO_CONFIG=1`) to ignore config files for a single run, or set `SKILLS_CONFIG=<path>` to load one explicit YAML config file.
+

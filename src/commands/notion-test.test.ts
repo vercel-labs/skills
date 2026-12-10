@@ -140,6 +140,42 @@ describe('Notion pack prototype', () => {
     expect(packs.map((pack) => pack.name)).toEqual(['Weekly Metrics Review']);
   });
 
+  it.each([
+    'data:text/plain,hello',
+    'file:///etc/hosts',
+    'http://downloads.example/company-wide.tgz',
+  ])('rejects the directory URL %s', async (url) => {
+    const pack: NotionPack = {
+      id: 'pack',
+      name: 'Company-wide',
+      description: '',
+      version_id: 'a'.repeat(64),
+    };
+    const runNtn = vi.fn<NtnRunner>(async () =>
+      JSON.stringify({ id: pack.id, version_id: pack.version_id, url })
+    );
+
+    await expect(fetchNotionPackDirectory(pack, { runNtn })).rejects.toThrow(
+      'directory response is invalid'
+    );
+  });
+
+  it('allows loopback http directory URLs', async () => {
+    const pack: NotionPack = {
+      id: 'pack',
+      name: 'Company-wide',
+      description: '',
+      version_id: 'a'.repeat(64),
+    };
+    const runNtn = vi.fn<NtnRunner>(async () =>
+      JSON.stringify({ id: pack.id, version_id: pack.version_id, url: 'http://127.0.0.1:1/x.tgz' })
+    );
+
+    await expect(fetchNotionPackDirectory(pack, { runNtn })).resolves.toMatchObject({
+      url: 'http://127.0.0.1:1/x.tgz',
+    });
+  });
+
   it('percent-encodes opaque pack IDs for lazy directory lookup', async () => {
     const pack: NotionPack = {
       id: '>tO?',

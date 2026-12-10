@@ -1,65 +1,12 @@
 import { createHash } from 'crypto';
-import { lstat, readdir, readFile } from 'fs/promises';
-import { join, posix, relative } from 'path';
+import { lstat, readdir, readFile, realpath } from 'fs/promises';
+import { join, posix, relative, sep } from 'path';
 
 /**
  * Repo-level config file that describes a repo's skills to skills.sh.
  * The CLI reads its optional `paths` field to find extra skill containers.
  */
 export const SKILLS_SH_CONFIG_FILE = 'skills.sh.json';
-
-/**
- * Parse the `paths` field of a skills.sh.json file into normalized,
- * repo-relative POSIX paths (e.g. "./tools/skills/" -> "tools/skills").
- *
- * Entries follow the same rules as plugin manifest paths: they must start
- * with './' and stay inside the repo. Entries pointing at the repo root are
- * dropped because the root is already searched. Invalid JSON, a missing
- * field, or invalid entries are ignored so discovery behaves as if the file
- * didn't exist.
- */
-export function parseSkillsShPaths(content: string): string[] {
-  let config: unknown;
-  try {
-    config = JSON.parse(content);
-  } catch {
-    return [];
-  }
-
-  if (typeof config !== 'object' || config === null || Array.isArray(config)) return [];
-  const paths = (config as { paths?: unknown }).paths;
-  if (!Array.isArray(paths)) return [];
-
-  const result: string[] = [];
-  for (const entry of paths) {
-    if (typeof entry !== 'string' || !entry.startsWith('./')) continue;
-    // Backslashes are not separators on POSIX, so reject them instead of
-    // letting Windows treat "./a\\..\\.." as a traversal.
-    if (entry.includes('\\')) continue;
-
-    const normalized = posix.normalize(entry).replace(/\/+$/, '');
-    if (normalized === '.' || normalized === '' || normalized === '..') continue;
-    if (normalized.startsWith('../') || posix.isAbsolute(normalized)) continue;
-
-    if (!result.includes(normalized)) result.push(normalized);
-  }
-  return result;
-}
-
-/**
- * Read skills.sh.json from `basePath` and return the absolute skill
- * container directories it declares. Returns [] when the file is missing
- * or invalid.
- */
-export async function getSkillsShSearchDirs(basePath: string): Promise<string[]> {
-  let content: string;
-  try {
-    content = await readFile(join(basePath, SKILLS_SH_CONFIG_FILE), 'utf-8');
-  } catch {
-    return [];
-  }
-  return parseSkillsShPaths(content).map((path) => join(basePath, path));
-}
 
 // Mirrors how skills.sh reads a skill folder and hashes it for pack pins.
 // Keep in sync with the leaderboard's lib/telemetry/github-tarball.ts (file
@@ -83,23 +30,87 @@ const EXCLUDED_SEGMENTS = new Set([
   'venv',
 ]);
 
-function extname(path: string): string {
-  const base = path.toLowerCase().split('/').pop() ?? '';
-  const index = base.lastIndexOf('.');
-  return index === -1 ? '' : base.slice(index);
+/** The root path of the skills.sh Pack containing this URL. */
+export function getSkillsShPackPath({ hostname, pathname }: URL): string | undefined {
+  if (hostname !== 'skills.sh' && hostname !== 'www.skills.sh') return undefined;
+  return pathname.match(/^\/p\/[^/]+/)?.[0];
 }
 
-async function collect(root: string, dir: string, out: Array<{ path: string; contents: string }>) {
-  for (const entry of await readdir(dir)) {
-    const full = join(dir, entry);
+/**
+ * Parse the `paths` field of a skills.sh.json file into normalized,
+ * repo-relative POSIX paths (e.g. "./tools/skills/" -> "tools/skills").
+ *
+ * Entries follow plugin manifest rules: they must start with './' and stay
+ * inside the repo. Repo-root entries are dropped because the root is already
+ * searched. Invalid JSON, missing fields, or invalid entries are ignored.
+ */
+export function parseSkillsShPaths(content: string): string[] {
+  let config: unknown;
+  try {
+    config = JSON.parse(content);
+  } catch {
+    return [];
+  }
+
+  if (!config || typeof config !== 'object' || Array.isArray(config)) return [];
+  const paths = (config as { paths?: unknown }).paths;
+  if (!Array.isArray(paths)) return [];
+
+  const result: string[] = [];
+  for (const entry of paths) {
+    // Backslashes are not separators on POSIX; reject them so Windows cannot
+    // treat "./a\\..\\.." as a path traversal.
+    if (typeof entry !== 'string' || !entry.startsWith('./') || entry.includes('\\')) continue;
+
+    const normalized = posix.normalize(entry).replace(/\/+$/, '');
+    if (!normalized || normalized === '.' || normalized === '..') continue;
+    if (normalized.startsWith('../') || posix.isAbsolute(normalized)) continue;
+
+    if (!result.includes(normalized)) result.push(normalized);
+  }
+  return result;
+}
+
+/**
+ * Read skills.sh.json from `basePath` and return the absolute skill container
+ * directories it declares. Returns [] when missing, invalid, or outside `basePath`.
+ */
+export async function getSkillsShSearchDirs(basePath: string): Promise<string[]> {
+  try {
+    const [realBase, realConfig] = await Promise.all([
+      realpath(basePath),
+      realpath(join(basePath, SKILLS_SH_CONFIG_FILE)),
+    ]);
+    const basePrefix = realBase.endsWith(sep) ? realBase : realBase + sep;
+    if (realConfig !== realBase && !realConfig.startsWith(basePrefix)) return [];
+    const content = await readFile(realConfig, 'utf-8');
+    return parseSkillsShPaths(content).map((dir) => join(basePath, dir));
+  } catch {
+    return [];
+  }
+}
+
+function getExtension(path: string): string {
+  const baseName = path.toLowerCase().split('/').pop() ?? '';
+  const dotIndex = baseName.lastIndexOf('.');
+  return dotIndex === -1 ? '' : baseName.slice(dotIndex);
+}
+
+async function collectFiles(
+  rootDir: string,
+  currentDir: string,
+  out: Array<{ path: string; contents: string }>
+): Promise<void> {
+  for (const entry of await readdir(currentDir)) {
+    const fullPath = join(currentDir, entry);
     // lstat: symlinks are skipped, as skills.sh only reads regular files.
-    const info = await lstat(full);
+    const info = await lstat(fullPath);
     if (info.isDirectory()) {
-      if (!EXCLUDED_SEGMENTS.has(entry)) await collect(root, full, out);
+      if (!EXCLUDED_SEGMENTS.has(entry)) await collectFiles(rootDir, fullPath, out);
     } else if (info.isFile()) {
-      const path = relative(root, full).split('\\').join('/');
-      if (BINARY_EXTENSIONS.has(extname(path))) continue;
-      out.push({ path, contents: (await readFile(full)).toString('utf8') });
+      const relativePath = relative(rootDir, fullPath).split('\\').join('/');
+      if (BINARY_EXTENSIONS.has(getExtension(relativePath))) continue;
+      out.push({ path: relativePath, contents: (await readFile(fullPath)).toString('utf8') });
     }
   }
 }
@@ -109,7 +120,7 @@ export async function collectSkillsShFiles(
   dir: string
 ): Promise<Array<{ path: string; contents: string }>> {
   const files: Array<{ path: string; contents: string }> = [];
-  await collect(dir, dir, files);
+  await collectFiles(dir, dir, files);
   return files;
 }
 
@@ -121,15 +132,12 @@ export async function collectSkillsShFiles(
  */
 export function computeSkillsShTreeHash(files: Array<{ path: string; contents: string }>): string {
   const sorted = [...files].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-  const hash = createHash('sha256');
-  hash.update(`skills-sh-tree-v2\n${sorted.length}\n`);
+  const hash = createHash('sha256').update(`skills-sh-tree-v2\n${sorted.length}\n`);
   for (const file of sorted) {
-    const path = Buffer.from(file.path, 'utf8');
-    const contents = Buffer.from(file.contents, 'utf8');
-    hash.update(`${path.length}\n`);
-    hash.update(path);
-    hash.update(`${contents.length}\n`);
-    hash.update(contents);
+    const pathBytes = Buffer.from(file.path, 'utf8');
+    const contentBytes = Buffer.from(file.contents, 'utf8');
+    hash.update(`${pathBytes.length}\n`).update(pathBytes);
+    hash.update(`${contentBytes.length}\n`).update(contentBytes);
   }
   return hash.digest('hex');
 }

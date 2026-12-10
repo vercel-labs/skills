@@ -8,6 +8,11 @@ import * as tar from 'tar';
 vi.mock('../src/utils/telemetry.ts', () => ({
   track: vi.fn(),
   setVersion: vi.fn(),
+  isEnabled: vi.fn(() => false),
+}));
+
+vi.mock('../src/security/audit.ts', async (importActual) => ({
+  ...(await importActual<typeof import('../src/security/audit.ts')>()),
   fetchAuditData: vi.fn().mockResolvedValue(null),
 }));
 
@@ -36,14 +41,14 @@ describe('direct downloads in the lock', () => {
   let served: Map<string, Uint8Array | string>;
   let output: string[];
 
-  function packArchive(files: Record<string, string>): Uint8Array {
+  async function packArchive(files: Record<string, string>): Promise<Uint8Array> {
     const src = join(root, `archive-${Math.random().toString(36).slice(2)}`);
     for (const [path, content] of Object.entries(files)) {
       mkdirSync(join(src, 'pack', path, '..'), { recursive: true });
       writeFileSync(join(src, 'pack', path), content);
     }
     const file = join(src, 'pack.tgz');
-    tar.c({ gzip: true, file, cwd: src, sync: true }, ['pack']);
+    await tar.c({ gzip: true, file, cwd: src }, ['pack']);
     return new Uint8Array(readFileSync(file));
   }
 
@@ -117,7 +122,7 @@ describe('direct downloads in the lock', () => {
   it('locks each skill of an archive by its path inside the archive', async () => {
     served.set(
       ARCHIVE_URL,
-      packArchive({
+      await packArchive({
         'skills/alpha/SKILL.md': skillMd('alpha'),
         'skills/beta/SKILL.md': skillMd('beta'),
       })

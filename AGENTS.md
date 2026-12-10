@@ -13,13 +13,13 @@ This file provides guidance to AI coding agents working on the `skills` CLI code
 | `skills`                      | Show banner with available commands                 |
 | `skills add <pkg>`            | Install skills from git repos, URLs, or local paths |
 | `skills use <pkg>@<skill>`    | Use one skill without installing                    |
-| `skills experimental_install` | Restore skills from skills-lock.json                |
-| `skills experimental_sync`    | Sync skills from node_modules into agent dirs       |
+| `skills install`              | Restore skills from skills-lock.json                |
+| `skills sync`                 | Sync skills from node_modules into agent dirs       |
 | `skills list`                 | List installed skills (alias: `ls`)                 |
 | `skills update [skills...]`   | Update skills to latest versions                    |
 | `skills init [name]`          | Create a new SKILL.md template                      |
 
-Aliases: `skills a` works for `add`. `skills i`, `skills install` (no args) restore from `skills-lock.json`. `skills ls` works for `list`. `skills experimental_install` restores from `skills-lock.json`. `skills experimental_sync` reads skills from npm dependencies (`sync` remains a compatibility alias).
+Aliases: `skills a` works for `add`. `skills i` works for `install`; with a source, `install` behaves like `add`. `skills ls` works for `list`. The pre-1.9 names `experimental_install` and `experimental_sync` remain compatibility aliases for `install` and `sync`.
 
 ## Architecture
 
@@ -111,7 +111,7 @@ e2e/                 # Production e2e: packed tarball vs. live sources (`pnpm te
 ├── well-known.e2e.ts # https://vercel.com discovery index
 ├── rename.e2e.ts    # add --rename kept through update, restore, list, API
 ├── notion.e2e.ts    # Stub `ntn` on PATH + local archive server
-└── npm.e2e.ts       # experimental_sync with registry and tarball packages
+└── npm.e2e.ts       # sync with registry and tarball packages
 
 __snapshots__/tsnapi/          # Public API snapshot, checked by every build
 ```
@@ -121,7 +121,7 @@ __snapshots__/tsnapi/          # Public API snapshot, checked by every build
 ### How `skills check` and `skills update` Work
 
 1. Read `~/.agents/.skill-lock.json` for installed skills
-2. Filter to GitHub-backed skills that have both `skillFolderHash` and `skillPath`
+2. Filter to Git-backed skills that have `skillPath`. A missing `skillFolderHash` marks an entry migrated from an older lock; it is checked and the hash is filled in on the first update.
 3. For each skill, call `fetchSkillFolderHash(source, skillPath, token)`. Tree requests start anonymously, then use an explicit `GITHUB_TOKEN`/`GH_TOKEN`, then `gh api` without exporting the GitHub CLI credential.
 4. `fetchSkillFolderHash` calls the GitHub Trees API (`/git/trees/<branch>?recursive=1` for `main`, then `master` fallback); update checks fall back to an authenticated Git clone when API access is unavailable.
 5. Compare latest folder tree SHA with lock file `skillFolderHash`; mismatch means update available
@@ -132,16 +132,16 @@ __snapshots__/tsnapi/          # Public API snapshot, checked by every build
 
 The lock file format is v3. Key field: `skillFolderHash` (GitHub tree SHA for the skill folder).
 
-If reading an older lock file version, it's wiped. Users must reinstall skills to populate the new format.
+v1 and v2 locks are migrated on read. Entries keep their source, path, and timestamps, and gain an empty `skillFolderHash`. The first `update` fills in the hash for Git-backed entries; entries without a `skillPath` are reported as not checkable instead of being dropped.
 
 ## Key Integration Points
 
-| Feature                    | Implementation                                                     |
-| -------------------------- | ------------------------------------------------------------------ |
-| `skills add`               | `src/commands/add/` - full implementation                          |
-| `skills experimental_sync` | `src/commands/sync.ts` - crawl node_modules                        |
-| `skills check`             | `src/cli.ts` + `fetchSkillFolderHash` in `src/lock/global.ts`      |
-| `skills update`            | `src/commands/update/` hash compare + reinstall via `add/pipeline` |
+| Feature         | Implementation                                                     |
+| --------------- | ------------------------------------------------------------------ |
+| `skills add`    | `src/commands/add/` - full implementation                          |
+| `skills sync`   | `src/commands/sync.ts` - crawl node_modules                        |
+| `skills check`  | `src/cli.ts` + `fetchSkillFolderHash` in `src/lock/global.ts`      |
+| `skills update` | `src/commands/update/` hash compare + reinstall via `add/pipeline` |
 
 ## Public API
 
@@ -190,7 +190,7 @@ pnpm build
 
 # Test locally
 pnpm dev add vercel-labs/agent-skills --list
-pnpm dev experimental_sync
+pnpm dev sync
 pnpm dev check
 pnpm dev update
 pnpm dev init my-skill
@@ -235,6 +235,15 @@ pnpm format:check
 
 CI will fail if code is not properly formatted.
 
+## Commits and Pull Requests
+
+- **Verified GPG signatures required**: This repository requires verified GPG-signed commits for all commits and pull requests. Unsigned PRs cannot be merged.
+- **Verify signing before sending a PR**: Help users verify that GPG signing is configured and their commits are signed before opening a PR (for example, checking `git config --get commit.gpgsign`, `git config --get user.signingkey`, and `git log --show-signature`). If GPG signing is not set up or commits are unsigned, warn the user to set up verified GPG signing before sending a PR.
+- **Conventional Commits**: Use [Conventional Commits](https://www.conventionalcommits.org/) for commit messages and PR titles (for example, `feat(scope): ...`, `fix(scope): ...`, `refactor(scope): ...`, `docs: ...`, `test: ...`, `chore: ...`).
+- **Atomic commits**: Use atomic commits where each commit represents a single, self-contained logical change.
+- **Minimal, atomic PRs**: Keep each PR focused on atomic features or fixes with the minimal changes possible, avoiding unrelated changes.
+- **Verify and self-review before sending a PR**: Run the relevant checks (build, type-check, formatting, and tests) and self-review the diff before opening a PR.
+
 ## Publishing
 
 ```bash
@@ -246,6 +255,10 @@ npm publish
 ```
 
 ## Adding a New Agent
+
+Before adding a new agent, consider recommending that the upstream agent support the universal `.agents/skills` directory (`~/.agents/skills` globally), which works naturally with the `skills` CLI without requiring a dedicated agent entry.
+
+If a dedicated agent entry is still needed:
 
 1. Add the agent definition to `src/agents/definitions.ts`
 2. Run `pnpm run -C scripts validate-agents.ts` to validate

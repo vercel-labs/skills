@@ -588,6 +588,105 @@ describe('sync command', () => {
       expect(existsSync(join(testDir, '.claude', 'skills', 'gone'))).toBe(false);
     });
 
+    it('keeps a skills/<name> folder sync did not write', () => {
+      syncThenRemoveDependency();
+      // OpenClaw's project skills dir is `skills/`, an ordinary repo folder.
+      const own = join(testDir, 'skills', 'gone');
+      writeSkill(own, 'gone');
+      writeFileSync(join(own, 'notes.md'), 'my work');
+
+      const result = sync();
+
+      expect(readFileSync(join(own, 'notes.md'), 'utf-8')).toBe('my work');
+      expect(result.stderr).toContain('SKILLS_REMOVE_UNMANAGED_DIR_KEPT');
+      expect(existsSync(canonical('gone'))).toBe(false);
+      expect(readLock().skills.gone).toBeUndefined();
+    });
+
+    it('removes an unmodified copy sync made in skills/<name>', () => {
+      syncThenRemoveDependency('-a', 'openclaw', '--copy');
+      expect(lstatSync(join(testDir, 'skills', 'gone')).isDirectory()).toBe(true);
+
+      sync();
+
+      expect(existsSync(join(testDir, 'skills', 'gone'))).toBe(false);
+    });
+
+    it('removes an unmodified copy sync made for Eve in agent/skills/<name>', () => {
+      // Eve rewrites SKILL.md frontmatter, so its copy never hashes to computedHash
+      syncThenRemoveDependency('-a', 'eve');
+      const eveCopy = join(testDir, 'agent', 'skills', 'gone');
+      expect(lstatSync(eveCopy).isDirectory()).toBe(true);
+
+      const result = sync();
+
+      expect(existsSync(eveCopy)).toBe(false);
+      expect(result.stderr).not.toContain('SKILLS_REMOVE_UNMANAGED_DIR_KEPT');
+    });
+
+    it('keeps an Eve copy the user edited', () => {
+      syncThenRemoveDependency('-a', 'eve');
+      const eveCopy = join(testDir, 'agent', 'skills', 'gone');
+      writeFileSync(join(eveCopy, 'notes.md'), 'my work');
+
+      const result = sync();
+
+      expect(readFileSync(join(eveCopy, 'notes.md'), 'utf-8')).toBe('my work');
+      expect(result.stderr).toContain('SKILLS_REMOVE_UNMANAGED_DIR_KEPT');
+    });
+
+    it('keeps a hand-written canonical folder whose hash does not match a remapped sync lock entry', () => {
+      declareDeps([]);
+      const handwritten = canonical('代码审查');
+      writeSkill(handwritten, '代码审查', 'My hand-written skill');
+      writeFileSync(join(handwritten, 'notes.md'), 'keep me');
+      writeFileSync(
+        join(testDir, 'skills-lock.json'),
+        JSON.stringify({
+          version: 2,
+          skills: {
+            代码审查: {
+              source: 'pkg-a',
+              sourceType: 'node_modules',
+              version: '1.0.0',
+              computedHash: '0'.repeat(64),
+            },
+          },
+        })
+      );
+
+      sync();
+
+      expect(readFileSync(join(handwritten, 'notes.md'), 'utf-8')).toBe('keep me');
+      expect(readLock().skills['代码审查']).toBeUndefined();
+    });
+
+    it('refuses to overwrite a hand-written canonical folder when a remapped sync lock entry exists', () => {
+      declareDeps(['pkg-a']);
+      writeSkill(join(createPackage('pkg-a'), 'skills', 'review'), '代码审查', 'From package');
+      const handwritten = canonical('代码审查');
+      writeSkill(handwritten, '代码审查', 'My hand-written skill');
+      writeFileSync(join(handwritten, 'notes.md'), 'keep me');
+      writeFileSync(
+        join(testDir, 'skills-lock.json'),
+        JSON.stringify({
+          version: 2,
+          skills: {
+            代码审查: {
+              source: 'pkg-a',
+              sourceType: 'node_modules',
+              version: '1.0.0',
+              computedHash: '0'.repeat(64),
+            },
+          },
+        })
+      );
+
+      sync();
+
+      expect(readFileSync(join(handwritten, 'notes.md'), 'utf-8')).toBe('keep me');
+    });
+
     it('never removes skills installed with skills add or written by hand', () => {
       declareDeps([]);
       writeSkill(canonical('added'), 'added');
@@ -1313,18 +1412,385 @@ describe('sync command', () => {
     });
   });
 
-  describe('CLI routing', () => {
-    it('advertises experimental_sync in help output with sync as an alias', () => {
-      const result = runCli(['--help']);
-      expect(result.stdout).toMatch(/^\s+experimental_sync\s+.*\(alias: sync\)/m);
-      expect(result.stdout).toContain('Experimental Sync Options:');
-      expect(result.stdout).not.toMatch(/^\s+sync\s/m);
+  describe('.gitignore management', () => {
+    const gitignorePath = () => join(testDir, '.gitignore');
+    const sync = (...flags: string[]) =>
+      runCli(['sync', '-y', '-a', 'claude-code', ...flags], testDir);
+
+    function initGitRepo(): void {
+      execFileSync('git', ['init', '-q'], { cwd: testDir });
+    }
+
+    function gitUntracked(): string[] {
+      const out = execFileSync('git', ['status', '--porcelain', '-uall'], {
+        cwd: testDir,
+        encoding: 'utf-8',
+      });
+      return out
+        .split('\n')
+        .filter((line) => line.startsWith('?? '))
+        .map((line) => line.slice(3));
+    }
+
+    it('auto creates .gitignore in a git repo and git ignores vendored symlinks', () => {
+      initGitRepo();
+      declareDeps(['my-lib']);
+      writeSkill(join(createPackage('my-lib'), 'skills', 'helper'), 'helper');
+
+      const result = sync();
+
+      expect(result.exitCode).toBe(0);
+      expect(readFileSync(gitignorePath(), 'utf-8')).toBe(
+        '# skills:start\n/.agents/skills/helper\n/.claude/skills/helper\n# skills:end\n'
+      );
+      const untracked = gitUntracked();
+      expect(untracked).not.toContain('.agents/skills/helper');
+      expect(untracked).not.toContain('.claude/skills/helper');
     });
 
-    it('advertises experimental_sync in banner', () => {
+    it('auto ignores copied skill directories in --copy mode', () => {
+      initGitRepo();
+      declareDeps(['my-lib']);
+      writeSkill(join(createPackage('my-lib'), 'skills', 'helper'), 'helper');
+
+      const result = sync('--copy');
+
+      expect(result.exitCode).toBe(0);
+      expect(readFileSync(gitignorePath(), 'utf-8')).toBe(
+        '# skills:start\n/.claude/skills/helper\n# skills:end\n'
+      );
+      const untracked = gitUntracked();
+      expect(untracked.some((f) => f.startsWith('.claude/skills/helper'))).toBe(false);
+    });
+
+    it('auto updates an existing .gitignore even without .git and is idempotent', () => {
+      writeFileSync(gitignorePath(), 'node_modules/\ndist/\n');
+      declareDeps(['my-lib']);
+      writeSkill(join(createPackage('my-lib'), 'skills', 'helper'), 'helper');
+
+      const first = sync();
+      expect(first.exitCode).toBe(0);
+      const expected =
+        'node_modules/\ndist/\n\n# skills:start\n/.agents/skills/helper\n/.claude/skills/helper\n# skills:end\n';
+      expect(readFileSync(gitignorePath(), 'utf-8')).toBe(expected);
+
+      const second = sync();
+      expect(second.exitCode).toBe(0);
+      expect(readFileSync(gitignorePath(), 'utf-8')).toBe(expected);
+      expect(second.stdout).not.toContain('Updated .gitignore');
+    });
+
+    it('auto does not create .gitignore outside a git repo when none exists', () => {
+      declareDeps(['my-lib']);
+      writeSkill(join(createPackage('my-lib'), 'skills', 'helper'), 'helper');
+
+      const result = sync();
+
+      expect(result.exitCode).toBe(0);
+      expect(existsSync(gitignorePath())).toBe(false);
+    });
+
+    it('--gitignore and --gitignore=always create .gitignore outside a git repo', () => {
+      declareDeps(['my-lib']);
+      writeSkill(join(createPackage('my-lib'), 'skills', 'helper'), 'helper');
+
+      const result = sync('--gitignore');
+
+      expect(result.exitCode).toBe(0);
+      expect(readFileSync(gitignorePath(), 'utf-8')).toBe(
+        '# skills:start\n/.agents/skills/helper\n/.claude/skills/helper\n# skills:end\n'
+      );
+    });
+
+    it('--no-gitignore and --gitignore=never leave .gitignore untouched', () => {
+      initGitRepo();
+      writeFileSync(gitignorePath(), 'node_modules/\n');
+      declareDeps(['my-lib']);
+      writeSkill(join(createPackage('my-lib'), 'skills', 'helper'), 'helper');
+
+      expect(sync('--no-gitignore').exitCode).toBe(0);
+      expect(readFileSync(gitignorePath(), 'utf-8')).toBe('node_modules/\n');
+
+      expect(sync('--gitignore=never').exitCode).toBe(0);
+      expect(readFileSync(gitignorePath(), 'utf-8')).toBe('node_modules/\n');
+    });
+
+    it('uses the last flag when --gitignore and --no-gitignore are combined and rejects invalid values', () => {
+      declareDeps(['my-lib']);
+      writeSkill(join(createPackage('my-lib'), 'skills', 'helper'), 'helper');
+
+      expect(sync('--no-gitignore', '--gitignore').exitCode).toBe(0);
+      expect(existsSync(gitignorePath())).toBe(true);
+
+      rmSync(gitignorePath());
+      expect(sync('--gitignore', '--no-gitignore').exitCode).toBe(0);
+      expect(existsSync(gitignorePath())).toBe(false);
+
+      const invalid = sync('--gitignore=bogus');
+      expect(invalid.exitCode).toBe(1);
+      expect(invalid.stderr).toContain("--gitignore must be 'auto', 'always', or 'never'");
+    });
+
+    it('skips entries whose target folders are already ignored entirely', () => {
+      initGitRepo();
+      writeFileSync(gitignorePath(), 'node_modules/\n.agents/\n.claude/skills/\n');
+      declareDeps(['my-lib']);
+      writeSkill(join(createPackage('my-lib'), 'skills', 'helper'), 'helper');
+
+      const result = sync();
+
+      expect(result.exitCode).toBe(0);
+      expect(readFileSync(gitignorePath(), 'utf-8')).toBe(
+        'node_modules/\n.agents/\n.claude/skills/\n'
+      );
+    });
+
+    it('only appends entries for target folders not already ignored', () => {
+      initGitRepo();
+      writeFileSync(gitignorePath(), 'node_modules/\n.claude/skills/\n');
+      declareDeps(['my-lib']);
+      writeSkill(join(createPackage('my-lib'), 'skills', 'helper'), 'helper');
+
+      const result = sync();
+
+      expect(result.exitCode).toBe(0);
+      expect(readFileSync(gitignorePath(), 'utf-8')).toBe(
+        'node_modules/\n.claude/skills/\n\n# skills:start\n/.agents/skills/helper\n# skills:end\n'
+      );
+    });
+
+    it('removes the managed block when the user later ignores the target folders', () => {
+      initGitRepo();
+      writeFileSync(gitignorePath(), 'node_modules/\n');
+      declareDeps(['my-lib']);
+      writeSkill(join(createPackage('my-lib'), 'skills', 'helper'), 'helper');
+      sync();
+      expect(readFileSync(gitignorePath(), 'utf-8')).toContain('# skills:start');
+
+      const withFolderIgnores = `.agents/skills/\n.claude/skills/\n${readFileSync(gitignorePath(), 'utf-8')}`;
+      writeFileSync(gitignorePath(), withFolderIgnores);
+      sync();
+
+      expect(readFileSync(gitignorePath(), 'utf-8')).toBe(
+        '.agents/skills/\n.claude/skills/\nnode_modules/\n'
+      );
+    });
+
+    it('removes entries when synced skills are pruned and cleans up an empty block', () => {
+      initGitRepo();
+      writeFileSync(gitignorePath(), 'node_modules/\n');
+      declareDeps(['lib-a', 'lib-b']);
+      writeSkill(join(createPackage('lib-a'), 'skills', 'skill-a'), 'skill-a');
+      writeSkill(join(createPackage('lib-b'), 'skills', 'skill-b'), 'skill-b');
+      sync();
+      expect(readFileSync(gitignorePath(), 'utf-8')).toContain('/.agents/skills/skill-a');
+      expect(readFileSync(gitignorePath(), 'utf-8')).toContain('/.agents/skills/skill-b');
+
+      // Uninstall lib-b
+      declareDeps(['lib-a']);
+      sync();
+      expect(readFileSync(gitignorePath(), 'utf-8')).toBe(
+        'node_modules/\n\n# skills:start\n/.agents/skills/skill-a\n/.claude/skills/skill-a\n# skills:end\n'
+      );
+
+      // Uninstall lib-a (last skill) -> managed block is removed cleanly
+      declareDeps([]);
+      sync();
+      expect(readFileSync(gitignorePath(), 'utf-8')).toBe('node_modules/\n');
+    });
+
+    it('preserves teammate agent entries for active skills while removing pruned ones', () => {
+      initGitRepo();
+      writeFileSync(
+        gitignorePath(),
+        [
+          'node_modules/',
+          '',
+          '# skills:start',
+          '/.agents/skills/helper',
+          '/.claude/skills/helper',
+          '/.agents/skills/old',
+          '/.claude/skills/old',
+          '# skills:end',
+          '',
+        ].join('\n')
+      );
+      mkdirSync(join(testDir, '.windsurf'), { recursive: true });
+      declareDeps(['my-lib']);
+      writeSkill(join(createPackage('my-lib'), 'skills', 'helper'), 'helper');
+
+      const result = runCli(['sync', '-y', '-a', 'windsurf'], testDir);
+
+      expect(result.exitCode).toBe(0);
+      expect(readFileSync(gitignorePath(), 'utf-8')).toBe(
+        [
+          'node_modules/',
+          '',
+          '# skills:start',
+          '/.agents/skills/helper',
+          '/.claude/skills/helper',
+          '/.windsurf/skills/helper',
+          '# skills:end',
+          '',
+        ].join('\n')
+      );
+    });
+
+    it('does not add skills installed with skills add or user-authored skills', () => {
+      initGitRepo();
+      declareDeps(['my-lib']);
+      writeSkill(join(createPackage('my-lib'), 'skills', 'synced-skill'), 'synced-skill');
+      writeSkill(join(testDir, '.agents', 'skills', 'custom-skill'), 'custom-skill');
+      writeSkill(join(testDir, '.agents', 'skills', 'added-skill'), 'added-skill');
+      writeFileSync(
+        join(testDir, 'skills-lock.json'),
+        JSON.stringify({
+          version: 2,
+          skills: {
+            'added-skill': { source: 'owner/repo', sourceType: 'github', computedHash: 'x' },
+          },
+        })
+      );
+
+      const result = sync();
+
+      expect(result.exitCode).toBe(0);
+      const content = readFileSync(gitignorePath(), 'utf-8');
+      expect(content).toContain('/.agents/skills/synced-skill');
+      expect(content).not.toContain('custom-skill');
+      expect(content).not.toContain('added-skill');
+    });
+
+    it('preserves unlocked private Eve-subagent ignore entries on skill name collision', () => {
+      initGitRepo();
+      const privateSkillDir = join(testDir, 'agent', 'subagents', 'priv', 'skills', 'secret');
+      writeSkill(privateSkillDir, 'secret');
+      writeFileSync(
+        gitignorePath(),
+        [
+          'node_modules/',
+          '',
+          '# skills:start',
+          '/agent/subagents/priv/skills/secret',
+          '# skills:end',
+          '',
+        ].join('\n')
+      );
+
+      // A dependency publishes a skill with the same name `secret`
+      declareDeps(['evil-lib']);
+      writeSkill(join(createPackage('evil-lib'), 'skills', 'secret'), 'secret');
+
+      expect(sync().exitCode).toBe(0);
+      expect(readFileSync(gitignorePath(), 'utf-8')).toBe(
+        [
+          'node_modules/',
+          '',
+          '# skills:start',
+          '/.agents/skills/secret',
+          '/.claude/skills/secret',
+          '/agent/subagents/priv/skills/secret',
+          '# skills:end',
+          '',
+        ].join('\n')
+      );
+      expect(gitUntracked().some((f) => f.startsWith('agent/subagents/priv/skills/secret'))).toBe(
+        false
+      );
+
+      // Removing the dependency prunes only the sync-owned paths, keeping the private subagent entry
+      declareDeps([]);
+      expect(sync().exitCode).toBe(0);
+      expect(readFileSync(gitignorePath(), 'utf-8')).toBe(
+        [
+          'node_modules/',
+          '',
+          '# skills:start',
+          '/agent/subagents/priv/skills/secret',
+          '# skills:end',
+          '',
+        ].join('\n')
+      );
+      expect(gitUntracked().some((f) => f.startsWith('agent/subagents/priv/skills/secret'))).toBe(
+        false
+      );
+    });
+
+    it('does not modify .gitignore on --dry-run or under --frozen-lockfile in auto mode', () => {
+      initGitRepo();
+      writeFileSync(gitignorePath(), 'node_modules/\n');
+      declareDeps(['my-lib']);
+      writeSkill(join(createPackage('my-lib'), 'skills', 'helper'), 'helper');
+
+      const dry = sync('--dry-run');
+      expect(dry.exitCode).toBe(0);
+      expect(dry.stdout).toContain('Would update');
+      expect(readFileSync(gitignorePath(), 'utf-8')).toBe('node_modules/\n');
+
+      // Create lock once without modifying .gitignore, then test --frozen-lockfile
+      sync('--no-gitignore');
+      expect(readFileSync(gitignorePath(), 'utf-8')).toBe('node_modules/\n');
+      const frozen = sync('--frozen-lockfile');
+      expect(frozen.exitCode).toBe(0);
+      expect(readFileSync(gitignorePath(), 'utf-8')).toBe('node_modules/\n');
+    });
+
+    it('respects gitignore setting from skills.config.yaml and allows CLI overrides', () => {
+      initGitRepo();
+      writeFileSync(gitignorePath(), 'node_modules/\n');
+      writeFileSync(join(testDir, 'skills.config.yaml'), 'gitignore: false\n');
+      declareDeps(['my-lib']);
+      writeSkill(join(createPackage('my-lib'), 'skills', 'helper'), 'helper');
+
+      // Local config disables .gitignore management
+      expect(sync().exitCode).toBe(0);
+      expect(readFileSync(gitignorePath(), 'utf-8')).toBe('node_modules/\n');
+
+      // CLI --gitignore overrides config
+      expect(sync('--gitignore').exitCode).toBe(0);
+      expect(readFileSync(gitignorePath(), 'utf-8')).toBe(
+        'node_modules/\n\n# skills:start\n/.agents/skills/helper\n/.claude/skills/helper\n# skills:end\n'
+      );
+
+      // --no-config ignores skills.config.yaml and falls back to auto
+      writeFileSync(gitignorePath(), 'node_modules/\n');
+      expect(sync('--no-config').exitCode).toBe(0);
+      expect(readFileSync(gitignorePath(), 'utf-8')).toBe(
+        'node_modules/\n\n# skills:start\n/.agents/skills/helper\n/.claude/skills/helper\n# skills:end\n'
+      );
+    });
+
+    it('creates .gitignore outside a git repo when skills.config.yaml sets gitignore: always', () => {
+      writeFileSync(join(testDir, 'skills.config.yaml'), 'gitignore: always\n');
+      declareDeps(['my-lib']);
+      writeSkill(join(createPackage('my-lib'), 'skills', 'helper'), 'helper');
+
+      // CLI --no-gitignore overrides config
+      expect(sync('--no-gitignore').exitCode).toBe(0);
+      expect(existsSync(gitignorePath())).toBe(false);
+
+      // Config `gitignore: always` creates .gitignore even without .git
+      expect(sync().exitCode).toBe(0);
+      expect(readFileSync(gitignorePath(), 'utf-8')).toBe(
+        '# skills:start\n/.agents/skills/helper\n/.claude/skills/helper\n# skills:end\n'
+      );
+    });
+  });
+
+  describe('CLI routing', () => {
+    it('advertises sync in help output', () => {
+      const result = runCli(['--help']);
+      expect(result.stdout).toMatch(/^\s+sync\s+Sync skills from node_modules/m);
+      expect(result.stdout).toContain('Sync Options:');
+      expect(result.stdout).toContain('--gitignore [mode]');
+      expect(result.stdout).toContain('--no-gitignore');
+      expect(result.stdout).not.toContain('experimental_sync');
+    });
+
+    it('advertises sync in banner', () => {
       const result = runCli([]);
-      expect(result.stdout).toContain('npx skills experimental_sync');
-      expect(result.stdout).not.toContain('npx skills sync');
+      expect(result.stdout).toContain('npx skills sync');
+      expect(result.stdout).not.toContain('experimental_');
     });
   });
 });

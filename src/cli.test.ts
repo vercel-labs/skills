@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
-import { readFileSync } from 'fs';
+import { existsSync, mkdirSync, readFileSync, rmSync } from 'fs';
 import { join } from 'path';
+import { tmpdir } from 'os';
 import { runCli, runCliOutput, stripLogo, hasLogo } from './utils/test-utils.ts';
 
 describe('skills CLI', () => {
@@ -96,6 +97,7 @@ describe('skills CLI', () => {
       ['list --help routes to top-level help', 'list'],
       ['init --help routes to top-level help', 'init'],
       ['find --help routes to top-level help', 'find'],
+      ['install --help routes to top-level help', 'install'],
       ['experimental_install --help routes to top-level help', 'experimental_install'],
       ['sync --help routes to top-level help', 'sync'],
       ['experimental_sync --help routes to top-level help', 'experimental_sync'],
@@ -129,6 +131,60 @@ describe('skills CLI', () => {
       // passed, otherwise the side-effecting check is being executed.
       expect(result.stdout).not.toContain('Checking for skill updates');
       expect(result.stderr).not.toContain('Checking for skill updates');
+    });
+  });
+
+  describe('unknown options', () => {
+    const commandCases: Array<[string, string[]]> = [
+      ['add', ['add', 'owner/repo', '--not-a-real-flag']],
+      ['add alias a', ['a', 'owner/repo', '--not-a-real-flag']],
+      ['install restore', ['install', '--not-a-real-flag']],
+      ['install alias i restore', ['i', '--not-a-real-flag']],
+      ['install with source', ['install', 'owner/repo', '--not-a-real-flag']],
+      ['install with restore-only flag and source', ['install', 'owner/repo', '--force']],
+      ['experimental_install', ['experimental_install', '--not-a-real-flag']],
+      ['config', ['config', '--not-a-real-flag']],
+      ['find', ['find', 'react', '--not-a-real-flag']],
+      ['init', ['init', '--not-a-real-flag']],
+      ['list', ['list', '--not-a-real-flag']],
+      ['list alias ls', ['ls', '--not-a-real-flag']],
+      ['remove', ['remove', 'my-skill', '--not-a-real-flag']],
+      ['remove alias rm', ['rm', 'my-skill', '--not-a-real-flag']],
+      ['sync', ['sync', '--not-a-real-flag']],
+      ['experimental_sync', ['experimental_sync', '--not-a-real-flag']],
+      ['update', ['update', '--not-a-real-flag']],
+      ['check', ['check', '--not-a-real-flag']],
+      ['use', ['use', 'owner/repo@skill', '--not-a-real-flag']],
+    ];
+
+    for (const [label, args] of commandCases) {
+      it(`${label} rejects unknown options with exit code 1`, () => {
+        const expectedFlag = args[args.length - 1]!;
+        const result = runCli(args);
+        expect(result.exitCode).toBe(1);
+        expect(result.stderr).toContain(`Unknown option: ${expectedFlag}`);
+      });
+    }
+
+    it('init rejects unknown options without creating files', () => {
+      const dir = join(tmpdir(), `skills-cli-init-unknown-${Date.now()}`);
+      mkdirSync(dir, { recursive: true });
+      try {
+        const result = runCli(['init', '--dry-run'], dir);
+        expect(result.exitCode).toBe(1);
+        expect(result.stderr).toContain('Unknown option: --dry-run');
+        expect(existsSync(join(dir, 'SKILL.md'))).toBe(false);
+        expect(existsSync(join(dir, '--dry-run'))).toBe(false);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it('add --json rejects unknown options while keeping stdout valid JSON', () => {
+      const result = runCli(['add', 'owner/repo', '--json', '--dry-run']);
+      expect(result.exitCode).toBe(1);
+      expect(result.stderr).toContain('Unknown option: --dry-run');
+      expect(JSON.parse(result.stdout.trim())).toEqual([]);
     });
   });
 

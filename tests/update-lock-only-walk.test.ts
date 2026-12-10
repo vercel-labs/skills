@@ -134,6 +134,7 @@ describe('project update reads locked skill paths', () => {
     const result = update();
 
     expect(result.stdout).toContain('appear to have been deleted upstream');
+    expect(result.stdout).toContain('npx skills update -p --prune');
     expect(result.stdout).not.toContain('Updated alpha');
     expect(lock().skills.alpha?.skillPath).toBe('skills/alpha/SKILL.md');
   });
@@ -146,6 +147,7 @@ describe('project update reads locked skill paths', () => {
     const result = runCli(['update', '-p', '-y', '--prune'], project);
 
     expect(result.exitCode).toBe(0);
+    expect(result.stdout).not.toContain('npx skills update -p --prune');
     expect(existsSync(join(project, '.claude', 'skills', 'alpha'))).toBe(false);
     expect(existsSync(join(project, '.agents', 'skills', 'alpha'))).toBe(false);
     expect(lock().skills.alpha).toBeUndefined();
@@ -526,17 +528,38 @@ describe('project update reads locked skill paths', () => {
     expect(lock().skills.alpha?.skillPath).toBe('skills/alpha/SKILL.md');
   });
 
-  it('keeps full discovery for generic Git sources', () => {
+  it('updates a generic Git skill from its locked path despite a same-name mirror', () => {
+    // A committed mirror, as when a repo deploys its own skills into .claude/skills (#2594).
+    mkdirSync(join(repo, '.claude', 'skills', 'alpha'), { recursive: true });
+    writeFileSync(
+      join(repo, '.claude', 'skills', 'alpha', 'SKILL.md'),
+      '---\nname: alpha\ndescription: alpha\n---\n# alpha mirror\n'
+    );
+    commitRepo('mirror');
     const bare = join(root, 'repo.git');
     execFileSync('git', ['clone', '-q', '--bare', repo, bare], { stdio: 'ignore' });
     const gitUrl = pathToFileURL(bare).href;
     expect(
       runCli(['add', gitUrl, '--skill', 'alpha', '-a', 'claude-code', '-y'], project).exitCode
     ).toBe(0);
+    expect(lock().skills.alpha!.skillPath).toBe('skills/alpha/SKILL.md');
+
+    writeFileSync(
+      join(repo, 'skills', 'alpha', 'SKILL.md'),
+      '---\nname: alpha\ndescription: alpha\n---\n# alpha updated\n'
+    );
+    commitRepo('update alpha');
+    execFileSync('git', ['push', '-q', bare, 'HEAD'], { cwd: repo, stdio: 'ignore' });
 
     const result = update();
+    const output = `${result.stdout}\n${result.stderr}`;
 
     expect(result.exitCode).toBe(0);
-    expect(`${result.stdout}\n${result.stderr}`).toContain('YAML parse error');
+    expect(output).not.toContain('Multiple current paths match');
+    expect(output).not.toContain('YAML parse error');
+    expect(result.stdout).toContain('Updated alpha');
+    expect(
+      readFileSync(join(project, '.agents', 'skills', 'alpha', 'SKILL.md'), 'utf-8')
+    ).toContain('# alpha updated');
   });
 });

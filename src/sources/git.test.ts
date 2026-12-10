@@ -23,6 +23,7 @@ import {
   isGitHubHttpsCloneUrl,
   isGitHubSsoAuthError,
   isMissingRefError,
+  normalizeSparseSubpath,
   parseGitHubRepoUrl,
 } from './git.ts';
 
@@ -40,13 +41,13 @@ function createGitClientMock(clone: ReturnType<typeof vi.fn>) {
 }
 
 // A client mock for the commit-SHA fetch path (cloneAtSha):
-// cwd().init().addRemote().fetch().checkout().
+// cwd().init().raw().fetch().checkout().
 function createShaClientMock(overrides: Partial<Record<string, ReturnType<typeof vi.fn>>> = {}) {
   const env = vi.fn();
   const client = {
     cwd: overrides.cwd ?? vi.fn().mockResolvedValue(undefined),
     init: overrides.init ?? vi.fn().mockResolvedValue(undefined),
-    addRemote: overrides.addRemote ?? vi.fn().mockResolvedValue(undefined),
+    raw: overrides.raw ?? vi.fn().mockResolvedValue(undefined),
     fetch: overrides.fetch ?? vi.fn().mockResolvedValue(undefined),
     checkout: overrides.checkout ?? vi.fn().mockResolvedValue(undefined),
     env,
@@ -153,29 +154,16 @@ describe('git clone fallbacks', () => {
           'core.longpaths=true',
         ],
         unsafe: {
-          allowUnsafeAlias: true,
           allowUnsafeAskPass: true,
-          allowUnsafeCommandBinaries: true,
           allowUnsafeConfigEnvCount: true,
           allowUnsafeConfigPaths: true,
           allowUnsafeCredentialHelper: true,
-          allowUnsafeDiffExternal: true,
-          allowUnsafeDiffTextConv: true,
           allowUnsafeEditor: true,
-          allowUnsafeExec: true,
           allowUnsafeFilter: true,
-          allowUnsafeFsMonitor: true,
-          allowUnsafeGpgProgram: true,
           allowUnsafeGitProxy: true,
-          allowUnsafeHooksPath: true,
-          allowUnsafeInclude: true,
-          allowUnsafeMergeDriver: true,
-          allowUnsafePack: true,
           allowUnsafePager: true,
           allowUnsafeProtocolOverride: true,
           allowUnsafeSshCommand: true,
-          allowUnsafeSubmodule: true,
-          allowUnsafeTemplateDir: true,
           allowUnsafeUrlRewrite: true,
         },
         allowEnvironment: expect.arrayContaining([
@@ -204,6 +192,93 @@ describe('git clone fallbacks', () => {
       '--depth',
       '1',
     ]);
+  });
+
+  it('excludes the file protocol from submodule initialization', async () => {
+    const client = createGitClientMock(vi.fn().mockResolvedValue(undefined));
+    const submoduleClient = createGitClientMock(vi.fn());
+    simpleGitMock.mockReturnValueOnce(client).mockReturnValueOnce(submoduleClient);
+
+    const tempDir = await cloneRepo('https://github.com/Giphy/giphy-codex-skills.git');
+    createdDirs.push(tempDir);
+
+    expect(submoduleClient.env).toHaveBeenCalledWith(
+      expect.objectContaining({ GIT_ALLOW_PROTOCOL: 'https:http:ssh:git' })
+    );
+  });
+
+  it.each([
+    [
+      {
+        GIT_CONFIG_COUNT: '1',
+        GIT_CONFIG_KEY_0: 'protocol.file.allow',
+        GIT_CONFIG_VALUE_0: 'always',
+      },
+    ],
+    [{ GIT_CONFIG_PARAMETERS: "'protocol.file.allow=always'" }],
+  ])('allows the file protocol for submodules only on explicit opt-in: %j', async (env) => {
+    for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value);
+    const submoduleClient = createGitClientMock(vi.fn());
+    simpleGitMock
+      .mockReturnValueOnce(createGitClientMock(vi.fn().mockResolvedValue(undefined)))
+      .mockReturnValueOnce(submoduleClient);
+
+    const tempDir = await cloneRepo('https://gitlab.com/acme/skills.git');
+    createdDirs.push(tempDir);
+
+    expect(submoduleClient.env).toHaveBeenCalledWith(
+      expect.objectContaining({ GIT_ALLOW_PROTOCOL: 'https:http:ssh:git:file' })
+    );
+  });
+
+  it.each([
+    [
+      {
+        GIT_CONFIG_COUNT: '1',
+        GIT_CONFIG_KEY_0: 'protocol.file.allow',
+        GIT_CONFIG_VALUE_0: 'user',
+      },
+    ],
+    [
+      {
+        GIT_CONFIG_COUNT: '1',
+        GIT_CONFIG_KEY_0: 'protocol.ext.allow',
+        GIT_CONFIG_VALUE_0: 'always',
+      },
+    ],
+  ])('keeps submodules network-only without the exact opt-in: %j', async (env) => {
+    for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value);
+    const submoduleClient = createGitClientMock(vi.fn());
+    simpleGitMock
+      .mockReturnValueOnce(createGitClientMock(vi.fn().mockResolvedValue(undefined)))
+      .mockReturnValueOnce(submoduleClient);
+
+    const tempDir = await cloneRepo('https://gitlab.com/acme/skills.git');
+    createdDirs.push(tempDir);
+
+    expect(submoduleClient.env).toHaveBeenCalledWith(
+      expect.objectContaining({ GIT_ALLOW_PROTOCOL: 'https:http:ssh:git' })
+    );
+  });
+
+  it('excludes the file protocol from submodules after the SSH fallback', async () => {
+    const primaryClone = vi
+      .fn()
+      .mockRejectedValue(new Error('fatal: Authentication failed for the remote'));
+    const sshClient = createGitClientMock(vi.fn().mockResolvedValue(undefined));
+    const submoduleClient = createGitClientMock(vi.fn());
+    simpleGitMock
+      .mockReturnValueOnce(createGitClientMock(primaryClone))
+      .mockReturnValueOnce(sshClient)
+      .mockReturnValueOnce(submoduleClient);
+    mockExecFileError('gh unavailable');
+
+    const tempDir = await cloneRepo('https://github.com/Giphy/giphy-codex-skills.git');
+    createdDirs.push(tempDir);
+
+    expect(submoduleClient.env).toHaveBeenCalledWith(
+      expect.objectContaining({ GIT_ALLOW_PROTOCOL: 'https:http:ssh:git' })
+    );
   });
 
   it('warns but completes the clone when submodule initialization fails', async () => {
@@ -314,6 +389,7 @@ describe('git clone fallbacks', () => {
     expect(sshClone).toHaveBeenCalledWith('git@github.com:Giphy/giphy-codex-skills.git', tempDir, [
       '--depth',
       '1',
+      '--',
     ]);
     expect(sshClient.env).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -408,6 +484,70 @@ describe('git clone fallbacks', () => {
     expect(execFileMock).not.toHaveBeenCalled();
   });
 
+  it.each(['-oProxyCommand=x', '--upload-pack=x', '', 'https://example.com/a\nb', 'a\0b'])(
+    'rejects an unsafe clone URL before invoking git: %j',
+    async (url) => {
+      await expect(cloneRepo(url)).rejects.toThrow(/Refusing unsafe git URL/);
+      expect(simpleGitMock).not.toHaveBeenCalled();
+      expect(execFileMock).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each(['-x', '--upload-pack=x', '', 'main\nother'])(
+    'rejects an unsafe ref before invoking git: %j',
+    async (ref) => {
+      await expect(cloneRepo('https://github.com/acme/skills.git', ref)).rejects.toThrow(
+        /Refusing unsafe git ref/
+      );
+      expect(simpleGitMock).not.toHaveBeenCalled();
+      expect(execFileMock).not.toHaveBeenCalled();
+    }
+  );
+
+  it('ends clone options with -- so the URL is never parsed as an option', async () => {
+    const clone = vi.fn().mockResolvedValue(undefined);
+    simpleGitMock
+      .mockReturnValueOnce(createGitClientMock(clone))
+      .mockReturnValueOnce(createGitClientMock(vi.fn()));
+
+    const tempDir = await cloneRepo('https://gitlab.com/acme/skills.git', 'main');
+    createdDirs.push(tempDir);
+
+    expect(clone).toHaveBeenCalledWith('https://gitlab.com/acme/skills.git', tempDir, [
+      '--depth',
+      '1',
+      '--branch',
+      'main',
+      '--',
+    ]);
+  });
+
+  it('does not enable the high-risk simple-git unsafe flags', async () => {
+    simpleGitMock
+      .mockReturnValueOnce(createGitClientMock(vi.fn().mockResolvedValue(undefined)))
+      .mockReturnValueOnce(createGitClientMock(vi.fn()));
+
+    const tempDir = await cloneRepo('https://gitlab.com/acme/skills.git');
+    createdDirs.push(tempDir);
+
+    const unsafe = simpleGitMock.mock.calls[0]![0].unsafe;
+    for (const flag of [
+      'allowUnsafePack',
+      'allowUnsafeExec',
+      'allowUnsafeTemplateDir',
+      'allowUnsafeHooksPath',
+      'allowUnsafeSubmodule',
+      'allowUnsafeAlias',
+    ]) {
+      expect(unsafe).not.toHaveProperty(flag);
+    }
+  });
+
+  it('returns null for GitHub URLs whose owner starts with a dash', () => {
+    expect(parseGitHubRepoUrl('https://github.com/-evil/repo.git')).toBeNull();
+    expect(parseGitHubRepoUrl('git@github.com:-evil/repo.git')).toBeNull();
+  });
+
   it('falls back to a commit-SHA fetch when --branch reports a missing ref', async () => {
     const primaryClone = vi
       .fn()
@@ -428,6 +568,14 @@ describe('git clone fallbacks', () => {
       '1',
       '--branch',
       FULL_SHA,
+      '--',
+    ]);
+    expect(shaClient.raw).toHaveBeenCalledWith([
+      'remote',
+      'add',
+      '--',
+      'origin',
+      'https://gitlab.com/group/repo.git',
     ]);
     expect(shaClient.fetch).toHaveBeenCalledWith(['--depth', '1', 'origin', FULL_SHA]);
     expect(shaClient.checkout).toHaveBeenCalledWith('FETCH_HEAD');
@@ -549,5 +697,36 @@ describe('isMissingRefError', () => {
   it('does not match unrelated errors', () => {
     expect(isMissingRefError('fatal: Authentication failed')).toBe(false);
     expect(isMissingRefError('fatal: unable to access: timed out')).toBe(false);
+  });
+});
+
+describe('normalizeSparseSubpath', () => {
+  it('trims leading and trailing slashes from valid subpaths', () => {
+    expect(normalizeSparseSubpath('skills/my-skill')).toBe('skills/my-skill');
+    expect(normalizeSparseSubpath('/skills/my-skill/')).toBe('skills/my-skill');
+    expect(normalizeSparseSubpath('///skills/my-skill///')).toBe('skills/my-skill');
+  });
+
+  it('rejects empty, malformed, traversal, and excessively long subpaths', () => {
+    expect(normalizeSparseSubpath(undefined)).toBeNull();
+    expect(normalizeSparseSubpath('')).toBeNull();
+    expect(normalizeSparseSubpath('///')).toBeNull();
+    expect(normalizeSparseSubpath('skills//my-skill')).toBeNull();
+    expect(normalizeSparseSubpath('skills/./my-skill')).toBeNull();
+    expect(normalizeSparseSubpath('skills/../my-skill')).toBeNull();
+    expect(normalizeSparseSubpath('-leading-dash')).toBeNull();
+    expect(normalizeSparseSubpath('skills\\my-skill')).toBeNull();
+    expect(normalizeSparseSubpath('skills/bad\x00path')).toBeNull();
+    expect(normalizeSparseSubpath('a'.repeat(4097))).toBeNull();
+  });
+
+  it('rejects long internal slash runs followed by a non-slash in linear time', () => {
+    const withinLimit = `a${'/'.repeat(4000)}b`;
+    const overLimit = `a${'/'.repeat(100_000)}b`;
+
+    const start = performance.now();
+    expect(normalizeSparseSubpath(withinLimit)).toBeNull();
+    expect(normalizeSparseSubpath(overLimit)).toBeNull();
+    expect(performance.now() - start).toBeLessThan(100);
   });
 });

@@ -1,6 +1,7 @@
-import { readdir, readFile, realpath, stat } from 'fs/promises';
-import { join, sep } from 'path';
 import { createHash } from 'crypto';
+import { readdir, readFile, realpath, stat } from 'fs/promises';
+import { join, relative, sep } from 'path';
+import { findCloneRoot } from '../sources/clone-marker.ts';
 
 /**
  * The content hash recorded as `computedHash` in skills-lock.json (v2).
@@ -13,12 +14,10 @@ const EXCLUDE_DIRS = new Set(['.git', '__pycache__', '__pypackages__']);
 
 /** Whether the installer leaves out an entry named `name`. */
 export function isExcluded(name: string, isDirectory: boolean = false): boolean {
-  if (EXCLUDE_FILES.has(name)) return true;
-  if (isDirectory && EXCLUDE_DIRS.has(name)) return true;
-  return false;
+  return EXCLUDE_FILES.has(name) || (isDirectory && EXCLUDE_DIRS.has(name));
 }
 
-/** isExcluded() for a file path relative to the skill folder. */
+/** `isExcluded()` for a file path relative to the skill folder. */
 export function isExcludedPath(relativePath: string): boolean {
   const parts = relativePath.split(/[\\/]/).filter(Boolean);
   return parts.some((part, index) => isExcluded(part, index < parts.length - 1));
@@ -28,6 +27,12 @@ export interface HashedFile {
   /** Path relative to the skill folder, `/`-separated. */
   path: string;
   content: Buffer | string;
+}
+
+/** A file is text when it has no NUL byte; text files get CRLF replaced by LF. */
+function normalizeLineEndings(content: Buffer): Buffer {
+  if (content.includes(0) || !content.includes('\r\n')) return content;
+  return Buffer.from(content.toString('latin1').replaceAll('\r\n', '\n'), 'latin1');
 }
 
 /**
@@ -54,37 +59,34 @@ export function hashSkillFiles(files: HashedFile[]): string {
   return hash.digest('hex');
 }
 
-/** A file is text when it has no NUL byte; text files get CRLF replaced by LF. */
-function normalizeLineEndings(content: Buffer): Buffer {
-  if (content.includes(0) || !content.includes('\r\n')) return content;
-  return Buffer.from(content.toString('latin1').replaceAll('\r\n', '\n'), 'latin1');
-}
-
 /**
  * Hash the files the installer would write for the skill folder at `skillDir`:
  * excluded names are skipped, symlinks count as the content they point to, and
- * links that are broken, cyclic, or leave the folder are left out.
+ * links that are broken, cyclic, leave `linkRoot()`, or enter a `.git` folder are
+ * left out.
  */
 export async function computeSkillFolderHash(skillDir: string): Promise<string> {
   return hashSkillFiles(await collectSkillFolderFiles(skillDir));
 }
 
-/** The files computeSkillFolderHash() hashes for the skill folder at `skillDir`. */
+/** The files `computeSkillFolderHash()` hashes for the skill folder at `skillDir`. */
 export async function collectSkillFolderFiles(skillDir: string): Promise<HashedFile[]> {
-  const root = await realpath(skillDir);
+  const cloneRoot = await findCloneRoot(skillDir);
+  const realSkillDir = await realpath(skillDir);
+  const root = cloneRoot ?? realSkillDir;
   const files: HashedFile[] = [];
-  await collectFiles(skillDir, '', root, new Set(), files);
+  await collectFiles(skillDir, realSkillDir, '', root, new Set(), files);
   return files;
 }
 
 async function collectFiles(
   dir: string,
+  realDir: string,
   prefix: string,
   root: string,
   ancestors: ReadonlySet<string>,
   results: HashedFile[]
 ): Promise<void> {
-  const realDir = await realpath(dir);
   if (ancestors.has(realDir)) return;
   const branch = new Set(ancestors).add(realDir);
 
@@ -93,21 +95,54 @@ async function collectFiles(
     entries.map(async (entry) => {
       if (isExcluded(entry.name, entry.isDirectory())) return;
       const fullPath = join(dir, entry.name);
-      const path = prefix + entry.name;
+      const relativePath = prefix + entry.name;
       let isDirectory = entry.isDirectory();
+      let childRealPath: string | undefined;
+
       if (entry.isSymbolicLink()) {
         const target = await realpath(fullPath).catch(() => null);
-        if (!target || (target !== root && !target.startsWith(root + sep))) return;
+        if (!target || !isAllowedLinkTarget(root, target)) {
+          return;
+        }
         isDirectory = (await stat(target)).isDirectory();
         if (isDirectory && isExcluded(entry.name, true)) return;
+        childRealPath = target;
       } else if (!isDirectory && !entry.isFile()) {
         return;
       }
+
       if (isDirectory) {
-        await collectFiles(fullPath, `${path}/`, root, branch, results);
+        // Thread `realDir` through non-symlink children to avoid redundant `realpath()` calls.
+        await collectFiles(
+          fullPath,
+          childRealPath ?? join(realDir, entry.name),
+          `${relativePath}/`,
+          root,
+          branch,
+          results
+        );
       } else {
-        results.push({ path, content: await readFile(fullPath) });
+        results.push({ path: relativePath, content: await readFile(fullPath) });
       }
     })
   );
+}
+
+export async function linkRoot(skillDir: string): Promise<string> {
+  return (await findCloneRoot(skillDir)) ?? (await realpath(skillDir));
+}
+
+/**
+ * Whether `target` (an absolute, symlink-resolved path) is the root itself
+ * or lives inside it, outside any `.git` folder. Both arguments must already
+ * be realpath-resolved so the prefix comparison is not defeated by `..`
+ * segments or intermediate symlinks.
+ */
+export function isAllowedLinkTarget(root: string, target: string): boolean {
+  if (target !== root && !target.startsWith(root + sep)) {
+    return false;
+  }
+  return !relative(root, target)
+    .split(sep)
+    .some((part) => part.toLowerCase() === '.git');
 }

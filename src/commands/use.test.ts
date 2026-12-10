@@ -1,3 +1,4 @@
+import { execFileSync } from 'child_process';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { EventEmitter } from 'events';
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'fs';
@@ -358,6 +359,26 @@ describe('use command', () => {
       expect(supportDir).toBeTruthy();
     });
 
+    it('reports a rate-limited skills.sh Pack index without downloading the page', async () => {
+      const packUrl = 'https://skills.sh/p/example-pack';
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
+        if (String(url).startsWith(`${packUrl}/.well-known/`)) {
+          return new Response(null, { status: 429 });
+        }
+        return new Response('not found', { status: 404 });
+      });
+      const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      vi.spyOn(process, 'exit').mockImplementation((() => {
+        throw new Error('process.exit called');
+      }) as never);
+
+      await expect(runUse([packUrl])).rejects.toThrow('process.exit called');
+
+      expect(process.exit).toHaveBeenCalledWith(1);
+      expect(errorSpy.mock.calls.join('\n')).toContain('HTTP 429');
+      expect(fetchSpy.mock.calls.map(([url]) => String(url))).not.toContain(packUrl);
+    });
+
     it('prints only the generated prompt for a single local skill', () => {
       writeSkill(join(testDir, 'single'), 'single-skill', 'Single skill body.');
 
@@ -448,6 +469,22 @@ describe('use command', () => {
       expect(shallow.stderr).toContain('No matching skill found');
       expect(fullDepth.exitCode).toBe(0);
       expect(fullDepth.stdout).toContain('Nested target.');
+    });
+
+    it('uses a local dotted git repository without ./ instead of fetching a remote domain', () => {
+      const repoDir = join(testDir, 'example.com');
+      writeSkill(join(repoDir, 'local-skill'), 'local-skill', 'Local dotted repo instructions.');
+      execFileSync('git', ['init', '-q'], { cwd: repoDir });
+      execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repoDir });
+      execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: repoDir });
+      execFileSync('git', ['add', '.'], { cwd: repoDir });
+      execFileSync('git', ['commit', '-q', '-m', 'Add local skill'], { cwd: repoDir });
+
+      const result = runCli(['use', 'example.com'], testDir);
+
+      expect(result.exitCode).toBe(0);
+      expect(result.stderr).toBe('');
+      expect(result.stdout).toContain('Local dotted repo instructions.');
     });
 
     it('does not register prompt as a command alias', () => {
