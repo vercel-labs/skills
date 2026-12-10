@@ -538,22 +538,46 @@ export class WellKnownProvider implements HostProvider {
     entry: Extract<NormalizedWellKnownEntry, { version: '0.2.0' }>
   ): Promise<WellKnownSkill | null> {
     try {
-      const response = await fetch(entry.artifactUrl, {
-        signal: AbortSignal.timeout(FILE_FETCH_TIMEOUT_MS),
-      });
-      if (!response.ok) return null;
+      const fetchArtifact = async (headers?: Record<string, string>) => {
+        const signal = AbortSignal.timeout(FILE_FETCH_TIMEOUT_MS);
+        const response = await fetch(entry.artifactUrl, headers ? { headers, signal } : { signal });
+        if (!response.ok) return null;
 
-      const bytes = await readResponseBytes(response, MAX_ARCHIVE_UNPACKED_BYTES);
-      const actualDigest = `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
+        const contentType = response.headers.get('content-type') ?? '';
+        const bytes = await readResponseBytes(response, MAX_ARCHIVE_UNPACKED_BYTES);
+        return {
+          contentType,
+          bytes,
+          actualDigest: `sha256:${createHash('sha256').update(bytes).digest('hex')}`,
+        };
+      };
+
+      const initial = await fetchArtifact();
+      if (!initial) return null;
+
+      let { contentType, bytes, actualDigest } = initial;
       if (actualDigest !== entry.digest) {
-        throw diagnostics.SKILLS_WELLKNOWN_DIGEST_MISMATCH({
-          skill: entry.name,
-          expected: entry.digest,
-          actual: actualDigest,
-        });
+        // Some CDNs (e.g. CloudFront) serve stale compressed variants for the default
+        // Accept-Encoding header. Retry once with Accept-Encoding: identity while
+        // preserving strict digest verification.
+        let retry: Awaited<ReturnType<typeof fetchArtifact>> = null;
+        try {
+          retry = await fetchArtifact({ 'Accept-Encoding': 'identity' });
+        } catch {
+          // Preserve the original digest mismatch if the retry fails to fetch/read.
+        }
+
+        if (retry && retry.actualDigest === entry.digest) {
+          ({ contentType, bytes, actualDigest } = retry);
+        } else {
+          throw diagnostics.SKILLS_WELLKNOWN_DIGEST_MISMATCH({
+            skill: entry.name,
+            expected: entry.digest,
+            actual: retry?.actualDigest ?? actualDigest,
+          });
+        }
       }
 
-      const contentType = response.headers.get('content-type') ?? '';
       // A `skill-md` artifact is the SKILL.md itself; anything else is an archive holding one.
       const { files, executables } =
         entry.type === 'skill-md'

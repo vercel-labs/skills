@@ -32,6 +32,40 @@ describe('parseFrontmatter', () => {
     expect(parseFrontmatter(raw)).toEqual({ data: {}, content: raw });
   });
 
+  it.each([
+    ['single-line HTML comment', '<!-- Absorbed from upstream/repo (MIT). -->\n'],
+    ['multi-line HTML comment', '<!--\n  Provenance header.\n-->\n'],
+    ['stacked comments and blank lines', '<!-- A -->\n<!-- B -->\n\n'],
+    ['BOM and HTML comment', '\uFEFF<!-- License -->\r\n'],
+    ['leading blank lines', '\n\n\n'],
+  ])('tolerates %s before frontmatter', async (_label, prefix) => {
+    const raw = `${prefix}---\nname: my-skill\ndescription: A skill.\n---\n# Body\n`;
+    const expected = {
+      data: { name: 'my-skill', description: 'A skill.' },
+      content: '# Body\n',
+    };
+    expect(parseFrontmatter(raw)).toEqual(expected);
+    expect(await parseFrontmatterAsync(raw)).toEqual(expected);
+  });
+
+  it('keeps original raw content when leading comments have no frontmatter', async () => {
+    const raw = '<!-- Only a comment -->\n\n# Body\n';
+    expect(parseFrontmatter(raw)).toEqual({ data: {}, content: raw });
+    expect(await parseFrontmatterAsync(raw)).toEqual({ data: {}, content: raw });
+  });
+
+  it('rejects indented or same-line delimiters and unclosed comments in linear time', async () => {
+    for (const raw of [
+      '  ---\nname: indented\n---\n',
+      '<!-- comment -->---\nname: inline\n---\n',
+      '<!-- unclosed\n---\nname: hidden\n---\n',
+      ' '.repeat(50_000) + '<!-- unclosed',
+    ]) {
+      expect(parseFrontmatter(raw)).toEqual({ data: {}, content: raw });
+      expect(await parseFrontmatterAsync(raw)).toEqual({ data: {}, content: raw });
+    }
+  });
+
   it('fast-paths simple flat and 1-level nested frontmatter', async () => {
     const raw = [
       '---',
@@ -79,6 +113,34 @@ describe('parseFrontmatter', () => {
     expect(tryFastParseSimpleYaml('name: example\nnote: foo: bar')).toBeNull();
     expect(() => parseFrontmatter(raw)).toThrow();
     await expect(parseFrontmatterAsync(raw)).rejects.toThrow();
+  });
+
+  it.each([
+    ['embedded carriage return', '\r'],
+    ['Unicode line separator', '\u2028'],
+    ['Unicode paragraph separator', '\u2029'],
+  ])('bails out in linear time on long whitespace followed by %s', async (_label, separator) => {
+    const withinLimitBody = `name:${' '.repeat(4000)}${separator}evil`;
+    const overLimitBody = `name:${' '.repeat(100_000)}${separator}evil`;
+
+    const start = performance.now();
+    expect(tryFastParseSimpleYaml(withinLimitBody)).toBeNull();
+    expect(tryFastParseSimpleYaml(overLimitBody)).toBeNull();
+    expect(performance.now() - start).toBeLessThan(100);
+
+    const raw = `---\n${withinLimitBody}\ndescription: ok\n---\n# Body\n`;
+    const asyncStart = performance.now();
+    await parseFrontmatterAsync(raw).catch(() => {});
+    expect(performance.now() - asyncStart).toBeLessThan(500);
+  });
+
+  it('bails out to full yaml parser for excessively long frontmatter lines', () => {
+    const longLine = `description: ${'a'.repeat(9000)}`;
+    expect(tryFastParseSimpleYaml(longLine)).toBeNull();
+    expect(parseFrontmatter(`---\nname: ok\n${longLine}\n---\n`).data).toEqual({
+      name: 'ok',
+      description: 'a'.repeat(9000),
+    });
   });
 });
 
@@ -141,5 +203,12 @@ describe('setFrontmatterName', () => {
 
   it('leaves content without frontmatter unchanged', () => {
     expect(setFrontmatterName('# Just markdown\n', 'beta')).toBe('# Just markdown\n');
+  });
+
+  it('preserves leading HTML comments and blank lines byte for byte', () => {
+    const raw = '<!-- License (MIT) -->\n\n---\nname: alpha\ndescription: d\n---\n# Body\n';
+    expect(setFrontmatterName(raw, 'beta')).toBe(
+      '<!-- License (MIT) -->\n\n---\nname: beta\ndescription: d\n---\n# Body\n'
+    );
   });
 });

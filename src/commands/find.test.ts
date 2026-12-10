@@ -1,10 +1,73 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { stripVTControlCharacters } from 'node:util';
+import { getSearchApiBase } from '../sources/search.ts';
 import { parseFindOptions, runFind, searchSkills, searchSkillsAPI } from './find.ts';
+import * as detectAgent from '../agents/detect.ts';
 
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
+  vi.useRealTimers();
+});
+
+it('navigates search results with Ctrl+P/Ctrl+N while plain p/n still search', async () => {
+  vi.useFakeTimers();
+  vi.spyOn(detectAgent, 'isRunningInAgent').mockResolvedValue(false);
+  vi.spyOn(process.stdin, 'resume').mockReturnValue(process.stdin);
+  const write = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+  vi.spyOn(console, 'log').mockImplementation(() => {});
+  vi.stubEnv('DISABLE_TELEMETRY', '1');
+  const fetchMock = vi.fn().mockResolvedValue({
+    ok: true,
+    json: async () => ({
+      skills: ['one', 'two', 'three'].map((name, index) => ({
+        id: `owner/repo/${name}`,
+        name,
+        source: 'owner/repo',
+        installs: 3 - index,
+      })),
+    }),
+  });
+  vi.stubGlobal('fetch', fetchMock);
+  const originalTTY = Object.getOwnPropertyDescriptor(process.stdin, 'isTTY');
+  const originalRawMode = Object.getOwnPropertyDescriptor(process.stdin, 'setRawMode');
+  Object.defineProperty(process.stdin, 'isTTY', { configurable: true, value: true });
+  Object.defineProperty(process.stdin, 'setRawMode', { configurable: true, value: vi.fn() });
+  const prompt = runFind([]);
+
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    for (const name of ['p', 'n']) {
+      process.stdin.emit('keypress', name, { name, sequence: name });
+    }
+    await vi.advanceTimersByTimeAsync(300);
+    expect(new URL(fetchMock.mock.calls[0]![0]).searchParams.get('q')).toBe('pn');
+
+    for (const [name, expected] of [
+      ['p', 'one'],
+      ['n', 'two'],
+      ['n', 'three'],
+      ['n', 'three'],
+      ['p', 'two'],
+    ]) {
+      write.mockClear();
+      process.stdin.emit('keypress', '', { name, ctrl: true });
+      const output = stripVTControlCharacters(write.mock.calls.map(([text]) => text).join(''));
+      expect(output).toContain(`> ${expected} `);
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  } finally {
+    process.stdin.emit('keypress', '', { name: 'escape' });
+    await prompt;
+    for (const [key, descriptor] of [
+      ['isTTY', originalTTY],
+      ['setRawMode', originalRawMode],
+    ] as const) {
+      if (descriptor) Object.defineProperty(process.stdin, key, descriptor);
+      else Reflect.deleteProperty(process.stdin, key);
+    }
+  }
 });
 
 describe('parseFindOptions', () => {
@@ -183,5 +246,48 @@ describe('searchSkills', () => {
     const output = log.mock.calls.map((args) => args.join(' ')).join('\n');
     expect(output).toContain('No skills matched every term');
     expect(output).toContain('owner/repo@next-bundle-optimizer');
+  });
+
+  it('uses normalized and sanitized SKILLS_API_URL for search requests and rendered links', async () => {
+    const fetchMock = stubSearch({
+      react: [skill('react-best-practices')],
+    });
+    vi.stubEnv('SKILLS_API_URL', '\x1b[31mhttps://hub.internal.example/skills///\x1b[0m\n');
+    vi.stubEnv('DISABLE_TELEMETRY', '1');
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+    await runFind(['react']);
+
+    expect(fetchMock.mock.calls[0]?.[0]).toBe(
+      'https://hub.internal.example/skills/api/search?q=react'
+    );
+    const output = log.mock.calls.map((args) => args.join(' ')).join('\n');
+    expect(output).toContain('https://hub.internal.example/skills/owner/repo/react-best-practices');
+    expect(output).not.toContain('https://skills.sh');
+    expect(output).not.toContain('\x1b[31m');
+  });
+});
+
+describe('getSearchApiBase', () => {
+  it('defaults to https://skills.sh when unset, blank, or only slashes', () => {
+    vi.stubEnv('SKILLS_API_URL', '');
+    expect(getSearchApiBase()).toBe('https://skills.sh');
+
+    vi.stubEnv('SKILLS_API_URL', '   ');
+    expect(getSearchApiBase()).toBe('https://skills.sh');
+
+    vi.stubEnv('SKILLS_API_URL', '///');
+    expect(getSearchApiBase()).toBe('https://skills.sh');
+  });
+
+  it('strips trailing slashes and terminal escape sequences', () => {
+    vi.stubEnv('SKILLS_API_URL', 'https://hub.internal.example///');
+    expect(getSearchApiBase()).toBe('https://hub.internal.example');
+
+    vi.stubEnv(
+      'SKILLS_API_URL',
+      '\x1b]8;;https://evil.example\x07https://hub.internal.example/sub/\x1b]8;;\x07'
+    );
+    expect(getSearchApiBase()).toBe('https://hub.internal.example/sub');
   });
 });

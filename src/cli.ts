@@ -18,6 +18,7 @@ function getVersion(): string {
 }
 
 let flushTelemetryFn: (() => Promise<void>) | undefined;
+let cleanupKeybindings: (() => void) | undefined;
 
 async function ensureTelemetry(): Promise<void> {
   if (flushTelemetryFn) return;
@@ -333,12 +334,22 @@ async function main(): Promise<void> {
     return;
   }
 
-  const [{ isRunningInAgent }] = await Promise.all([
+  const [{ isRunningInAgent }, { withGitHubRepoInfoCache }] = await Promise.all([
     import('./agents/detect.ts'),
+    import('./sources/parser.ts'),
     ensureTelemetry(),
+    process.stdin.isTTY
+      ? import('./ui/prompts.ts').then(({ configurePromptKeybindings }) => {
+          cleanupKeybindings = configurePromptKeybindings();
+        })
+      : undefined,
   ]);
   const inAgent = await isRunningInAgent();
 
+  await withGitHubRepoInfoCache(() => runCommand(command, restArgs, inAgent));
+}
+
+async function runCommand(command: string, restArgs: string[], inAgent: boolean): Promise<void> {
   switch (command) {
     case 'find':
     case 'search':
@@ -506,4 +517,7 @@ main()
     console.error(`Error: ${formatError(error)}`);
     process.exitCode = 1;
   })
-  .finally(() => flushTelemetryFn?.());
+  .finally(() => {
+    cleanupKeybindings?.();
+    return flushTelemetryFn?.();
+  });

@@ -111,7 +111,12 @@ export const agents: Record<AgentType, AgentConfig> = {
     globalReadsCanonical: false,
     showInUniversalPrompt: false,
     detectInstalled: async () => {
-      return existsSync(join(home, '.gemini/antigravity'));
+      return (
+        existsSync(join(home, '.gemini/antigravity')) ||
+        existsSync(join(home, '.gemini/antigravity-ide')) ||
+        existsSync(join(home, '.gemini/config/skills')) ||
+        existsSync(join(home, '.gemini/config/config.json'))
+      );
     },
   },
   'antigravity-cli': {
@@ -389,7 +394,7 @@ export const agents: Record<AgentType, AgentConfig> = {
   goose: {
     name: 'goose',
     displayName: 'Goose',
-    skillsDir: '.goose/skills',
+    skillsDir: '.agents/skills',
     globalSkillsDir: join(configHome, 'goose/skills'),
     detectInstalled: async () => {
       return existsSync(join(configHome, 'goose'));
@@ -771,8 +776,8 @@ export const agents: Record<AgentType, AgentConfig> = {
   zencoder: {
     name: 'zencoder',
     displayName: 'Zencoder',
-    skillsDir: '.zencoder/skills',
-    globalSkillsDir: join(home, '.zencoder/skills'),
+    skillsDir: '.agents/skills',
+    globalSkillsDir: join(home, '.agents/skills'),
     detectInstalled: async () => {
       return existsSync(join(home, '.zencoder'));
     },
@@ -840,10 +845,12 @@ const LEGACY_AGENT_PROJECT_SKILL_DIRS = [
   '.codex/skills',
   '.factory/skills',
   '.github/skills',
+  '.goose/skills',
   '.kilo/skills',
   '.kilocode/skills',
   '.opencode/skills',
   '.pi/skills',
+  '.zencoder/skills',
 ];
 
 /** Agent project skill dirs searched during discovery. The root `skills/` dir is handled separately. */
