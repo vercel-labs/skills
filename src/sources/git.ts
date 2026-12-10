@@ -8,6 +8,7 @@ import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { diagnostics } from '../diagnostics.ts';
 import { isGitHubHost } from './github-host.ts';
+import { giteaAuthorizationHeader } from '../lock/global.ts';
 import { markClone, unmarkClone } from './clone-marker.ts';
 import { gitEnvForOtherRepo, NO_REPO_EXECUTABLES, parseGitConfigParameters } from './git-env.ts';
 
@@ -161,6 +162,43 @@ export function isGitHubHttpsCloneUrl(url: string): boolean {
   }
 }
 
+function sqQuote(value: string): string {
+  return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+/**
+ * Append a GITEA_TOKEN Authorization header for this clone's origin. The
+ * token travels only in git config env (scoped to the URL origin), never in
+ * the clone URL, so it cannot leak into lock files or error messages.
+ */
+function withGiteaAuthEnv(url: string, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const header = giteaAuthorizationHeader();
+  if (!header) return env;
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return env;
+  }
+  if (parsed.protocol !== 'https:') return env;
+  const entry = sqQuote(`http.${parsed.origin}.extraHeader=Authorization: ${header}`);
+  const existing = env.GIT_CONFIG_PARAMETERS ?? gitEnvForOtherRepo().GIT_CONFIG_PARAMETERS;
+  return {
+    ...env,
+    GIT_CONFIG_PARAMETERS: existing ? `${existing} ${entry}` : entry,
+  };
+}
+
+function hostnameFromUrl(url: string): string | undefined {
+  const scp = url.match(/^git@([^:]+):/);
+  if (scp) return scp[1];
+  try {
+    return new URL(url).hostname || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function createGitClient(extraEnv?: NodeJS.ProcessEnv) {
   const env: NodeJS.ProcessEnv = {
     ...gitEnvForOtherRepo(),
@@ -247,7 +285,9 @@ async function cloneAtSha(
   if (!isCommitSha(sha)) {
     throw diagnostics.SKILLS_GIT_CLONE_FAILED({ url, detail: 'Refusing unsafe git ref' });
   }
-  const git = createGitClient({ ...extraEnv, GIT_ALLOW_PROTOCOL: TOP_LEVEL_GIT_PROTOCOLS });
+  const git = createGitClient(
+    withGiteaAuthEnv(url, { ...extraEnv, GIT_ALLOW_PROTOCOL: TOP_LEVEL_GIT_PROTOCOLS })
+  );
   await git.cwd(tempDir);
   await git.init();
   // `--` keeps the URL from being read as an option; `addRemote` cannot add it.
@@ -343,11 +383,12 @@ async function tryGhClone(repo: GitHubRepoInfo, tempDir: string, ref?: string): 
 }
 
 function authError(url: string, repo: GitHubRepoInfo | null, message: string, cause: unknown) {
-  const host = repo?.sshUrl.match(/^git@([^:]+):/)?.[1] || 'github.com';
+  const sshUrl = repo?.sshUrl || undefined;
+  const host = sshUrl?.match(/^git@([^:]+):/)?.[1] || hostnameFromUrl(url) || 'github.com';
   if (repo && isGitHubSsoAuthError(message)) {
     return diagnostics.SKILLS_GIT_SAML_SSO_BLOCKED({ url, sshUrl: repo.sshUrl, host, cause });
   }
-  return diagnostics.SKILLS_GIT_AUTH_FAILED({ url, sshUrl: repo?.sshUrl, host, cause });
+  return diagnostics.SKILLS_GIT_AUTH_FAILED({ url, sshUrl, host, cause });
 }
 
 const MAX_SPARSE_SUBPATH_LENGTH = 4096;
@@ -389,14 +430,14 @@ async function trySparseClone(
 ): Promise<boolean> {
   if (!REMOTE_GIT_URL_RE.test(url)) return false;
 
-  const env: NodeJS.ProcessEnv = {
+  const env: NodeJS.ProcessEnv = withGiteaAuthEnv(url, {
     ...gitEnvForOtherRepo(),
     GIT_TERMINAL_PROMPT: '0',
     GIT_ALLOW_PROTOCOL: TOP_LEVEL_GIT_PROTOCOLS,
     GIT_LFS_SKIP_SMUDGE: '1',
     LC_ALL: 'C',
     ...extraEnv,
-  };
+  });
   const gitOpts = { encoding: 'utf8' as const, timeout: CLONE_TIMEOUT_MS, env };
   const cloneArgs = [
     ...SAFE_GIT_CONFIG_ARGS,
@@ -481,11 +522,9 @@ async function cloneIntoTempDir(
   const repo = parseGitHubRepoUrl(url);
 
   try {
-    await createGitClient({ GIT_ALLOW_PROTOCOL: TOP_LEVEL_GIT_PROTOCOLS }).clone(
-      url,
-      tempDir,
-      cloneOptions
-    );
+    await createGitClient(
+      withGiteaAuthEnv(url, { GIT_ALLOW_PROTOCOL: TOP_LEVEL_GIT_PROTOCOLS })
+    ).clone(url, tempDir, cloneOptions);
     await initializeSubmodules(tempDir);
     return tempDir;
   } catch (error) {
@@ -593,12 +632,12 @@ export async function getRemoteHeadCommit(url: string, ref?: string): Promise<st
     const { stdout } = await execFileAsync('git', ['ls-remote', '--', url, ...patterns], {
       encoding: 'utf8',
       timeout: Math.min(CLONE_TIMEOUT_MS, 15_000),
-      env: {
+      env: withGiteaAuthEnv(url, {
         ...gitEnvForOtherRepo(),
         GIT_TERMINAL_PROMPT: '0',
         GIT_ALLOW_PROTOCOL: TOP_LEVEL_GIT_PROTOCOLS,
         LC_ALL: 'C',
-      },
+      }),
     });
 
     const entries = stdout

@@ -467,6 +467,49 @@ describe('git clone fallbacks', () => {
     }
   });
 
+  it('injects GITEA_TOKEN as a scoped git http header without putting it in the URL', async () => {
+    vi.stubEnv('GITEA_TOKEN', 'test-token-123');
+    vi.stubEnv('GIT_CONFIG_PARAMETERS', `'url.example.insteadOf=base'`);
+    const clone = vi.fn().mockResolvedValue(undefined);
+    const client = createGitClientMock(clone);
+    simpleGitMock.mockReturnValueOnce(client).mockReturnValueOnce(createGitClientMock(vi.fn()));
+
+    const tempDir = await cloneRepo('https://gitea.example.com/acme/skills.git');
+    createdDirs.push(tempDir);
+
+    expect(clone).toHaveBeenCalledWith('https://gitea.example.com/acme/skills.git', tempDir, [
+      '--depth',
+      '1',
+      '--',
+    ]);
+    const env = client.env.mock.calls[0]![0] as NodeJS.ProcessEnv;
+    expect(env.GIT_CONFIG_PARAMETERS).toContain('url.example.insteadOf');
+    expect(env.GIT_CONFIG_PARAMETERS).toContain(
+      `http.https://gitea.example.com.extraHeader=Authorization: Basic ${Buffer.from('test-token-123:').toString('base64')}`
+    );
+    expect(env.GIT_CONFIG_PARAMETERS).not.toContain('test-token-123');
+  });
+
+  it('does not retry SSH for a private Gitea HTTPS clone that fails auth', async () => {
+    const primaryClone = vi.fn().mockRejectedValue(new Error('fatal: Authentication failed'));
+    simpleGitMock.mockReturnValueOnce(createGitClientMock(primaryClone));
+
+    try {
+      await cloneRepo('https://gitea.example.com/acme/skills.git');
+      throw new Error('Expected cloneRepo to throw');
+    } catch (error) {
+      expect(error).toMatchObject({ code: 'SKILLS_GIT_AUTH_FAILED' });
+      const message = (error as Error).message;
+      expect(message).toContain('ssh -T git@gitea.example.com');
+      expect(message).toContain('GITEA_TOKEN');
+      expect(message).not.toContain('gh auth');
+      expect(message).not.toContain('git@gitea.example.com:acme/skills.git');
+    }
+    expect(primaryClone).toHaveBeenCalledTimes(1);
+    expect(simpleGitMock).toHaveBeenCalledTimes(1);
+    expect(execFileMock).not.toHaveBeenCalled();
+  });
+
   it('does not try gh fallback for GitLab clone URLs', async () => {
     const primaryClone = vi
       .fn()
