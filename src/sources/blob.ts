@@ -21,7 +21,7 @@ import type { Skill } from '../types.ts';
 import { DEFAULT_SKILL_CONTAINER_DEPTH } from '../utils/constants.ts';
 import { hashSkillFiles, isExcludedPath } from '../skills/hash.ts';
 import { SKILLS_SH_CONFIG_FILE, parseSkillsShPaths } from './skills-sh.ts';
-import { isInternalSkill } from '../skills/discovery.ts';
+import { CONTAINER_SKIP_DIRS, isInternalSkill } from '../skills/discovery.ts';
 
 export interface SkillSnapshotFile {
   path: string;
@@ -69,6 +69,7 @@ export interface GitHubRepoInfo {
 }
 
 export interface BlobInstallResult {
+  /** Downloaded skills, which can be empty if the caller selected none. */
   skills: BlobSkill[];
   tree: RepoTree;
   /** Commit whose tree the snapshots were checked against, when it could be read. */
@@ -85,10 +86,6 @@ export interface BlobFallback {
 const DOWNLOAD_BASE_URL = process.env.SKILLS_DOWNLOAD_URL || 'https://skills.sh';
 const FETCH_TIMEOUT_MS = 10_000;
 const GH_API_MAX_BUFFER = 16 * 1024 * 1024;
-
-// Mirror of SKIP_DIRS at the top of src/skills/discovery.ts. Kept local to avoid
-// a cross-file import; if these ever drift, update both.
-const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'build', '__pycache__']);
 
 /** Known directories where SKILL.md files are commonly found (relative to repo root). */
 const PRIORITY_PREFIXES = [
@@ -366,7 +363,18 @@ export function getSkillFolderHashFromTree(tree: RepoTree, skillPath: string): s
     .replace(/\/?skill\.md$/i, '')
     .replace(/\/$/, '');
   if (!folderPath) return tree.sha;
-  return tree.tree.find((entry) => entry.type === 'tree' && entry.path === folderPath)?.sha ?? null;
+
+  const exact = tree.tree.find((entry) => entry.type === 'tree' && entry.path === folderPath);
+  if (exact) return exact.sha;
+
+  // Locks written before skill discovery preserved on-disk casing can hold a
+  // differently-cased folder path (`skills/x` for a repo's `Skills/x`). Fall
+  // back to a unique case-insensitive match so those skills stay trackable.
+  const lowerFolderPath = folderPath.toLowerCase();
+  const matches = tree.tree.filter(
+    (entry) => entry.type === 'tree' && entry.path.toLowerCase() === lowerFolderPath
+  );
+  return matches.length === 1 ? matches[0]!.sha : null;
 }
 
 /**
@@ -396,10 +404,15 @@ export function findSkillMdPaths(
   const extraPrefixes = new Set(
     extraContainers.map((dir) => `${dir}/`).filter((prefix) => !PRIORITY_PREFIXES.includes(prefix))
   );
+  // A subpath that is itself a `skills` dir (without its own `skills/` subdir)
+  // is walked as a container, matching discoverSkills().
+  const subpathIsContainer =
+    (subpathPrefix === 'skills/' || subpathPrefix.endsWith('/skills/')) &&
+    !tree.tree.some((entry) => entry.path.startsWith(`${subpathPrefix}skills/`));
 
   for (const priorityPrefix of [...PRIORITY_PREFIXES, ...extraPrefixes]) {
     const fullPrefix = subpathPrefix + priorityPrefix;
-    const isContainer = priorityPrefix !== '';
+    const isContainer = priorityPrefix !== '' || subpathIsContainer;
     // Declared containers only search their children, like the disk walk.
     const isExtraContainer = extraPrefixes.has(priorityPrefix);
 
@@ -423,7 +436,7 @@ export function findSkillMdPaths(
           const ancestorPath = skillDirs.slice(0, index + 1).join('/');
           return lowerSkillMdSet.has(`${fullPrefix}${ancestorPath}/skill.md`.toLowerCase());
         });
-        if (skillDirs.every((dir) => !SKIP_DIRS.has(dir)) && !hasAncestorSkill) {
+        if (skillDirs.every((dir) => !CONTAINER_SKIP_DIRS.has(dir)) && !hasAncestorSkill) {
           found.add(skillMdPath);
         }
       }
@@ -464,6 +477,13 @@ function getSkillFolderPath(skillMdPath: string): string {
   return skillMdPath.toLowerCase() === 'skill.md' ? '' : skillMdPath.slice(0, -9);
 }
 
+function gitBlobSha(contents: string): string {
+  return createHash('sha1')
+    .update(`blob ${Buffer.byteLength(contents, 'utf8')}\0`)
+    .update(contents, 'utf8')
+    .digest('hex');
+}
+
 function hasCurrentSnapshot(
   tree: RepoTree,
   skillMdPath: string,
@@ -486,14 +506,7 @@ function hasCurrentSnapshot(
 
   // A complete snapshot can still lag behind the tree used for update tracking.
   // Compare every installed file's Git blob SHA, including files deleted upstream.
-  return files.every((file) => {
-    const gitBlobHeader = `blob ${Buffer.byteLength(file.contents, 'utf8')}\0`;
-    const sha = createHash('sha1')
-      .update(gitBlobHeader)
-      .update(file.contents, 'utf8')
-      .digest('hex');
-    return treeBlobs.get(file.path) === sha;
-  });
+  return files.every((file) => treeBlobs.get(file.path) === gitBlobSha(file.contents));
 }
 
 /**
@@ -505,6 +518,8 @@ export async function tryBlobInstall(
   options: {
     subpath?: string;
     skillFilter?: string;
+    /** Choose from the discovered skills before downloading snapshots. Null falls back to git. */
+    selectSkills?: (candidates: Skill[]) => Skill[] | null;
     ref?: string;
     getToken?: () => string | null;
     includeInternal?: boolean;
@@ -564,14 +579,20 @@ export async function tryBlobInstall(
     }))
   );
 
-  const parsedSkills: Array<{
-    mdPath: string;
-    name: string;
-    description: string;
-    content: string;
-    slug: string;
-    metadata?: Record<string, unknown>;
-  }> = [];
+  // Selection depends on every name in the tree. Missing or stale metadata
+  // could turn a literal exclusion into a glob and silently skip another skill.
+  if (options.selectSkills) {
+    const hashes = new Map(tree.tree.map((entry) => [entry.path, entry.sha]));
+    if (
+      rawFetches.some(
+        ({ mdPath, content }) => content === null || gitBlobSha(content) !== hashes.get(mdPath)
+      )
+    ) {
+      return null;
+    }
+  }
+
+  const parsedSkills: Array<Skill & { repoPath: string; slug: string }> = [];
 
   for (const { mdPath, content } of rawFetches) {
     if (!content) continue;
@@ -587,18 +608,27 @@ export async function tryBlobInstall(
     if (isInternalSkill(data.metadata) && !options.includeInternal) continue;
     const name = sanitizeMetadata(data.name);
     parsedSkills.push({
-      mdPath,
+      repoPath: mdPath,
+      path: '',
       name,
       description: sanitizeMetadata(data.description),
-      content,
+      rawContent: content,
       slug: toSkillSlug(name),
       metadata: data.metadata as Record<string, unknown> | undefined,
     });
   }
   if (parsedSkills.length === 0) return null;
 
-  const matchedByName = filterSlug ? parsedSkills.filter((skill) => skill.slug === filterSlug) : [];
-  const filteredSkills = matchedByName.length > 0 ? matchedByName : parsedSkills;
+  let filteredSkills = parsedSkills;
+  if (options.selectSkills) {
+    const selected = options.selectSkills(parsedSkills);
+    if (selected === null) return null;
+    const selectedSkills = new Set(selected);
+    filteredSkills = parsedSkills.filter((skill) => selectedSkills.has(skill));
+  } else if (filterSlug) {
+    const matchedByName = parsedSkills.filter((skill) => skill.slug === filterSlug);
+    if (matchedByName.length > 0) filteredSkills = matchedByName;
+  }
 
   // 5. Fetch full snapshots from skills.sh download API in parallel,
   // overlapped with resolving the tree's commit SHA.
@@ -617,7 +647,7 @@ export async function tryBlobInstall(
 
   // 6. Convert to BlobSkill objects.
   const blobSkills: BlobSkill[] = downloads.map(({ skill, download }) => {
-    const folderPath = getSkillFolderPath(skill.mdPath);
+    const folderPath = getSkillFolderPath(skill.repoPath);
 
     // A root-level SKILL.md means the repository root is a skill entrypoint, not that
     // the entire repo is installable payload. Keep root skills to their SKILL.md.
@@ -637,7 +667,7 @@ export async function tryBlobInstall(
       name: skill.name,
       description: skill.description,
       path: '',
-      rawContent: skill.content,
+      rawContent: skill.rawContent,
       metadata: skill.metadata,
       files,
       executables,
@@ -648,7 +678,7 @@ export async function tryBlobInstall(
           .filter((file) => !isExcludedPath(file.path))
           .map((file) => ({ path: file.path, content: file.contents }))
       ),
-      repoPath: skill.mdPath,
+      repoPath: skill.repoPath,
     };
   });
 

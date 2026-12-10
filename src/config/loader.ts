@@ -145,6 +145,11 @@ function mergeLayerInto(
     }
   }
 
+  if (incoming.exclude !== undefined) {
+    target.exclude = [...incoming.exclude];
+    origins.exclude = source;
+  }
+
   if (incoming.audit !== undefined) {
     const prev = normalizeAuditFields(target.audit);
     const next = normalizeAuditFields(incoming.audit);
@@ -242,6 +247,7 @@ export async function loadConfigLayers(
     'audit.exclude': 'default',
     fullDepth: 'default',
     includeInternal: 'default',
+    exclude: 'default',
     duplicates: 'default',
     symlinks: 'default',
     'agents.include': 'default',
@@ -301,6 +307,7 @@ export async function loadConfigLayers(
     ...(merged.audit !== undefined && { audit: freezeAudit(merged.audit) }),
     ...(merged.fullDepth !== undefined && { fullDepth: merged.fullDepth }),
     ...(merged.includeInternal !== undefined && { includeInternal: merged.includeInternal }),
+    ...(merged.exclude !== undefined && { exclude: Object.freeze([...merged.exclude]) }),
     ...(merged.duplicates !== undefined && { duplicates: merged.duplicates }),
     ...(merged.symlinks !== undefined && { symlinks: merged.symlinks }),
     ...(merged.agents !== undefined && { agents: freezeAgents(merged.agents) }),
@@ -344,6 +351,8 @@ export function getEffectiveConfigValue(config: SkillsConfig, key: string): unkn
       return config.fullDepth ?? DEFAULT_CONFIG_VALUES.fullDepth;
     case 'includeInternal':
       return config.includeInternal ?? DEFAULT_CONFIG_VALUES.includeInternal;
+    case 'exclude':
+      return config.exclude ?? DEFAULT_CONFIG_VALUES.exclude;
     case 'duplicates':
       return config.duplicates ?? DEFAULT_CONFIG_VALUES.duplicates;
     case 'symlinks':
@@ -382,6 +391,8 @@ export function getRawConfigValue(config: SkillsConfig, key: string): unknown {
       return config.fullDepth;
     case 'includeInternal':
       return config.includeInternal;
+    case 'exclude':
+      return config.exclude;
     case 'duplicates':
       return config.duplicates;
     case 'symlinks':

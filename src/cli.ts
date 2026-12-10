@@ -18,6 +18,7 @@ function getVersion(): string {
 }
 
 let flushTelemetryFn: (() => Promise<void>) | undefined;
+let cleanupKeybindings: (() => void) | undefined;
 
 async function ensureTelemetry(): Promise<void> {
   if (flushTelemetryFn) return;
@@ -183,6 +184,7 @@ ${BOLD}Add Options:${RESET}
   --metadata <json>      Attach valid JSON to the install telemetry event
   --subagent <names>     Install to Eve subagents (use 'root' for the root agent)
   --all                  Shorthand for --skill '*' --agent '*' -y
+  --exclude <skills>     Skip skill names or glob patterns
   --full-depth           Search all subdirectories even when a root SKILL.md exists
   --no-full-depth        Disable full-depth discovery (overrides fullDepth: true)
   --no-lockfile          Skip writing skills-lock.json or the global lock file
@@ -332,12 +334,22 @@ async function main(): Promise<void> {
     return;
   }
 
-  const [{ isRunningInAgent }] = await Promise.all([
+  const [{ isRunningInAgent }, { withGitHubRepoInfoCache }] = await Promise.all([
     import('./agents/detect.ts'),
+    import('./sources/parser.ts'),
     ensureTelemetry(),
+    process.stdin.isTTY
+      ? import('./ui/prompts.ts').then(({ configurePromptKeybindings }) => {
+          cleanupKeybindings = configurePromptKeybindings();
+        })
+      : undefined,
   ]);
   const inAgent = await isRunningInAgent();
 
+  await withGitHubRepoInfoCache(() => runCommand(command, restArgs, inAgent));
+}
+
+async function runCommand(command: string, restArgs: string[], inAgent: boolean): Promise<void> {
   switch (command) {
     case 'find':
     case 'search':
@@ -505,4 +517,7 @@ main()
     console.error(`Error: ${formatError(error)}`);
     process.exitCode = 1;
   })
-  .finally(() => flushTelemetryFn?.());
+  .finally(() => {
+    cleanupKeybindings?.();
+    return flushTelemetryFn?.();
+  });

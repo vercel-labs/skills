@@ -1,7 +1,9 @@
+import { AsyncLocalStorage } from 'async_hooks';
 import { lstatSync } from 'fs';
 import { isAbsolute, resolve, sep } from 'path';
 import type { ParsedSource } from '../types.ts';
 import { diagnostics } from '../diagnostics.ts';
+import type { GitHubRepoInfo } from './blob.ts';
 import { getGitHubHost, isGitHubHost } from './github-host.ts';
 import { isCommitSha } from './git.ts';
 
@@ -83,12 +85,18 @@ export function parseOwnerRepo(ownerRepo: string): { owner: string; repo: string
   return match ? { owner: match[1]!, repo: match[2]! } : null;
 }
 
+const repoInfoCacheStorage = new AsyncLocalStorage<Map<string, Promise<GitHubRepoInfo | null>>>();
+const inFlightRepoInfo = new Map<string, Promise<GitHubRepoInfo | null>>();
+
 /**
- * Look up a GitHub.com repository. `fullName` is its canonical `owner/repo`
- * (GitHub follows renames and transfers).
+ * Scope GitHub repository visibility/rename memoization to a single CLI or API
+ * operation so lookups never go stale across separate operations.
  */
-export async function fetchGitHubRepoInfo(owner: string, repo: string) {
-  if (!GITHUB_FULL_NAME.test(`${owner}/${repo}`)) return null;
+export function withGitHubRepoInfoCache<T>(fn: () => Promise<T>): Promise<T> {
+  return repoInfoCacheStorage.run(new Map(), fn);
+}
+
+async function loadGitHubRepoInfo(slug: string): Promise<GitHubRepoInfo | null> {
   // Loaded lazily: blob.ts imports this module. The anonymous request falls back
   // to GITHUB_TOKEN/GH_TOKEN or `gh api` when GitHub rate-limits this IP, so a
   // public repo is not reported as "unknown" (which skips install telemetry).
@@ -96,15 +104,48 @@ export async function fetchGitHubRepoInfo(owner: string, repo: string) {
     import('./blob.ts'),
     import('../lock/global.ts'),
   ]);
-  return fetchRepoInfo(`${owner}/${repo}`, getGitHubToken);
+  return fetchRepoInfo(slug, getGitHubToken);
+}
+
+/**
+ * Look up a GitHub.com repository. `fullName` is its canonical `owner/repo`
+ * (GitHub follows renames and transfers). Returns null when the repo does not
+ * exist, is not visible with the available credentials, or the API is unreachable.
+ */
+export function fetchGitHubRepoInfo(owner: string, repo: string, options?: { fresh?: boolean }) {
+  const slug = `${owner}/${repo}`;
+  if (!GITHUB_FULL_NAME.test(slug)) return Promise.resolve(null);
+  if (options?.fresh) return loadGitHubRepoInfo(slug);
+
+  const key = slug.toLowerCase();
+  const scopedCache = repoInfoCacheStorage.getStore();
+  const cached = scopedCache?.get(key) ?? inFlightRepoInfo.get(key);
+  if (cached) return cached;
+
+  const promise = loadGitHubRepoInfo(slug);
+  const cache = scopedCache ?? inFlightRepoInfo;
+  cache.set(key, promise);
+
+  const evict = () => {
+    if (cache.get(key) === promise) cache.delete(key);
+  };
+  // Outside a cache scope, only deduplicate in-flight requests. Inside one,
+  // still evict null results so transient HTTP or network errors can retry.
+  void promise.then(scopedCache ? (info) => info === null && evict() : evict, evict);
+
+  return promise;
 }
 
 /**
  * Check if a GitHub repository is private.
  * Returns true if private, false if public, null if unable to determine.
  */
-export async function isRepoPrivate(owner: string, repo: string): Promise<boolean | null> {
-  return (await fetchGitHubRepoInfo(owner, repo))?.private ?? null;
+export async function isRepoPrivate(
+  owner: string,
+  repo: string,
+  options?: { fresh?: boolean }
+): Promise<boolean | null> {
+  return (await fetchGitHubRepoInfo(owner, repo, options))?.private ?? null;
 }
 
 /**

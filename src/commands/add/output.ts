@@ -15,7 +15,7 @@ import {
 import { agents, isUniversalAgent, readsCanonicalGlobally } from '../../agents/definitions.ts';
 import type { Skill, AgentType } from '../../types.ts';
 import { getUpdateNotice } from '../update/notice.ts';
-import { EVE_AGENT_LABEL, targetDisplayName, targetKey, type InstallTarget } from './targets.ts';
+import { targetDisplayName, targetKey, type InstallTarget } from './targets.ts';
 import type { TargetInstallResult } from './pipeline.ts';
 import {
   addPathsToGitignore,
@@ -71,31 +71,16 @@ function splitAgentsByCanonical(
   return { universal, symlinked };
 }
 
-export function formatEveInstallPromptMessage(skills: Skill[]): string {
+export function formatProjectExclusivePromptMessage(agent: AgentType, skills: Skill[]): string {
   const names = skills.map((skill) => pc.cyan(getSkillDisplayName(skill)));
   const formatted = formatList(names, 3);
   const subject =
     stripTerminalEscapes(formatted).length <= 80 ? formatted : `${skills.length} selected skills`;
-  return `Detected an eve project. Install ${subject} for your ${EVE_AGENT_LABEL} to use?`;
-}
-
-/** Builds summary lines showing universal vs symlinked (or copied) agents. */
-export function buildAgentSummaryLines(
-  agentList: AgentType[],
-  installMode: InstallMode,
-  isGlobal: boolean
-): string[] {
-  if (installMode !== 'symlink') {
-    // Copy mode - all agents get copies
-    return formatLabeledLines([
-      [pc.dim('copy →'), agentList.map((agent) => agents[agent].displayName)],
-    ]);
-  }
-  const { universal, symlinked } = splitAgentsByCanonical(agentList, isGlobal);
-  return formatLabeledLines([
-    [pc.green('universal:'), universal],
-    [pc.dim('symlink →'), symlinked],
-  ]);
+  const config = agents[agent];
+  return (
+    config.projectExclusive?.formatInstallPrompt(subject) ??
+    `Detected a ${config.displayName} project. Install ${subject} for ${config.displayName}?`
+  );
 }
 
 /**
@@ -123,7 +108,7 @@ export async function checkInstallPlan(
 
       await Promise.all(
         targets.map(async (target) => {
-          const targetOpts = { global: isGlobal, eveSubagent: target.subagent };
+          const targetOpts = { global: isGlobal, subagent: target.subagent };
           const key = targetKey(target);
           overwritesForSkill.set(key, await isSkillInstalled(skillName, target.agent, targetOpts));
           try {
@@ -190,7 +175,7 @@ export function buildSummaryPathLines(
   cwd: string
 ): string[] {
   const pathLines = targets.map(({ agent, subagent }) => {
-    const pathOptions = { global: isGlobal, cwd, eveSubagent: subagent };
+    const pathOptions = { global: isGlobal, cwd, subagent };
     const destPath =
       installMode === 'copy'
         ? getInstallPath(skillName, agent, pathOptions)
@@ -212,7 +197,7 @@ export async function renderInstallSummary(
   installMode: InstallMode,
   isGlobal: boolean,
   cwd: string,
-  options: { interactive: boolean; byPlugin?: boolean; useAgentLines?: boolean }
+  options: { interactive: boolean; byPlugin?: boolean }
 ): Promise<InstallPlan> {
   const skillNames = items.map((item) => item.name);
   const plan = await checkInstallPlan(skillNames, targets, isGlobal);
@@ -226,17 +211,7 @@ export async function renderInstallSummary(
       const conflictsForSkill = plan.categoryConflicts.get(item.name);
       const overwritesForSkill = plan.overwriteStatus.get(item.name);
       const plannedTargets = targets.filter((target) => !conflictsForSkill?.has(targetKey(target)));
-
-      let agentLines: string[] = [];
-      if (!options.useAgentLines) {
-        agentLines = buildTargetSummaryLines(plannedTargets, installMode, isGlobal);
-      } else if (plannedTargets.length > 0) {
-        agentLines = buildAgentSummaryLines(
-          plannedTargets.map((target) => target.agent),
-          installMode,
-          isGlobal
-        );
-      }
+      const agentLines = buildTargetSummaryLines(plannedTargets, installMode, isGlobal);
 
       const overwritingTargets = plannedTargets
         .filter((target) => overwritesForSkill?.get(targetKey(target)))

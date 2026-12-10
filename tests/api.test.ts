@@ -1270,4 +1270,91 @@ describe('git sources', { timeout: 30000 }, () => {
       '# skills:start\n/.agents/skills/alpha\n/.agents/skills/beta\n/.claude/skills/alpha\n# skills:end\n'
     );
   });
+
+  it('filters skills with exclude in installSkills(), unioning config.exclude and options.exclude', async () => {
+    writeSkill(join(source, 'skills'), 'legacy-one');
+    mkdirSync(join(source, 'skills', 'internal-secret'), { recursive: true });
+    writeFileSync(
+      join(source, 'skills', 'internal-secret', 'SKILL.md'),
+      '---\nname: internal-secret\ndescription: Hidden\nmetadata:\n  internal: true\n---\n\n# Secret\n'
+    );
+
+    // Union of config.exclude (loaded from YAML) and options.exclude, including globs and internal skills
+    writeFileSync(join(cwd, 'skills.config.yaml'), 'exclude:\n  - legacy-*\n');
+    const { config } = await api.loadConfig({ cwd, global: false, env: false });
+
+    const res = await api.installSkills(source, {
+      cwd,
+      agents: ['universal'],
+      includeInternal: true,
+      config,
+      exclude: ['beta', 'internal-*'],
+    });
+    expect(res.installed.map((t) => t.skill)).toEqual(['alpha']);
+    expect(existsSync(join(cwd, '.agents/skills/alpha/SKILL.md'))).toBe(true);
+    expect(existsSync(join(cwd, '.agents/skills/beta'))).toBe(false);
+    expect(existsSync(join(cwd, '.agents/skills/legacy-one'))).toBe(false);
+    expect(existsSync(join(cwd, '.agents/skills/internal-secret'))).toBe(false);
+
+    // Explicit options.skills are also filtered by exclude; excluding all skills writes nothing
+    const emptyDir = join(root, 'empty-project');
+    mkdirSync(emptyDir, { recursive: true });
+    const progress: string[] = [];
+    const handle = await api.resolveSource(source, { cwd: emptyDir });
+    try {
+      const allExcluded = await api.installSkills(handle, {
+        cwd: emptyDir,
+        skills: ['alpha', 'beta'],
+        exclude: ['alpha', 'beta'],
+        agents: ['universal'],
+        onProgress: (e) => progress.push(e.type),
+      });
+      expect(Object.isFrozen(allExcluded)).toBe(true);
+      expect(allExcluded.installed).toEqual([]);
+      expect(allExcluded.skipped).toEqual([]);
+      expect(allExcluded.failed).toEqual([]);
+      expect(progress).toEqual(['install:start', 'install:done']);
+      expect(existsSync(join(emptyDir, '.agents/skills'))).toBe(false);
+      expect(existsSync(join(emptyDir, 'skills-lock.json'))).toBe(false);
+    } finally {
+      await handle.dispose();
+    }
+
+    // Still throws SKILLS_NO_MATCHING_SKILLS when a requested skill is absent even with exclude
+    await expectCode(
+      api.installSkills(source, {
+        cwd,
+        skills: ['alpha', 'does-not-exist'],
+        exclude: ['alpha'],
+        agents: ['universal'],
+      }),
+      'SKILLS_NO_MATCHING_SKILLS'
+    );
+
+    // Invalid exclude option or config.exclude throws SKILLS_INVALID_OPTION_VALUE
+    await expectCode(
+      api.installSkills(source, {
+        cwd,
+        agents: ['universal'],
+        exclude: 'alpha' as unknown as string[],
+      }),
+      'SKILLS_INVALID_OPTION_VALUE'
+    );
+    await expectCode(
+      api.installSkills(source, {
+        cwd,
+        agents: ['universal'],
+        exclude: ['alpha', '   '],
+      }),
+      'SKILLS_INVALID_OPTION_VALUE'
+    );
+    await expectCode(
+      api.installSkills(source, {
+        cwd,
+        agents: ['universal'],
+        config: { exclude: [''] },
+      }),
+      'SKILLS_INVALID_OPTION_VALUE'
+    );
+  });
 });
