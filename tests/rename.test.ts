@@ -78,4 +78,39 @@ describe('add --rename', { timeout: 30000 }, () => {
     expect(result.stdout + result.stderr).toContain('--rename installs one skill');
     expect(existsSync(join(project, 'skills-lock.json'))).toBe(false);
   });
+
+  const missing = {
+    name: 'missing',
+    status: 'skipped',
+    reason: 'No matching skill found in source',
+  };
+  const excluded = { name: 'beta', status: 'skipped', reason: 'Excluded by --exclude' };
+  it.each([
+    { selectors: ['alpha', 'gamma', 'missing'], skipped: [missing] },
+    {
+      selectors: ['alpha', 'beta', 'gamma', 'missing', '--exclude', 'beta'],
+      skipped: [excluded, missing],
+    },
+  ])('reports a rename failure after selecting $selectors', ({ selectors, skipped }) => {
+    writeUpstream('beta', '# beta');
+    const result = cli([
+      'add',
+      repo,
+      '--skill',
+      ...selectors,
+      '--rename',
+      'renamed',
+      '-a',
+      'universal',
+      '-y',
+      '--json',
+    ]);
+
+    expect(result.exitCode).toBe(1);
+    expect(JSON.parse(result.stdout)).toEqual([
+      ...skipped,
+      { status: 'failed', error: expect.stringContaining('--rename installs one skill') },
+    ]);
+    expect(existsSync(join(project, 'skills-lock.json'))).toBe(false);
+  });
 });

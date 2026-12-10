@@ -21,6 +21,7 @@ export interface ResolvedConfig {
   audit: { enabled: boolean; exclude: readonly string[] };
   fullDepth: boolean;
   includeInternal: boolean;
+  exclude: readonly string[];
   duplicates: 'first' | 'error';
   symlinks: 'follow' | 'reject';
   telemetry: boolean;
@@ -73,15 +74,34 @@ function normalizeAuditOption(value: boolean | AuditConfig | undefined): {
   };
 }
 
+function normalizeExcludeList(value: readonly string[] | undefined): readonly string[] {
+  if (value === undefined) return [];
+  if (
+    !Array.isArray(value) ||
+    value.some((item) => typeof item !== 'string' || item.trim() === '')
+  ) {
+    throw diagnostics.SKILLS_INVALID_OPTION_VALUE({
+      option: 'exclude',
+      expected: 'an array of non-empty strings',
+    });
+  }
+  return value.map((item) => item.trim());
+}
+
 /**
  * Merge settings for one call. Precedence per key: the call's options, then
- * `options.config`, then defaults. Config files are never loaded implicitly;
- * callers can load them with `loadConfig()` and pass `options.config`.
+ * `options.config`, then defaults (`exclude` unions `config.exclude` and
+ * `options.exclude`, preserving order and deduplicating). Config files are
+ * never loaded implicitly; callers can load them with `loadConfig()` and pass
+ * `options.config`.
  */
 export function resolveConfig(options: BaseOptions & Overrides = {}): ResolvedConfig {
   const config = options.config ?? {};
   const pick = <K extends keyof Overrides>(key: K): Overrides[K] =>
     options[key] !== undefined ? options[key] : config[key];
+
+  const configExclude = normalizeExcludeList(config.exclude);
+  const optionExclude = normalizeExcludeList(options.exclude);
 
   const resolved: ResolvedConfig = {
     cwd: options.cwd ?? process.cwd(),
@@ -92,6 +112,7 @@ export function resolveConfig(options: BaseOptions & Overrides = {}): ResolvedCo
     audit: normalizeAuditOption(pick('audit')),
     fullDepth: pick('fullDepth') ?? false,
     includeInternal: pick('includeInternal') ?? false,
+    exclude: [...new Set([...configExclude, ...optionExclude])],
     duplicates: pick('duplicates') ?? 'first',
     symlinks: pick('symlinks') ?? 'follow',
     telemetry: pick('telemetry') ?? true,

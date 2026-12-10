@@ -120,7 +120,7 @@ describe('well-known Eve subagents', () => {
     const actual = installer.installWellKnownSkillForAgent;
     vi.spyOn(installer, 'installWellKnownSkillForAgent').mockImplementation(
       async (skill, agent, options) => {
-        if (options?.eveSubagent === 'blocked')
+        if (options?.subagent === 'blocked')
           return { success: false, path: '', mode: 'copy', error: 'Fixture target failure' };
         return actual(skill, agent, options);
       }

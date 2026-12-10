@@ -90,12 +90,23 @@ describe('config system', () => {
           '    - windsurf',
           '  default:',
           '    - codex',
+          'exclude:',
+          '  - global-skip',
         ].join('\n')
       );
 
       writeFileSync(
         getLocalConfigPath(cwd),
-        ['mode: copy', 'gitignore: always', 'agents:', '  default:', '    - claude-code'].join('\n')
+        [
+          'mode: copy',
+          'gitignore: always',
+          'exclude:',
+          '  - local-skip',
+          '  - legacy-*',
+          'agents:',
+          '  default:',
+          '    - claude-code',
+        ].join('\n')
       );
 
       const loaded = await loadConfigLayers({
@@ -110,6 +121,7 @@ describe('config system', () => {
         mode: 'copy',
         gitignore: 'always',
         includeInternal: true,
+        exclude: ['local-skip', 'legacy-*'],
         audit: {
           enabled: true,
           exclude: ['global-org/skills'],
@@ -119,14 +131,44 @@ describe('config system', () => {
           default: ['claude-code'],
         },
       });
+      expect(Object.isFrozen(loaded.config.exclude)).toBe(true);
       expect(loaded.origins.scope).toBe('global');
       expect(loaded.origins.mode).toBe('local');
       expect(loaded.origins.telemetry).toBe('env');
       expect(loaded.origins.includeInternal).toBe('env');
+      expect(loaded.origins.exclude).toBe('local');
       expect(loaded.origins['agents.exclude']).toBe('global');
       expect(loaded.origins['agents.default']).toBe('local');
       expect(loaded.origins['audit.enabled']).toBe('global');
       expect(loaded.origins['audit.exclude']).toBe('global');
+    });
+
+    it('allows exclude in both global and local config and lets local override global per key', async () => {
+      const globalPath = getGlobalConfigPath(env);
+      mkdirSync(join(xdgConfigHome, 'skills'), { recursive: true });
+      writeFileSync(globalPath, 'exclude:\n  - alpha\n  - beta\n');
+
+      const warnings: Diagnostic<unknown>[] = [];
+      const globalOnly = await loadConfigLayers({
+        cwd,
+        processEnv: env,
+        onWarning: (w) => warnings.push(w),
+      });
+      expect(globalOnly.config.exclude).toEqual(['alpha', 'beta']);
+      expect(globalOnly.origins.exclude).toBe('global');
+      expect(warnings).toHaveLength(0);
+
+      // Local `exclude: []` overrides global `exclude` per key
+      writeFileSync(getLocalConfigPath(cwd), 'exclude: []\n');
+      const overridden = await loadConfigLayers({
+        cwd,
+        processEnv: env,
+        onWarning: (w) => warnings.push(w),
+      });
+      expect(overridden.config.exclude).toEqual([]);
+      expect(overridden.origins.exclude).toBe('local');
+      expect(Object.isFrozen(overridden.config.exclude)).toBe(true);
+      expect(warnings).toHaveLength(0);
     });
 
     it('ignores global-only keys (scope, telemetry, audit) in local config with a warning', async () => {
@@ -209,6 +251,28 @@ describe('config system', () => {
       expect(warnings.some((w) => diagnostics.SKILLS_CONFIG_INVALID_AGENTS.is(w))).toBe(true);
     });
 
+    it('warns and ignores invalid exclude values', async () => {
+      writeFileSync(getLocalConfigPath(cwd), 'exclude: "not-an-array"\n');
+      const warnings1: Diagnostic<unknown>[] = [];
+      const res1 = await loadConfigLayers({
+        cwd,
+        processEnv: env,
+        onWarning: (w) => warnings1.push(w),
+      });
+      expect(res1.config.exclude).toBeUndefined();
+      expect(warnings1.some((w) => diagnostics.SKILLS_CONFIG_INVALID_VALUE.is(w))).toBe(true);
+
+      writeFileSync(getLocalConfigPath(cwd), 'exclude:\n  - alpha\n  - "  "\n');
+      const warnings2: Diagnostic<unknown>[] = [];
+      const res2 = await loadConfigLayers({
+        cwd,
+        processEnv: env,
+        onWarning: (w) => warnings2.push(w),
+      });
+      expect(res2.config.exclude).toBeUndefined();
+      expect(warnings2.some((w) => diagnostics.SKILLS_CONFIG_INVALID_VALUE.is(w))).toBe(true);
+    });
+
     it('matches audit.exclude entries by owner/repo, owner/repo@skill, and owner/repo@*', () => {
       expect(isAuditExcluded(['Acme/Skills'], 'acme/skills', 'foo')).toBe(true);
       expect(isAuditExcluded(['acme/skills@foo'], 'acme/skills', 'foo')).toBe(true);
@@ -250,6 +314,29 @@ describe('config system', () => {
       const afterUnset = readFileSync(configPath, 'utf-8');
       expect(afterUnset).toContain('# Team defaults');
       expect(afterUnset).not.toContain('windsurf');
+    });
+
+    it('sets and unsets exclude in both local and global config while preserving glob syntax', async () => {
+      const localPath = getLocalConfigPath(cwd);
+      const globalPath = getGlobalConfigPath(env);
+
+      await setConfigValue(globalPath, 'exclude', ['global-one,global-two'], { scope: 'global' });
+      await setConfigValue(localPath, 'exclude', ['draft-{one,two}', 'beta', 'beta'], {
+        scope: 'local',
+      });
+
+      const loaded = await loadConfigLayers({ cwd, processEnv: env, onWarning: () => {} });
+      expect(loaded.config.exclude).toEqual(['draft-{one,two}', 'beta']);
+      expect(loaded.origins.exclude).toBe('local');
+
+      expect(await unsetConfigValue(localPath, 'exclude', 'local')).toBe(true);
+      const afterUnset = await loadConfigLayers({ cwd, processEnv: env, onWarning: () => {} });
+      expect(afterUnset.config.exclude).toEqual(['global-one', 'global-two']);
+      expect(afterUnset.origins.exclude).toBe('global');
+
+      await expect(
+        setConfigValue(localPath, 'exclude', [' , '], { scope: 'local' })
+      ).rejects.toSatisfy((error: unknown) => diagnostics.SKILLS_INVALID_OPTION_VALUE.is(error));
     });
 
     it('expands scalar audit: false when setting audit.exclude in global config', async () => {

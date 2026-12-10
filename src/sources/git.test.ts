@@ -1,4 +1,6 @@
 import { rmSync } from 'fs';
+import { devNull } from 'os';
+import { resolve } from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const simpleGitMock = vi.hoisted(() => vi.fn());
@@ -64,6 +66,9 @@ describe('git clone fallbacks', () => {
   beforeEach(() => {
     simpleGitMock.mockReset();
     execFileMock.mockReset();
+    for (const key of Object.keys(process.env)) {
+      if (key.startsWith('GIT_')) vi.stubEnv(key, undefined);
+    }
   });
 
   afterEach(() => {
@@ -97,6 +102,95 @@ describe('git clone fallbacks', () => {
     expect(isGitHubHttpsCloneUrl('http://github.com/Giphy/giphy-codex-skills.git')).toBe(false);
     expect(isGitHubHttpsCloneUrl('git@github.com:Giphy/giphy-codex-skills.git')).toBe(false);
     expect(isGitHubHttpsCloneUrl('https://gitlab.com/Giphy/giphy-codex-skills.git')).toBe(false);
+  });
+
+  it('allows the hard-coded LFS filter overrides required for clone', async () => {
+    vi.stubEnv('EDITOR', 'skills-test-editor');
+    vi.stubEnv('GIT_ASKPASS', 'skills-test-askpass');
+    vi.stubEnv('PAGER', 'skills-test-pager');
+    const clone = vi.fn().mockResolvedValue(undefined);
+    const client = createGitClientMock(clone);
+    const submoduleClient = createGitClientMock(vi.fn());
+    simpleGitMock.mockReturnValueOnce(client).mockReturnValueOnce(submoduleClient);
+
+    const tempDir = await cloneRepo('https://github.com/Giphy/giphy-codex-skills.git');
+    createdDirs.push(tempDir);
+
+    expect(simpleGitMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        config: [
+          'filter.lfs.required=false',
+          'filter.lfs.smudge=',
+          'filter.lfs.clean=',
+          'filter.lfs.process=',
+          'core.longpaths=true',
+          `core.hooksPath=${devNull}`,
+          'core.fsmonitor=false',
+        ],
+        unsafe: {
+          allowUnsafeAskPass: true,
+          allowUnsafeConfigEnvCount: true,
+          allowUnsafeConfigPaths: true,
+          allowUnsafeCredentialHelper: true,
+          allowUnsafeEditor: true,
+          allowUnsafeFilter: true,
+          allowUnsafeGitProxy: true,
+          allowUnsafePager: true,
+          allowUnsafeProtocolOverride: true,
+          allowUnsafeSshCommand: true,
+          allowUnsafeUrlRewrite: true,
+          allowUnsafeHooksPath: true,
+          allowUnsafeFsMonitor: true,
+        },
+        allowConfig: expect.arrayContaining(['filter.lfs.required']),
+        allowEnvironment: expect.arrayContaining([
+          'EDITOR',
+          'GIT_ASKPASS',
+          'GIT_TERMINAL_PROMPT',
+          'GIT_LFS_SKIP_SMUDGE',
+          'PAGER',
+        ]),
+      })
+    );
+    expect(simpleGitMock.mock.calls[0]![0]).not.toHaveProperty('env');
+    expect(client.env).toHaveBeenCalledWith(
+      expect.objectContaining({
+        EDITOR: 'skills-test-editor',
+        GIT_ASKPASS: 'skills-test-askpass',
+        GIT_TERMINAL_PROMPT: '0',
+        GIT_LFS_SKIP_SMUDGE: '1',
+        PAGER: 'skills-test-pager',
+      })
+    );
+    expect(submoduleClient.cwd).toHaveBeenCalledWith(tempDir);
+    expect(submoduleClient.submoduleUpdate).toHaveBeenCalledWith([
+      '--init',
+      '--recursive',
+      '--depth',
+      '1',
+    ]);
+  });
+
+  it('resolves relative path-bearing Git env vars against the caller cwd', async () => {
+    vi.stubEnv('GIT_EXEC_PATH', '.githooks');
+    vi.stubEnv('GIT_TEMPLATE_DIR', 'templates');
+    vi.stubEnv('GIT_CONFIG_GLOBAL', '.gitconfig');
+    vi.stubEnv('GIT_CONFIG_SYSTEM', '');
+    const client = createGitClientMock(vi.fn().mockResolvedValue(undefined));
+    const submoduleClient = createGitClientMock(vi.fn());
+    simpleGitMock.mockReturnValueOnce(client).mockReturnValueOnce(submoduleClient);
+
+    const tempDir = await cloneRepo('https://gitlab.com/acme/skills.git');
+    createdDirs.push(tempDir);
+
+    const expected = expect.objectContaining({
+      GIT_EXEC_PATH: resolve('.githooks'),
+      GIT_TEMPLATE_DIR: resolve('templates'),
+      GIT_CONFIG_GLOBAL: resolve('.gitconfig'),
+      GIT_CONFIG_SYSTEM: '',
+    });
+    expect(client.env).toHaveBeenCalledWith(expected);
+    expect(submoduleClient.env).toHaveBeenCalledWith(expected);
   });
 
   it('excludes the file protocol from submodules after the SSH fallback', async () => {
@@ -156,7 +250,11 @@ describe('git clone fallbacks', () => {
       2,
       'gh',
       ['repo', 'clone', 'Giphy/giphy-codex-skills', tempDir, '--', '--depth=1'],
-      expect.any(Object),
+      expect.objectContaining({
+        env: expect.objectContaining({
+          GIT_CONFIG_PARAMETERS: `'core.hooksPath=${devNull}' 'core.fsmonitor=false'`,
+        }),
+      }),
       expect.any(Function)
     );
   });
@@ -198,6 +296,26 @@ describe('git clone fallbacks', () => {
       expect(execFileMock).not.toHaveBeenCalled();
     }
   );
+
+  it('does not enable the high-risk simple-git unsafe flags', async () => {
+    simpleGitMock
+      .mockReturnValueOnce(createGitClientMock(vi.fn().mockResolvedValue(undefined)))
+      .mockReturnValueOnce(createGitClientMock(vi.fn()));
+
+    const tempDir = await cloneRepo('https://gitlab.com/acme/skills.git');
+    createdDirs.push(tempDir);
+
+    const unsafe = simpleGitMock.mock.calls[0]![0].unsafe;
+    for (const flag of [
+      'allowUnsafePack',
+      'allowUnsafeExec',
+      'allowUnsafeTemplateDir',
+      'allowUnsafeSubmodule',
+      'allowUnsafeAlias',
+    ]) {
+      expect(unsafe).not.toHaveProperty(flag);
+    }
+  });
 
   it('does not attempt the SHA fetch when the failure is not a missing ref', async () => {
     const primaryClone = vi.fn().mockRejectedValue(new Error('fatal: Authentication failed'));

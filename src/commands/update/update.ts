@@ -86,7 +86,12 @@ import {
   type DiscoveredSkillLocation,
   type SkillLocationResolution,
 } from './relocation.ts';
-import { getCanonicalPath, getInstallPath, listInstalledSkills } from '../../agents/installer.ts';
+import {
+  getCanonicalPath,
+  getInstallPath,
+  listInstalledSkills,
+  shouldSkipProjectAgentDir,
+} from '../../agents/installer.ts';
 import { verifyCliArgs } from '../args.ts';
 import {
   wellKnownProvider,
@@ -99,9 +104,15 @@ import { sanitizeMetadata, sanitizeName } from '../../skills/sanitize.ts';
 import { track } from '../../utils/telemetry.ts';
 import {
   AGENT_PROJECT_SKILL_DIRS,
+  UNIVERSAL_AGENT_ID,
   agents,
-  getEveSubagents,
+  getAgentIds,
+  getAgentSkillsDirMap,
+  getAllSubagentSkillsDirs,
+  getOwnCanonicalAgents,
+  getSubagentAgents,
   isUniversalAgent,
+  supportsGlobalInstall,
 } from '../../agents/definitions.ts';
 import type { AgentType, ParsedSource, Skill } from '../../types.ts';
 import type { SkillsConfig } from '../../api/types.ts';
@@ -366,9 +377,15 @@ function resolveExistingCopy(path: string, projectRoot?: string): string | null 
   }
 }
 
-function hasEveSkill(name: string, subagent: string | undefined, projectRoot: string): boolean {
-  const path = getInstallPath(name, 'eve', { global: false, eveSubagent: subagent });
+function hasOwnCanonicalSkill(
+  name: string,
+  agent: AgentType,
+  subagent: string | undefined,
+  projectRoot: string
+): boolean {
+  const path = getInstallPath(name, agent, { global: false, subagent });
   if (resolveExistingCopy(path, projectRoot) !== null) return true;
+  if (!agents[agent].supportsFlatMarkdownSkill) return false;
   const flatPath = `${path}.md`;
   try {
     return lstatSync(flatPath).isFile() && resolveContainedPath(flatPath, projectRoot) !== null;
@@ -392,35 +409,38 @@ function hasCanonicalInstall(name: string, global: boolean, projectRoot?: string
 
 /**
  * Agent folders that hold a real copy of `name` (deduplicated by real path),
- * including Eve's root or recorded subagent folders in project scope.
+ * including project-scoped own-canonical agents and their recorded subagents.
  */
 function existingCopies(
   name: string,
   global: boolean,
-  eveTargets: InstallTarget[] | undefined,
+  subagentTargets: InstallTarget[] | undefined,
   projectRoot?: string
 ): InstallTarget[] {
   if (!global && !projectRoot) return [];
   const seen = new Set<string>();
   const targets: InstallTarget[] = [];
-  for (const agent of Object.keys(agents) as AgentType[]) {
-    if (agent === 'eve') continue;
-    if (global && agents[agent].globalSkillsDir === undefined) continue;
+  for (const agent of getAgentIds()) {
+    if (agents[agent].ownsCanonicalDir) continue;
+    if (global && !supportsGlobalInstall(agent)) continue;
     const real = resolveExistingCopy(getInstallPath(name, agent, { global }), projectRoot);
     if (!real || seen.has(real)) continue;
     seen.add(real);
     targets.push({ agent });
   }
   if (projectRoot) {
-    if (eveTargets) {
-      if (
-        targets.length > 0 ||
-        eveTargets.some((t) => hasEveSkill(name, t.subagent, projectRoot))
-      ) {
-        targets.push(...eveTargets);
+    for (const agent of getOwnCanonicalAgents()) {
+      const matchingSubTargets = subagentTargets?.filter((t) => t.agent === agent);
+      if (matchingSubTargets?.length) {
+        if (
+          targets.length > 0 ||
+          matchingSubTargets.some((t) => hasOwnCanonicalSkill(name, agent, t.subagent, projectRoot))
+        ) {
+          targets.push(...matchingSubTargets);
+        }
+      } else if (hasOwnCanonicalSkill(name, agent, undefined, projectRoot)) {
+        targets.push({ agent });
       }
-    } else if (hasEveSkill(name, undefined, projectRoot)) {
-      targets.push({ agent: 'eve' });
     }
   }
   return targets;
@@ -429,21 +449,24 @@ function existingCopies(
 /**
  * Where an updated skill goes, keyed by its installed name (the lock key). An
  * installed skill is refreshed where it already is: the canonical folder, which
- * its agent links already point at (plus any independent Eve copy), or the
- * agent folders that hold a copy. Only a skill missing from disk is placed like
- * `add -y`. Eve fans out over the subagents recorded at install time (`''` is
- * the root agent).
+ * its agent links already point at (plus any independent own-canonical copies),
+ * or the agent folders that hold a copy. Only a skill missing from disk is
+ * placed like `add -y`. Subagent-capable agents fan out over the subagents
+ * recorded at install time (`''` is the root agent).
  */
 function placementResolver(global: boolean): PlacementResolver {
   let agentsPromise: Promise<AgentType[]> | undefined;
+  const subagentAgents = getSubagentAgents();
+  const ownCanonicalAgents = getOwnCanonicalAgents();
   return async (name, subagents, installMode) => {
     const projectRoot = global ? undefined : tryRealpathSync(process.cwd()) || undefined;
     const hasSubagents = !global && !!subagents?.length;
-    const eveSubagents = hasSubagents
+    const parsedSubagents = hasSubagents
       ? subagents.map((s) => (s === '' ? undefined : s))
       : [undefined];
-    const toTargets = (agentTypes: AgentType[]) => buildInstallTargets(agentTypes, eveSubagents);
-    const createMissingAgentRoot = (agent: AgentType) => hasSubagents && agent === 'eve';
+    const toTargets = (agentTypes: AgentType[]) => buildInstallTargets(agentTypes, parsedSubagents);
+    const createMissingAgentRoot = (agent: AgentType) =>
+      hasSubagents && Boolean(agents[agent].subagents);
     const filterProjectTargets = (
       targets: InstallTarget[],
       mode: InstallPlacement['mode']
@@ -458,7 +481,7 @@ function placementResolver(global: boolean): PlacementResolver {
       }
       return targets.filter((t) =>
         hasProjectParent(
-          getInstallPath(name, t.agent, { global: false, eveSubagent: t.subagent }),
+          getInstallPath(name, t.agent, { global: false, subagent: t.subagent }),
           projectRoot
         )
       );
@@ -466,30 +489,41 @@ function placementResolver(global: boolean): PlacementResolver {
 
     if (name !== undefined) {
       if (installMode !== 'copy' && hasCanonicalInstall(name, global, projectRoot)) {
-        const includeEve =
-          hasSubagents || (projectRoot !== undefined && hasEveSkill(name, undefined, projectRoot));
+        const extraOwnAgents =
+          projectRoot !== undefined
+            ? ownCanonicalAgents.filter(
+                (agent) =>
+                  (hasSubagents && Boolean(agents[agent].subagents)) ||
+                  hasOwnCanonicalSkill(name, agent, undefined, projectRoot)
+              )
+            : [];
         const targets = filterProjectTargets(
-          toTargets(includeEve ? ['universal', 'eve'] : ['universal']),
+          toTargets([UNIVERSAL_AGENT_ID, ...extraOwnAgents]),
           'symlink'
         );
         return { global, targets, mode: 'symlink', createMissingAgentRoot };
       }
       // Explicit `--copy` and default-copy installs (which omit `installMode` and
       // have no canonical `.agents/skills/<name>` dir) refresh existing copies in place.
-      const eveTargets = hasSubagents
-        ? filterProjectTargets(toTargets(['eve']), 'copy')
+      const subagentTargets = hasSubagents
+        ? filterProjectTargets(toTargets(subagentAgents), 'copy')
         : undefined;
-      const targets = existingCopies(name, global, eveTargets, projectRoot);
+      const targets = existingCopies(name, global, subagentTargets, projectRoot);
       if (targets.length > 0) {
         return { global, targets, mode: 'copy', createMissingAgentRoot };
       }
     }
 
-    agentsPromise ??= nonInteractiveTargetAgents(undefined, { preferEve: !global }).then(
-      (detected) => skipAgentsWithoutGlobalDir(detected, { global })
-    );
+    agentsPromise ??= nonInteractiveTargetAgents(undefined, {
+      preferProjectExclusive: !global,
+    }).then((detected) => skipAgentsWithoutGlobalDir(detected, { global }));
     let targetAgents = await agentsPromise;
-    if (hasSubagents && !targetAgents.includes('eve')) targetAgents = [...targetAgents, 'eve'];
+    if (hasSubagents) {
+      const missingSubagentAgents = subagentAgents.filter((a) => !targetAgents.includes(a));
+      if (missingSubagentAgents.length > 0) {
+        targetAgents = [...targetAgents, ...missingSubagentAgents];
+      }
+    }
     const rawTargets = toTargets(targetAgents);
     const mode = installMode ?? defaultInstallMode(rawTargets, global);
     const targets = filterProjectTargets(rawTargets, mode);
@@ -1349,19 +1383,18 @@ async function handleNewGitSkills(
     const writePaths = [
       canonicalPath,
       ...placement.targets.map((target) =>
-        getInstallPath(skill.name, target.agent, { global: isGlobal, eveSubagent: target.subagent })
+        getInstallPath(skill.name, target.agent, { global: isGlobal, subagent: target.subagent })
       ),
     ];
     const checkPaths = new Set<string>(writePaths);
     // A name already used by another agent should not become a second,
     // unrelated installation just because that agent is not selected today.
-    for (const config of Object.values(agents)) {
-      const skillsDir = isGlobal ? config.globalSkillsDir : join(cwd, config.skillsDir);
-      if (skillsDir) checkPaths.add(join(skillsDir, sanitizedName));
+    for (const skillsDir of getAgentSkillsDirMap(isGlobal, cwd).values()) {
+      checkPaths.add(join(skillsDir, sanitizedName));
     }
     if (!isGlobal) {
-      for (const subagent of getEveSubagents()) {
-        checkPaths.add(getInstallPath(skill.name, 'eve', { eveSubagent: subagent }));
+      for (const { dir } of getAllSubagentSkillsDirs(cwd)) {
+        checkPaths.add(join(dir, sanitizedName));
       }
     }
 
@@ -1944,9 +1977,9 @@ async function updateScopeSkills(
     }
     const targetParts = Object.entries(agents)
       .filter(
-        ([agentType, config]) =>
+        ([agentType]) =>
           !isUniversalAgent(agentType as AgentType) &&
-          existsSync(join(cwd, config.skillsDir.split('/')[0]!))
+          !shouldSkipProjectAgentDir(agentType as AgentType, false, cwd, false)
       )
       .map(([, config]) => config.displayName);
     if (existsSync(join(cwd, '.agents'))) targetParts.unshift('Universal');
