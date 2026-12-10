@@ -11,7 +11,15 @@ import { parseFrontmatterAsync } from './frontmatter-fast.ts';
 import { getPluginGroupings, getPluginSkillPaths } from './plugin-manifest.ts';
 import { sanitizeMetadata, stripTerminalEscapes } from './sanitize.ts';
 
-const SKIP_DIRS = ['node_modules', '.git', 'dist', 'build', '__pycache__'];
+// Skipped when walking known skill containers. `build` and `dist` are not
+// included because they can be real categories there (`skills/build/<skill>`).
+export const CONTAINER_SKIP_DIRS: ReadonlySet<string> = new Set([
+  'node_modules',
+  '.git',
+  '__pycache__',
+]);
+// The repo-wide recursive search also skips likely build output.
+const SKIP_DIRS = new Set([...CONTAINER_SKIP_DIRS, 'dist', 'build']);
 const STANDARD_SKILL_DIRS = ['skills', 'skills/.curated', 'skills/.experimental', 'skills/.system'];
 
 function normalizeSkillName(name: string): string {
@@ -48,13 +56,40 @@ export function isInternalSkill(metadata: unknown): boolean {
   return metadata.internal === true || metadata.internal === 'true' || metadata.internal === '1';
 }
 
-export async function hasSkillMd(dir: string): Promise<boolean> {
-  try {
-    const fileStat = await stat(join(dir, 'SKILL.md'));
-    return fileStat.isFile();
-  } catch {
-    return false;
+async function findSkillMdInEntries(dir: string, entries: Dirent[]): Promise<string | null> {
+  let fallbackName: string | null = null;
+  for (const entry of entries) {
+    if (entry.name.toLowerCase() !== 'skill.md') continue;
+    const fullPath = join(dir, entry.name);
+    const isFile =
+      entry.isFile() ||
+      (entry.isSymbolicLink() &&
+        (await stat(fullPath).then(
+          (s) => s.isFile(),
+          () => false
+        )));
+    if (!isFile) continue;
+    if (entry.name === 'SKILL.md') return fullPath;
+    if (fallbackName === null || entry.name < fallbackName) fallbackName = entry.name;
   }
+  return fallbackName ? join(dir, fallbackName) : null;
+}
+
+/**
+ * Locate the SKILL.md entrypoint in `dir` case-insensitively while preserving
+ * its actual filename casing on disk. Prefers exact `SKILL.md` if multiple exist.
+ */
+export async function findSkillMdFile(dir: string): Promise<string | null> {
+  try {
+    const entries = await readdir(dir, { withFileTypes: true });
+    return await findSkillMdInEntries(dir, entries);
+  } catch {
+    return null;
+  }
+}
+
+export async function hasSkillMd(dir: string): Promise<boolean> {
+  return (await findSkillMdFile(dir)) !== null;
 }
 
 export function getSkillDisplayName(skill: Skill): string {
@@ -139,12 +174,15 @@ export async function parseSkillMd(
     return null;
   }
 
+  const skillMdFile = basename(skillMdPath);
+
   return {
     name,
     description,
     path: dirname(skillMdPath),
     rawContent: content,
     metadata,
+    ...(skillMdFile !== 'SKILL.md' && { skillMdFile }),
   };
 }
 
@@ -155,7 +193,10 @@ interface CandidateSkillDir {
 
 async function findSkillDirs(
   dir: string,
-  resolveContainedSkillMd: (skillDir: string) => Promise<CandidateSkillDir | null>,
+  resolveContainedSkillMd: (
+    skillDir: string,
+    entries?: Dirent[]
+  ) => Promise<CandidateSkillDir | null>,
   depth = 0,
   maxDepth = 5
 ): Promise<CandidateSkillDir[]> {
@@ -164,18 +205,12 @@ async function findSkillDirs(
   try {
     const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
     // Reuse the readdir entries to avoid extra syscalls when SKILL.md is absent.
-    const skillMdEntry = entries.find((entry) => entry.name === 'SKILL.md');
-    const currentDir: CandidateSkillDir[] = [];
-    if (skillMdEntry && (skillMdEntry.isFile() || skillMdEntry.isSymbolicLink())) {
-      const contained = await resolveContainedSkillMd(dir);
-      if (contained) {
-        currentDir.push(contained);
-      }
-    }
+    const contained = await resolveContainedSkillMd(dir, entries);
+    const currentDir: CandidateSkillDir[] = contained ? [contained] : [];
 
     const subDirResults = await Promise.all(
       entries
-        .filter((entry) => entry.isDirectory() && !SKIP_DIRS.includes(entry.name))
+        .filter((entry) => entry.isDirectory() && !SKIP_DIRS.has(entry.name))
         .map((entry) =>
           findSkillDirs(join(dir, entry.name), resolveContainedSkillMd, depth + 1, maxDepth)
         )
@@ -293,8 +328,30 @@ export async function getSkillSearchDirs(
   // requiring `--full-depth`. The repo root keeps its depth-1 behavior to avoid
   // surfacing unrelated `SKILL.md` files (e.g. `examples/foo/SKILL.md`), and
   // plugin-manifest-declared dirs stay at depth-1 to honor the manifest spec.
+  // A search path that is itself a `skills` dir (e.g. `skills add ./skills`)
+  // is a container rather than a repo root, so it is walked like one, unless
+  // it has its own `skills/` subdir (e.g. a checkout of a repo named `skills`).
+  let searchPathIsContainer = false;
+  if (basename(resolve(searchPath)) === 'skills') {
+    const entries = await readDirEntries(searchPath);
+    const skillsEntry = entries?.find((entry) => entry.name === 'skills');
+    let hasSkillsSubdir = false;
+    if (skillsEntry?.isDirectory()) {
+      hasSkillsSubdir = true;
+    } else if (skillsEntry?.isSymbolicLink() && options?.isWithinRealBase) {
+      const realSkillsSubdir = await realpath(join(searchPath, skillsEntry.name)).catch(() => null);
+      hasSkillsSubdir =
+        realSkillsSubdir !== null &&
+        options.isWithinRealBase(realSkillsSubdir) &&
+        (await stat(realSkillsSubdir)
+          .then((stats) => stats.isDirectory())
+          .catch(() => false));
+    }
+    searchPathIsContainer = !hasSkillsSubdir;
+  }
+
   const candidates: SkillSearchDir[] = [
-    { dir: searchPath, depth: 1 },
+    { dir: searchPath, depth: searchPathIsContainer ? DEFAULT_SKILL_CONTAINER_DEPTH : 1 },
     ...containerDirs.map((dir) => ({ dir, depth: DEFAULT_SKILL_CONTAINER_DEPTH })),
     ...pluginSkillPaths.map((dir) => ({ dir, depth: 1 })),
   ];
@@ -324,6 +381,7 @@ export async function discoverSkills(
   const skills: Skill[] = [];
   const seenNames = new Set<string>();
   const parsedSkillPaths = new Set<string>();
+  const readDirEntries = createDirEntriesReader();
 
   const realBase = await realpath(basePath).catch(() => null);
   const isWithinRealBase = (realTarget: string): boolean => {
@@ -333,21 +391,43 @@ export async function discoverSkills(
     return realTarget.startsWith(prefix);
   };
 
-  // Resolve each candidate SKILL.md to its real path and verify containment
-  // before treating a directory as a skill or reading it:
+  // Resolve each candidate SKILL.md (case-insensitively, preferring exact `SKILL.md`)
+  // to its real path and verify containment before treating a directory as a skill or reading it:
   // 1. Ignores symlinks pointing outside the source root (whether their target
   //    exists on the host or not), so external symlinks cannot read host files,
   //    suppress nested skill discovery, or alter lazy submodule fetches.
   // 2. Enables deduplication of internal symlink aliases (e.g. `.claude` -> `.agents`)
   //    so one skill tree exposed at two paths collapses to one discovery entry.
-  const resolveContainedSkillMd = async (skillDir: string): Promise<CandidateSkillDir | null> => {
+  const resolveContainedSkillMd = async (
+    skillDir: string,
+    entries?: Dirent[]
+  ): Promise<CandidateSkillDir | null> => {
     if (realBase === null) return null;
-    const skillMdPath = resolve(skillDir, 'SKILL.md');
-    const realSkillMd = await realpath(skillMdPath).catch(() => null);
-    if (!realSkillMd || !isWithinRealBase(realSkillMd)) return null;
-    const fileStat = await stat(realSkillMd).catch(() => null);
-    if (!fileStat?.isFile()) return null;
-    return { skillMdPath, realSkillMd };
+    const dirEntries = entries ?? (await readDirEntries(skillDir));
+    if (!dirEntries) return null;
+
+    const candidates = dirEntries
+      .filter(
+        (entry) =>
+          entry.name.toLowerCase() === 'skill.md' && (entry.isFile() || entry.isSymbolicLink())
+      )
+      .sort((a, b) => {
+        if (a.name === 'SKILL.md') return -1;
+        if (b.name === 'SKILL.md') return 1;
+        return a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
+      });
+
+    for (const entry of candidates) {
+      const skillMdPath = resolve(skillDir, entry.name);
+      const realSkillMd = await realpath(skillMdPath).catch(() => null);
+      if (!realSkillMd || !isWithinRealBase(realSkillMd)) continue;
+      if (entry.isSymbolicLink()) {
+        const fileStat = await stat(realSkillMd).catch(() => null);
+        if (!fileStat?.isFile()) continue;
+      }
+      return { skillMdPath, realSkillMd };
+    }
+    return null;
   };
 
   const searchPath = subpath ? join(basePath, subpath) : basePath;
@@ -402,8 +482,6 @@ export async function discoverSkills(
     }
   }
 
-  const readDirEntries = createDirEntriesReader();
-
   // Collect candidate skill directories in parallel per level, preserving
   // directory entry order when registering skills so dedupe order is deterministic.
   const collectSkillDirsIn = async (
@@ -424,7 +502,7 @@ export async function discoverSkills(
         if (containedSkillMd) {
           return [containedSkillMd];
         }
-        if (depth >= maxDepth || SKIP_DIRS.includes(entry.name)) return [];
+        if (depth >= maxDepth || CONTAINER_SKIP_DIRS.has(entry.name)) return [];
         return collectSkillDirsIn(childDir, maxDepth, depth + 1);
       })
     );
