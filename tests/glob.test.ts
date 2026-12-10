@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join, posix } from 'path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { runSync } from '../src/commands/sync.ts';
 import { fallbackMatchesGlob } from '../src/utils/glob.ts';
 
@@ -336,10 +336,22 @@ describe('sync exclusions under forced fallbackMatchesGlob', () => {
   const originalMatchesGlob = (posix as { matchesGlob?: typeof fallbackMatchesGlob }).matchesGlob;
   let projectDir: string | undefined;
 
+  const addPkgSkill = (pkg: string, skill: string, root = projectDir!) => {
+    const pkgDir = join(root, 'node_modules', ...pkg.split('/'));
+    const skillDir = join(pkgDir, 'skills', skill);
+    mkdirSync(skillDir, { recursive: true });
+    writeFileSync(
+      join(skillDir, 'SKILL.md'),
+      `---\nname: ${skill}\ndescription: ${skill} skill\n---\n`
+    );
+    writeFileSync(join(pkgDir, 'package.json'), JSON.stringify({ name: pkg, version: '1.0.0' }));
+  };
+
+  const installed = (name: string) => existsSync(join(projectDir!, '.agents', 'skills', name));
+
   afterEach(() => {
     process.chdir(originalCwd);
     (posix as { matchesGlob?: typeof fallbackMatchesGlob }).matchesGlob = originalMatchesGlob;
-    vi.restoreAllMocks();
     if (projectDir) {
       rmSync(projectDir, { recursive: true, force: true });
       projectDir = undefined;
@@ -360,19 +372,6 @@ describe('sync exclusions under forced fallbackMatchesGlob', () => {
       })
     );
 
-    const addPkgSkill = (pkg: string, skill: string) => {
-      const dir = join(projectDir!, 'node_modules', ...pkg.split('/'), 'skills', skill);
-      mkdirSync(dir, { recursive: true });
-      writeFileSync(
-        join(dir, 'SKILL.md'),
-        `---\nname: ${skill}\ndescription: ${skill} skill\n---\n`
-      );
-      writeFileSync(
-        join(projectDir!, 'node_modules', ...pkg.split('/'), 'package.json'),
-        JSON.stringify({ name: pkg, version: '1.0.0' })
-      );
-    };
-
     addPkgSkill('@acme/public', 'pub-keep');
     addPkgSkill('@acme/public', 'pub-drop');
     addPkgSkill('@acme/secret', 'sec-skill');
@@ -388,7 +387,6 @@ describe('sync exclusions under forced fallbackMatchesGlob', () => {
       frozenLockfile: false,
     });
 
-    const installed = (name: string) => existsSync(join(projectDir!, '.agents', 'skills', name));
     expect(installed('pub-keep')).toBe(true);
     expect(installed('pub-drop')).toBe(false);
     expect(installed('sec-skill')).toBe(false);
@@ -413,19 +411,6 @@ describe('sync exclusions under forced fallbackMatchesGlob', () => {
       })
     );
 
-    const addPkgSkill = (pkg: string, skill: string) => {
-      const dir = join(projectDir!, 'node_modules', ...pkg.split('/'), 'skills', skill);
-      mkdirSync(dir, { recursive: true });
-      writeFileSync(
-        join(dir, 'SKILL.md'),
-        `---\nname: ${skill}\ndescription: ${skill} skill\n---\n`
-      );
-      writeFileSync(
-        join(projectDir!, 'node_modules', ...pkg.split('/'), 'package.json'),
-        JSON.stringify({ name: pkg, version: '1.0.0' })
-      );
-    };
-
     addPkgSkill('suite-pkg', 'skill-1');
     addPkgSkill('suite-pkg', 'skill-2');
     addPkgSkill('suite-pkg', 'skill-3');
@@ -447,7 +432,6 @@ describe('sync exclusions under forced fallbackMatchesGlob', () => {
       frozenLockfile: false,
     });
 
-    const installed = (name: string) => existsSync(join(projectDir!, '.agents', 'skills', name));
     expect(installed('skill-1')).toBe(false);
     expect(installed('skill-2')).toBe(false);
     expect(installed('skill-3')).toBe(false);
@@ -480,16 +464,7 @@ describe('sync exclusions under forced fallbackMatchesGlob', () => {
           dependencies: { [pkg]: '1.0.0' },
         })
       );
-      const skillDir = join(wsPath, 'node_modules', pkg, 'skills', skill);
-      mkdirSync(skillDir, { recursive: true });
-      writeFileSync(
-        join(skillDir, 'SKILL.md'),
-        `---\nname: ${skill}\ndescription: ${skill} skill\n---\n`
-      );
-      writeFileSync(
-        join(wsPath, 'node_modules', pkg, 'package.json'),
-        JSON.stringify({ name: pkg, version: '1.0.0' })
-      );
+      addPkgSkill(pkg, skill, wsPath);
     };
 
     addWorkspaceDepSkill('apps/web', 'lib-web', 'skill-web');
@@ -509,7 +484,6 @@ describe('sync exclusions under forced fallbackMatchesGlob', () => {
       frozenLockfile: false,
     });
 
-    const installed = (name: string) => existsSync(join(projectDir!, '.agents', 'skills', name));
     expect(installed('skill-web')).toBe(true);
     expect(installed('skill-legacy-1')).toBe(false);
     expect(installed('skill-legacy-2')).toBe(false);
