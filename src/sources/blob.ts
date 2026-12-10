@@ -63,7 +63,7 @@ export interface RepoTree {
 
 /** What `GET repos/<owner>/<repo>` says about a GitHub repository. */
 export interface GitHubRepoInfo {
-  private: boolean;
+  private: boolean | null;
   /** Canonical `owner/repo`, which differs from the request after a rename. */
   fullName: string | null;
 }
@@ -253,12 +253,13 @@ async function fetchFirstGitHubApi<T>(
   ownerRepo: string,
   targets: ApiTarget<T>[],
   host: string,
-  getToken?: () => string | null
+  getToken?: () => string | null,
+  unanswered: T | null = null
 ): Promise<T | null> {
   if (!GITHUB_FULL_NAME.test(ownerRepo)) return null;
 
   if (_rateLimitedThisSession) {
-    return fetchGitHubApiWithAvailableAuth(targets, host, getToken);
+    return (await fetchGitHubApiWithAvailableAuth(targets, host, getToken)) ?? unanswered;
   }
 
   for (const [endpoint, parse] of targets) {
@@ -268,13 +269,13 @@ async function fetchFirstGitHubApi<T>(
       // Remember an IP-level rate limit so later calls skip the unauth pass.
       // A private-repo 404 is per-repo, not per-IP, so it must not set this flag.
       _rateLimitedThisSession = true;
-      return fetchGitHubApiWithAvailableAuth(targets, host, getToken);
+      return (await fetchGitHubApiWithAvailableAuth(targets, host, getToken)) ?? unanswered;
     }
     if (result.authRetryable) {
       return fetchGitHubApiWithAvailableAuth(targets, host, getToken);
     }
   }
-  return null;
+  return unanswered;
 }
 
 /**
@@ -300,7 +301,8 @@ export function fetchRepoInfo(
     ownerRepo,
     [[`repos/${ownerRepo}`, parseRepoInfo]],
     'github.com',
-    getToken
+    getToken,
+    { private: null, fullName: null }
   );
 }
 

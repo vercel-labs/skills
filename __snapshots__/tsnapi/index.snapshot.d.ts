@@ -630,6 +630,17 @@ export declare const diagnostics: Omit<import("nostics").Diagnostics<{
       url: string;
     };
   };
+  readonly SKILLS_AUDIT_SKIPPED: {
+    readonly why: (p: {
+      source: string;
+    }) => string;
+    readonly fix: "Set GITHUB_TOKEN or run gh auth login so GitHub can confirm it";
+    readonly data: (p: {
+      source: string;
+    }) => {
+      source: string;
+    };
+  };
   readonly SKILLS_CLEANUP_OUTSIDE_TEMP_DIR: {
     readonly why: "Attempted to clean up directory outside of temp directory";
   };
@@ -905,7 +916,9 @@ export declare const diagnostics: Omit<import("nostics").Diagnostics<{
     skill: string;
     flagged: string[];
     url: string;
-  }, "SKILLS_AUDIT_FLAGGED"> | Diagnostic$1<undefined, "SKILLS_CLEANUP_OUTSIDE_TEMP_DIR"> | Diagnostic$1<{
+  }, "SKILLS_AUDIT_FLAGGED"> | Diagnostic$1<{
+    source: string;
+  }, "SKILLS_AUDIT_SKIPPED"> | Diagnostic$1<undefined, "SKILLS_CLEANUP_OUTSIDE_TEMP_DIR"> | Diagnostic$1<{
     path: string;
   }, "SKILLS_BROKEN_SYMLINK"> | Diagnostic$1<undefined, "SKILLS_LOCK_MISSING_SOURCE_URL"> | Diagnostic$1<undefined, "SKILLS_INVALID_LOCAL_LOCK"> | Diagnostic$1<undefined, "SKILLS_INVALID_GLOBAL_LOCK"> | Diagnostic$1<undefined, "SKILLS_LOCAL_LOCK_BUSY"> | Diagnostic$1<undefined, "SKILLS_GLOBAL_LOCK_BUSY"> | Diagnostic$1<{
     path: string;
