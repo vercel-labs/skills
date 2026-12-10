@@ -18,6 +18,7 @@ function getVersion(): string {
 }
 
 let flushTelemetryFn: (() => Promise<void>) | undefined;
+let cleanupKeybindings: (() => void) | undefined;
 
 async function ensureTelemetry(): Promise<void> {
   if (flushTelemetryFn) return;
@@ -336,6 +337,11 @@ async function main(): Promise<void> {
     import('./agents/detect.ts'),
     import('./sources/parser.ts'),
     ensureTelemetry(),
+    process.stdin.isTTY
+      ? import('./ui/prompts.ts').then(({ configurePromptKeybindings }) => {
+          cleanupKeybindings = configurePromptKeybindings();
+        })
+      : undefined,
   ]);
   const inAgent = await isRunningInAgent();
 
@@ -510,4 +516,7 @@ main()
     console.error(`Error: ${formatError(error)}`);
     process.exitCode = 1;
   })
-  .finally(() => flushTelemetryFn?.());
+  .finally(() => {
+    cleanupKeybindings?.();
+    return flushTelemetryFn?.();
+  });
