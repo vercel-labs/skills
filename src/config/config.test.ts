@@ -14,6 +14,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { diagnostics } from '../diagnostics.ts';
 import {
   CONFIG_SCHEMA_URL,
+  getEffectiveConfigValue,
   getGlobalConfigPath,
   getLocalConfigPath,
   initConfigFile,
@@ -22,7 +23,13 @@ import {
   setConfigValue,
   unsetConfigValue,
 } from './index.ts';
+import { loadCliConfig } from './cli.ts';
 import { loadConfig } from '../api/load-config.ts';
+import {
+  DEFAULT_MAX_INDEX_BYTES,
+  getWellKnownMaxIndexBytes,
+  setWellKnownMaxIndexBytes,
+} from '../sources/wellknown.ts';
 
 describe('config system', () => {
   let root: string;
@@ -46,6 +53,7 @@ describe('config system', () => {
   });
 
   afterEach(() => {
+    setWellKnownMaxIndexBytes(undefined);
     rmSync(root, { recursive: true, force: true });
   });
 
@@ -465,6 +473,137 @@ describe('config system', () => {
       expect(result.sources).toEqual({ local: getLocalConfigPath(cwd) });
       expect(warnings).toHaveLength(1);
       expect(diagnostics.SKILLS_CONFIG_UNKNOWN_KEY.is(warnings[0])).toBe(true);
+    });
+  });
+
+  describe('wellKnown.maxIndexSize', () => {
+    it('supports local and global config with local overriding global, and ignores SKILLS_MAX_INDEX_SIZE env var', async () => {
+      const globalPath = getGlobalConfigPath(env);
+      mkdirSync(join(xdgConfigHome, 'skills'), { recursive: true });
+      writeFileSync(globalPath, 'wellKnown:\n  maxIndexSize: 4MiB\n');
+
+      const fromGlobal = await loadConfigLayers({
+        cwd,
+        processEnv: { ...env, SKILLS_MAX_INDEX_SIZE: '32MiB' },
+        onWarning: () => {},
+      });
+      expect(fromGlobal.config.wellKnown).toEqual({ maxIndexSize: '4MiB' });
+      expect(fromGlobal.origins['wellKnown.maxIndexSize']).toBe('global');
+      expect(getEffectiveConfigValue(fromGlobal.config, 'wellKnown.maxIndexSize')).toBe('4MiB');
+
+      writeFileSync(getLocalConfigPath(cwd), 'wellKnown:\n  maxIndexSize: 2097152\n');
+      const fromLocal = await loadConfigLayers({
+        cwd,
+        processEnv: { ...env, SKILLS_MAX_INDEX_SIZE: '32MiB' },
+        onWarning: () => {},
+      });
+      expect(fromLocal.config.wellKnown).toEqual({ maxIndexSize: 2097152 });
+      expect(fromLocal.origins['wellKnown.maxIndexSize']).toBe('local');
+      expect(Object.isFrozen(fromLocal.config.wellKnown)).toBe(true);
+    });
+
+    it('accepts valid string units up to 64MiB and defaults to 1MiB when unset', async () => {
+      const empty = await loadConfigLayers({ cwd, processEnv: env, onWarning: () => {} });
+      expect(empty.origins['wellKnown.maxIndexSize']).toBe('default');
+      expect(getEffectiveConfigValue(empty.config, 'wellKnown.maxIndexSize')).toBe('1MiB');
+
+      for (const value of ['512KiB', '8MiB', '64MiB', '67108864']) {
+        writeFileSync(getLocalConfigPath(cwd), `wellKnown:\n  maxIndexSize: ${value}\n`);
+        const warnings: Diagnostic<unknown>[] = [];
+        const loaded = await loadConfigLayers({
+          cwd,
+          processEnv: env,
+          onWarning: (w) => warnings.push(w),
+        });
+        expect(warnings).toHaveLength(0);
+        expect(loaded.config.wellKnown?.maxIndexSize).toBe(
+          /^\d+$/.test(value) ? Number(value) : value
+        );
+      }
+    });
+
+    it('warns and ignores over-cap (> 64MiB), malformed, non-positive, and prototype-key values', async () => {
+      const invalidValues = [
+        '65MiB',
+        '67108865',
+        '1GiB',
+        '0',
+        '-1',
+        '1.5',
+        '"not-a-size"',
+        '"8XiB"',
+        '"8constructor"',
+        '"8__proto__"',
+        'true',
+        'null',
+      ];
+      for (const value of invalidValues) {
+        writeFileSync(getLocalConfigPath(cwd), `wellKnown:\n  maxIndexSize: ${value}\n`);
+        const warnings: Diagnostic<unknown>[] = [];
+        const loaded = await loadConfigLayers({
+          cwd,
+          processEnv: env,
+          onWarning: (w) => warnings.push(w),
+        });
+        expect(loaded.config.wellKnown).toBeUndefined();
+        expect(
+          warnings.some((w) => diagnostics.SKILLS_CONFIG_INVALID_VALUE.is(w)),
+          `expected SKILLS_CONFIG_INVALID_VALUE for ${value}`
+        ).toBe(true);
+      }
+
+      writeFileSync(
+        getLocalConfigPath(cwd),
+        'wellKnown:\n  constructor: 1\n  unknownKey: 2\n  maxIndexSize: 8MiB\n'
+      );
+      const subWarnings: Diagnostic<unknown>[] = [];
+      const loaded = await loadConfigLayers({
+        cwd,
+        processEnv: env,
+        onWarning: (w) => subWarnings.push(w),
+      });
+      expect(loaded.config.wellKnown).toEqual({ maxIndexSize: '8MiB' });
+      expect(subWarnings.filter((w) => diagnostics.SKILLS_CONFIG_UNKNOWN_KEY.is(w))).toHaveLength(
+        2
+      );
+    });
+
+    it('supports setConfigValue and unsetConfigValue in both local and global config', async () => {
+      const localPath = getLocalConfigPath(cwd);
+      const globalPath = getGlobalConfigPath(env);
+
+      expect(
+        await setConfigValue(localPath, 'wellKnown.maxIndexSize', ['8MiB'], { scope: 'local' })
+      ).toBe('8MiB');
+      expect(
+        await setConfigValue(globalPath, 'wellKnown.maxIndexSize', ['2097152'], { scope: 'global' })
+      ).toBe(2097152);
+
+      const loaded = await loadConfigLayers({ cwd, processEnv: env, onWarning: () => {} });
+      expect(loaded.config.wellKnown).toEqual({ maxIndexSize: '8MiB' });
+
+      await expect(
+        setConfigValue(localPath, 'wellKnown.maxIndexSize', ['65MiB'], { scope: 'local' })
+      ).rejects.toSatisfy((error: unknown) => diagnostics.SKILLS_INVALID_OPTION_VALUE.is(error));
+
+      await expect(
+        setConfigValue(localPath, 'wellKnown.maxIndexSize', ['8constructor'], { scope: 'local' })
+      ).rejects.toSatisfy((error: unknown) => diagnostics.SKILLS_INVALID_OPTION_VALUE.is(error));
+
+      expect(await unsetConfigValue(localPath, 'wellKnown.maxIndexSize', 'local')).toBe(true);
+      const afterUnset = await loadConfigLayers({ cwd, processEnv: env, onWarning: () => {} });
+      expect(afterUnset.config.wellKnown).toEqual({ maxIndexSize: 2097152 });
+      expect(afterUnset.origins['wellKnown.maxIndexSize']).toBe('global');
+    });
+
+    it('applies wellKnown.maxIndexSize via loadCliConfig and resets to 1MiB on --no-config', async () => {
+      writeFileSync(getLocalConfigPath(cwd), 'wellKnown:\n  maxIndexSize: 8MiB\n');
+
+      await loadCliConfig([], { cwd });
+      expect(getWellKnownMaxIndexBytes()).toBe(8 * 1024 * 1024);
+
+      await loadCliConfig(['--no-config'], { cwd });
+      expect(getWellKnownMaxIndexBytes()).toBe(DEFAULT_MAX_INDEX_BYTES);
     });
   });
 });

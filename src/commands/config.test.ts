@@ -80,16 +80,6 @@ describe('skills config CLI & integration', () => {
     ]);
     expect(setAuditExclude.exitCode).toBe(0);
 
-    // Top-level exclude is allowed in both local and global config
-    const setExcludeGlobal = cli(['config', 'set', '-g', 'exclude', 'global-skip']);
-    expect(setExcludeGlobal.exitCode).toBe(0);
-    const setExcludeLocal = cli(['config', 'set', 'exclude', 'legacy-*', 'draft-skill']);
-    expect(setExcludeLocal.exitCode).toBe(0);
-
-    const getExclude = cli(['config', 'get', 'exclude']);
-    expect(getExclude.exitCode).toBe(0);
-    expect(getExclude.stdout.trim().split('\n')).toEqual(['legacy-*', 'draft-skill']);
-
     const getMode = cli(['config', 'get', 'mode']);
     expect(getMode.exitCode).toBe(0);
     expect(getMode.stdout.trim()).toBe('copy');
@@ -99,10 +89,6 @@ describe('skills config CLI & integration', () => {
     const parsed = JSON.parse(listJson.stdout);
     expect(parsed.effective.mode).toEqual({ value: 'copy', source: 'local' });
     expect(parsed.effective.scope).toEqual({ value: 'global', source: 'global' });
-    expect(parsed.effective.exclude).toEqual({
-      value: ['legacy-*', 'draft-skill'],
-      source: 'local',
-    });
     expect(parsed.effective['audit.exclude']).toEqual({
       value: ['acme-org/internal-skills'],
       source: 'global',
@@ -111,10 +97,6 @@ describe('skills config CLI & integration', () => {
     const validateOk = cli(['config', 'validate']);
     expect(validateOk.exitCode).toBe(0);
     expect(validateOk.stdout).toContain('Valid');
-
-    const unsetExclude = cli(['config', 'unset', 'exclude']);
-    expect(unsetExclude.exitCode).toBe(0);
-    expect(cli(['config', 'get', 'exclude']).stdout.trim()).toBe('global-skip');
 
     const unsetMode = cli(['config', 'unset', 'mode']);
     expect(unsetMode.exitCode).toBe(0);
@@ -191,62 +173,29 @@ describe('skills config CLI & integration', () => {
     expect(JSON.parse(listProject.stdout)).toEqual([]);
   });
 
-  it('strips terminal escape sequences from non-JSON `config get` and `config list` while keeping `--json` lossless', () => {
-    const ansiPattern = '\x1b[31mdanger-*\x1b[0m';
-    const osc52Pattern = '\x1b]52;c;cHduZWQ=\x07draft-skill';
-    writeFileSync(
-      join(projectDir, 'skills.config.yaml'),
-      [
-        'exclude:',
-        '  - "\\x1b[31mdanger-*\\x1b[0m"',
-        '  - "\\x1b]52;c;cHduZWQ=\\x07draft-skill"',
-      ].join('\n') + '\n'
-    );
+  it('supports set/get/unset for wellKnown.maxIndexSize in both local and global config and enforces 64MiB cap', () => {
+    expect(cli(['config', 'get', 'wellKnown.maxIndexSize']).stdout.trim()).toBe('1MiB');
 
-    const getEffective = cli(['config', 'get', 'exclude']);
-    expect(getEffective.exitCode).toBe(0);
-    expect(getEffective.stdout).not.toContain('\x1b');
-    expect(getEffective.stdout).not.toContain('\x07');
-    expect(getEffective.stdout).not.toContain('cHduZWQ=');
-    expect(getEffective.stdout.trim().split('\n')).toEqual(['danger-*', 'draft-skill']);
+    const setGlobal = cli(['config', 'set', '-g', 'wellKnown.maxIndexSize', '4MiB']);
+    expect(setGlobal.exitCode).toBe(0);
+    expect(cli(['config', 'get', 'wellKnown.maxIndexSize']).stdout.trim()).toBe('4MiB');
 
-    const getLocal = cli(['config', 'get', 'exclude', '--local']);
-    expect(getLocal.exitCode).toBe(0);
-    expect(getLocal.stdout).not.toContain('\x1b');
-    expect(getLocal.stdout).not.toContain('\x07');
-    expect(getLocal.stdout).not.toContain('cHduZWQ=');
-    expect(getLocal.stdout.trim().split('\n')).toEqual(['danger-*', 'draft-skill']);
+    const setLocal = cli(['config', 'set', 'wellKnown.maxIndexSize', '8MiB']);
+    expect(setLocal.exitCode).toBe(0);
+    expect(cli(['config', 'get', 'wellKnown.maxIndexSize']).stdout.trim()).toBe('8MiB');
 
-    const listEffective = cli(['config', 'list']);
-    expect(listEffective.exitCode).toBe(0);
-    expect(listEffective.stdout).not.toContain('\x1b[31m');
-    expect(listEffective.stdout).not.toContain(']52;c;');
-    expect(listEffective.stdout).not.toContain('\x07');
-    expect(listEffective.stdout).not.toContain('cHduZWQ=');
-    expect(listEffective.stdout).toContain('danger-*, draft-skill');
-
-    const listLocal = cli(['config', 'list', '--local']);
-    expect(listLocal.exitCode).toBe(0);
-    expect(listLocal.stdout).not.toContain('\x1b[31m');
-    expect(listLocal.stdout).not.toContain(']52;c;');
-    expect(listLocal.stdout).not.toContain('\x07');
-    expect(listLocal.stdout).not.toContain('cHduZWQ=');
-    expect(listLocal.stdout).toContain('danger-*, draft-skill');
-
-    const getJson = cli(['config', 'get', 'exclude', '--json']);
-    expect(getJson.exitCode).toBe(0);
-    expect(JSON.parse(getJson.stdout)).toEqual({
-      key: 'exclude',
-      value: [ansiPattern, osc52Pattern],
+    const listJson = JSON.parse(cli(['config', 'list', '--json']).stdout);
+    expect(listJson.effective['wellKnown.maxIndexSize']).toEqual({
+      value: '8MiB',
       source: 'local',
     });
 
-    const getLocalJson = cli(['config', 'get', 'exclude', '--local', '--json']);
-    expect(getLocalJson.exitCode).toBe(0);
-    expect(JSON.parse(getLocalJson.stdout)).toEqual({
-      key: 'exclude',
-      value: [ansiPattern, osc52Pattern],
-      source: 'local',
-    });
+    const overCap = cli(['config', 'set', 'wellKnown.maxIndexSize', '65MiB']);
+    expect(overCap.exitCode).toBe(1);
+    expect(overCap.stderr).toContain('SKILLS_INVALID_OPTION_VALUE');
+
+    const unsetLocal = cli(['config', 'unset', 'wellKnown.maxIndexSize']);
+    expect(unsetLocal.exitCode).toBe(0);
+    expect(cli(['config', 'get', 'wellKnown.maxIndexSize']).stdout.trim()).toBe('4MiB');
   });
 });

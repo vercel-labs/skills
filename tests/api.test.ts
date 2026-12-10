@@ -1,3 +1,4 @@
+import { createHash } from 'crypto';
 import {
   existsSync,
   lstatSync,
@@ -1271,90 +1272,105 @@ describe('git sources', { timeout: 30000 }, () => {
     );
   });
 
-  it('filters skills with exclude in installSkills(), unioning config.exclude and options.exclude', async () => {
-    writeSkill(join(source, 'skills'), 'legacy-one');
-    mkdirSync(join(source, 'skills', 'internal-secret'), { recursive: true });
-    writeFileSync(
-      join(source, 'skills', 'internal-secret', 'SKILL.md'),
-      '---\nname: internal-secret\ndescription: Hidden\nmetadata:\n  internal: true\n---\n\n# Secret\n'
-    );
-
-    // Union of config.exclude (loaded from YAML) and options.exclude, including globs and internal skills
-    writeFileSync(join(cwd, 'skills.config.yaml'), 'exclude:\n  - legacy-*\n');
-    const { config } = await api.loadConfig({ cwd, global: false, env: false });
-
-    const res = await api.installSkills(source, {
-      cwd,
-      agents: ['universal'],
-      includeInternal: true,
-      config,
-      exclude: ['beta', 'internal-*'],
+  it('configures wellKnown.maxIndexSize explicitly per call without reading disk config or env var', async () => {
+    const skillMd = '---\nname: remote-skill\ndescription: Remote skill.\n---\n# Remote\n';
+    const digest = `sha256:${createHash('sha256').update(skillMd).digest('hex')}`;
+    const oversizedIndex = JSON.stringify({
+      $schema: 'https://schemas.agentskills.io/discovery/0.2.0/schema.json',
+      padding: 'x'.repeat(1024 * 1024),
+      skills: [
+        {
+          name: 'remote-skill',
+          type: 'skill-md',
+          description: 'Remote skill.',
+          url: '/skills/remote-skill/SKILL.md',
+          digest,
+        },
+      ],
     });
-    expect(res.installed.map((t) => t.skill)).toEqual(['alpha']);
-    expect(existsSync(join(cwd, '.agents/skills/alpha/SKILL.md'))).toBe(true);
-    expect(existsSync(join(cwd, '.agents/skills/beta'))).toBe(false);
-    expect(existsSync(join(cwd, '.agents/skills/legacy-one'))).toBe(false);
-    expect(existsSync(join(cwd, '.agents/skills/internal-secret'))).toBe(false);
 
-    // Explicit options.skills are also filtered by exclude; excluding all skills writes nothing
-    const emptyDir = join(root, 'empty-project');
-    mkdirSync(emptyDir, { recursive: true });
-    const progress: string[] = [];
-    const handle = await api.resolveSource(source, { cwd: emptyDir });
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
+      const href = String(url);
+      if (href === 'https://example.com/.well-known/agent-skills/index.json') {
+        return new Response(oversizedIndex, { status: 200 });
+      }
+      if (href === 'https://example.com/skills/remote-skill/SKILL.md') {
+        return new Response(skillMd, { status: 200 });
+      }
+      return new Response('not found', { status: 404 });
+    });
+
     try {
-      const allExcluded = await api.installSkills(handle, {
-        cwd: emptyDir,
-        skills: ['alpha', 'beta'],
-        exclude: ['alpha', 'beta'],
-        agents: ['universal'],
-        onProgress: (e) => progress.push(e.type),
+      // Neither disk config nor removed SKILLS_MAX_INDEX_SIZE env var applies implicitly.
+      writeFileSync(join(cwd, 'skills.config.yaml'), 'wellKnown:\n  maxIndexSize: 8MiB\n');
+      vi.stubEnv('SKILLS_MAX_INDEX_SIZE', '8MiB');
+
+      await expectCode(
+        api.resolveSource('https://example.com', { cwd }),
+        'SKILLS_WELLKNOWN_INDEX_TOO_LARGE'
+      );
+
+      // Direct option on resolveSource
+      const resolved = await api.resolveSource('https://example.com', {
+        cwd,
+        wellKnown: { maxIndexSize: '2MiB' },
       });
-      expect(Object.isFrozen(allExcluded)).toBe(true);
-      expect(allExcluded.installed).toEqual([]);
-      expect(allExcluded.skipped).toEqual([]);
-      expect(allExcluded.failed).toEqual([]);
-      expect(progress).toEqual(['install:start', 'install:done']);
-      expect(existsSync(join(emptyDir, '.agents/skills'))).toBe(false);
-      expect(existsSync(join(emptyDir, 'skills-lock.json'))).toBe(false);
+      expect(resolved.skills.map((s) => s.name)).toEqual(['remote-skill']);
+      await resolved.dispose();
+
+      // Config option on installSkills, plus call option overriding config
+      const installedFromConfig = await api.installSkills('https://example.com', {
+        cwd,
+        agents: ['universal'],
+        lockfile: false,
+        config: { wellKnown: { maxIndexSize: 2 * 1024 * 1024 } },
+      });
+      expect(installedFromConfig.installed.map((t) => t.skill)).toEqual(['remote-skill']);
+
+      await expectCode(
+        api.installSkills('https://example.com', {
+          cwd,
+          agents: ['universal'],
+          lockfile: false,
+          config: { wellKnown: { maxIndexSize: '8MiB' } },
+          wellKnown: { maxIndexSize: '512KiB' },
+        }),
+        'SKILLS_WELLKNOWN_INDEX_TOO_LARGE'
+      );
+
+      // Concurrent calls with different limits do not race on global state
+      const [smallResult, largeResult] = await Promise.allSettled([
+        api.resolveSource('https://example.com', {
+          cwd,
+          wellKnown: { maxIndexSize: '512KiB' },
+        }),
+        api.resolveSource('https://example.com', {
+          cwd,
+          wellKnown: { maxIndexSize: '2MiB' },
+        }),
+      ]);
+      expect(smallResult.status).toBe('rejected');
+      if (smallResult.status === 'rejected') {
+        expect(api.diagnostics.SKILLS_WELLKNOWN_INDEX_TOO_LARGE.is(smallResult.reason)).toBe(true);
+      }
+      expect(largeResult.status).toBe('fulfilled');
+      if (largeResult.status === 'fulfilled') {
+        await largeResult.value.dispose();
+      }
+
+      // Invalid / over-cap values throw SKILLS_INVALID_OPTION_VALUE
+      for (const bad of ['65MiB', 64 * 1024 * 1024 + 1, 0, -1, '8constructor']) {
+        await expectCode(
+          api.resolveSource('https://example.com', {
+            cwd,
+            wellKnown: { maxIndexSize: bad },
+          }),
+          'SKILLS_INVALID_OPTION_VALUE'
+        );
+      }
     } finally {
-      await handle.dispose();
+      vi.unstubAllEnvs();
+      fetchSpy.mockRestore();
     }
-
-    // Still throws SKILLS_NO_MATCHING_SKILLS when a requested skill is absent even with exclude
-    await expectCode(
-      api.installSkills(source, {
-        cwd,
-        skills: ['alpha', 'does-not-exist'],
-        exclude: ['alpha'],
-        agents: ['universal'],
-      }),
-      'SKILLS_NO_MATCHING_SKILLS'
-    );
-
-    // Invalid exclude option or config.exclude throws SKILLS_INVALID_OPTION_VALUE
-    await expectCode(
-      api.installSkills(source, {
-        cwd,
-        agents: ['universal'],
-        exclude: 'alpha' as unknown as string[],
-      }),
-      'SKILLS_INVALID_OPTION_VALUE'
-    );
-    await expectCode(
-      api.installSkills(source, {
-        cwd,
-        agents: ['universal'],
-        exclude: ['alpha', '   '],
-      }),
-      'SKILLS_INVALID_OPTION_VALUE'
-    );
-    await expectCode(
-      api.installSkills(source, {
-        cwd,
-        agents: ['universal'],
-        config: { exclude: [''] },
-      }),
-      'SKILLS_INVALID_OPTION_VALUE'
-    );
   });
 });

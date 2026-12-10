@@ -178,6 +178,11 @@ const baseDiagnostics = defineDiagnostics({
         `Well-known skills index at ${p.url} was rate limited (HTTP 429).`,
       fix: 'Wait for the rate limit to reset, then retry.',
     },
+    SKILLS_WELLKNOWN_INDEX_TOO_LARGE: {
+      why: (p: { url: string; maxSize: string }) =>
+        `Well-known skills index at ${p.url} is larger than the ${p.maxSize} limit.`,
+      fix: 'Set wellKnown.maxIndexSize to a larger value (for example `skills config set wellKnown.maxIndexSize 8MiB`).',
+    },
     SKILLS_WELLKNOWN_INDEX_NOT_FOUND: {
       why: 'No skills found at this URL. Make sure the server has a /.well-known/agent-skills/index.json or /.well-known/skills/index.json file.',
     },

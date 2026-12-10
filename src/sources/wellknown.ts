@@ -12,7 +12,21 @@ const WELL_KNOWN_PATHS = ['.well-known/agent-skills', '.well-known/skills'] as c
 const INDEX_FILE = 'index.json';
 const MAX_ARCHIVE_UNPACKED_BYTES = 50 * 1024 * 1024;
 const MAX_ARCHIVE_FILES = 1000;
-const MAX_INDEX_BYTES = 1024 * 1024;
+export const DEFAULT_MAX_INDEX_BYTES = 1024 * 1024;
+export const MAX_WELLKNOWN_INDEX_BYTES = 64 * 1024 * 1024;
+export const WELLKNOWN_MAX_INDEX_EXPECTED =
+  'a positive byte size up to 64MiB (e.g. 8MiB, 512KiB, or 2097152)';
+
+const SIZE_UNIT_BYTES = new Map<string, number>([
+  ['b', 1],
+  ['kb', 1000],
+  ['kib', 1024],
+  ['mb', 1000 ** 2],
+  ['mib', 1024 ** 2],
+  ['gb', 1000 ** 3],
+  ['gib', 1024 ** 3],
+]);
+
 const MAX_SKILL_MD_BYTES = 2 * 1024 * 1024;
 const TAR_BLOCK_BYTES = 512;
 // Tar adds a header per entry plus end-of-archive blocks on top of the file bytes.
@@ -112,6 +126,8 @@ export interface DiscoveredWellKnownSkill extends RemoteSkill {
 export interface FetchAllSkillsOptions {
   /** Include skills marked with metadata.internal: true. */
   includeInternal?: boolean;
+  /** Maximum well-known index.json response size in bytes. */
+  maxIndexBytes?: number;
 }
 
 /** A fetched and normalized index, with the base URL and well-known path it was found at. */
@@ -123,16 +139,73 @@ interface ResolvedWellKnownIndex {
   indexUrl: string;
 }
 
+let runtimeMaxIndexBytes: number | undefined;
+
+/** Parse a well-known index size limit (positive integer bytes or size string up to 64MiB). */
+export function parseWellKnownMaxIndexBytes(value: unknown): number | null {
+  if (typeof value === 'number') {
+    return Number.isInteger(value) && value > 0 && value <= MAX_WELLKNOWN_INDEX_BYTES
+      ? value
+      : null;
+  }
+  if (typeof value !== 'string') return null;
+
+  const trimmed = value.trim();
+  const match = /^(\d+(?:\.\d+)?)\s*([a-z]+)?$/i.exec(trimmed);
+  if (!match) return null;
+
+  const amount = Number(match[1]);
+  const unit = match[2]?.toLowerCase();
+  const multiplier = unit ? SIZE_UNIT_BYTES.get(unit) : 1;
+  if (multiplier === undefined) return null;
+  if (multiplier === 1 && !Number.isInteger(amount)) return null;
+
+  const rawBytes = amount * multiplier;
+  if (!Number.isFinite(rawBytes) || rawBytes <= 0 || rawBytes > MAX_WELLKNOWN_INDEX_BYTES) {
+    return null;
+  }
+
+  const bytes = Math.floor(rawBytes);
+  return bytes > 0 ? bytes : null;
+}
+
+/** Set the process-level CLI default for well-known index size limit (`undefined` resets to 1MiB). */
+export function setWellKnownMaxIndexBytes(bytes: number | undefined): void {
+  runtimeMaxIndexBytes = bytes;
+}
+
+/** Current CLI default for the well-known index size limit in bytes. */
+export function getWellKnownMaxIndexBytes(): number {
+  return runtimeMaxIndexBytes ?? DEFAULT_MAX_INDEX_BYTES;
+}
+
+/** Render a byte count for diagnostics, preferring the largest whole unit. */
+function formatBytes(bytes: number): string {
+  const units: Array<[string, number]> = [
+    ['GiB', 1024 ** 3],
+    ['MiB', 1024 ** 2],
+    ['KiB', 1024],
+  ];
+  for (const [unit, divisor] of units) {
+    if (bytes % divisor === 0) return `${bytes / divisor} ${unit}`;
+  }
+  return `${bytes} bytes`;
+}
+
 /** Read a response body, failing as soon as it grows past `maxBytes`. */
-async function readResponseBytes(response: Response, maxBytes: number): Promise<Uint8Array> {
+async function readResponseBytes(
+  response: Response,
+  maxBytes: number,
+  tooLarge: () => Error = () => diagnostics.SKILLS_WELLKNOWN_ARCHIVE_TOO_LARGE()
+): Promise<Uint8Array> {
   const declaredLength = Number(response.headers.get('content-length'));
   if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
-    throw diagnostics.SKILLS_WELLKNOWN_ARCHIVE_TOO_LARGE();
+    throw tooLarge();
   }
 
   if (!response.body) {
     const bytes = new Uint8Array(await response.arrayBuffer());
-    if (bytes.byteLength > maxBytes) throw diagnostics.SKILLS_WELLKNOWN_ARCHIVE_TOO_LARGE();
+    if (bytes.byteLength > maxBytes) throw tooLarge();
     return bytes;
   }
 
@@ -146,7 +219,7 @@ async function readResponseBytes(response: Response, maxBytes: number): Promise<
       totalBytes += value.byteLength;
       if (totalBytes > maxBytes) {
         await reader.cancel().catch(() => {});
-        throw diagnostics.SKILLS_WELLKNOWN_ARCHIVE_TOO_LARGE();
+        throw tooLarge();
       }
       chunks.push(value);
     }
@@ -286,7 +359,7 @@ export class WellKnownProvider implements HostProvider {
 
   async fetchIndex(
     baseUrl: string,
-    options?: { updateCheck?: boolean }
+    options?: { updateCheck?: boolean; maxIndexBytes?: number }
   ): Promise<ResolvedWellKnownIndex | null> {
     const candidates = await this.fetchIndexCandidates(baseUrl, options);
     return candidates[0] ?? null;
@@ -294,8 +367,9 @@ export class WellKnownProvider implements HostProvider {
 
   private async fetchIndexCandidates(
     baseUrl: string,
-    options?: { updateCheck?: boolean }
+    options?: { updateCheck?: boolean; maxIndexBytes?: number }
   ): Promise<ResolvedWellKnownIndex[]> {
+    const maxIndexBytes = options?.maxIndexBytes ?? getWellKnownMaxIndexBytes();
     try {
       const parsed = new URL(baseUrl);
       const basePath = parsed.pathname.replace(/\/$/, '');
@@ -331,20 +405,23 @@ export class WellKnownProvider implements HostProvider {
           try {
             const response = await fetch(indexUrl, { signal, headers });
             if (!response.ok) {
-              return {
-                candidate: null,
-                rateLimitedUrl:
-                  response.status === 429 && isPackPage && resolvedBaseUrl === sourceBaseUrl
-                    ? indexUrl
-                    : undefined,
-              };
+              return response.status === 429 && isPackPage && resolvedBaseUrl === sourceBaseUrl
+                ? { rateLimitedUrl: indexUrl }
+                : null;
             }
 
             const rawIndex = JSON.parse(
-              decodeUtf8(await readResponseBytes(response, MAX_INDEX_BYTES))
+              decodeUtf8(
+                await readResponseBytes(response, maxIndexBytes, () =>
+                  diagnostics.SKILLS_WELLKNOWN_INDEX_TOO_LARGE({
+                    url: indexUrl,
+                    maxSize: formatBytes(maxIndexBytes),
+                  })
+                )
+              )
             ) as unknown;
             const normalized = this.normalizeIndex(rawIndex, indexUrl, wellKnownPath);
-            if (!normalized) return { candidate: null, rateLimitedUrl: undefined };
+            if (!normalized) return null;
 
             return {
               candidate: {
@@ -353,30 +430,41 @@ export class WellKnownProvider implements HostProvider {
                 resolvedWellKnownPath: wellKnownPath,
                 indexUrl,
               } satisfies ResolvedWellKnownIndex,
-              rateLimitedUrl: undefined,
             };
-          } catch {
-            return { candidate: null, rateLimitedUrl: undefined };
+          } catch (error) {
+            return diagnostics.SKILLS_WELLKNOWN_INDEX_TOO_LARGE.is(error)
+              ? { tooLargeError: error, scoped: resolvedBaseUrl === sourceBaseUrl }
+              : null;
           }
         })
       );
 
       const candidates: ResolvedWellKnownIndex[] = [];
       let rateLimitedIndexUrl: string | undefined;
-      for (const { candidate, rateLimitedUrl } of probeResults) {
-        if (rateLimitedUrl) rateLimitedIndexUrl ??= rateLimitedUrl;
-        if (candidate) candidates.push(candidate);
+      let scopedIndexTooLarge: Error | undefined;
+      let indexTooLarge: Error | undefined;
+      for (const result of probeResults) {
+        if (!result) continue;
+        if (result.candidate) candidates.push(result.candidate);
+        else if (result.rateLimitedUrl) rateLimitedIndexUrl ??= result.rateLimitedUrl;
+        else if (result.tooLargeError) {
+          if (result.scoped) scopedIndexTooLarge ??= result.tooLargeError;
+          else indexTooLarge ??= result.tooLargeError;
+        }
       }
 
-      if (
-        rateLimitedIndexUrl &&
-        !candidates.some((candidate) => candidate.resolvedBaseUrl === sourceBaseUrl)
-      ) {
+      const hasScopedCandidate = candidates.some(
+        (candidate) => candidate.resolvedBaseUrl === sourceBaseUrl
+      );
+      if (scopedIndexTooLarge && !hasScopedCandidate) throw scopedIndexTooLarge;
+      if (indexTooLarge && candidates.length === 0) throw indexTooLarge;
+      if (rateLimitedIndexUrl && !hasScopedCandidate) {
         throw diagnostics.SKILLS_WELLKNOWN_INDEX_RATE_LIMITED({ url: rateLimitedIndexUrl });
       }
       return candidates;
     } catch (error) {
       if (diagnostics.SKILLS_WELLKNOWN_INDEX_RATE_LIMITED.is(error)) throw error;
+      if (diagnostics.SKILLS_WELLKNOWN_INDEX_TOO_LARGE.is(error)) throw error;
       return [];
     }
   }
@@ -711,7 +799,9 @@ export class WellKnownProvider implements HostProvider {
     options: FetchAllSkillsOptions = {}
   ): Promise<DiscoveredWellKnownSkill[]> {
     try {
-      const candidates = await this.fetchIndexCandidates(url);
+      const candidates = await this.fetchIndexCandidates(url, {
+        maxIndexBytes: options.maxIndexBytes,
+      });
       let scope: { scopePath: string; rootUrl: string } | null = null;
       try {
         const parsed = new URL(url);

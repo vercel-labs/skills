@@ -16,6 +16,7 @@ export {
   DEFAULT_CONFIG_VALUES,
   GLOBAL_ONLY_KEYS,
   TOP_LEVEL_CONFIG_KEYS,
+  WELL_KNOWN_SUBKEYS,
   isAuditExcluded,
   normalizeAuditFields,
   validateRawConfig,

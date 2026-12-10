@@ -496,9 +496,13 @@ export function applyRename<T extends Skill>(skills: T[], name: string | undefin
 /** Skills published at `url`'s well-known endpoint; null when it publishes none. */
 async function resolveWellKnownSkills(
   url: string,
-  includeInternal: boolean
+  includeInternal: boolean,
+  maxIndexBytes?: number
 ): Promise<ResolvedSkills | null> {
-  const wellKnownSkills = await wellKnownProvider.fetchAllSkills(url, { includeInternal });
+  const wellKnownSkills = await wellKnownProvider.fetchAllSkills(url, {
+    includeInternal,
+    maxIndexBytes,
+  });
   if (wellKnownSkills.length === 0) return null;
   return {
     skills: wellKnownSkills.map((wellKnown): WellKnownSourceSkill => ({
@@ -838,6 +842,8 @@ export interface SourceRequest {
   includeInternal?: boolean;
   /** Keep skills that share a name instead of dropping all but the first. */
   includeDuplicateNames?: boolean;
+  /** Maximum well-known index.json response size in bytes. */
+  maxIndexBytes?: number;
 }
 
 /** A source after its network phase; `resolved` owns a temp dir until it is installed. */
@@ -893,6 +899,7 @@ export async function fetchSource(
     fullDepth,
     includeInternal = skills.length > 0,
     includeDuplicateNames,
+    maxIndexBytes,
   }: SourceRequest,
   sharedClone?: () => Promise<string>
 ): Promise<FetchedSource> {
@@ -900,7 +907,7 @@ export async function fetchSource(
     // Arbitrary URLs: prefer the well-known endpoint, else a direct download.
     const resolved =
       (parsed.type === 'well-known' &&
-        (await resolveWellKnownSkills(parsed.url, includeInternal))) ||
+        (await resolveWellKnownSkills(parsed.url, includeInternal, maxIndexBytes))) ||
       (await resolveSkills(
         parsed,
         {

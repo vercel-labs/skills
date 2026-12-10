@@ -62,6 +62,7 @@ ${BOLD}Keys:${RESET}
   agents.include            <agent>...
   agents.exclude            <agent>...
   agents.default            <agent>...
+  wellKnown.maxIndexSize    <size> (e.g. '8MiB', '512KiB', or bytes; max 64MiB)
 
 ${BOLD}Examples:${RESET}
   ${DIM}$${RESET} skills config
@@ -136,6 +137,7 @@ const DISPLAY_KEYS = [
   'agents.include',
   'agents.exclude',
   'agents.default',
+  'wellKnown.maxIndexSize',
 ] as const;
 
 async function handleList(options: {
