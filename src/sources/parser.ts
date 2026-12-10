@@ -266,9 +266,38 @@ function isGiteaHost(hostname: string): boolean {
   return host === 'codeberg.org' || host.startsWith('gitea.');
 }
 
-/** Codeberg always uses the fixed `owner/repo` layout (no proxy prefixes). */
-function isFixedLayoutGiteaHost(hostname: string): boolean {
-  return normalizedHostname(hostname) === 'codeberg.org';
+/**
+ * Whether a path segment names the namespace of the ref that follows it.
+ *
+ * Gitea/Forgejo tree and typed raw URLs put an explicit kind before the ref
+ * (`/src/branch/main/...`, `/raw/tag/v1/...`, `/src/commit/{sha}/...`), unlike
+ * GitHub/GitLab tree URLs where the segment after `tree` already is the ref.
+ * `commit` is accepted as a pinned full SHA; resolving it to a checkout is
+ * the clone layer's job, not this check's. Returning false only means "not
+ * the typed form" — legacy raw URLs carry an untyped ref instead, and the
+ * artifact check handles those separately.
+ */
+function isGiteaRefKind(segment: string | undefined): segment is 'branch' | 'tag' | 'commit' {
+  return segment === 'branch' || segment === 'tag' || segment === 'commit';
+}
+
+/**
+ * Index of the first `src/{branch,tag,commit}/{ref}` marker, or -1.
+ *
+ * The scan starts at segment 2 because at least `owner/repo` must precede the
+ * marker; anything earlier is part of a reverse-proxy prefix, and the marker
+ * still ends the repository path wherever it appears after that. The loop
+ * bound requires a ref segment after the kind, so a trailing `src/branch`
+ * without a ref counts as no marker. Callers pass raw `splitWebUrl` segments
+ * (fragment detection may pass normalized-path segments instead), so `..`
+ * stays visible to `treeRefAndSubpath`'s validation downstream. Only the
+ * position is reported here — ref and subpath come from `treeRefAndSubpath`.
+ */
+function findGiteaTreeIndex(segments: string[]): number {
+  for (let i = 2; i < segments.length - 2; i++) {
+    if (segments[i] === 'src' && isGiteaRefKind(segments[i + 1])) return i;
+  }
+  return -1;
 }
 
 /**
@@ -285,7 +314,7 @@ function isGiteaArtifactPath(segments: string[]): boolean {
   if (/\.git$/i.test(segments.at(-1) ?? '')) return false;
   for (let i = 2; i < segments.length; i++) {
     const kind = segments[i + 1];
-    if (segments[i] === 'src' && (kind === 'branch' || kind === 'tag' || kind === 'commit')) {
+    if (segments[i] === 'src' && isGiteaRefKind(kind)) {
       return false;
     }
     if (
@@ -296,7 +325,7 @@ function isGiteaArtifactPath(segments: string[]): boolean {
       return true;
     }
     if (segments[i] === 'raw') {
-      const typed = kind === 'branch' || kind === 'tag' || kind === 'commit';
+      const typed = isGiteaRefKind(kind);
       if (typed && segments.length > i + 3) return true;
       // Legacy raw URLs carry no kind keyword: /raw/{ref-with-slashes}/{file}.
       if (!typed && segments.length >= i + 3) return true;
@@ -326,23 +355,14 @@ function parseGiteaWebUrl(
   fragmentSkillFilter?: string
 ): ParsedSource | null {
   const endsWithGit = /\.git$/i.test(url.segments.at(-1) ?? '');
-  const fixedLayout = isFixedLayoutGiteaHost(url.hostname);
-  // An explicit `.git` clone URL names the complete repository path; route
-  // markers inside a proxy prefix must not reinterpret it as a tree URL.
-  // On Codeberg's fixed owner/repo layout there is no proxy prefix, so a
-  // valid tree marker at segment 2 wins even when the ref or subpath ends
-  // in `.git` (e.g. a branch named `release.git`).
-  let srcIndex = -1;
-  if (!endsWithGit || fixedLayout) {
-    for (let i = 2; i < url.segments.length - 2; i++) {
-      const kind = url.segments[i + 1];
-      if (url.segments[i] === 'src' && (kind === 'branch' || kind === 'tag' || kind === 'commit')) {
-        srcIndex = i;
-        break;
-      }
-    }
-  }
-  if (endsWithGit && fixedLayout && srcIndex !== 2) srcIndex = -1;
+  // Codeberg always uses the fixed owner/repo layout (no proxy prefixes).
+  const fixedLayout = normalizedHostname(url.hostname) === 'codeberg.org';
+  // Precedence: a tree marker at segment 2 on a fixed-layout host wins even
+  // when the ref/subpath ends in `.git`; otherwise a trailing `.git` is an
+  // explicit clone URL for the complete path, and route markers inside a
+  // proxy prefix must not reinterpret it as a tree URL.
+  let srcIndex = findGiteaTreeIndex(url.segments);
+  if (endsWithGit && (!fixedLayout || srcIndex !== 2)) srcIndex = -1;
   const isTree = srcIndex >= 2;
   // An explicit prefix must not silently turn a malformed tree path into a repo,
   // unless the path is a complete `.git` repository path that merely contains
@@ -493,7 +513,7 @@ function looksLikeGitSource(input: string): boolean {
       }
       if (
         /^\/.+?\/-\/tree\/[^/]+(?:\/.*)?$/.test(pathname) ||
-        /^\/[^/]+\/[^/]+(?:\/[^/]+)*\/src\/(?:branch|tag|commit)\/[^/]+(?:\/.*)?$/.test(pathname) ||
+        findGiteaTreeIndex(pathname.split('/').filter(Boolean)) >= 2 ||
         matchMirroredRepoPath(pathname)
       ) {
         return true;
@@ -636,8 +656,10 @@ export function parseSource(
     if (/^[a-z][a-z0-9+.-]*:\/\//i.test(rest) && !hasScheme) throw invalid();
 
     const authority = hasScheme ? rest : rest.split('/')[0]!;
-    const hostful = hasScheme || authority.includes('.') || authority.includes(':');
-    const candidateText = hasScheme ? rest : `https://${hostful ? rest : `gitea.com/${rest}`}`;
+    const hasExplicitHost = hasScheme || authority.includes('.') || authority.includes(':');
+    const candidateText = hasScheme
+      ? rest
+      : `https://${hasExplicitHost ? rest : `gitea.com/${rest}`}`;
     const candidate = splitWebUrl(candidateText, true);
     if (candidate && isGiteaArtifactPath(candidate.segments)) {
       const fragment =
@@ -649,7 +671,12 @@ export function parseSource(
 
     const parsed =
       candidate &&
-      parseGiteaWebUrl(candidate, hostful ? 'complete' : 'repo', fragmentRef, fragmentSkillFilter);
+      parseGiteaWebUrl(
+        candidate,
+        hasExplicitHost ? 'complete' : 'repo',
+        fragmentRef,
+        fragmentSkillFilter
+      );
     if (!parsed) throw invalid();
     return parsed;
   }
