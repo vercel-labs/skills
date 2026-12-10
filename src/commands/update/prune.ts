@@ -1,7 +1,7 @@
 import { lstatSync, readFileSync, readdirSync, type Stats } from 'fs';
 import { lstat, realpath } from 'fs/promises';
 import { dirname, isAbsolute, join, sep } from 'path';
-import { agents, getEveSubagents } from '../../agents/definitions.ts';
+import { agents } from '../../agents/definitions.ts';
 import {
   cloneRepo,
   cleanupTempDir,
@@ -9,11 +9,7 @@ import {
   isCommitSha,
   isGitPathMissing,
 } from '../../sources/git.ts';
-import {
-  getCanonicalPath,
-  getInstallPath,
-  getEveSubagentSkillsDir,
-} from '../../agents/installer.ts';
+import { getCanonicalPath, getInstallPath } from '../../agents/installer.ts';
 import {
   computeSkillFolderHash,
   readLocalLock,
@@ -180,9 +176,9 @@ export async function pruneSkipReason(
         globalPaths.add(getInstallPath(name, id, globalOptions));
         globalPaths.add(join(agent.globalSkillsDir, folderName));
       }
-      if (id === 'eve') {
-        for (const subagent of getEveSubagents(cwd)) {
-          projectPaths.add(join(getEveSubagentSkillsDir(subagent, cwd), folderName));
+      if (agent.subagents) {
+        for (const subagent of agent.subagents.discover(cwd)) {
+          projectPaths.add(join(agent.subagents.getSkillsDir(subagent, cwd), folderName));
         }
       }
     }

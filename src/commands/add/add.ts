@@ -26,6 +26,7 @@ import {
   getSkillDisplayName,
   shouldInstallInternalSkills,
 } from '../../skills/discovery.ts';
+import { UNIVERSAL_AGENT_ID, agents, getSubagentAgents } from '../../agents/definitions.ts';
 import { isSkillInstalled } from '../../agents/installer.ts';
 import {
   buildJsonSecurity,
@@ -211,7 +212,9 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
       ? []
       : ((options.agent as AgentType[] | undefined) ?? []);
   const explicitlySelected = new Set<AgentType>(initialExplicitAgents);
-  if (options.subagent?.length) explicitlySelected.add('eve');
+  if (options.subagent?.length) {
+    for (const agent of getSubagentAgents()) explicitlySelected.add(agent);
+  }
 
   // --all implies --skill '*' and --agent '*' and -y
   if (options.all) {
@@ -518,9 +521,10 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
 
     const chosen = await targets.chooseTargetAgents({ ...options, agentsConfig }, spinner, {
       onCancel,
-      eve: {
+      projectExclusive: {
         interactive: !agentResult.isAgent,
-        promptMessage: output.formatEveInstallPromptMessage(selectedSkills),
+        formatPromptMessage: (agent) =>
+          output.formatProjectExclusivePromptMessage(agent, selectedSkills),
       },
     });
     if (chosen.agents.length === 0 && !options.subagent?.length) {
@@ -659,7 +663,7 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
           const skillDisplayName = getSkillDisplayName(skill);
           const hash = installedSkillHashes.get(skillDisplayName);
           return hash !== undefined
-            ? [{ skill, hash, ...pipeline.lockedEveSubagents(successful, skillDisplayName) }]
+            ? [{ skill, hash, ...pipeline.lockedSubagents(successful, skillDisplayName) }]
             : [];
         });
         await pipeline.recordProjectLock({ parsed, resolved }, installedSkills, undefined, {
@@ -770,7 +774,15 @@ export async function promptForFindSkills(
 
   try {
     if (await isPromptDismissed('findSkillsPrompt')) return;
-    if (await isSkillInstalled('find-skills', 'claude-code', { global: true })) {
+    const findSkillsCheckAgents = [...new Set([UNIVERSAL_AGENT_ID, ...(targetAgents ?? [])])];
+    const hasFindSkills = (
+      await Promise.all(
+        findSkillsCheckAgents.map((agent) =>
+          isSkillInstalled('find-skills', agent, { global: true })
+        )
+      )
+    ).some(Boolean);
+    if (hasFindSkills) {
       await dismissPrompt('findSkillsPrompt');
       return;
     }
@@ -790,8 +802,10 @@ export async function promptForFindSkills(
       return;
     }
 
-    // Install find-skills to the same agents the user selected, excluding replit
-    const agentsForFindSkills = targetAgents?.filter((agent) => agent !== 'replit');
+    // Install find-skills to the same agents the user selected, excluding opted-out agents
+    const agentsForFindSkills = targetAgents?.filter(
+      (agent) => !agents[agent].excludeFromFindSkills
+    );
     if (!agentsForFindSkills?.length) return;
 
     logInfo();

@@ -197,7 +197,7 @@ export async function installSkills(
       const isGlobal = config.scope === 'global';
       const targetCandidates = namedAgents
         ? [...new Set(namedAgents)]
-        : await nonInteractiveTargetAgents(config.cwd, { preferEve: !isGlobal });
+        : await nonInteractiveTargetAgents(config.cwd, { preferProjectExclusive: !isGlobal });
 
       const targets: AgentType[] = [];
       const failed: InstallFailure[] = [];

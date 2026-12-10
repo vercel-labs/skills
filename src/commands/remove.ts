@@ -11,7 +11,7 @@ import { pc } from '../ui/color.ts';
 import { realpathSync } from 'fs';
 import { readdir, rm, lstat, realpath } from 'fs/promises';
 import { join, relative, sep } from 'path';
-import { agents, detectInstalledAgents, getEveSubagents } from '../agents/definitions.ts';
+import { agents, detectInstalledAgents, getAllSubagentSkillsDirs } from '../agents/definitions.ts';
 import { diagnostics, formatError, warn } from '../diagnostics.ts';
 import { verifyCliArgs } from './args.ts';
 import { track } from '../utils/telemetry.ts';
@@ -34,7 +34,6 @@ import {
   getInstallPath,
   getCanonicalPath,
   getCanonicalSkillsDir,
-  getEveSubagentSkillsDir,
   isDirEntryOrSymlinkToDir,
   pathsOverlap,
   resolveParentSymlinks,
@@ -350,8 +349,8 @@ export async function scanInstalledSkillNames(
       ? allAgentDefs.flatMap((agent) => (agent.globalSkillsDir ? [agent.globalSkillsDir] : []))
       : [
           ...allAgentDefs.map((agent) => join(cwd, agent.skillsDir)),
-          // Eve subagents keep their skills under agent/subagents/<name>/skills.
-          ...getEveSubagents(cwd).map((subagent) => getEveSubagentSkillsDir(subagent, cwd)),
+          // Project-scoped subagent directories for agents that support subagents.
+          ...getAllSubagentSkillsDirs(cwd).map(({ dir }) => dir),
         ]),
   ];
 
@@ -492,9 +491,9 @@ export async function removeInstalledSkills(
           isGlobal && agent.globalSkillsDir ? agent.globalSkillsDir : join(cwd, agent.skillsDir);
         const pathsToCleanup = new Set([installPath, join(nativeDir, sanitizedName)]);
 
-        if (!isGlobal && agentKey === 'eve') {
-          for (const subagent of getEveSubagents(cwd)) {
-            pathsToCleanup.add(join(getEveSubagentSkillsDir(subagent, cwd), sanitizedName));
+        if (!isGlobal && agent.subagents) {
+          for (const subagent of agent.subagents.discover(cwd)) {
+            pathsToCleanup.add(join(agent.subagents.getSkillsDir(subagent, cwd), sanitizedName));
           }
         }
 
