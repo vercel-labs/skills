@@ -58,6 +58,7 @@ import {
   defaultInstallMode,
   nonInteractiveTargetAgents,
   skipAgentsWithoutGlobalDir,
+  type InstallTarget,
 } from '../add/targets.ts';
 import {
   downloadSkillPath,
@@ -109,7 +110,11 @@ import { pruneSkipReason, type PruneLockEntry } from './prune.ts';
 type AnyLockEntry = SkillLockEntry | LocalSkillLockEntry;
 type LockMap<V = AnyLockEntry> = Record<string, V>;
 type FetchedSource = Awaited<ReturnType<typeof fetchSources>>[number];
-type PlacementResolver = (subagents?: string[], installMode?: 'copy') => Promise<InstallPlacement>;
+type PlacementResolver = (
+  name: string | undefined,
+  subagents?: string[],
+  installMode?: 'copy'
+) => Promise<InstallPlacement>;
 type LockedItem<E = AnyLockEntry> = { name: string; entry: E };
 type LegacyProjectSkill = LockedItem<LocalSkillLockEntry> & { source: string };
 type UpdateCounts = { successCount: number; failCount: number };
@@ -281,9 +286,14 @@ function tryRealpathSync(targetPath: string): string | null {
   }
 }
 
+function isWithinRoot(realRoot: string, resolvedPath: string): boolean {
+  const prefix = realRoot.endsWith(sep) ? realRoot : realRoot + sep;
+  return resolvedPath === realRoot || resolvedPath.startsWith(prefix);
+}
+
 function isRealpathWithin(realRoot: string, targetPath: string): boolean {
   const resolved = tryRealpathSync(targetPath);
-  return Boolean(resolved) && (resolved === realRoot || resolved!.startsWith(realRoot + sep));
+  return Boolean(resolved) && isWithinRoot(realRoot, resolved!);
 }
 
 /** Whether a skill directory and its SKILL.md both resolve inside the clone. */
@@ -306,38 +316,172 @@ function isPathOccupied(targetPath: string): boolean {
 function hasProjectParent(targetPath: string, projectRoot: string): boolean {
   for (let parent = dirname(targetPath); ; parent = dirname(parent)) {
     const resolved = tryRealpathSync(parent);
-    if (resolved) return resolved === projectRoot || resolved.startsWith(projectRoot + sep);
+    if (resolved) return isWithinRoot(projectRoot, resolved);
     // A dangling symlink must not be treated as an absent directory.
     if (resolved === null || isPathOccupied(parent) || dirname(parent) === parent) return false;
   }
 }
 
 /**
- * Where a reinstalled skill goes: what `add -y` would pick, with Eve fanned
- * out over the subagents recorded at install time (`''` is the root agent)
- * and the install mode the user chose. A global update does not prioritize Eve
- * and skips agents without a global directory when another target can take it.
+ * Return the resolved path of `targetPath` when it exists and, in project scope
+ * (`projectRoot` given), both `targetPath` and its parent stay strictly inside
+ * `projectRoot`.
+ */
+function resolveContainedPath(targetPath: string, projectRoot?: string): string | null {
+  const realTarget = tryRealpathSync(targetPath);
+  if (!realTarget) return null;
+  if (!projectRoot) return realTarget;
+  const realParent = tryRealpathSync(dirname(targetPath));
+  const isChild = (p: string) => p !== projectRoot && isWithinRoot(projectRoot, p);
+  return realParent && isChild(realParent) && isChild(realTarget) ? realTarget : null;
+}
+
+/**
+ * Return the real path of an existing copied skill directory: a non-symlink
+ * directory containing a non-symlink `SKILL.md` file, contained inside
+ * `projectRoot` when checking project scope.
+ */
+function resolveExistingCopy(path: string, projectRoot?: string): string | null {
+  try {
+    if (!lstatSync(path).isDirectory()) return null;
+    const real = resolveContainedPath(path, projectRoot);
+    return real && lstatSync(join(real, 'SKILL.md')).isFile() ? real : null;
+  } catch {
+    return null;
+  }
+}
+
+function hasEveSkill(name: string, subagent: string | undefined, projectRoot: string): boolean {
+  const path = getInstallPath(name, 'eve', { global: false, eveSubagent: subagent });
+  if (resolveExistingCopy(path, projectRoot) !== null) return true;
+  const flatPath = `${path}.md`;
+  try {
+    return lstatSync(flatPath).isFile() && resolveContainedPath(flatPath, projectRoot) !== null;
+  } catch {
+    return false;
+  }
+}
+
+function hasCanonicalInstall(name: string, global: boolean, projectRoot?: string): boolean {
+  const canonicalPath = getCanonicalPath(name, { global });
+  const skillMdPath = join(canonicalPath, 'SKILL.md');
+  if (!existsSync(canonicalPath) || !existsSync(skillMdPath)) return false;
+  if (global) return true;
+  return (
+    Boolean(projectRoot) &&
+    resolveContainedPath(canonicalPath, projectRoot) !== null &&
+    resolveContainedPath(skillMdPath, projectRoot) !== null
+  );
+}
+
+/**
+ * Agent folders that hold a real copy of `name` (deduplicated by real path),
+ * including Eve's root or recorded subagent folders in project scope.
+ */
+function existingCopies(
+  name: string,
+  global: boolean,
+  eveTargets: InstallTarget[] | undefined,
+  projectRoot?: string
+): InstallTarget[] {
+  if (!global && !projectRoot) return [];
+  const seen = new Set<string>();
+  const targets: InstallTarget[] = [];
+  for (const agent of Object.keys(agents) as AgentType[]) {
+    if (agent === 'eve') continue;
+    if (global && agents[agent].globalSkillsDir === undefined) continue;
+    const real = resolveExistingCopy(getInstallPath(name, agent, { global }), projectRoot);
+    if (!real || seen.has(real)) continue;
+    seen.add(real);
+    targets.push({ agent });
+  }
+  if (projectRoot) {
+    if (eveTargets) {
+      if (
+        targets.length > 0 ||
+        eveTargets.some((t) => hasEveSkill(name, t.subagent, projectRoot))
+      ) {
+        targets.push(...eveTargets);
+      }
+    } else if (hasEveSkill(name, undefined, projectRoot)) {
+      targets.push({ agent: 'eve' });
+    }
+  }
+  return targets;
+}
+
+/**
+ * Where an updated skill goes, keyed by its installed name (the lock key). An
+ * installed skill is refreshed where it already is: the canonical folder, which
+ * its agent links already point at (plus any independent Eve copy), or the
+ * agent folders that hold a copy. Only a skill missing from disk is placed like
+ * `add -y`. Eve fans out over the subagents recorded at install time (`''` is
+ * the root agent).
  */
 function placementResolver(global: boolean): PlacementResolver {
   let agentsPromise: Promise<AgentType[]> | undefined;
-  return async (subagents, installMode) => {
+  return async (name, subagents, installMode) => {
+    const projectRoot = global ? undefined : tryRealpathSync(process.cwd()) || undefined;
+    const hasSubagents = !global && !!subagents?.length;
+    const eveSubagents = hasSubagents
+      ? subagents.map((s) => (s === '' ? undefined : s))
+      : [undefined];
+    const toTargets = (agentTypes: AgentType[]) => buildInstallTargets(agentTypes, eveSubagents);
+    const createMissingAgentRoot = (agent: AgentType) => hasSubagents && agent === 'eve';
+    const filterProjectTargets = (
+      targets: InstallTarget[],
+      mode: InstallPlacement['mode']
+    ): InstallTarget[] => {
+      if (global || name === undefined) return targets;
+      if (!projectRoot) return [];
+      if (
+        mode !== 'copy' &&
+        !hasProjectParent(getCanonicalPath(name, { global: false }), projectRoot)
+      ) {
+        return [];
+      }
+      return targets.filter((t) =>
+        hasProjectParent(
+          getInstallPath(name, t.agent, { global: false, eveSubagent: t.subagent }),
+          projectRoot
+        )
+      );
+    };
+
+    if (name !== undefined) {
+      if (installMode !== 'copy' && hasCanonicalInstall(name, global, projectRoot)) {
+        const includeEve =
+          hasSubagents || (projectRoot !== undefined && hasEveSkill(name, undefined, projectRoot));
+        const targets = filterProjectTargets(
+          toTargets(includeEve ? ['universal', 'eve'] : ['universal']),
+          'symlink'
+        );
+        return { global, targets, mode: 'symlink', createMissingAgentRoot };
+      }
+      // Explicit `--copy` and default-copy installs (which omit `installMode` and
+      // have no canonical `.agents/skills/<name>` dir) refresh existing copies in place.
+      const eveTargets = hasSubagents
+        ? filterProjectTargets(toTargets(['eve']), 'copy')
+        : undefined;
+      const targets = existingCopies(name, global, eveTargets, projectRoot);
+      if (targets.length > 0) {
+        return { global, targets, mode: 'copy', createMissingAgentRoot };
+      }
+    }
+
     agentsPromise ??= nonInteractiveTargetAgents(undefined, { preferEve: !global }).then(
       (detected) => skipAgentsWithoutGlobalDir(detected, { global })
     );
     let targetAgents = await agentsPromise;
-    const hasSubagents = !global && !!subagents?.length;
     if (hasSubagents && !targetAgents.includes('eve')) targetAgents = [...targetAgents, 'eve'];
-    const targets = buildInstallTargets(
-      targetAgents,
-      hasSubagents
-        ? subagents.map((subagent) => (subagent === '' ? undefined : subagent))
-        : [undefined]
-    );
+    const rawTargets = toTargets(targetAgents);
+    const mode = installMode ?? defaultInstallMode(rawTargets, global);
+    const targets = filterProjectTargets(rawTargets, mode);
     return {
       global,
       targets,
-      mode: installMode ?? defaultInstallMode(targets, global),
-      createMissingAgentRoot: (agent) => hasSubagents && agent === 'eve',
+      mode,
+      createMissingAgentRoot,
     };
   };
 }
@@ -706,6 +850,7 @@ export interface WellKnownUpdateItem {
   skillName?: string;
   digest: string;
   subagents?: string[];
+  installMode?: 'copy';
 }
 
 export type WellKnownCheckResult =
@@ -893,10 +1038,21 @@ export async function processWellKnownUpdates(
       // One install per skill: each may record different Eve subagents.
       for (const name of changedSkills) {
         const item: WellKnownUpdateItem = itemByName.get(name) ?? { name, digest: '' };
-        const placement = await placementFor(isGlobal ? undefined : item.subagents);
+        const placement = await placementFor(
+          item.name,
+          isGlobal ? undefined : item.subagents,
+          item.installMode
+        );
         const outcome = await installFetchedSkill(source, item.name, item.skillName, placement);
-        if (isGlobal) await recordGlobalWellKnownLock(baseUrl, outcome.installed);
-        else await recordProjectLock(source, outcome.installed);
+        if (isGlobal) {
+          await recordGlobalWellKnownLock(baseUrl, outcome.installed, {
+            installMode: item.installMode,
+          });
+        } else {
+          await recordProjectLock(source, outcome.installed, undefined, {
+            installMode: item.installMode,
+          });
+        }
         reportInstall(counts, name, { ok: outcome.installed.length > 0, ...outcome });
       }
     } finally {
@@ -968,7 +1124,7 @@ async function processDownloadUpdates(
           continue;
         }
         logText(`Updating ${sanitizeMetadata(name)}…`);
-        const placement = await placementFor(subagentsOf(entry, isGlobal), entry.installMode);
+        const placement = await placementFor(name, subagentsOf(entry, isGlobal), entry.installMode);
         const outcome = targetOutcome(await installToTargets(resolved, [locked], placement));
         if (outcome.ok) {
           await record(item, downloadSkillPath(rootDir, skill.path), hash);
@@ -1150,7 +1306,7 @@ async function handleNewGitSkills(
   const projectRoot = realpathSync(cwd);
   const subagents = subagentsOf(firstEntry, isGlobal);
   const resolved: ResolvedSkills = { skills: candidates, tempDir, blobResult: null };
-  const placement = await placementResolver(isGlobal)(subagents, firstEntry.installMode);
+  const placement = await placementResolver(isGlobal)(undefined, subagents, firstEntry.installMode);
 
   for (const skill of unseenCandidates) {
     const sanitizedName = sanitizeName(skill.name);
@@ -1527,7 +1683,7 @@ async function applyProjectClone(
   for (const { item, skillPath, locked, computedHash: initialHash } of pending) {
     if (!(await approveFlagged([locked], flagged, options))) continue;
     logText(`Updating ${sanitizeMetadata(item.name)}…`);
-    const placement = await placementFor(item.entry.subagents, item.entry.installMode);
+    const placement = await placementFor(item.name, item.entry.subagents, item.entry.installMode);
     const outcome = targetOutcome(await installToTargets(resolved, [locked], placement));
     if (outcome.ok) {
       // The reinstall copies the whole cloned folder, so record its folder
@@ -1602,7 +1758,7 @@ async function applyGlobalUpdates(
       await releaseSource(source);
       continue;
     }
-    const placement = await placementFor(undefined, entry.installMode);
+    const placement = await placementFor(name, undefined, entry.installMode);
     const outcome = await installFetchedSkill(source, name, entry.skillName, placement);
     await releaseSource(source);
     if (outcome.installed.length > 0) {
@@ -1713,6 +1869,7 @@ async function updateScopeSkills(
         skillName: entry.skillName,
         digest: entry.wellKnownDigest,
         subagents: subagentsOf(entry, isGlobal),
+        installMode: entry.installMode,
       });
     } else if (entry.sourceType === 'download' && entry.sourceUrl) {
       downloadItems.push({ name, entry, hash });

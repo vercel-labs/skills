@@ -1159,8 +1159,12 @@ export async function recordProjectLock(
 export async function recordGlobalWellKnownLock(
   baseUrl: string,
   installed: InstalledSkill[],
-  onWriteFailure?: LockWriteFailureHandler
+  options: {
+    installMode?: 'copy';
+    onWriteFailure?: LockWriteFailureHandler;
+  } = {}
 ): Promise<void> {
+  const { installMode, onWriteFailure } = options;
   const entries = installed
     .filter(({ skill }) => isWellKnownSourceSkill(skill))
     .map(({ skill }) => ({
@@ -1168,6 +1172,7 @@ export async function recordGlobalWellKnownLock(
       entry: {
         ...globalWellKnownLockEntry(baseUrl, (skill as WellKnownSourceSkill).wellKnown),
         ...lockedSourceName(skill),
+        ...(installMode && { installMode }),
       },
     }));
   if (entries.length === 0) return;

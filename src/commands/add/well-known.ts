@@ -359,10 +359,14 @@ export async function handleWellKnownSkills(
   const updateNotice = output.startUpdateNotice(installGlobally, selectedSkills);
   const installTargets = targetAgents.map((agent) => ({ agent }));
   const cwd = process.cwd();
-  const { mode: installMode } = await targets.resolveInstallMode(installTargets, installGlobally, {
-    copy: options.copy,
-    yes: options.yes,
-  });
+  const { mode: installMode, lockedMode: lockedInstallMode } = await targets.resolveInstallMode(
+    installTargets,
+    installGlobally,
+    {
+      copy: options.copy,
+      yes: options.yes,
+    }
+  );
 
   // Build installation summary and check for overwrites / category directory conflicts
   const summaryItems = selectedSkills.map((skill) => {
@@ -460,17 +464,17 @@ export async function handleWellKnownSkills(
       const installedWellKnown = sourceSkills
         .filter((skill) => successfulSkillNames.has(skill.name))
         .map((skill) => ({ skill, hash: '' }));
-      await pipeline.recordGlobalWellKnownLock(
-        url,
-        installedWellKnown,
-        pipeline.createLockWriteFailureHandler(getSkillLockPath())
-      );
+      await pipeline.recordGlobalWellKnownLock(url, installedWellKnown, {
+        ...lockedInstallMode,
+        onWriteFailure: pipeline.createLockWriteFailureHandler(getSkillLockPath()),
+      });
     } else {
       // Add to local lock file for project-scoped installs
       const writtenResults = successful.filter((result) => !result.skipped || result.canonicalPath);
       const installed = await pipeline.collectInstalled(sourceSkills, writtenResults);
       await pipeline.recordProjectLock(wellKnownSource, installed, undefined, {
         cwd,
+        ...lockedInstallMode,
         onWriteFailure: pipeline.createLockWriteFailureHandler(getLocalLockPath(cwd)),
       });
       // Update .gitignore for project-scoped installs when --gitignore or config `gitignore: always` is set
