@@ -32,7 +32,7 @@ vi.mock('picocolors', async (importOriginal) => {
 vi.mock('../src/utils/telemetry.ts', () => ({
   track: vi.fn(),
   setVersion: vi.fn(),
-  isEnabled: vi.fn(() => false),
+  isEnabled: vi.fn(() => true),
 }));
 
 vi.mock('../src/agents/detect.ts', () => ({
@@ -42,7 +42,7 @@ vi.mock('../src/agents/detect.ts', () => ({
 }));
 
 import { removeCommand } from '../src/commands/remove.ts';
-import { track } from '../src/utils/telemetry.ts';
+import { track, isEnabled } from '../src/utils/telemetry.ts';
 
 /** Answer the GitHub repo lookup: `private` per `owner/repo`, 404 for others. */
 function stubGitHubVisibility(visibility: Record<string, boolean>) {
@@ -69,6 +69,7 @@ describe('remove telemetry source masking (#2278)', () => {
     process.chdir(project);
     delete process.env.DISABLE_TELEMETRY;
     delete process.env.DO_NOT_TRACK;
+    vi.mocked(isEnabled).mockReturnValue(true);
     stubGitHubVisibility({ 'owner/repo': false });
   });
 
@@ -119,5 +120,28 @@ describe('remove telemetry source masking (#2278)', () => {
     await removeCommand(['a', 'b', 'c'], { yes: true });
 
     expect(removed()).toEqual([]);
+  });
+
+  it('makes no lookup and sends nothing when telemetry is disabled (#3060)', async () => {
+    vi.mocked(isEnabled).mockReturnValue(false);
+    const fetchSpy = stubGitHubVisibility({ 'owner/repo': false });
+    await writeLock(project, {
+      a: { source: 'owner/repo', sourceType: 'github', computedHash: 'h' },
+    });
+
+    await removeCommand(['a'], { yes: true });
+
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(removed()).toEqual([]);
+  });
+
+  it('still reports when telemetry is enabled', async () => {
+    await writeLock(project, {
+      a: { source: 'owner/repo', sourceType: 'github', computedHash: 'h' },
+    });
+
+    await removeCommand(['a'], { yes: true });
+
+    expect(removed()).toEqual([expect.objectContaining({ source: 'owner/repo' })]);
   });
 });
