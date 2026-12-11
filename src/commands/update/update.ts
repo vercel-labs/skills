@@ -1052,6 +1052,7 @@ export async function processWellKnownUpdates(
     printCheckingSource(baseUrl);
     const result = results[index]!;
     if (result.status === 'error') {
+      counts.failCount += items.length;
       console.log(`  ${DIM}✗ Failed to check skills from ${baseUrl}${RESET}`);
       if (result.error) {
         console.log(`    ${result.error.replaceAll('\n', '\n    ')}`);
@@ -2110,10 +2111,10 @@ async function updateScopeSkills(
     if (isGlobal) printCheckingSource(source);
 
     if (checkout.kind === 'error') {
+      counts.failCount += items.length;
       if (isGlobal) {
         console.log(`  ${DIM}✗ Failed to check skills from ${source}${RESET}`);
       } else {
-        counts.failCount += items.length;
         const message =
           checkout.reason === 'missing-source-url'
             ? `✗ Cannot update ${source}: skills-lock.json is missing sourceUrl for this generic Git source`
@@ -2250,6 +2251,7 @@ async function updateScopeSkills(
       } catch {
         if (isGlobal) {
           console.log(`  ${DIM}✗ Failed to check skills from ${source}${RESET}`);
+          counts.failCount += items.length;
         } else {
           logDim(`✗ Failed to check for deleted skills from ${source}`);
           if (!checked) counts.failCount += items.length;
@@ -2286,7 +2288,7 @@ async function updateScopeSkills(
   }
 
   if (globalUpdates.length === 0) {
-    if (!otherChanged && skipped.length === 0) {
+    if (!otherChanged && skipped.length === 0 && counts.failCount === 0) {
       logText('✓ All global skills are up to date');
     }
   } else if (options.reportOutdated) {
