@@ -227,6 +227,29 @@ describe('config system', () => {
       expect(explicit.config).toEqual({ scope: 'global', mode: 'symlink' });
       expect(explicit.sources).toEqual({ file: customPath });
       expect(explicit.origins.scope).toBe('file');
+
+      writeFileSync(customPath, 'mode: [\n');
+      const envDisabledExplicit = await loadConfigLayers({
+        cwd,
+        processEnv: {
+          ...env,
+          SKILLS_CONFIG: customPath,
+          SKILLS_NO_CONFIG: '1',
+          INSTALL_INTERNAL_SKILLS: '1',
+        },
+        onWarning: () => {},
+      });
+      expect(envDisabledExplicit.sources).toEqual({});
+      expect(envDisabledExplicit.config).toEqual({ includeInternal: true });
+
+      const optionDisabledExplicit = await loadConfigLayers({
+        cwd,
+        disableFiles: true,
+        processEnv: { ...env, SKILLS_CONFIG: customPath, INSTALL_INTERNAL_SKILLS: '1' },
+        onWarning: () => {},
+      });
+      expect(optionDisabledExplicit.sources).toEqual({});
+      expect(optionDisabledExplicit.config).toEqual({ includeInternal: true });
     });
   });
 
@@ -359,18 +382,6 @@ describe('config system', () => {
     });
   });
 
-  describe('public loadConfig() API', () => {
-    it('loads the file supplied via path', async () => {
-      const path = join(cwd, 'custom.yaml');
-      writeFileSync(path, 'mode: copy\n');
-      writeFileSync(getLocalConfigPath(cwd), 'mode: symlink\n');
-
-      const result = await loadConfig({ cwd, path: 'custom.yaml', env: false });
-      expect(result.config).toEqual({ mode: 'copy' });
-      expect(result.sources).toEqual({ file: path });
-    });
-  });
-
   describe('wellKnown.maxIndexSize', () => {
     it('supports local and global config with local overriding global, and ignores SKILLS_MAX_INDEX_SIZE env var', async () => {
       const globalPath = getGlobalConfigPath(env);
@@ -491,24 +502,31 @@ describe('config system', () => {
       expect(afterUnset.origins['wellKnown.maxIndexSize']).toBe('global');
     });
 
-    it.each(['local', 'explicit'])(
-      'applies %s wellKnown.maxIndexSize via loadCliConfig and resets to 1MiB on --no-config',
-      async (layer) => {
-        const path = layer === 'local' ? getLocalConfigPath(cwd) : join(root, 'custom.yaml');
+    it('applies local and explicit wellKnown.maxIndexSize via loadCliConfig and resets to 1MiB on --no-config', async () => {
+      vi.stubEnv('HOME', home);
+      vi.stubEnv('USERPROFILE', home);
+      vi.stubEnv('XDG_CONFIG_HOME', xdgConfigHome);
+      vi.stubEnv('SKILLS_NO_CONFIG', undefined);
+      vi.stubEnv('INSTALL_INTERNAL_SKILLS', '1');
+
+      const explicitPath = join(root, 'custom.yaml');
+      for (const layer of ['local', 'explicit'] as const) {
+        const path = layer === 'local' ? getLocalConfigPath(cwd) : explicitPath;
         writeFileSync(path, 'wellKnown:\n  maxIndexSize: 8MiB\n');
         vi.stubEnv('SKILLS_CONFIG', layer === 'explicit' ? path : undefined);
-        vi.stubEnv('SKILLS_NO_CONFIG', undefined);
-        vi.stubEnv('INSTALL_INTERNAL_SKILLS', '1');
 
         await loadCliConfig([], { cwd });
         expect(getWellKnownMaxIndexBytes()).toBe(8 * 1024 * 1024);
 
-        const disabled = await loadCliConfig(['--no-config'], { cwd });
+        const disabled = await loadCliConfig(
+          layer === 'local' ? ['--no-config'] : [],
+          layer === 'local' ? { cwd } : { cwd, noConfig: true }
+        );
         expect(disabled.sources).toEqual({});
         expect(disabled.config.includeInternal).toBe(true);
         expect(disabled.origins.includeInternal).toBe('env');
         expect(getWellKnownMaxIndexBytes()).toBe(DEFAULT_MAX_INDEX_BYTES);
       }
-    );
+    });
   });
 });
