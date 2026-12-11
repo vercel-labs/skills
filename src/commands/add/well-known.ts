@@ -9,6 +9,7 @@ import {
   matchSkillExclusions,
   matchSkillGlob,
 } from '../../skills/discovery.ts';
+import { rejectUnsupportedDependencies } from '../../skills/dependencies.ts';
 import { getCanonicalPath, getInstallPath, type InstallMode } from '../../agents/installer.ts';
 import {
   wellKnownProvider,
@@ -355,6 +356,8 @@ export async function handleWellKnownSkills(
     }
     throw error;
   }
+
+  rejectUnsupportedDependencies(selectedSkills, 'well-known sources');
 
   // --rename: install the one selected skill under the new name; `renamedFrom`
   // keeps the name the endpoint publishes it under.

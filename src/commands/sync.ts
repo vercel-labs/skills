@@ -6,7 +6,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { glob, lstat, readdir, readFile, readlink, realpath, rm } from 'fs/promises';
 import { basename, dirname, join, normalize, posix, relative, resolve, sep } from 'path';
 import { shortenPath } from '../ui/format.ts';
-import { hasSkillMd, parseSkillMd } from '../skills/discovery.ts';
+import { hasSkillMd, parseSkillMd, shouldInstallInternalSkills } from '../skills/discovery.ts';
 import {
   installSkillForAgent,
   getAgentBaseDir,
@@ -45,6 +45,7 @@ import { parseSkillsField, type RemoteSkillsRequest } from '../skills/package-fi
 import * as pipeline from './add/pipeline.ts';
 import { isCancelled, promptWithUniversalLocked, validateRequestedAgents } from './add/targets.ts';
 import { DONE_OUTRO, logGitignoreResult } from './add/output.ts';
+import { resolveDependencyGraph, rejectUnsupportedDependencies } from '../skills/dependencies.ts';
 import {
   hasSymlinkParentDir,
   updateSyncGitignore,
@@ -699,7 +700,82 @@ function failOnFrozenLock(changes: string[]): boolean {
   return true;
 }
 
+/** Under --frozen-lockfile, fetch each request at the commits its lock entries record. */
+function atLockedCommits(
+  request: FieldRemoteRequest,
+  lock: LocalSkillLockFile
+): FieldRemoteRequest[] {
+  const entries = Object.entries(lock.skills).filter(([, entry]) => isFromRequest(entry, request));
+  const allLocked = request.skills.every((selected) =>
+    entries.some(([name, entry]) => selectsLockedSkill(selected, name, entry))
+  );
+  if (entries.length === 0 || !allLocked) return [request];
+  return [...Map.groupBy(entries, ([, entry]) => entry.commit)].map(([commit, group]) => ({
+    ...request,
+    parsed: { ...request.parsed, ref: commit ?? request.parsed.ref },
+    skills: group.map(([name, entry]) => entry.skillName ?? name),
+  }));
+}
+
+/** Every skill `request` asks for is in the lock and on disk; `skills update` refreshes them. */
+async function getInstalledRemoteSkills(
+  request: FieldRemoteRequest,
+  lock: LocalSkillLockFile,
+  cwd: string,
+  options: SyncOptions
+): Promise<Skill[] | undefined> {
+  const installed: Skill[] = [];
+  const roots: Skill[] = [];
+  for (const [name, entry] of Object.entries(lock.skills)) {
+    if (!isFromRequest(entry, request) || !existsSync(getCanonicalPath(name, { cwd }))) continue;
+    const skill = await parseSkillMd(join(getCanonicalPath(name, { cwd }), 'SKILL.md'), {
+      includeInternal: true,
+    });
+    if (skill) {
+      installed.push(skill);
+      if (
+        requestsLockedSkill(request, name, entry) &&
+        (request.skills.length > 0 ||
+          skill.metadata?.internal !== true ||
+          shouldInstallInternalSkills())
+      )
+        roots.push(skill);
+    }
+  }
+  if (!roots.length || (request.skills.length && roots.length !== new Set(request.skills).size))
+    return undefined;
+  const allowed = installed.filter((skill) => remoteAllowsSkill(request, skill.name, options));
+  try {
+    return resolveDependencyGraph(
+      roots.filter((root) => allowed.includes(root)),
+      allowed
+    );
+  } catch {
+    return undefined;
+  }
+}
+
+type PreparedRemoteRequest = {
+  request: FieldRemoteRequest;
+  /** Names asked of this fetch; under a frozen lockfile, those locked at its commit. */
+  skills: string[];
+  fetched: pipeline.FetchedSource;
+  prepared: pipeline.PreparedSource;
+};
+
 export async function runSync(_args: string[], options: SyncOptions = {}): Promise<void> {
+  const prepared: PreparedRemoteRequest[] = [];
+  try {
+    await syncSkills(options, prepared);
+  } finally {
+    for (const { fetched } of prepared) await pipeline.releaseSource(fetched);
+  }
+}
+
+async function syncSkills(
+  options: SyncOptions,
+  preparedRequests: PreparedRemoteRequest[]
+): Promise<void> {
   const cwd = process.cwd();
   const canonicalPathFor = (name: string) => getCanonicalPath(name, { cwd });
   const installPathFor = (name: string, agent: AgentType) => getInstallPath(name, agent, { cwd });
@@ -745,7 +821,26 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
   for (const warning of discovery.warnings) p.log.warn(formatError(warning));
 
   let localLock = await readLocalLock(cwd);
+
+  try {
+    rejectUnsupportedDependencies(discoveredSkills, 'npm packages');
+  } catch (error) {
+    p.log.error((error as Error).message);
+    process.exitCode = 1;
+    return;
+  }
+  const installedClosures = new Map<FieldRemoteRequest, Skill[]>();
+  const remoteRequests: FieldRemoteRequest[] = [];
+  for (const request of options.remote === false ? [] : filteredRemote) {
+    const installed = await getInstalledRemoteSkills(request, localLock, cwd, options);
+    const conflicts = installed?.some((skill) =>
+      discoveredSkills.some((shipped) => sanitizeName(shipped.name) === sanitizeName(skill.name))
+    );
+    if (installed && !conflicts) installedClosures.set(request, installed);
+    else remoteRequests.push(request);
+  }
   const frozen = options.frozenLockfile ?? isCI();
+  const failedRequests = new Set<FieldRemoteRequest>();
   const configGitignore = options.config?.gitignore;
   const gitignoreMode: GitignoreMode =
     options.gitignore ??
@@ -819,8 +914,11 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
   // Find skills that sync installed earlier and nothing provides anymore.
   // A name is a candidate when its lock entry comes from node_modules, or from a
   // remote `skills` entry no longer requested, or when its canonical dir links into node_modules.
+  // Needs the dependency closure of every remote request, so runs after those
+  // still to install are prepared. True when a frozen lockfile would change.
   let staleSkills: StaleSkill[] = [];
-  if (options.cleanup !== false) {
+  const findStale = async (): Promise<boolean> => {
+    if (options.cleanup === false) return false;
     const activeDiscoveredNames = new Set(
       discoveredSkills.map((skill) => sanitizeName(skill.name))
     );
@@ -829,10 +927,17 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
     const nonStaleNames = new Set<string>();
 
     for (const [key, entry] of Object.entries(localLock.skills)) {
-      const stillRequested = filteredRemote.some(
-        (request) =>
-          requestsLockedSkill(request, key, entry) && remoteAllowsSkill(request, key, options)
-      );
+      const stillRequested = filteredRemote.some((request) => {
+        if (!isFromRequest(entry, request)) return false;
+        const items = preparedRequests.filter((item) => item.request === request);
+        const selected =
+          installedClosures.get(request) ??
+          (items.length ? items.flatMap((item) => item.prepared.selected) : undefined);
+        // Preserve the previous installation when this request failed preparation.
+        return selected && !failedRequests.has(request)
+          ? selected.some((skill) => sanitizeName(skill.name) === sanitizeName(key))
+          : true;
+      });
       // --no-remote leaves remote skills alone, both installing and removing
       const keepRemote =
         entry.sourceType !== 'node_modules' && (options.remote === false || stillRequested);
@@ -855,23 +960,9 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
     const staleReasons = staleSkills.map(
       ({ name }) => `${name} is no longer provided by a dependency`
     );
-    if (frozen && failOnFrozenLock(staleReasons)) return;
-  }
-
-  /** Every skill `request` asks for is in the lock and on disk; `skills update` refreshes them. */
-  const isRemoteAlreadyInstalled = (request: FieldRemoteRequest): boolean => {
-    const matching = Object.entries(localLock.skills).filter(
-      ([name, entry]) => isFromRequest(entry, request) && existsSync(canonicalPathFor(name))
-    );
-    const installedNames = matching.map(([name, entry]) => sanitizeName(entry.skillName ?? name));
-    return request.skills.length === 0
-      ? installedNames.length > 0
-      : request.skills.every((name) => installedNames.includes(sanitizeName(name)));
+    return frozen && failOnFrozenLock(staleReasons);
   };
-
-  const remoteRequests = (options.remote === false ? [] : filteredRemote).filter(
-    (request) => !isRemoteAlreadyInstalled(request)
-  );
+  if (remoteRequests.length === 0 && (await findStale())) return;
 
   const cachedRemoteSkills: Array<{ skill: Skill; source: string }> = [];
   if (options.remote !== false) {
@@ -880,11 +971,15 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
       const matchesCachedRemote = filteredRemote.some(
         (request) =>
           !remoteRequests.includes(request) &&
-          requestsLockedSkill(request, name, entry) &&
-          remoteAllowsSkill(request, name, options)
+          isFromRequest(entry, request) &&
+          installedClosures
+            .get(request)
+            ?.some((skill) => sanitizeName(skill.name) === sanitizeName(name))
       );
       if (shippedNames.has(sanitizeName(name)) || !matchesCachedRemote) continue;
-      const skill = await parseSkillMd(join(canonicalPathFor(name), 'SKILL.md'));
+      const skill = await parseSkillMd(join(canonicalPathFor(name), 'SKILL.md'), {
+        includeInternal: true,
+      });
       if (skill) cachedRemoteSkills.push({ skill, source: entry.source });
     }
   }
@@ -1032,6 +1127,72 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
     return;
   }
 
+  const claimed = new Set(discoveredSkills.map((skill) => sanitizeName(skill.name)));
+  const lockEntryFor = (name: string) => findLockEntry(localLock, name);
+  // A skill this request installed before under another name keeps that name
+  const renamedFor = (request: FieldRemoteRequest, name: string) =>
+    Object.entries(localLock.skills).find(
+      ([, entry]) =>
+        entry.skillName !== undefined &&
+        sanitizeName(entry.skillName) === name &&
+        isFromRequest(entry, request)
+    )?.[0];
+  const fetches = remoteRequests.flatMap((request) =>
+    (frozen ? atLockedCommits(request, localLock) : [request]).map((toFetch) => ({
+      request,
+      toFetch,
+    }))
+  );
+  const fetchedSources = await pipeline.fetchSources(fetches.map(({ toFetch }) => toFetch));
+  for (const [index, { request, toFetch }] of fetches.entries()) {
+    const fetched = fetchedSources[index]!;
+    const label = pipeline.getProjectLockSource(request.parsed);
+    try {
+      const prepared = await pipeline.prepareFetched(fetched, toFetch.skills);
+      const selected: Skill[] = [];
+      for (const skill of prepared.selected) {
+        const sourceName = sanitizeName(skill.name);
+        if (!remoteAllowsSkill(request, sourceName, options)) continue;
+        const name = sanitizeName(renamedFor(request, sourceName) ?? skill.name);
+        // One request split by locked commit can reach a shared dependency twice
+        const ownClaim = preparedRequests.some(
+          (item) =>
+            item.request === request &&
+            item.prepared.selected.some((s) => sanitizeName(s.name) === name)
+        );
+        const reason =
+          claimed.has(name) && !ownClaim
+            ? 'another source in this sync provides it'
+            : await blockedReason(name, targetAgents, lockEntryFor(name), cwd);
+        if (reason) p.log.warn(`Skipped ${name} from ${label}: ${reason}`);
+        else selected.push(skill);
+      }
+      const graph = resolveDependencyGraph(
+        prepared.roots.filter((root) => selected.includes(root)),
+        selected
+      );
+      // Rename after resolving: dependencies are matched by the source's names
+      const renamed = new Map<Skill, Skill>();
+      const rename = (skill: Skill) => {
+        const name = renamedFor(request, sanitizeName(skill.name));
+        if (!name) return skill;
+        if (!renamed.has(skill)) renamed.set(skill, pipeline.renameSkill(skill, name));
+        return renamed.get(skill)!;
+      };
+      prepared.roots = prepared.roots.filter((root) => graph.includes(root)).map(rename);
+      prepared.selected = graph.map(rename);
+      for (const skill of prepared.selected) claimed.add(sanitizeName(skill.name));
+      preparedRequests.push({ request, skills: toFetch.skills, fetched, prepared });
+    } catch (error) {
+      failedRequests.add(request);
+      await pipeline.releaseSource(fetched);
+      p.log.error(`Failed to install from ${label} (preparation): ${pipeline.errorMessage(error)}`);
+      process.exitCode = 1;
+    }
+  }
+
+  if (remoteRequests.length > 0 && (await findStale())) return;
+
   // 4. Build summary
   const useCopyMode = options.copy
     ? true
@@ -1051,7 +1212,8 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
       `  ${pc.dim(arrow)}`
     );
   }
-  for (const request of remoteRequests) {
+  for (const { request, prepared } of preparedRequests) {
+    summaryLines.push(`Skills: ${prepared.selected.map((s) => s.name).join(', ')}`);
     summaryLines.push(
       `${pc.cyan(pipeline.getProjectLockSource(request.parsed))} ${pc.dim(`← ${request.via} (remote)`)}`
     );
@@ -1340,77 +1502,30 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
   }
 
   // 7. Install skills that remote `skills` entries request
-  const claimedSkillNames = new Set(discoveredSkills.map((skill) => sanitizeName(skill.name)));
-  const remoteFetches = remoteRequests.flatMap((request) => {
-    const lockEntries = frozen
-      ? Object.entries(localLock.skills).filter(([, entry]) => isFromRequest(entry, request))
-      : [];
-    const allLocked =
-      lockEntries.length > 0 &&
-      request.skills.every((selector) =>
-        lockEntries.some(([name, entry]) => selectsLockedSkill(selector, name, entry))
-      );
-    const toFetchList = allLocked
-      ? [...Map.groupBy(lockEntries, ([, entry]) => entry.commit)].map(([commit, entries]) => ({
-          ...request,
-          parsed: { ...request.parsed, ref: commit ?? request.parsed.ref },
-          skills: entries.map(([name, entry]) => entry.skillName ?? name),
-        }))
-      : [request];
-    return toFetchList.map((toFetch) => ({ request, toFetch }));
-  });
-
-  const fetchedRemoteSources = await pipeline.fetchSources(
-    remoteFetches.map(({ toFetch }) => toFetch)
-  );
   const remoteInstalledNames: string[] = [];
-
-  for (const [index, { request, toFetch }] of remoteFetches.entries()) {
+  for (const { request, skills, fetched, prepared } of preparedRequests) {
+    if (!prepared.selected.length) continue; // every skill was filtered or blocked
     const label = pipeline.getProjectLockSource(request.parsed);
-    const select = async (skills: Skill[]): Promise<Skill[]> => {
-      const selected: Skill[] = [];
-      for (const found of skills) {
-        const baseName = sanitizeName(found.name);
-        if (!remoteAllowsSkill(request, baseName, options)) continue;
-
-        // A skill this request installed before under another name keeps that name
-        const renamedMatch = Object.entries(localLock.skills).find(
-          ([, entry]) =>
-            entry.skillName !== undefined &&
-            sanitizeName(entry.skillName) === baseName &&
-            isFromRequest(entry, request)
-        );
-        const skill = renamedMatch ? pipeline.renameSkill(found, renamedMatch[0]) : found;
-        const sanitizedName = sanitizeName(skill.name);
-        const blocked = await blockedReason(
-          sanitizedName,
-          targetAgents,
-          findLockEntry(localLock, sanitizedName),
-          cwd
-        );
-        const staleConflict = skippedStale.has(sanitizedName)
-          ? 'ownership changed while waiting for confirmation'
-          : null;
-        const skipReason = claimedSkillNames.has(sanitizedName)
-          ? 'another source in this sync provides it'
-          : (blocked ?? staleConflict);
-
-        if (skipReason) {
-          p.log.warn(`Skipped ${pc.cyan(sanitizedName)} from ${label}: ${skipReason}`);
-        } else {
-          claimedSkillNames.add(sanitizedName);
-          selected.push(skill);
-        }
-      }
-      return selected;
-    };
-
-    const outcome = await pipeline.installFromSource(fetchedRemoteSources[index]!, {
-      skills: toFetch.skills,
+    const outcome = await pipeline.installFromSource(fetched, {
+      skills,
+      prepared,
       agents: targetAgents,
       via: request.via,
+      ...(options.copy && { installMode: 'copy' as const }),
       ...(frozen && { frozenLock: localLock }),
-      select,
+      // Ownership may have changed while waiting for confirmation
+      select: async (skills) => {
+        const selected: Skill[] = [];
+        for (const skill of skills) {
+          const name = sanitizeName(skill.name);
+          const reason =
+            (await blockedReason(name, targetAgents, findLockEntry(localLock, name), cwd)) ??
+            (skippedStale.has(name) ? 'ownership changed while waiting for confirmation' : null);
+          if (reason) p.log.warn(`Skipped ${pc.cyan(name)} from ${label}: ${reason}`);
+          else selected.push(skill);
+        }
+        return selected;
+      },
     });
     if (outcome.error) {
       p.log.error(`Failed to install from ${pc.cyan(label)}: ${outcome.error}`);
