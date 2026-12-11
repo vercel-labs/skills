@@ -111,6 +111,16 @@ export function parseConfigSetValue(key: ConfigKeyPath, rawValues: readonly stri
       }
       return value;
     }
+    case 'git.submodules': {
+      const value = single();
+      if (value !== 'same-host' && value !== 'all') {
+        throw diagnostics.SKILLS_INVALID_OPTION_VALUE({
+          option: key,
+          expected: "'same-host' or 'all'",
+        });
+      }
+      return value;
+    }
     case 'telemetry':
     case 'lockfile':
     case 'fullDepth':
@@ -318,7 +328,7 @@ export function buildStarterConfigTemplate(scope: 'local' | 'global'): string {
       `# yaml-language-server: $schema=${CONFIG_SCHEMA_URL}`,
       '# Global skills CLI configuration (~/.config/skills/config.yaml)',
       '# Local project settings in ./skills.config.yaml override these per key',
-      '# (except global-only keys: scope, telemetry, audit).',
+      '# (except global-only keys: scope, telemetry, audit, git).',
       '',
       '# Default scope for commands: project | global',
       '# scope: global',
@@ -341,6 +351,10 @@ export function buildStarterConfigTemplate(scope: 'local' | 'global'): string {
       '# Skill names or glob patterns to skip when installing',
       '# exclude: []',
       '',
+      '# Git clone settings',
+      '# git:',
+      '#   submodules: same-host   # same-host | all',
+      '',
       '# Target agent rules',
       '# agents:',
       '#   include: [claude-code, codex]',
@@ -357,7 +371,7 @@ export function buildStarterConfigTemplate(scope: 'local' | 'global'): string {
   return [
     `# yaml-language-server: $schema=${CONFIG_SCHEMA_URL}`,
     '# Project skills CLI configuration (./skills.config.yaml)',
-    '# Note: global-only keys (scope, telemetry, audit) belong in ~/.config/skills/config.yaml.',
+    '# Note: global-only keys (scope, telemetry, audit, git) belong in ~/.config/skills/config.yaml.',
     '',
     '# Install method: auto | symlink | copy',
     '# mode: auto',

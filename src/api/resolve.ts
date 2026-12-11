@@ -81,6 +81,7 @@ export async function openSource(
     fullDepth: config.fullDepth,
     includeInternal: config.includeInternal || skillFilters.length > 0,
     includeDuplicateNames: true,
+    submodules: config.git.submodules,
     maxIndexBytes: config.wellKnown.maxIndexSize,
   });
 

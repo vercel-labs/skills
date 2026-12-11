@@ -6,7 +6,12 @@ import { getOwnerRepo, parseOwnerRepo, isRepoPrivate } from '../../sources/parse
 import { stripTerminalEscapes } from '../../skills/sanitize.ts';
 import type { Diagnostic } from 'nostics';
 import { diagnostics, warn } from '../../diagnostics.ts';
-import { cloneRepo, cleanupTempDir, getHeadCommit } from '../../sources/git.ts';
+import {
+  cloneRepo,
+  cleanupTempDir,
+  getHeadCommit,
+  type SubmodulesPolicy,
+} from '../../sources/git.ts';
 import {
   discoverSkills,
   getSkillDisplayName,
@@ -298,6 +303,8 @@ export async function resolveSkills(
     /** Select snapshots using the whole collection before downloading their files. */
     selectBlobSkills?: (candidates: Skill[]) => Skill[];
     includeDuplicateNames?: boolean;
+    /** Explicit submodule policy override (defaults to the CLI runtime policy). */
+    submodules?: SubmodulesPolicy;
     /** Shared clone promise when a fetchSources() batch needs several skills from one repo. */
     sharedClone?: () => Promise<string>;
   },
@@ -336,10 +343,17 @@ export async function resolveSkills(
   const cloneAndDiscover = async (spinnerAlreadyStarted = false): Promise<Skill[]> => {
     if (spinnerAlreadyStarted) spinner.message('Cloning repository…');
     else spinner.start('Cloning repository…');
+    const cloneOptions =
+      parsed.subpath || options.submodules
+        ? {
+            ...(parsed.subpath && { subpath: parsed.subpath }),
+            ...(options.submodules && { submodules: options.submodules }),
+          }
+        : undefined;
     tempDir = options.sharedClone
       ? await options.sharedClone()
-      : parsed.subpath
-        ? await cloneRepo(parsed.url, parsed.ref, { subpath: parsed.subpath })
+      : cloneOptions
+        ? await cloneRepo(parsed.url, parsed.ref, cloneOptions)
         : await cloneRepo(parsed.url, parsed.ref);
     commit = (await getHeadCommit(tempDir)) ?? undefined;
     spinner.stop('Repository cloned');
@@ -842,6 +856,8 @@ export interface SourceRequest {
   includeInternal?: boolean;
   /** Keep skills that share a name instead of dropping all but the first. */
   includeDuplicateNames?: boolean;
+  /** Explicit submodule policy override (defaults to the CLI runtime policy). */
+  submodules?: SubmodulesPolicy;
   /** Maximum well-known index.json response size in bytes. */
   maxIndexBytes?: number;
 }
@@ -899,6 +915,7 @@ export async function fetchSource(
     fullDepth,
     includeInternal = skills.length > 0,
     includeDuplicateNames,
+    submodules,
     maxIndexBytes,
   }: SourceRequest,
   sharedClone?: () => Promise<string>
@@ -915,6 +932,7 @@ export async function fetchSource(
           fullDepth,
           requestedSkills: skills,
           includeDuplicateNames,
+          submodules,
           sharedClone,
         },
         silentSpinner
@@ -936,15 +954,17 @@ export async function fetchSources(requests: SourceRequest[]): Promise<FetchedSo
   const spinner = p.spinner();
   let done = 0;
 
-  // Count Git requests per (url, ref) so duplicate repos in one batch clone once.
+  // Count Git requests per (url, ref, submodules) so duplicate repos in one batch clone once.
   const gitRepoCounts = new Map<string, number>();
-  const gitRepoKey = (parsed: ParsedSource): string | null =>
-    parsed.type === 'github' || parsed.type === 'gitlab' || parsed.type === 'git'
-      ? `${parsed.url}\n${parsed.ref ?? ''}`
+  const gitRepoKey = (request: SourceRequest): string | null =>
+    request.parsed.type === 'github' ||
+    request.parsed.type === 'gitlab' ||
+    request.parsed.type === 'git'
+      ? `${request.parsed.url}\n${request.parsed.ref ?? ''}\n${request.submodules ?? ''}`
       : null;
 
   for (const request of requests) {
-    const key = gitRepoKey(request.parsed);
+    const key = gitRepoKey(request);
     if (key) gitRepoCounts.set(key, (gitRepoCounts.get(key) ?? 0) + 1);
   }
 
@@ -953,14 +973,19 @@ export async function fetchSources(requests: SourceRequest[]): Promise<FetchedSo
 
   spinner.start(`Downloading ${requests.length} ${label}…`);
   const fetched = await mapConcurrent(requests, async (request) => {
-    const key = gitRepoKey(request.parsed);
+    const key = gitRepoKey(request);
     const totalForKey = key ? (gitRepoCounts.get(key) ?? 0) : 0;
     const sharedClone =
       key && totalForKey > 1
         ? () => {
             let pending = sharedClones.get(key);
             if (!pending) {
-              pending = cloneRepo(request.parsed.url, request.parsed.ref).then((dir) => {
+              const clonePromise = request.submodules
+                ? cloneRepo(request.parsed.url, request.parsed.ref, {
+                    submodules: request.submodules,
+                  })
+                : cloneRepo(request.parsed.url, request.parsed.ref);
+              pending = clonePromise.then((dir) => {
                 resolvedSharedDirs.add(dir);
                 return dir;
               });

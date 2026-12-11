@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import type { Diagnostic } from 'nostics';
 import { tmpdir } from 'os';
 import { join } from 'path';
@@ -14,8 +14,9 @@ import {
   setConfigValue,
   unsetConfigValue,
 } from './index.ts';
-import { loadCliConfig } from './cli.ts';
+import { applyRuntimeConfig, loadCliConfig } from './cli.ts';
 import { loadConfig } from '../api/load-config.ts';
+import { getSubmodulesPolicy, setSubmodulesPolicy } from '../sources/git.ts';
 import {
   DEFAULT_MAX_INDEX_BYTES,
   getWellKnownMaxIndexBytes,
@@ -44,6 +45,7 @@ describe('config system', () => {
   });
 
   afterEach(() => {
+    setSubmodulesPolicy(undefined);
     vi.unstubAllEnvs();
     setWellKnownMaxIndexBytes(undefined);
     rmSync(root, { recursive: true, force: true });
@@ -181,13 +183,16 @@ describe('config system', () => {
       expect(warnings).toHaveLength(0);
     });
 
-    it('ignores global-only keys (scope, telemetry, audit) in local config with a warning', async () => {
+    it('ignores global-only keys (scope, telemetry, audit, git) in local config with a warning', async () => {
       const globalPath = getGlobalConfigPath(env);
       mkdirSync(join(xdgConfigHome, 'skills'), { recursive: true });
-      writeFileSync(globalPath, 'scope: project\ntelemetry: false\naudit: true\n');
+      writeFileSync(
+        globalPath,
+        'scope: project\ntelemetry: false\naudit: true\ngit:\n  submodules: same-host\n'
+      );
       writeFileSync(
         getLocalConfigPath(cwd),
-        'scope: global\ntelemetry: true\naudit: false\nmode: copy\n'
+        'scope: global\ntelemetry: true\naudit: false\ngit:\n  submodules: all\nmode: copy\n'
       );
 
       const warnings: Diagnostic<unknown>[] = [];
@@ -200,10 +205,58 @@ describe('config system', () => {
       expect(loaded.config.scope).toBe('project');
       expect(loaded.config.telemetry).toBe(false);
       expect(loaded.config.audit).toBe(true);
+      expect(loaded.config.git).toEqual({ submodules: 'same-host' });
+      expect(Object.isFrozen(loaded.config.git)).toBe(true);
       expect(loaded.config.mode).toBe('copy');
       expect(
         warnings.filter((w) => diagnostics.SKILLS_CONFIG_LOCAL_KEY_IGNORED.is(w))
-      ).toHaveLength(3);
+      ).toHaveLength(4);
+    });
+
+    it('loads git.submodules: all from global config and applies/resets runtime policy', async () => {
+      const globalPath = getGlobalConfigPath(env);
+      mkdirSync(join(xdgConfigHome, 'skills'), { recursive: true });
+      writeFileSync(globalPath, 'git:\n  submodules: all\n');
+
+      const loaded = await loadConfigLayers({ cwd, processEnv: env, onWarning: () => {} });
+      expect(loaded.config.git).toEqual({ submodules: 'all' });
+      expect(Object.isFrozen(loaded.config.git)).toBe(true);
+      expect(loaded.origins['git.submodules']).toBe('global');
+
+      applyRuntimeConfig(loaded.config);
+      expect(getSubmodulesPolicy()).toBe('all');
+
+      // --no-config resets runtime policy back to same-host
+      await loadCliConfig(['--no-config'], { cwd });
+      expect(getSubmodulesPolicy()).toBe('same-host');
+    });
+
+    it('warns and ignores invalid git values or unknown git subkeys in global config', async () => {
+      const globalPath = getGlobalConfigPath(env);
+      mkdirSync(join(xdgConfigHome, 'skills'), { recursive: true });
+
+      writeFileSync(globalPath, 'git:\n  submodules: always\n  unknownSubkey: true\n');
+      const subkeyWarnings: Diagnostic<unknown>[] = [];
+      const invalidSubkey = await loadConfigLayers({
+        cwd,
+        processEnv: env,
+        onWarning: (w) => subkeyWarnings.push(w),
+      });
+      expect(invalidSubkey.config.git).toBeUndefined();
+      expect(subkeyWarnings.some((w) => diagnostics.SKILLS_CONFIG_INVALID_VALUE.is(w))).toBe(true);
+      expect(subkeyWarnings.some((w) => diagnostics.SKILLS_CONFIG_UNKNOWN_KEY.is(w))).toBe(true);
+
+      writeFileSync(globalPath, 'git: all\n');
+      const nonObjectWarnings: Diagnostic<unknown>[] = [];
+      const nonObject = await loadConfigLayers({
+        cwd,
+        processEnv: env,
+        onWarning: (w) => nonObjectWarnings.push(w),
+      });
+      expect(nonObject.config.git).toBeUndefined();
+      expect(nonObjectWarnings.some((w) => diagnostics.SKILLS_CONFIG_INVALID_VALUE.is(w))).toBe(
+        true
+      );
     });
 
     it('honors SKILLS_NO_CONFIG=1 and SKILLS_CONFIG=<path>', async () => {
@@ -379,6 +432,24 @@ describe('config system', () => {
 
       const loaded = await loadConfigLayers({ cwd, processEnv: env, onWarning: () => {} });
       expect(loaded.config.audit).toEqual({ enabled: false, exclude: ['acme/skills'] });
+    });
+
+    it('sets, unsets, and validates global-only git.submodules', async () => {
+      const configPath = getLocalConfigPath(cwd);
+      await expect(
+        setConfigValue(configPath, 'git.submodules', ['all'], { scope: 'local' })
+      ).rejects.toSatisfy((error: unknown) => diagnostics.SKILLS_CONFIG_KEY_GLOBAL_ONLY.is(error));
+      expect(existsSync(configPath)).toBe(false);
+
+      const globalPath = getGlobalConfigPath(env);
+      expect(await setConfigValue(globalPath, 'git.submodules', ['all'], { scope: 'global' })).toBe(
+        'all'
+      );
+      expect(await unsetConfigValue(globalPath, 'git.submodules', 'global')).toBe(true);
+      expect(readFileSync(globalPath, 'utf-8')).not.toContain('git:');
+      await expect(
+        setConfigValue(globalPath, 'git.submodules', ['invalid'], { scope: 'global' })
+      ).rejects.toSatisfy((error: unknown) => diagnostics.SKILLS_INVALID_OPTION_VALUE.is(error));
     });
   });
 

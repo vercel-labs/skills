@@ -304,6 +304,12 @@ const baseDiagnostics = defineDiagnostics({
         `Skipping symlink that creates a directory cycle: ${sanitizeMetadata(p.path)}`,
       data: (p: { path: string }) => ({ path: p.path }),
     },
+    SKILLS_SUBMODULE_OTHER_HOST: {
+      why: (p: { url: string }) =>
+        `Skipping Git submodule on a different host than the repository: ${p.url}`,
+      fix: 'Run `skills config set -g git.submodules all` if you trust this repository',
+      data: (p: { url: string }) => ({ url: p.url }),
+    },
     SKILLS_SKILL_MD_NOT_COPYABLE: {
       why: (p: { reason: string }) => `${p.reason}, so the installed skill would have no SKILL.md`,
       fix: 'Install from the folder that SKILL.md links to, or make SKILL.md a real file in the skill folder',

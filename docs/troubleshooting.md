@@ -43,6 +43,22 @@ npx skills config set wellKnown.maxIndexSize 8MiB
 INSTALL_INTERNAL_SKILLS=1 npx skills add vercel-labs/agent-skills --list
 ```
 
+## Git Submodules
+
+Git submodules of a cloned skill repository are initialized only when they live on the same host
+as the repository. Others are skipped with a `SKILLS_SUBMODULE_OTHER_HOST` warning, because an
+untrusted `.gitmodules` could otherwise make Git connect to any host with your SSH keys or
+credential helpers.
+
+To allow cloning submodules on other hosts from repositories you trust, set `git.submodules: all` in
+your global configuration (`~/.config/skills/config.yaml`):
+
+```bash
+npx skills config set -g git.submodules all
+```
+
+`git` is global-only and is ignored if placed in a project's `skills.config.yaml`.
+
 ## Telemetry
 
 This CLI collects anonymous usage data to help improve the tool. No personal information is collected.

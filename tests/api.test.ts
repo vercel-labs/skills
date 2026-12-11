@@ -92,6 +92,7 @@ afterEach(() => {
   for (const [key, value] of Object.entries(ambientEnv)) process.env[key] = value;
   vi.doUnmock('../src/commands/add/pipeline.ts');
   vi.doUnmock('../src/agents/detect.ts');
+  vi.doUnmock('../src/sources/git.ts');
   rmSync(root, { recursive: true, force: true });
 });
 
@@ -774,6 +775,111 @@ describe('git sources', { timeout: 30000 }, () => {
       }),
       'SKILLS_INVALID_OPTION_VALUE'
     );
+  });
+
+  it('validates and forwards git.submodules option and config per call without reading disk config', async () => {
+    await expectCode(
+      api.resolveSource(source, { cwd, git: 'invalid' as never }),
+      'SKILLS_INVALID_OPTION_VALUE'
+    );
+    await expectCode(
+      api.resolveSource(source, { cwd, git: { submodules: 'invalid' as never } }),
+      'SKILLS_INVALID_OPTION_VALUE'
+    );
+    await expectCode(
+      api.installSkills(source, {
+        cwd,
+        agents: ['universal'],
+        config: { git: 'invalid' as never },
+      }),
+      'SKILLS_INVALID_OPTION_VALUE'
+    );
+    await expectCode(
+      api.installSkills(source, {
+        cwd,
+        agents: ['universal'],
+        config: { git: { submodules: 'invalid' as never } },
+      }),
+      'SKILLS_INVALID_OPTION_VALUE'
+    );
+
+    // Global YAML config on disk must not affect operational API calls implicitly.
+    mkdirSync(join(process.env.XDG_CONFIG_HOME!, 'skills'), { recursive: true });
+    writeFileSync(
+      join(process.env.XDG_CONFIG_HOME!, 'skills', 'config.yaml'),
+      'git:\n  submodules: all\n'
+    );
+
+    const cloneRepo = vi.fn(async () => source);
+    const cleanupTempDir = vi.fn(async () => {});
+    vi.doMock('../src/sources/git.ts', async (importOriginal) => ({
+      ...(await importOriginal<typeof import('../src/sources/git.ts')>()),
+      cloneRepo,
+      cleanupTempDir,
+    }));
+    vi.resetModules();
+    const mocked: Api = await import('../src/index.ts');
+    const { setSubmodulesPolicy } = await import('../src/sources/git.ts');
+    setSubmodulesPolicy('all');
+
+    const repoUrl = 'https://gitlab.com/acme/skills.git';
+
+    // Default stays 'same-host' even with disk config and CLI runtime policy set to 'all'.
+    const defaultHandle = await mocked.resolveSource(repoUrl, { cwd });
+    await defaultHandle.dispose();
+    expect(cloneRepo).toHaveBeenLastCalledWith(repoUrl, undefined, { submodules: 'same-host' });
+
+    // Direct option and config option both forward 'all' for resolveSource().
+    const directHandle = await mocked.resolveSource(repoUrl, {
+      cwd,
+      git: { submodules: 'all' },
+    });
+    await directHandle.dispose();
+    expect(cloneRepo).toHaveBeenLastCalledWith(repoUrl, undefined, { submodules: 'all' });
+
+    const configHandle = await mocked.resolveSource(repoUrl, {
+      cwd,
+      config: { git: { submodules: 'all' } },
+    });
+    await configHandle.dispose();
+    expect(cloneRepo).toHaveBeenLastCalledWith(repoUrl, undefined, { submodules: 'all' });
+
+    // installSkills() forwards direct option, config option, and call-option precedence over config.
+    await mocked.installSkills(repoUrl, {
+      cwd,
+      skills: ['alpha'],
+      agents: ['universal'],
+      git: { submodules: 'all' },
+    });
+    expect(cloneRepo).toHaveBeenLastCalledWith(repoUrl, undefined, { submodules: 'all' });
+
+    await mocked.installSkills(repoUrl, {
+      cwd,
+      skills: ['alpha'],
+      agents: ['universal'],
+      config: { git: { submodules: 'all' } },
+    });
+    expect(cloneRepo).toHaveBeenLastCalledWith(repoUrl, undefined, { submodules: 'all' });
+
+    await mocked.installSkills(repoUrl, {
+      cwd,
+      skills: ['alpha'],
+      agents: ['universal'],
+      config: { git: { submodules: 'all' } },
+      git: {},
+    });
+    expect(cloneRepo).toHaveBeenLastCalledWith(repoUrl, undefined, { submodules: 'all' });
+
+    await mocked.installSkills(repoUrl, {
+      cwd,
+      skills: ['alpha'],
+      agents: ['universal'],
+      config: { git: { submodules: 'all' } },
+      git: { submodules: 'same-host' },
+    });
+    expect(cloneRepo).toHaveBeenLastCalledWith(repoUrl, undefined, { submodules: 'same-host' });
+
+    setSubmodulesPolicy(undefined);
   });
 
   it('configures wellKnown.maxIndexSize explicitly per call without reading disk config or env var', async () => {
