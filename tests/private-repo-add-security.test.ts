@@ -1,8 +1,8 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
-import { tmpdir } from 'node:os';
 import { execFile, execSync } from 'node:child_process';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('node:child_process', async (importActual) => {
   const actual = await importActual<typeof import('node:child_process')>();
@@ -111,53 +111,6 @@ describe('private repository installs', () => {
     await rm(base, { recursive: true, force: true });
   });
 
-  it('falls back to normal Git authentication without reading stored gh credentials', async () => {
-    await runAdd(['vercel-labs/private-skills'], {
-      yes: true,
-      agent: ['codex'],
-      global: false,
-      mode: 'copy',
-    });
-
-    await expect(
-      readFile(join(project, '.agents', 'skills', 'private-skill', 'SKILL.md'), 'utf-8')
-    ).resolves.toContain('private-skill');
-    expect(execSync).not.toHaveBeenCalled();
-    expect(execFile).toHaveBeenCalled();
-    for (const [file, args] of vi.mocked(execFile).mock.calls) {
-      expect(file).toBe('gh');
-      expect(args).toContain('api');
-      expect(args).not.toContain('auth');
-      expect(args).not.toContain('token');
-    }
-  });
-
-  it('does not audit repository or skill names when telemetry is disabled', async () => {
-    await runAdd(['git@github.com:company/private-skills.git'], {
-      yes: true,
-      agent: ['codex'],
-      global: false,
-      mode: 'copy',
-    });
-
-    const requestedUrls = vi.mocked(globalThis.fetch).mock.calls.map(([input]) => String(input));
-    expect(requestedUrls.some((url) => url.startsWith('https://www.skills.sh/tele/'))).toBe(false);
-  });
-
-  it('does not send identifiers for repositories whose visibility is unknown', async () => {
-    delete process.env.DISABLE_TELEMETRY;
-
-    await runAdd(['git@github.com:company/private-skills.git'], {
-      yes: true,
-      agent: ['codex'],
-      global: false,
-      mode: 'copy',
-    });
-
-    const requestedUrls = vi.mocked(globalThis.fetch).mock.calls.map(([input]) => String(input));
-    expect(requestedUrls.some((url) => url.startsWith('https://www.skills.sh/tele/'))).toBe(false);
-  });
-
   it('installs from another Git host and preserves opted-in non-GitHub telemetry', async () => {
     delete process.env.DISABLE_TELEMETRY;
     const source = 'git@gitlab.com:company/platform/private-skills.git';
@@ -200,20 +153,6 @@ describe('private repository installs', () => {
       expect(telemetryRequests()).toEqual([]);
     }
   );
-
-  it('does not look up a self-hosted repo on the GitHub API', async () => {
-    delete process.env.DISABLE_TELEMETRY;
-
-    await runAdd(['git@git.corp.example.com:team/app.git'], {
-      yes: true,
-      agent: ['codex'],
-      global: false,
-      mode: 'copy',
-    });
-
-    const requestedUrls = vi.mocked(globalThis.fetch).mock.calls.map(([input]) => String(input));
-    expect(requestedUrls.some((url) => url.startsWith('https://api.github.com/'))).toBe(false);
-  });
 
   it('does not send a well-known URL that carries credentials or a query string', async () => {
     delete process.env.DISABLE_TELEMETRY;

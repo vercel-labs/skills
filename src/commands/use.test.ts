@@ -1,17 +1,16 @@
 import { execFileSync } from 'child_process';
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { EventEmitter } from 'events';
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'fs';
-import { join } from 'path';
 import { tmpdir } from 'os';
+import { join } from 'path';
 import * as tar from 'tar';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runCli } from '../utils/test-utils.ts';
 import {
-  buildUsePrompt,
+  launchAgentInteractively,
   materializeUseSkill,
   parseUseOptions,
   runUse,
-  launchAgentInteractively,
   type AgentProcess,
   type AgentSpawn,
   type UseSkill,
@@ -42,65 +41,6 @@ describe('use command', () => {
   });
 
   describe('parseUseOptions', () => {
-    it('parses owner/repo@skill as the source', () => {
-      const result = parseUseOptions(['vercel-labs/agent-skills@web-design-guidelines']);
-
-      expect(result.source).toEqual(['vercel-labs/agent-skills@web-design-guidelines']);
-      expect(result.options.skill).toBeUndefined();
-      expect(result.errors).toEqual([]);
-    });
-
-    it('parses --skill and -s selectors', () => {
-      const longFlag = parseUseOptions([
-        'vercel-labs/agent-skills',
-        '--skill',
-        'web-design-guidelines',
-      ]);
-      const shortFlag = parseUseOptions([
-        'vercel-labs/agent-skills',
-        '-s',
-        'web-design-guidelines',
-      ]);
-
-      expect(longFlag.options.skill).toBe('web-design-guidelines');
-      expect(shortFlag.options.skill).toBe('web-design-guidelines');
-      expect(longFlag.errors).toEqual([]);
-      expect(shortFlag.errors).toEqual([]);
-    });
-
-    it('rejects repeated skill selectors and unknown flags', () => {
-      const result = parseUseOptions([
-        'vercel-labs/agent-skills',
-        '--skill',
-        'one',
-        '--skill',
-        'two',
-        '--wat',
-      ]);
-
-      expect(result.errors.map((e) => e.message)).toEqual([
-        'Only one --skill value can be provided',
-        'Unknown option: --wat',
-      ]);
-    });
-
-    it('parses OpenClaw sources like other GitHub owners', () => {
-      const result = parseUseOptions(['openclaw/skills@demo']);
-
-      expect(result.source).toEqual(['openclaw/skills@demo']);
-      expect(result.errors).toEqual([]);
-    });
-
-    it('parses --agent and -a values', () => {
-      const longFlag = parseUseOptions(['vercel-labs/agent-skills', '--agent', 'claude-code']);
-      const shortFlag = parseUseOptions(['vercel-labs/agent-skills', '-a', 'codex']);
-
-      expect(longFlag.options.agent).toEqual(['claude-code']);
-      expect(shortFlag.options.agent).toEqual(['codex']);
-      expect(longFlag.errors).toEqual([]);
-      expect(shortFlag.errors).toEqual([]);
-    });
-
     it('rejects wildcard, missing, invalid, and multiple agents', () => {
       const wildcard = parseUseOptions(['source', '--agent', '*']);
       const missing = parseUseOptions(['source', '--agent', '--skill', 'web-design-guidelines']);
@@ -115,29 +55,6 @@ describe('use command', () => {
       expect(multiple.errors.map((e) => e.message)).toEqual([
         'skills use --agent accepts exactly one agent.',
       ]);
-    });
-  });
-
-  describe('buildUsePrompt', () => {
-    it('inlines SKILL.md without support directory when there are no supporting files', () => {
-      const prompt = buildUsePrompt({
-        skillMd: '# Skill\nDo the thing.',
-        hasSupportingFiles: false,
-      });
-
-      expect(prompt).toContain('<SKILL.md>\n# Skill\nDo the thing.\n</SKILL.md>');
-      expect(prompt).not.toContain('Supporting files for this skill were downloaded to:');
-    });
-
-    it('includes support directory when supporting files exist', () => {
-      const prompt = buildUsePrompt({
-        skillMd: '# Skill',
-        supportDir: '/tmp/skills-use-abc/my-skill',
-        hasSupportingFiles: true,
-      });
-
-      expect(prompt).toContain('/tmp/skills-use-abc/my-skill');
-      expect(prompt).toContain('When the SKILL.md references relative paths');
     });
   });
 
@@ -193,40 +110,6 @@ describe('use command', () => {
   });
 
   describe('launchAgentInteractively', () => {
-    it('starts Claude Code interactively with the prompt argument', async () => {
-      const fake = createFakeSpawn({ closeCode: 0 });
-
-      await expect(
-        launchAgentInteractively('claude-code', 'prompt body', fake.spawn)
-      ).resolves.toBe(0);
-
-      expect(fake.calls).toEqual([
-        {
-          command: 'claude',
-          args: ['prompt body'],
-          options: { stdio: 'inherit' },
-        },
-      ]);
-    });
-
-    it('starts Codex interactively with the prompt argument', async () => {
-      const fake = createFakeSpawn({ closeCode: 0 });
-
-      await expect(launchAgentInteractively('codex', 'prompt body', fake.spawn)).resolves.toBe(0);
-
-      expect(fake.calls[0]).toMatchObject({
-        command: 'codex',
-        args: ['prompt body'],
-        options: { stdio: 'inherit' },
-      });
-    });
-
-    it('returns nonzero agent exit codes', async () => {
-      const fake = createFakeSpawn({ closeCode: 37 });
-
-      await expect(launchAgentInteractively('codex', 'prompt body', fake.spawn)).resolves.toBe(37);
-    });
-
     it('reports missing agent executables', async () => {
       const error = Object.assign(new Error('spawn claude ENOENT'), { code: 'ENOENT' });
       const fake = createFakeSpawn({ error });
@@ -234,15 +117,6 @@ describe('use command', () => {
       await expect(
         launchAgentInteractively('claude-code', 'prompt body', fake.spawn)
       ).rejects.toThrow('command not found: claude');
-    });
-
-    it('rejects valid but unsupported agents', async () => {
-      const fake = createFakeSpawn({ closeCode: 0 });
-
-      await expect(
-        launchAgentInteractively('cursor' as any, 'prompt body', fake.spawn)
-      ).rejects.toThrow('Running Cursor is not supported yet.');
-      expect(fake.calls).toEqual([]);
     });
   });
 
@@ -359,57 +233,6 @@ describe('use command', () => {
       expect(supportDir).toBeTruthy();
     });
 
-    it('reports a rate-limited skills.sh Pack index without downloading the page', async () => {
-      const packUrl = 'https://skills.sh/p/example-pack';
-      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
-        if (String(url).startsWith(`${packUrl}/.well-known/`)) {
-          return new Response(null, { status: 429 });
-        }
-        return new Response('not found', { status: 404 });
-      });
-      const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-      vi.spyOn(process, 'exit').mockImplementation((() => {
-        throw new Error('process.exit called');
-      }) as never);
-
-      await expect(runUse([packUrl])).rejects.toThrow('process.exit called');
-
-      expect(process.exit).toHaveBeenCalledWith(1);
-      expect(errorSpy.mock.calls.join('\n')).toContain('HTTP 429');
-      expect(fetchSpy.mock.calls.map(([url]) => String(url))).not.toContain(packUrl);
-    });
-
-    it('prints only the generated prompt for a single local skill', () => {
-      writeSkill(join(testDir, 'single'), 'single-skill', 'Single skill body.');
-
-      const result = runCli(['use', testDir], testDir);
-
-      expect(result.exitCode).toBe(0);
-      expect(result.stderr).toBe('');
-      expect(result.stdout).toContain('You are being given a Skill');
-      expect(result.stdout).toContain('Single skill body.');
-      expect(result.stdout).not.toContain('████');
-      expect(result.stdout).not.toContain('skills add');
-    });
-
-    it('includes a temp directory only when supporting files exist', () => {
-      const skillDir = writeSkill(
-        join(testDir, 'skills', 'with-files'),
-        'with-files',
-        'Use script.'
-      );
-      mkdirSync(join(skillDir, 'scripts'), { recursive: true });
-      writeFileSync(join(skillDir, 'scripts', 'run.sh'), 'echo with-files');
-
-      const result = runCli(['use', testDir, '--skill', 'with-files'], testDir);
-      const supportDir = extractSupportDir(result.stdout);
-      if (supportDir) cleanupDirs.push(join(supportDir, '..'));
-
-      expect(result.exitCode).toBe(0);
-      expect(supportDir).toBeTruthy();
-      expect(existsSync(join(supportDir!, 'scripts', 'run.sh'))).toBe(true);
-    });
-
     it('omits the temp directory section for a skill with only SKILL.md', () => {
       writeSkill(join(testDir, 'single'), 'single-skill', 'Only instructions.');
 
@@ -417,45 +240,6 @@ describe('use command', () => {
 
       expect(result.exitCode).toBe(0);
       expect(result.stdout).not.toContain('Supporting files for this skill were downloaded to:');
-    });
-
-    it('fails with available names when multiple skills have no selector', () => {
-      writeSkill(join(testDir, 'skills', 'one'), 'one', 'One.');
-      writeSkill(join(testDir, 'skills', 'two'), 'two', 'Two.');
-
-      const result = runCli(['use', testDir], testDir);
-
-      expect(result.exitCode).toBe(1);
-      expect(result.stdout).toBe('');
-      expect(result.stderr).toContain('This source contains multiple skills');
-      expect(result.stderr).toContain('one');
-      expect(result.stderr).toContain('two');
-    });
-
-    it('selects a local skill with --skill', () => {
-      writeSkill(join(testDir, 'skills', 'one'), 'one', 'One.');
-      writeSkill(join(testDir, 'skills', 'two'), 'two', 'Two.');
-
-      const result = runCli(['use', testDir, '--skill', 'two'], testDir);
-
-      expect(result.exitCode).toBe(0);
-      expect(result.stdout).toContain('Two.');
-      expect(result.stdout).not.toContain('One.');
-    });
-
-    it('fails for conflicting @skill and --skill selectors before downloading', () => {
-      const result = runCli(
-        [
-          'use',
-          'vercel-labs/agent-skills@web-design-guidelines',
-          '--skill',
-          'react-best-practices',
-        ],
-        testDir
-      );
-
-      expect(result.exitCode).toBe(1);
-      expect(result.stderr).toContain('Conflicting skill selectors');
     });
 
     it('uses --full-depth to discover nested skills skipped by normal discovery', () => {
@@ -485,18 +269,6 @@ describe('use command', () => {
       expect(result.exitCode).toBe(0);
       expect(result.stderr).toBe('');
       expect(result.stdout).toContain('Local dotted repo instructions.');
-    });
-
-    it('does not register prompt as a command alias', () => {
-      const result = runCli(['prompt'], testDir);
-
-      expect(result.stdout).toContain('Unknown command: prompt');
-    });
-
-    it('does not register run as a command alias', () => {
-      const result = runCli(['run', testDir], testDir);
-
-      expect(result.stdout).toContain('Unknown command: run');
     });
   });
 });

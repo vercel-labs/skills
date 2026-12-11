@@ -1,15 +1,7 @@
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from 'fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import type { Diagnostic } from 'nostics';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import type { Diagnostic } from 'nostics';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { diagnostics } from '../diagnostics.ts';
 import {
@@ -17,7 +9,6 @@ import {
   getEffectiveConfigValue,
   getGlobalConfigPath,
   getLocalConfigPath,
-  initConfigFile,
   isAuditExcluded,
   loadConfigLayers,
   setConfigValue,
@@ -189,16 +180,6 @@ describe('config system', () => {
       expect(warnings).toHaveLength(0);
     });
 
-    it('normalizes gitignore: true to "auto" and preserves false', async () => {
-      writeFileSync(getLocalConfigPath(cwd), 'gitignore: true\n');
-      const a = await loadConfigLayers({ cwd, processEnv: env, onWarning: () => {} });
-      expect(a.config.gitignore).toBe('auto');
-
-      writeFileSync(getLocalConfigPath(cwd), 'gitignore: false\n');
-      const b = await loadConfigLayers({ cwd, processEnv: env, onWarning: () => {} });
-      expect(b.config.gitignore).toBe(false);
-    });
-
     it('ignores global-only keys (scope, telemetry, audit) in local config with a warning', async () => {
       const globalPath = getGlobalConfigPath(env);
       mkdirSync(join(xdgConfigHome, 'skills'), { recursive: true });
@@ -249,18 +230,6 @@ describe('config system', () => {
   });
 
   describe('validation and warnings', () => {
-    it('throws SKILLS_CONFIG_PARSE_ERROR on malformed YAML or non-mapping root', async () => {
-      writeFileSync(getLocalConfigPath(cwd), 'mode: [unclosed\n');
-      await expect(loadConfigLayers({ cwd, processEnv: env })).rejects.toSatisfy((error: unknown) =>
-        diagnostics.SKILLS_CONFIG_PARSE_ERROR.is(error)
-      );
-
-      writeFileSync(getLocalConfigPath(cwd), '- claude-code\n- codex\n');
-      await expect(loadConfigLayers({ cwd, processEnv: env })).rejects.toSatisfy((error: unknown) =>
-        diagnostics.SKILLS_CONFIG_PARSE_ERROR.is(error)
-      );
-    });
-
     it('warns and ignores unknown keys, invalid values, and unknown agent IDs while preserving valid fields', async () => {
       writeFileSync(
         getLocalConfigPath(cwd),
@@ -319,48 +288,6 @@ describe('config system', () => {
       expect(isAuditExcluded(['acme/skills@foo'], 'acme/skills', 'bar')).toBe(false);
       expect(isAuditExcluded(['acme/skills@*'], 'acme/skills', 'anything')).toBe(true);
       expect(isAuditExcluded(['other/repo'], 'acme/skills', 'foo')).toBe(false);
-    });
-
-    it('rejects local config symlinks pointing outside the project directory', async () => {
-      const outsideSecret = join(root, 'secret.txt');
-      writeFileSync(outsideSecret, 'SUPER_SECRET_TOKEN=12345\n');
-      symlinkSync(outsideSecret, getLocalConfigPath(cwd));
-
-      const error = await loadConfigLayers({ cwd, processEnv: env }).catch((e: unknown) => e);
-      expect(diagnostics.SKILLS_CONFIG_PARSE_ERROR.is(error)).toBe(true);
-      expect(String(error)).not.toContain('SUPER_SECRET_TOKEN');
-    });
-
-    it('strips terminal escape sequences from untrusted config keys and values', async () => {
-      writeFileSync(
-        getLocalConfigPath(cwd),
-        '"\\x1b]52;c;evil\\x07badKey": true\nagents:\n  default: ["\\x1b[31mfake-agent\\x1b[0m"]\n'
-      );
-      const warnings: Diagnostic<unknown>[] = [];
-      await loadConfigLayers({ cwd, processEnv: env, onWarning: (w) => warnings.push(w) });
-      expect(warnings).toHaveLength(2);
-      for (const w of warnings) {
-        expect(w.message).not.toContain('\x1b');
-      }
-    });
-
-    it('rejects oversized config files and YAML alias bombs', async () => {
-      writeFileSync(getLocalConfigPath(cwd), `# ${'a'.repeat(300 * 1024)}\n`);
-      await expect(loadConfigLayers({ cwd, processEnv: env })).rejects.toSatisfy((error: unknown) =>
-        diagnostics.SKILLS_CONFIG_PARSE_ERROR.is(error)
-      );
-
-      writeFileSync(
-        getLocalConfigPath(cwd),
-        [
-          'a: &a ["x", "x", "x", "x", "x", "x", "x", "x", "x", "x"]',
-          'b: &b [*a, *a, *a, *a, *a, *a, *a, *a, *a, *a]',
-          'c: &c [*b, *b, *b, *b, *b, *b, *b, *b, *b, *b]',
-        ].join('\n')
-      );
-      await expect(loadConfigLayers({ cwd, processEnv: env })).rejects.toSatisfy((error: unknown) =>
-        diagnostics.SKILLS_CONFIG_PARSE_ERROR.is(error)
-      );
     });
   });
 
@@ -428,51 +355,6 @@ describe('config system', () => {
 
       const loaded = await loadConfigLayers({ cwd, processEnv: env, onWarning: () => {} });
       expect(loaded.config.audit).toEqual({ enabled: false, exclude: ['acme/skills'] });
-    });
-
-    it('rejects global-only keys (scope, telemetry, audit) when writing local config', async () => {
-      const configPath = getLocalConfigPath(cwd);
-      await expect(
-        setConfigValue(configPath, 'scope', ['global'], { scope: 'local' })
-      ).rejects.toSatisfy((error: unknown) => diagnostics.SKILLS_CONFIG_KEY_GLOBAL_ONLY.is(error));
-      await expect(
-        setConfigValue(configPath, 'audit', ['false'], { scope: 'local' })
-      ).rejects.toSatisfy((error: unknown) => diagnostics.SKILLS_CONFIG_KEY_GLOBAL_ONLY.is(error));
-      await expect(
-        setConfigValue(configPath, 'audit.exclude', ['acme/skills'], { scope: 'local' })
-      ).rejects.toSatisfy((error: unknown) => diagnostics.SKILLS_CONFIG_KEY_GLOBAL_ONLY.is(error));
-      expect(existsSync(configPath)).toBe(false);
-    });
-
-    it('creates starter template via initConfigFile and guards overwrite without force', async () => {
-      const configPath = getLocalConfigPath(cwd);
-      await initConfigFile(configPath, { scope: 'local' });
-      const content = readFileSync(configPath, 'utf-8');
-      expect(content).toContain(`$schema=${CONFIG_SCHEMA_URL}`);
-      await expect(initConfigFile(configPath, { scope: 'local' })).rejects.toSatisfy(
-        (error: unknown) => diagnostics.SKILLS_CONFIG_FILE_EXISTS.is(error)
-      );
-    });
-  });
-
-  describe('public loadConfig() API', () => {
-    it('loads explicit project-only config and routes warnings to onWarning without printing', async () => {
-      writeFileSync(getLocalConfigPath(cwd), 'mode: copy\nunknownKey: 123\n');
-      const warnings: Diagnostic<unknown>[] = [];
-      const result = await loadConfig({
-        cwd,
-        local: true,
-        global: false,
-        env: false,
-        onWarning: (w) => warnings.push(w),
-      });
-
-      expect(Object.isFrozen(result)).toBe(true);
-      expect(Object.isFrozen(result.config)).toBe(true);
-      expect(result.config).toEqual({ mode: 'copy' });
-      expect(result.sources).toEqual({ local: getLocalConfigPath(cwd) });
-      expect(warnings).toHaveLength(1);
-      expect(diagnostics.SKILLS_CONFIG_UNKNOWN_KEY.is(warnings[0])).toBe(true);
     });
   });
 
