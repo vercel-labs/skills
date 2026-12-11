@@ -4,7 +4,7 @@ import { agentDetectedNote } from '../ui/prompts.ts';
 import { existsSync } from 'fs';
 import { isDeepStrictEqual } from 'node:util';
 import { glob, lstat, readdir, readFile, readlink, realpath, rm } from 'fs/promises';
-import { basename, dirname, join, posix, relative, resolve, sep } from 'path';
+import { basename, dirname, join, normalize, posix, relative, resolve, sep } from 'path';
 import { shortenPath } from '../ui/format.ts';
 import { hasSkillMd, parseSkillMd } from '../skills/discovery.ts';
 import {
@@ -172,12 +172,80 @@ function allowedByFilters(
   );
 }
 
-async function readPackageJson(dir: string): Promise<PackageJson> {
-  const parsed: unknown = JSON.parse(await readFile(join(dir, 'package.json'), 'utf-8'));
+class InvalidPackageJsonError extends Error {
+  constructor(reason: string) {
+    super(reason);
+  }
+}
+
+function isContainedIn(targetPath: string, basePath: string): boolean {
+  const normalizedBase = normalize(resolve(basePath));
+  const normalizedTarget = normalize(resolve(targetPath));
+  const prefix = normalizedBase.endsWith(sep) ? normalizedBase : normalizedBase + sep;
+  return normalizedTarget === normalizedBase || normalizedTarget.startsWith(prefix);
+}
+
+function parsePackageJson(raw: string): PackageJson {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new InvalidPackageJsonError('invalid JSON');
+  }
   if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new Error('Expected a JSON object');
+    throw new InvalidPackageJsonError('expected a JSON object');
   }
   return parsed as PackageJson;
+}
+
+async function readPackageJson(dir: string): Promise<PackageJson> {
+  return parsePackageJson(await readFile(join(dir, 'package.json'), 'utf-8'));
+}
+
+function safeManifestErrorReason(error: unknown): string {
+  if (error instanceof InvalidPackageJsonError) {
+    return error.message;
+  }
+  const code = (error as NodeJS.ErrnoException | null)?.code;
+  return typeof code === 'string' && code.length > 0
+    ? `could not read file (${code})`
+    : 'could not read file';
+}
+
+async function readRootPackageJson(
+  cwd: string
+): Promise<{ pkg: PackageJson | null; error?: Diagnostic }> {
+  const manifestPath = join(cwd, 'package.json');
+  try {
+    await lstat(manifestPath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+      return { pkg: null };
+    }
+    return {
+      pkg: null,
+      error: diagnostics.SKILLS_INVALID_ROOT_PACKAGE_JSON({
+        path: manifestPath,
+        reason: safeManifestErrorReason(error),
+      }),
+    };
+  }
+
+  try {
+    const [realBase, realManifest] = await Promise.all([realpath(cwd), realpath(manifestPath)]);
+    if (!isContainedIn(realManifest, realBase)) {
+      throw new InvalidPackageJsonError('symlink target is outside the project directory');
+    }
+    return { pkg: parsePackageJson(await readFile(realManifest, 'utf-8')) };
+  } catch (error) {
+    return {
+      pkg: null,
+      error: diagnostics.SKILLS_INVALID_ROOT_PACKAGE_JSON({
+        path: manifestPath,
+        reason: safeManifestErrorReason(error),
+      }),
+    };
+  }
 }
 
 async function linksIntoNodeModules(destPath: string): Promise<boolean> {
@@ -361,26 +429,12 @@ async function discoverNodeModuleSkills(
   // Identical requests from several packages are deduplicated into one
   const remoteByKey = new Map<string, FieldRemoteRequest>();
 
-  const manifestPath = join(cwd, 'package.json');
-  let rootPkg: PackageJson;
-  try {
-    rootPkg = await readPackageJson(cwd);
-  } catch (error) {
-    // readFile also returns ENOENT for a dangling symlink.
-    const missing =
-      (error as NodeJS.ErrnoException)?.code === 'ENOENT' &&
-      (await lstat(manifestPath).catch((statError: NodeJS.ErrnoException) => statError.code)) ===
-        'ENOENT';
-    if (!missing) {
-      errors.push(
-        diagnostics.SKILLS_INVALID_ROOT_PACKAGE_JSON({
-          path: manifestPath,
-          reason: pipeline.errorMessage(error),
-        })
-      );
-    }
+  const rootManifest = await readRootPackageJson(cwd);
+  if (!rootManifest.pkg) {
+    if (rootManifest.error) errors.push(rootManifest.error);
     return { skills: [], remote: [], warnings, errors };
   }
+  const rootPkg = rootManifest.pkg;
 
   const skills: PackageSkill[] = [];
   const seenSkillPaths = new Set<string>();

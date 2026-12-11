@@ -85,17 +85,22 @@ describe('sync command', () => {
 
     it('rejects unreadable or non-object root package.json', () => {
       const manifest = join(realpathSync(testDir), 'package.json');
-      const cases: Array<{ setup: () => void; reason: string }> = [
+      const cases: Array<{ setup: () => void; reason: string; forbidden?: string[] }> = [
         { setup: () => mkdirSync(manifest), reason: 'EISDIR' },
         {
           setup: () => symlinkSync(join(testDir, 'missing'), manifest, 'junction'),
           reason: 'ENOENT',
         },
-        { setup: () => writeFileSync(manifest, 'null'), reason: 'Expected a JSON object' },
-        { setup: () => writeFileSync(manifest, '[]'), reason: 'Expected a JSON object' },
+        { setup: () => writeFileSync(manifest, 'null'), reason: 'expected a JSON object' },
+        { setup: () => writeFileSync(manifest, '[]'), reason: 'expected a JSON object' },
+        {
+          setup: () => writeFileSync(manifest, 'MALFORMED_SECRET_PREFIX=123'),
+          reason: 'invalid JSON',
+          forbidden: ['MALFORMED_SECRET_PREFIX'],
+        },
       ];
 
-      for (const { setup, reason } of cases) {
+      for (const { setup, reason, forbidden } of cases) {
         rmSync(manifest, { recursive: true, force: true });
         setup();
 
@@ -105,6 +110,10 @@ describe('sync command', () => {
         expect(result.stdout).toContain('SKILLS_INVALID_ROOT_PACKAGE_JSON');
         expect(result.stdout).toContain(manifest);
         expect(result.stdout).toContain(reason);
+        for (const secret of forbidden ?? []) {
+          expect(result.stdout).not.toContain(secret);
+          expect(result.stderr).not.toContain(secret);
+        }
       }
     });
   });
@@ -247,16 +256,45 @@ describe('sync command', () => {
       const before = snapshot();
 
       const manifest = join(realpathSync(testDir), 'package.json');
-      writeFileSync(manifest, '{"dependencies":');
+      writeFileSync(manifest, 'MALFORMED_SECRET_PREFIX={"dependencies":');
 
-      const result = sync('--copy', '--no-remote', '--gitignore', '--no-frozen-lockfile');
+      const malformed = sync('--copy', '--no-remote', '--gitignore', '--no-frozen-lockfile');
 
-      expect(result.exitCode).toBe(1);
-      expect(result.stdout).toContain('SKILLS_INVALID_ROOT_PACKAGE_JSON');
-      expect(result.stdout).toContain(manifest);
-      expect(result.stdout).toContain('Unexpected end of JSON input');
-      expect(result.stdout).not.toMatch(/No skills found|no longer provided|Would remove/);
+      expect(malformed.exitCode).toBe(1);
+      expect(malformed.stdout).toContain('SKILLS_INVALID_ROOT_PACKAGE_JSON');
+      expect(malformed.stdout).toContain(manifest);
+      expect(malformed.stdout).toContain('invalid JSON');
+      expect(malformed.stdout).not.toContain('MALFORMED_SECRET_PREFIX');
+      expect(malformed.stderr).not.toContain('MALFORMED_SECRET_PREFIX');
+      expect(malformed.stdout).not.toMatch(/No skills found|no longer provided|Would remove/);
       expect(snapshot()).toEqual(before);
+
+      const externalDir = join(
+        tmpdir(),
+        `skills-sync-external-${Date.now()}-${Math.random().toString(36).slice(2)}`
+      );
+      mkdirSync(externalDir, { recursive: true });
+      try {
+        const secretFile = join(externalDir, 'secret.env');
+        writeFileSync(secretFile, 'SECRET_SYNC_TOKEN=super-secret-value\n');
+        rmSync(manifest, { force: true });
+        symlinkSync(secretFile, manifest);
+
+        const symlinked = sync('--copy', '--no-remote', '--gitignore', '--no-frozen-lockfile');
+
+        expect(symlinked.exitCode).toBe(1);
+        expect(symlinked.stdout).toContain('SKILLS_INVALID_ROOT_PACKAGE_JSON');
+        expect(symlinked.stdout).toContain(manifest);
+        expect(symlinked.stdout).toContain('symlink target is outside the project directory');
+        expect(symlinked.stdout).not.toContain('SECRET_SYNC_TOKEN');
+        expect(symlinked.stdout).not.toContain('super-secret-value');
+        expect(symlinked.stderr).not.toContain('SECRET_SYNC_TOKEN');
+        expect(symlinked.stderr).not.toContain('super-secret-value');
+        expect(symlinked.stdout).not.toMatch(/No skills found|no longer provided|Would remove/);
+        expect(snapshot()).toEqual(before);
+      } finally {
+        rmSync(externalDir, { recursive: true, force: true });
+      }
     });
 
     it('removes an unmodified copy sync made in skills/<name>', () => {
