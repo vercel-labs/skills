@@ -32,7 +32,7 @@ vi.mock('picocolors', async (importOriginal) => {
 vi.mock('../src/utils/telemetry.ts', () => ({
   track: vi.fn(),
   setVersion: vi.fn(),
-  isEnabled: vi.fn(() => false),
+  isEnabled: vi.fn(() => true),
 }));
 
 vi.mock('../src/agents/detect.ts', () => ({
