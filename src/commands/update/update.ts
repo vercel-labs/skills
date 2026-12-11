@@ -2434,7 +2434,7 @@ export async function runUpdate(
   console.log();
   if (totalSuccess > 0) logText(`✓ Updated ${totalSuccess} skill(s)`);
   if (totalFail > 0) {
-    logDim(`Failed to update ${totalFail} skill(s)`);
+    logDim(`Failed to ${mode} ${totalFail} skill(s)`);
     process.exitCode = 1;
   }
   if (outdatedCount > 0) {

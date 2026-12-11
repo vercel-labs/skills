@@ -612,7 +612,7 @@ describe('Update Cleanup Unit Tests', () => {
         });
 
         expect(out).toContain('Failed to check skills from owner/repo');
-        expect(out).toContain('Failed to update 1 skill(s)');
+        expect(out).toContain(`Failed to ${mode} 1 skill(s)`);
         expect(out).not.toContain('All global skills are up to date');
         expect(process.exitCode).toBe(1);
       });
