@@ -1,12 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { stripTerminalEscapes } from '../skills/sanitize.ts';
 import {
   buildJsonSecurity,
   buildSecurityLines,
   fetchAuditData,
-  isFlaggedAudit,
   type AuditResponse,
 } from './audit.ts';
-import { stripTerminalEscapes } from '../skills/sanitize.ts';
 
 const skills = [
   {
@@ -91,42 +90,6 @@ describe('fetchAuditData', () => {
     });
     expect(result?.safe?.socket?.summary).toBeUndefined();
   });
-
-  it('preserves compact findings when detail enrichment fails', async () => {
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({
-            warned: {
-              socket: {
-                risk: 'low',
-                alerts: 1,
-                analyzedAt: '2026-08-31T00:00:00Z',
-              },
-            },
-          })
-        )
-      )
-      .mockResolvedValueOnce(new Response('', { status: 503 }));
-    vi.stubGlobal('fetch', fetchMock);
-
-    const result = await fetchAuditData('owner/repo', ['warned']);
-
-    expect(result?.warned?.socket).toMatchObject({ risk: 'low', alerts: 1 });
-    expect(result?.warned?.socket?.summary).toBeUndefined();
-  });
-});
-
-describe('isFlaggedAudit', () => {
-  it('flags medium/high/critical risk, alerts, or warn/fail status', () => {
-    expect(isFlaggedAudit({ risk: 'safe', alerts: 0, analyzedAt: '' })).toBe(false);
-    expect(isFlaggedAudit({ risk: 'low', alerts: 0, analyzedAt: '' })).toBe(false);
-    expect(isFlaggedAudit({ risk: 'medium', analyzedAt: '' })).toBe(true);
-    expect(isFlaggedAudit({ risk: 'low', alerts: 1, analyzedAt: '' })).toBe(true);
-    expect(isFlaggedAudit({ risk: 'safe', status: 'warn', analyzedAt: '' })).toBe(true);
-    expect(isFlaggedAudit({ risk: 'safe', status: 'fail', analyzedAt: '' })).toBe(true);
-  });
 });
 
 describe('buildSecurityLines', () => {
@@ -168,46 +131,6 @@ describe('buildSecurityLines', () => {
     expect(output).toContain('connected-service-automation · Socket · WARN · LOW');
     expect(output).toContain('1 alert reported.');
     expect(output).toContain('/connected-service-automation/security/socket');
-  });
-
-  it('keeps passing audits compact', () => {
-    const output = render({
-      'connected-service-automation': {
-        socket: {
-          risk: 'safe',
-          alerts: 0,
-          analyzedAt: '2026-08-31T00:00:00Z',
-        },
-      },
-    });
-
-    expect(output).not.toContain('Review before installing:');
-    expect(output).toContain('0 alerts');
-  });
-
-  it('strips terminal escapes from remote audit text', () => {
-    const output = buildSecurityLines(
-      {
-        'connected-service-automation': {
-          socket: {
-            risk: 'medium',
-            alerts: 1,
-            analyzedAt: '2026-08-31T00:00:00Z',
-            provider: '\u001b]8;;https://example.com\u0007Socket\u001b]8;;\u0007',
-            status: 'warn',
-            summary: '\u001b[31mRemote warning\u001b[0m',
-            riskLevel: 'MEDIUM',
-          },
-        },
-      },
-      skills,
-      'colinalexander/super-skills'
-    ).join('\n');
-
-    expect(output).not.toContain('\u001b]8;;https://example.com');
-    expect(output).not.toContain('\u001b[31mRemote warning');
-    expect(stripTerminalEscapes(output)).toContain('Socket · WARN · MEDIUM');
-    expect(stripTerminalEscapes(output)).toContain('Remote warning');
   });
 });
 

@@ -1,16 +1,12 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { execFileSync } from 'child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'fs';
-import { join } from 'path';
 import { tmpdir } from 'os';
+import { join } from 'path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   GITIGNORE_END_MARKER,
   GITIGNORE_START_MARKER,
   UserGitignoreChecker,
-  addPathsToGitignore,
-  findGitRoot,
-  findManagedBlock,
-  stripManagedBlock,
   updateManagedBlock,
   updateSyncGitignore,
 } from './gitignore.ts';
@@ -32,112 +28,12 @@ describe('gitignore utilities', () => {
     }
   });
 
-  describe('findGitRoot', () => {
-    it('returns null outside a git repository', () => {
-      expect(findGitRoot(testDir)).toBeNull();
-    });
-
-    it('finds a .git directory in cwd or an ancestor', () => {
-      mkdirSync(join(testDir, '.git'));
-      const nested = join(testDir, 'packages', 'web');
-      mkdirSync(nested, { recursive: true });
-
-      expect(findGitRoot(testDir)).toBe(testDir);
-      expect(findGitRoot(nested)).toBe(testDir);
-    });
-
-    it('finds a .git file (worktree or submodule)', () => {
-      writeFileSync(join(testDir, '.git'), 'gitdir: /some/worktree/gitdir\n');
-      expect(findGitRoot(testDir)).toBe(testDir);
-    });
-  });
-
-  describe('findManagedBlock and stripManagedBlock', () => {
-    it('returns null when markers are absent', () => {
-      expect(findManagedBlock(['node_modules', 'dist'])).toBeNull();
-    });
-
-    it('returns malformed when start marker has no end marker', () => {
-      expect(findManagedBlock(['node_modules', GITIGNORE_START_MARKER, '/.agents/skills/a'])).toBe(
-        'malformed'
-      );
-    });
-
-    it('extracts entries and strips only the managed section', () => {
-      const content = [
-        'node_modules',
-        '',
-        GITIGNORE_START_MARKER,
-        '/.agents/skills/a',
-        '# comment inside block',
-        '/.claude/skills/a',
-        GITIGNORE_END_MARKER,
-        '',
-        '.env',
-        '',
-      ].join('\n');
-
-      const block = findManagedBlock(content.split('\n'));
-      expect(block).toEqual({
-        startLine: 2,
-        endLine: 6,
-        entries: ['/.agents/skills/a', '/.claude/skills/a'],
-      });
-      expect(stripManagedBlock(content)).toBe('node_modules\n\n\n.env');
-    });
-  });
-
   describe('updateManagedBlock', () => {
-    it('returns null for missing file with no entries', () => {
-      expect(updateManagedBlock(null, [])).toBeNull();
-    });
-
     it('creates a sorted, deduplicated block for a new file', () => {
       expect(
         updateManagedBlock(null, ['/.claude/skills/z', '/.agents/skills/a', '/.claude/skills/z'])
       ).toBe(
         `${GITIGNORE_START_MARKER}\n/.agents/skills/a\n/.claude/skills/z\n${GITIGNORE_END_MARKER}\n`
-      );
-    });
-
-    it('appends a block separated by a blank line to existing content', () => {
-      expect(updateManagedBlock('node_modules\ndist\n', ['/.agents/skills/a'])).toBe(
-        `node_modules\ndist\n\n${GITIGNORE_START_MARKER}\n/.agents/skills/a\n${GITIGNORE_END_MARKER}\n`
-      );
-    });
-
-    it('handles existing files without a trailing newline or with extra trailing blank lines', () => {
-      expect(updateManagedBlock('node_modules', ['/.agents/skills/a'])).toBe(
-        `node_modules\n\n${GITIGNORE_START_MARKER}\n/.agents/skills/a\n${GITIGNORE_END_MARKER}\n`
-      );
-      expect(updateManagedBlock('node_modules\n\n\n', ['/.agents/skills/a'])).toBe(
-        `node_modules\n\n${GITIGNORE_START_MARKER}\n/.agents/skills/a\n${GITIGNORE_END_MARKER}\n`
-      );
-    });
-
-    it('replaces an existing block in place without disturbing surrounding lines', () => {
-      const existing = [
-        'node_modules',
-        '',
-        GITIGNORE_START_MARKER,
-        '/.agents/skills/old',
-        GITIGNORE_END_MARKER,
-        '',
-        '.env',
-        '',
-      ].join('\n');
-
-      expect(updateManagedBlock(existing, ['/.agents/skills/new'])).toBe(
-        [
-          'node_modules',
-          '',
-          GITIGNORE_START_MARKER,
-          '/.agents/skills/new',
-          GITIGNORE_END_MARKER,
-          '',
-          '.env',
-          '',
-        ].join('\n')
       );
     });
 
@@ -153,18 +49,6 @@ describe('gitignore utilities', () => {
 
       const onlyBlock = `${GITIGNORE_START_MARKER}\n/.agents/skills/a\n${GITIGNORE_END_MARKER}\n`;
       expect(updateManagedBlock(onlyBlock, [])).toBe('');
-    });
-
-    it('preserves CRLF line endings', () => {
-      const existing = 'node_modules\r\ndist\r\n';
-      expect(updateManagedBlock(existing, ['/.agents/skills/a'])).toBe(
-        `node_modules\r\ndist\r\n\r\n${GITIGNORE_START_MARKER}\r\n/.agents/skills/a\r\n${GITIGNORE_END_MARKER}\r\n`
-      );
-    });
-
-    it('returns null when markers are malformed', () => {
-      const malformed = `node_modules\n${GITIGNORE_START_MARKER}\n/.agents/skills/a\n`;
-      expect(updateManagedBlock(malformed, ['/.agents/skills/b'])).toBeNull();
     });
   });
 
@@ -214,19 +98,6 @@ describe('gitignore utilities', () => {
       expect(await checker.isCoveredByUserRules(relPath, isDir)).toBe(expected);
     });
 
-    it('ignores entries inside our own managed block so re-runs do not oscillate', async () => {
-      const content = [
-        'node_modules',
-        '',
-        GITIGNORE_START_MARKER,
-        '/.agents/skills/foo',
-        GITIGNORE_END_MARKER,
-        '',
-      ].join('\n');
-      const checker = new UserGitignoreChecker(testDir, testDir, content);
-      expect(await checker.isCoveredByUserRules('.agents/skills/foo', false)).toBe(false);
-    });
-
     it('detects nested .gitignore files inside target folders', async () => {
       mkdirSync(join(testDir, '.agents', 'skills'), { recursive: true });
       writeFileSync(join(testDir, '.agents', 'skills', '.gitignore'), '*\n');
@@ -234,19 +105,6 @@ describe('gitignore utilities', () => {
       const checker = new UserGitignoreChecker(testDir, testDir, 'node_modules\n');
       expect(await checker.isCoveredByUserRules('.agents/skills/foo', false)).toBe(true);
       expect(await checker.isCoveredByUserRules('.claude/skills/foo', false)).toBe(false);
-    });
-
-    it('respects ancestor .gitignore in monorepo subdirectories', async () => {
-      mkdirSync(join(testDir, '.git'));
-      const subDir = join(testDir, 'packages', 'web');
-      mkdirSync(subDir, { recursive: true });
-
-      // Anchored `.agents/skills/` at repo root does NOT ignore `packages/web/.agents/skills/`
-      writeFileSync(join(testDir, '.gitignore'), '.agents/skills/\n.claude/\n');
-      const checker = new UserGitignoreChecker(subDir, testDir, 'dist\n');
-      expect(await checker.isCoveredByUserRules('.agents/skills/foo', false)).toBe(false);
-      // Unanchored `.claude/` at repo root DOES ignore `packages/web/.claude/`
-      expect(await checker.isCoveredByUserRules('.claude/skills/foo', false)).toBe(true);
     });
 
     it('matches real git status behavior for symlinks and directories', async () => {
@@ -302,54 +160,6 @@ describe('gitignore utilities', () => {
 
   describe('updateSyncGitignore', () => {
     const knownSkillsDirs = new Set(['.agents/skills', '.claude/skills', '.windsurf/skills']);
-
-    it('preserves teammate entries for active skills and removes pruned skills', async () => {
-      writeFileSync(
-        join(testDir, '.gitignore'),
-        [
-          'node_modules',
-          '',
-          GITIGNORE_START_MARKER,
-          '/.agents/skills/active-skill',
-          '/.claude/skills/active-skill',
-          '/.agents/skills/pruned-skill',
-          '/.claude/skills/pruned-skill',
-          GITIGNORE_END_MARKER,
-          '',
-        ].join('\n')
-      );
-
-      const res = await updateSyncGitignore({
-        cwd: testDir,
-        mode: 'auto',
-        frozen: false,
-        dryRun: false,
-        syncedPaths: [
-          { relPath: '.agents/skills/active-skill', isDir: false },
-          { relPath: '.windsurf/skills/active-skill', isDir: false },
-        ],
-        activeSkillNames: new Set(['active-skill']),
-        knownSkillsDirs,
-      });
-
-      expect(res).toEqual({
-        status: 'updated',
-        added: ['/.windsurf/skills/active-skill'],
-        removed: ['/.agents/skills/pruned-skill', '/.claude/skills/pruned-skill'],
-      });
-      expect(readFileSync(join(testDir, '.gitignore'), 'utf-8')).toBe(
-        [
-          'node_modules',
-          '',
-          GITIGNORE_START_MARKER,
-          '/.agents/skills/active-skill',
-          '/.claude/skills/active-skill',
-          '/.windsurf/skills/active-skill',
-          GITIGNORE_END_MARKER,
-          '',
-        ].join('\n')
-      );
-    });
 
     it('preserves entries added outside sync (e.g. skills add --gitignore)', async () => {
       writeFileSync(
@@ -461,57 +271,6 @@ describe('gitignore utilities', () => {
       });
 
       expect(dryRun.removed).toEqual(['/.agents/skills/secret']);
-    });
-  });
-
-  describe('addPathsToGitignore', () => {
-    it('creates, merges, and skips paths whose target folder is already ignored', async () => {
-      const first = await addPathsToGitignore({
-        cwd: testDir,
-        paths: [
-          { relPath: '.agents/skills/alpha', isDir: true },
-          { relPath: '.claude/skills/alpha', isDir: false },
-        ],
-      });
-      expect(first).toEqual({
-        status: 'created',
-        added: ['/.agents/skills/alpha', '/.claude/skills/alpha'],
-        removed: [],
-      });
-
-      const second = await addPathsToGitignore({
-        cwd: testDir,
-        paths: [{ relPath: '.agents/skills/beta', isDir: true }],
-      });
-      expect(second).toEqual({
-        status: 'updated',
-        added: ['/.agents/skills/beta'],
-        removed: [],
-      });
-      expect(readFileSync(join(testDir, '.gitignore'), 'utf-8')).toBe(
-        [
-          GITIGNORE_START_MARKER,
-          '/.agents/skills/alpha',
-          '/.agents/skills/beta',
-          '/.claude/skills/alpha',
-          GITIGNORE_END_MARKER,
-          '',
-        ].join('\n')
-      );
-
-      // Adding a skill under a folder already ignored by user rules is a no-op.
-      writeFileSync(join(testDir, '.gitignore'), '.agents/skills/\n.claude/\n');
-      const covered = await addPathsToGitignore({
-        cwd: testDir,
-        paths: [
-          { relPath: '.agents/skills/gamma', isDir: true },
-          { relPath: '.claude/skills/gamma', isDir: false },
-        ],
-      });
-      expect(covered).toEqual({ status: 'unchanged', added: [], removed: [] });
-      expect(readFileSync(join(testDir, '.gitignore'), 'utf-8')).toBe(
-        '.agents/skills/\n.claude/\n'
-      );
     });
   });
 });

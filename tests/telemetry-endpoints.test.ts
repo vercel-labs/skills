@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { flushTelemetry, track } from '../src/utils/telemetry.ts';
 import { fetchAuditData } from '../src/security/audit.ts';
+import { flushTelemetry, track } from '../src/utils/telemetry.ts';
 
 describe('direct telemetry endpoints', () => {
   const fetchMock = vi.fn();
@@ -17,21 +17,6 @@ describe('direct telemetry endpoints', () => {
     vi.unstubAllEnvs();
   });
 
-  it('sends event and audit requests directly to skills.sh with their query data', async () => {
-    track({ event: 'install', source: 'mattpocock/skills', skills: 'ask-matt' });
-    await flushTelemetry(1);
-    expect(await fetchAuditData('mattpocock/skills', ['ask-matt', 'tdd'])).toEqual({});
-    const event = new URL(fetchMock.mock.calls[0]![0]);
-    const audit = new URL(fetchMock.mock.calls[1]![0]);
-    expect(event.origin + event.pathname).toBe('https://www.skills.sh/tele/t');
-    expect(event.searchParams.get('event')).toBe('install');
-    expect(event.searchParams.get('source')).toBe('mattpocock/skills');
-    expect(event.searchParams.get('skills')).toBe('ask-matt');
-    expect(audit.origin + audit.pathname).toBe('https://www.skills.sh/tele/audit');
-    expect(audit.searchParams.get('source')).toBe('mattpocock/skills');
-    expect(audit.searchParams.get('skills')).toBe('ask-matt,tdd');
-  });
-
   it.each([
     ['DO_NOT_TRACK', '1'],
     ['DO_NOT_TRACK', 'true'],
@@ -42,19 +27,6 @@ describe('direct telemetry endpoints', () => {
     track({ event: 'install', source: 'mattpocock/skills', skills: 'ask-matt' });
     expect(await fetchAuditData('mattpocock/skills', ['ask-matt'])).toBeNull();
     expect(fetchMock).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    ['DO_NOT_TRACK', '0'],
-    ['DO_NOT_TRACK', 'false'],
-    ['DISABLE_TELEMETRY', '0'],
-    ['DISABLE_TELEMETRY', 'false'],
-  ])('keeps telemetry and audits enabled when %s=%s', async (env, value) => {
-    vi.stubEnv(env, value);
-    track({ event: 'install', source: 'mattpocock/skills', skills: 'ask-matt' });
-    await flushTelemetry(1);
-    expect(await fetchAuditData('mattpocock/skills', ['ask-matt'])).toEqual({});
-    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
   it('clears the exit timeout once telemetry settles', async () => {

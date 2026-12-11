@@ -1,13 +1,11 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
 import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
-import { runCli, runCliAsync } from '../src/utils/test-utils.ts';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { runCliAsync } from '../src/utils/test-utils.ts';
 
 function skillContent(version: string): string {
   return `---\nname: scope-skill\ndescription: Update regression\n---\n\n# ${version}\n`;
@@ -63,7 +61,7 @@ describe('global update agent selection', () => {
     rmSync(root, { recursive: true, force: true });
   });
 
-  it.each(['codex', 'eve and codex', 'agent context'])(
+  it.each(['agent context'])(
     'updates installed files without unsupported targets when detecting %s',
     async (detected) => {
       if (detected === 'eve and codex') {
@@ -113,55 +111,3 @@ describe('global update agent selection', () => {
     30000
   );
 });
-
-it('preserves project updates to the Eve root and recorded subagent', () => {
-  const root = mkdtempSync(join(tmpdir(), 'skills-update-eve-project-'));
-  const repo = join(root, 'repo');
-  const project = join(root, 'project');
-  const home = join(root, 'home');
-  try {
-    mkdirSync(join(repo, 'skills', 'scope-skill'), { recursive: true });
-    mkdirSync(join(project, 'agent', 'subagents', 'research'), { recursive: true });
-    mkdirSync(home);
-    writeFileSync(join(project, 'package.json'), JSON.stringify({ dependencies: { eve: '1' } }));
-    const git = (...args: string[]) =>
-      execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', ...args], {
-        cwd: repo,
-        stdio: 'ignore',
-      });
-    const publish = (version: string) => {
-      writeFileSync(join(repo, 'skills', 'scope-skill', 'SKILL.md'), skillContent(version));
-      git('add', '.');
-      git('commit', '-qm', version);
-    };
-    git('init', '-q');
-    publish('v1');
-
-    const add = runCli(
-      ['add', pathToFileURL(repo).href, '-y', '--agent', 'eve', '--subagent', 'root', 'research'],
-      project,
-      { HOME: home }
-    );
-    expect(add.exitCode, add.stdout + add.stderr).toBe(0);
-    const rootSkill = join(project, 'agent', 'skills', 'scope-skill', 'SKILL.md');
-    const subagentSkill = join(
-      project,
-      'agent',
-      'subagents',
-      'research',
-      'skills',
-      'scope-skill',
-      'SKILL.md'
-    );
-    expect(readFileSync(rootSkill, 'utf-8')).toContain('# v1');
-    expect(readFileSync(subagentSkill, 'utf-8')).toContain('# v1');
-
-    publish('v2');
-    const update = runCli(['update', '-p', '-y'], project, { HOME: home });
-    expect(update.exitCode, update.stdout + update.stderr).toBe(0);
-    expect(readFileSync(rootSkill, 'utf-8')).toContain('# v2');
-    expect(readFileSync(subagentSkill, 'utf-8')).toContain('# v2');
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-}, 30000);

@@ -1,7 +1,10 @@
-import { mkdirSync, mkdtempSync, rmSync } from 'fs';
-import { tmpdir } from 'os';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { homedir, tmpdir } from 'os';
 import { join } from 'path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { parseUseOptions } from '../commands/use.ts';
+import { discoverSkills } from '../skills/discovery.ts';
+import { findSkillMdPaths } from '../sources/blob.ts';
 
 describe('agent definitions (lazy registry)', () => {
   afterEach(() => {
@@ -123,5 +126,248 @@ describe('agent definitions (lazy registry)', () => {
     } finally {
       rmSync(project, { recursive: true, force: true });
     }
+  });
+
+  it('registers universal and XDG-backed agents with expected global and discovery paths', async () => {
+    const {
+      AGENT_PROJECT_SKILL_DIRS,
+      agents,
+      getNonUniversalAgents,
+      getUniversalAgents,
+      getVisibleUniversalAgents,
+      isUniversalAgent,
+      readsCanonicalGlobally,
+    } = await import('./definitions.ts');
+    const home = homedir();
+
+    // Universal agents: fx, zencoder, pi, sarvam-code, goose, kimi-code-cli, cline
+    expect(agents.fx.skillsDir).toBe('.agents/skills');
+    expect(agents.fx.globalSkillsDir).toBe(join(home, '.agents/skills'));
+    expect(getUniversalAgents()).toContain('fx');
+    expect(getVisibleUniversalAgents()).toContain('fx');
+    expect(getNonUniversalAgents()).not.toContain('fx');
+
+    expect(agents.zencoder.skillsDir).toBe('.agents/skills');
+    expect(agents.zencoder.globalSkillsDir).toBe(join(home, '.agents/skills'));
+    expect(isUniversalAgent('zencoder')).toBe(true);
+    expect(readsCanonicalGlobally('zencoder')).toBe(true);
+    expect(AGENT_PROJECT_SKILL_DIRS).toContain('.zencoder/skills');
+
+    expect(agents.pi.skillsDir).toBe('.agents/skills');
+    expect(agents.pi.globalSkillsDir).toBe(join(home, '.agents', 'skills'));
+    expect(isUniversalAgent('pi')).toBe(true);
+    expect(parseUseOptions(['vercel-labs/agent-skills', '--agent', 'pi']).errors).toEqual([]);
+
+    expect(agents['sarvam-code'].skillsDir).toBe('.agents/skills');
+    expect(agents['sarvam-code'].globalSkillsDir).toBe(join(home, '.agents', 'skills'));
+    expect(isUniversalAgent('sarvam-code')).toBe(true);
+    expect(parseUseOptions(['vercel-labs/agent-skills', '--agent', 'sarvam-code']).errors).toEqual(
+      []
+    );
+
+    expect(agents.goose.skillsDir).toBe('.agents/skills');
+    expect(agents.goose.globalSkillsDir).toBe(join(home, '.config', 'goose', 'skills'));
+    expect(isUniversalAgent('goose')).toBe(true);
+    expect(readsCanonicalGlobally('goose')).toBe(true);
+    expect(AGENT_PROJECT_SKILL_DIRS).toContain('.goose/skills');
+
+    expect('kimi-code-cli' in agents).toBe(true);
+    expect('kimi-cli' in agents).toBe(false);
+    expect(agents['kimi-code-cli'].globalSkillsDir).toBe(join(home, '.agents', 'skills'));
+    expect(agents.cline.globalSkillsDir).toBe(join(home, '.agents', 'skills'));
+    expect(agents.cursor.globalSkillsDir).toBe(join(home, '.cursor', 'skills'));
+    expect(agents['antigravity-cli'].globalSkillsDir).toBe(
+      join(home, '.gemini', 'config', 'skills')
+    );
+    expect(agents['antigravity-cli'].globalSkillsDir).toBe(agents.antigravity.globalSkillsDir);
+
+    // XDG-backed agents use ~/.config across platforms, never Library/Preferences/AppData
+    for (const [id, expected] of [
+      ['opencode', join(home, '.config', 'opencode', 'skills')],
+      ['amp', join(home, '.config', 'agents', 'skills')],
+      ['goose', join(home, '.config', 'goose', 'skills')],
+    ] as const) {
+      const dir = agents[id].globalSkillsDir;
+      expect(dir).toBe(expected);
+      expect(dir).not.toContain('Library');
+      expect(dir).not.toContain('Preferences');
+      expect(dir).not.toContain('AppData');
+    }
+  });
+
+  it('resolves OpenClaw global skills dir in fallback order (~/.openclaw -> ~/.clawdbot -> ~/.moltbot)', async () => {
+    const { getOpenClawGlobalSkillsDir } = await import('./definitions.ts');
+    const home = '/tmp/home';
+
+    expect(
+      getOpenClawGlobalSkillsDir(
+        home,
+        (p) =>
+          p === join(home, '.openclaw') ||
+          p === join(home, '.clawdbot') ||
+          p === join(home, '.moltbot')
+      )
+    ).toBe(join(home, '.openclaw/skills'));
+    expect(
+      getOpenClawGlobalSkillsDir(
+        home,
+        (p) => p === join(home, '.clawdbot') || p === join(home, '.moltbot')
+      )
+    ).toBe(join(home, '.clawdbot/skills'));
+    expect(getOpenClawGlobalSkillsDir(home, (p) => p === join(home, '.moltbot'))).toBe(
+      join(home, '.moltbot/skills')
+    );
+    expect(getOpenClawGlobalSkillsDir(home, () => false)).toBe(join(home, '.openclaw/skills'));
+  });
+
+  it('detects ZCode, Kimchi, MiniMax Code, and Posit Assistant from documented paths and fallbacks', async () => {
+    const {
+      agents,
+      isKimchiInstalled,
+      isMiniMaxCodeInstalled,
+      isPositAssistantInstalled,
+      isZCodeInstalled,
+    } = await import('./definitions.ts');
+    const home = homedir();
+    const fakeHome = '/tmp/home';
+
+    expect(agents.zcode.skillsDir).toBe('.zcode/skills');
+    expect(agents.zcode.globalSkillsDir).toBe(join(home, '.zcode', 'skills'));
+    expect(isZCodeInstalled(fakeHome, (p) => p === join(fakeHome, '.zcode'))).toBe(true);
+    expect(isZCodeInstalled(fakeHome, (p) => p === '/Applications/ZCode.app')).toBe(true);
+    expect(isZCodeInstalled(fakeHome, () => false)).toBe(false);
+
+    expect(agents.kimchi.skillsDir).toBe('.kimchi/skills');
+    expect(agents.kimchi.globalSkillsDir).toBe(
+      join(home, '.config', 'kimchi', 'harness', 'skills')
+    );
+    expect(isKimchiInstalled(fakeHome, (p) => p === join(fakeHome, '.config', 'kimchi'))).toBe(
+      true
+    );
+    expect(isKimchiInstalled(fakeHome, () => false)).toBe(false);
+
+    expect(agents['minimax-code'].skillsDir).toBe('.minimax/skills');
+    expect(agents['minimax-code'].globalSkillsDir).toBe(join(home, '.minimax', 'skills'));
+    expect(isMiniMaxCodeInstalled(fakeHome, (p) => p === join(fakeHome, '.minimax'))).toBe(true);
+    expect(isMiniMaxCodeInstalled(fakeHome, (p) => p === '/Applications/MiniMax Code.app')).toBe(
+      true
+    );
+    expect(isMiniMaxCodeInstalled(fakeHome, () => false)).toBe(false);
+
+    expect(agents['posit-assistant'].skillsDir).toBe('.posit/assistant/skills');
+    expect(agents['posit-assistant'].globalSkillsDir).toBe(
+      join(home, '.posit', 'assistant', 'skills')
+    );
+    expect(
+      isPositAssistantInstalled(fakeHome, (p) => p === join(fakeHome, '.posit/assistant'))
+    ).toBe(true);
+    expect(isPositAssistantInstalled(fakeHome, (p) => p === join(fakeHome, '.positai'))).toBe(true);
+    expect(isPositAssistantInstalled(fakeHome, () => false)).toBe(false);
+  });
+
+  it('detects Sarvam Code and Grok Build from env-configured home directories', async () => {
+    const { agents } = await import('./definitions.ts');
+    const temp = mkdtempSync(join(tmpdir(), 'skills-agent-homes-'));
+    try {
+      const sarvamHome = join(temp, 'sarvam');
+      mkdirSync(sarvamHome);
+      vi.stubEnv('SARVAM_HOME', sarvamHome);
+      await expect(agents['sarvam-code'].detectInstalled()).resolves.toBe(true);
+      vi.stubEnv('SARVAM_HOME', join(temp, 'missing-sarvam'));
+      await expect(agents['sarvam-code'].detectInstalled()).resolves.toBe(false);
+
+      const grokHome = join(temp, 'grok');
+      mkdirSync(grokHome);
+      vi.stubEnv('GROK_HOME', grokHome);
+      expect(agents.grok.skillsDir).toBe('.grok/skills');
+      expect(agents.grok.globalSkillsDir).toBe(join(grokHome, 'skills'));
+      await expect(agents.grok.detectInstalled()).resolves.toBe(true);
+      vi.stubEnv('GROK_HOME', join(temp, 'missing-grok'));
+      await expect(agents.grok.detectInstalled()).resolves.toBe(false);
+    } finally {
+      rmSync(temp, { recursive: true, force: true });
+    }
+  });
+
+  it('discovers agent-specific skill directories on disk and in GitHub trees (kimchi, grok, minimax, posit)', async () => {
+    const testDir = mkdtempSync(join(tmpdir(), 'skills-agent-discovery-'));
+    const skillFile = (name: string) =>
+      `---\nname: ${name}\ndescription: ${name} test skill\n---\n\n# ${name}\n`;
+    try {
+      const entries: Array<[string[], string]> = [
+        [['.kimchi', 'skills', 'kimchi-skill'], 'kimchi-skill'],
+        [['.grok', 'skills', 'team', 'review'], 'review'],
+        [['.minimax', 'skills', 'minimax-skill'], 'minimax-skill'],
+        [['.posit', 'assistant', 'skills', 'posit-skill'], 'posit-skill'],
+        [['skills', 'standard-skill'], 'standard-skill'],
+      ];
+      for (const [segments, name] of entries) {
+        const dir = join(testDir, ...segments);
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(join(dir, 'SKILL.md'), skillFile(name));
+      }
+
+      const discovered = await discoverSkills(testDir);
+      expect(discovered.map((s) => s.name).sort()).toEqual([
+        'kimchi-skill',
+        'minimax-skill',
+        'posit-skill',
+        'review',
+        'standard-skill',
+      ]);
+
+      const treePaths = findSkillMdPaths({
+        sha: 'root-sha',
+        branch: 'main',
+        tree: [
+          { path: '.kimchi/skills/kimchi-skill/SKILL.md', type: 'blob', sha: 's1' },
+          { path: '.grok/skills/team/review/SKILL.md', type: 'blob', sha: 's2' },
+          { path: '.minimax/skills/minimax-skill/SKILL.md', type: 'blob', sha: 's3' },
+          { path: '.posit/assistant/skills/posit-skill/SKILL.md', type: 'blob', sha: 's4' },
+          { path: 'skills/standard-skill/SKILL.md', type: 'blob', sha: 's5' },
+        ],
+      });
+      expect(treePaths.sort()).toEqual([
+        '.grok/skills/team/review/SKILL.md',
+        '.kimchi/skills/kimchi-skill/SKILL.md',
+        '.minimax/skills/minimax-skill/SKILL.md',
+        '.posit/assistant/skills/posit-skill/SKILL.md',
+        'skills/standard-skill/SKILL.md',
+      ]);
+    } finally {
+      rmSync(testDir, { recursive: true, force: true });
+    }
+  });
+
+  it('tightens AstrBot global and project-local detection to explicit AstrBot markers', async () => {
+    const { isAstrBotInstalled, isAstrBotProjectInstalled } = await import('./definitions.ts');
+    const cwd = '/tmp/project';
+    const home = '/tmp/home';
+
+    // Global/installed detection
+    expect(
+      isAstrBotInstalled(
+        cwd,
+        home,
+        (p) => p === join(cwd, 'data') || p === join(cwd, 'data', '.gitkeep')
+      )
+    ).toBe(false);
+    expect(isAstrBotInstalled(cwd, home, (p) => p === join(cwd, 'data', 'skills'))).toBe(false);
+    vi.stubEnv('ASTRBOT_ROOT', '   ');
+    expect(isAstrBotInstalled(cwd, home, () => false)).toBe(false);
+    vi.stubEnv('ASTRBOT_ROOT', '/opt/astrbot');
+    expect(isAstrBotInstalled(cwd, home, () => false)).toBe(true);
+    expect(isAstrBotProjectInstalled(cwd, () => false)).toBe(false);
+    vi.unstubAllEnvs();
+
+    expect(isAstrBotInstalled(cwd, home, (p) => p === join(home, '.astrbot'))).toBe(true);
+    expect(isAstrBotInstalled(cwd, home, (p) => p === join(cwd, 'astrbot'))).toBe(true);
+    expect(isAstrBotInstalled(cwd, home, (p) => p === join(cwd, 'data', 'plugins'))).toBe(true);
+
+    // Project-local markers only
+    expect(isAstrBotProjectInstalled(cwd, (p) => p === join(cwd, 'data'))).toBe(false);
+    expect(isAstrBotProjectInstalled(cwd, (p) => p === join(home, '.astrbot'))).toBe(false);
+    expect(isAstrBotProjectInstalled(cwd, (p) => p === join(cwd, 'astrbot'))).toBe(true);
+    expect(isAstrBotProjectInstalled(cwd, (p) => p === join(cwd, 'data', 'plugins'))).toBe(true);
   });
 });
