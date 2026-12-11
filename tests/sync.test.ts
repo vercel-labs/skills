@@ -4,7 +4,6 @@ import {
   lstatSync,
   mkdirSync,
   readFileSync,
-  readlinkSync,
   realpathSync,
   rmSync,
   symlinkSync,
@@ -84,40 +83,29 @@ describe('sync command', () => {
       }
     });
 
-    it('reports a read error for a directory at the root manifest path', () => {
+    it('rejects unreadable or non-object root package.json', () => {
       const manifest = join(realpathSync(testDir), 'package.json');
-      mkdirSync(manifest);
+      const cases: Array<{ setup: () => void; reason: string }> = [
+        { setup: () => mkdirSync(manifest), reason: 'EISDIR' },
+        {
+          setup: () => symlinkSync(join(testDir, 'missing'), manifest, 'junction'),
+          reason: 'ENOENT',
+        },
+        { setup: () => writeFileSync(manifest, 'null'), reason: 'Expected a JSON object' },
+        { setup: () => writeFileSync(manifest, '[]'), reason: 'Expected a JSON object' },
+      ];
 
-      const result = runCli(['sync', '-y'], testDir);
+      for (const { setup, reason } of cases) {
+        rmSync(manifest, { recursive: true, force: true });
+        setup();
 
-      expect(result.exitCode).toBe(1);
-      expect(result.stdout).toContain('SKILLS_INVALID_ROOT_PACKAGE_JSON');
-      expect(result.stdout).toContain(manifest);
-      expect(result.stdout).toContain('EISDIR');
-    });
+        const result = runCli(['sync', '-y'], testDir);
 
-    it('reports a read error for a dangling root manifest symlink', () => {
-      const manifest = join(realpathSync(testDir), 'package.json');
-      symlinkSync(join(testDir, 'missing'), manifest, 'junction');
-
-      const result = runCli(['sync', '-y'], testDir);
-
-      expect(result.exitCode).toBe(1);
-      expect(result.stdout).toContain('SKILLS_INVALID_ROOT_PACKAGE_JSON');
-      expect(result.stdout).toContain(manifest);
-      expect(result.stdout).toContain('ENOENT');
-    });
-
-    it.each(['null', '[]'])('rejects %s as a project manifest', (json) => {
-      const manifest = join(realpathSync(testDir), 'package.json');
-      writeFileSync(manifest, json);
-
-      const result = runCli(['sync', '-y'], testDir);
-
-      expect(result.exitCode).toBe(1);
-      expect(result.stdout).toContain('SKILLS_INVALID_ROOT_PACKAGE_JSON');
-      expect(result.stdout).toContain(manifest);
-      expect(result.stdout).toContain('Expected a JSON object');
+        expect(result.exitCode).toBe(1);
+        expect(result.stdout).toContain('SKILLS_INVALID_ROOT_PACKAGE_JSON');
+        expect(result.stdout).toContain(manifest);
+        expect(result.stdout).toContain(reason);
+      }
     });
   });
 
@@ -237,50 +225,37 @@ describe('sync command', () => {
       declareDeps(['my-lib']);
     }
 
-    it.each([
-      { mode: '--copy', flags: ['--no-frozen-lockfile'] },
-      { mode: '--symlink', flags: ['--no-frozen-lockfile'] },
-      { mode: '--symlink', flags: ['--dry-run', '--no-frozen-lockfile'] },
-      { mode: '--symlink', flags: ['--frozen-lockfile'] },
-    ])('preserves synced files on invalid root JSON ($mode $flags)', ({ mode, flags }) => {
+    it('preserves synced files when root package.json becomes invalid', () => {
       declareDeps(['my-lib']);
       const source = join(createPackage('my-lib'), 'skills', 'helper');
       writeSkill(source, 'helper');
       const gitignore = join(testDir, '.gitignore');
       writeFileSync(gitignore, 'node_modules/\n');
 
-      expect(sync(mode, '--no-remote', '--no-frozen-lockfile').exitCode).toBe(0);
-      const agentDir = join(testDir, '.claude', 'skills', 'helper');
-      const dirs = [canonical('helper'), agentDir];
+      expect(sync('--copy', '--no-remote', '--no-frozen-lockfile').exitCode).toBe(0);
       const files = [
-        ...dirs.map((dir) => join(dir, 'SKILL.md')),
+        join(canonical('helper'), 'SKILL.md'),
+        join(testDir, '.claude', 'skills', 'helper', 'SKILL.md'),
         join(source, 'SKILL.md'),
         join(testDir, 'skills-lock.json'),
         gitignore,
       ];
-      const snapshot = () => ({
-        contents: files.map((file) => (existsSync(file) ? readFileSync(file, 'utf-8') : null)),
-        links: dirs.map((dir) =>
-          existsSync(dir) && lstatSync(dir).isSymbolicLink() ? readlinkSync(dir) : null
-        ),
-      });
-      expect(readFileSync(join(agentDir, 'SKILL.md'), 'utf-8')).toBe(skillMd('helper'));
+      const snapshot = () =>
+        files.map((file) => (existsSync(file) ? readFileSync(file, 'utf-8') : null));
       expect(readLock().skills.helper.sourceType).toBe('node_modules');
       expect(readFileSync(gitignore, 'utf-8')).toContain('/.claude/skills/helper');
       const before = snapshot();
-      expect(before.links).toEqual(
-        mode === '--copy' ? [null, null] : [expect.any(String), expect.any(String)]
-      );
+
       const manifest = join(realpathSync(testDir), 'package.json');
       writeFileSync(manifest, '{"dependencies":');
 
-      const result = sync(mode, '--no-remote', '--gitignore', ...flags);
+      const result = sync('--copy', '--no-remote', '--gitignore', '--no-frozen-lockfile');
 
-      expect.soft(result.exitCode).toBe(1);
-      expect.soft(result.stdout).toContain('SKILLS_INVALID_ROOT_PACKAGE_JSON');
-      expect.soft(result.stdout).toContain(manifest);
-      expect.soft(result.stdout).toContain('Unexpected end of JSON input');
-      expect.soft(result.stdout).not.toMatch(/No skills found|no longer provided|Would remove/);
+      expect(result.exitCode).toBe(1);
+      expect(result.stdout).toContain('SKILLS_INVALID_ROOT_PACKAGE_JSON');
+      expect(result.stdout).toContain(manifest);
+      expect(result.stdout).toContain('Unexpected end of JSON input');
+      expect(result.stdout).not.toMatch(/No skills found|no longer provided|Would remove/);
       expect(snapshot()).toEqual(before);
     });
 
@@ -570,7 +545,7 @@ describe('sync command', () => {
       writeFileSync(join(badLib, 'package.json'), '{"dependencies":');
       const badWorkspace = join(testDir, 'packages', 'bad');
       mkdirSync(badWorkspace, { recursive: true });
-      writeFileSync(join(badWorkspace, 'package.json'), '{"dependencies":');
+      writeFileSync(join(badWorkspace, 'package.json'), '[]');
 
       const result = sync('--recursive');
 

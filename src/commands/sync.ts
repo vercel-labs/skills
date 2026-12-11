@@ -173,7 +173,11 @@ function allowedByFilters(
 }
 
 async function readPackageJson(dir: string): Promise<PackageJson> {
-  return JSON.parse(await readFile(join(dir, 'package.json'), 'utf-8')) as PackageJson;
+  const parsed: unknown = JSON.parse(await readFile(join(dir, 'package.json'), 'utf-8'));
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('Expected a JSON object');
+  }
+  return parsed as PackageJson;
 }
 
 async function linksIntoNodeModules(destPath: string): Promise<boolean> {
@@ -364,7 +368,7 @@ async function discoverNodeModuleSkills(
   } catch (error) {
     // readFile also returns ENOENT for a dangling symlink.
     const missing =
-      (error as NodeJS.ErrnoException).code === 'ENOENT' &&
+      (error as NodeJS.ErrnoException)?.code === 'ENOENT' &&
       (await lstat(manifestPath).catch((statError: NodeJS.ErrnoException) => statError.code)) ===
         'ENOENT';
     if (!missing) {
@@ -375,15 +379,6 @@ async function discoverNodeModuleSkills(
         })
       );
     }
-    return { skills: [], remote: [], warnings, errors };
-  }
-  if (rootPkg === null || typeof rootPkg !== 'object' || Array.isArray(rootPkg)) {
-    errors.push(
-      diagnostics.SKILLS_INVALID_ROOT_PACKAGE_JSON({
-        path: manifestPath,
-        reason: 'Expected a JSON object',
-      })
-    );
     return { skills: [], remote: [], warnings, errors };
   }
 
@@ -443,7 +438,7 @@ async function discoverNodeModuleSkills(
 
     // The project's own field must be valid; a dependency's only produces warnings
     const problems = declarer.name === '.' ? errors : warnings;
-    const pkg = declarer.dir === cwd ? rootPkg : await readPackageJson(realDir).catch(() => null);
+    const pkg = declarer.name === '.' ? rootPkg : await readPackageJson(realDir).catch(() => null);
     const field = pkg?.skills;
     if (field === undefined) continue;
     if (!Array.isArray(field)) {
