@@ -106,6 +106,16 @@ async function expectCode(promise: Promise<unknown>, code: DiagnosticCode): Prom
 }
 
 describe('diagnostics', () => {
+  it('explains that a Git repository may be missing or private (#3036)', () => {
+    const error = api.diagnostics.SKILLS_GIT_AUTH_FAILED({
+      url: 'https://github.com/owner/repo.git',
+      sshUrl: 'git@github.com:owner/repo.git',
+      host: 'github.com',
+    });
+    expect(error.message).toContain('Check the repository URL');
+    expect(error.message).toContain('private');
+  });
+
   it('keeps the deprecated isDiagnostic working', () => {
     const error = api.diagnostics.SKILLS_GIT_AUTH_FAILED({ url: 'u', host: 'h' });
     expect(api.isDiagnostic(error, 'SKILLS_GIT_CLONE_TIMEOUT', 'SKILLS_GIT_AUTH_FAILED')).toBe(
