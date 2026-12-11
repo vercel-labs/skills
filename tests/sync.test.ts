@@ -6,6 +6,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'fs';
 import { tmpdir } from 'os';
@@ -66,6 +67,55 @@ describe('sync command', () => {
     if (existsSync(testDir)) {
       rmSync(testDir, { recursive: true, force: true });
     }
+  });
+
+  describe('root package.json', () => {
+    it('does nothing on a first sync without a package.json', () => {
+      writeSkill(createPackage('orphan-pkg'), 'orphan-skill');
+
+      const result = runCli(['sync', '-y', '-a', 'claude-code', '--gitignore'], testDir);
+
+      expect(result.exitCode).toBe(0);
+      expect(result.stdout).toContain('No skills found');
+      expect(result.stdout).toContain('Nothing to sync.');
+      for (const path of ['.agents', '.claude', 'skills-lock.json', '.gitignore']) {
+        expect(existsSync(join(testDir, path))).toBe(false);
+      }
+    });
+
+    it('rejects unreadable or non-object root package.json', () => {
+      const manifest = join(realpathSync(testDir), 'package.json');
+      const cases: Array<{ setup: () => void; reason: string; forbidden?: string[] }> = [
+        { setup: () => mkdirSync(manifest), reason: 'EISDIR' },
+        {
+          setup: () => symlinkSync(join(testDir, 'missing'), manifest, 'junction'),
+          reason: 'ENOENT',
+        },
+        { setup: () => writeFileSync(manifest, 'null'), reason: 'expected a JSON object' },
+        { setup: () => writeFileSync(manifest, '[]'), reason: 'expected a JSON object' },
+        {
+          setup: () => writeFileSync(manifest, 'MALFORMED_SECRET_PREFIX=123'),
+          reason: 'invalid JSON',
+          forbidden: ['MALFORMED_SECRET_PREFIX'],
+        },
+      ];
+
+      for (const { setup, reason, forbidden } of cases) {
+        rmSync(manifest, { recursive: true, force: true });
+        setup();
+
+        const result = runCli(['sync', '-y'], testDir);
+
+        expect(result.exitCode).toBe(1);
+        expect(result.stdout).toContain('SKILLS_INVALID_ROOT_PACKAGE_JSON');
+        expect(result.stdout).toContain(manifest);
+        expect(result.stdout).toContain(reason);
+        for (const secret of forbidden ?? []) {
+          expect(result.stdout).not.toContain(secret);
+          expect(result.stderr).not.toContain(secret);
+        }
+      }
+    });
   });
 
   describe('--frozen-lockfile', () => {
@@ -171,6 +221,8 @@ describe('sync command', () => {
   describe('cleanup', () => {
     const sync = (...flags: string[]) =>
       runCli(['sync', '-y', '-a', 'claude-code', ...flags], testDir);
+    const canonical = (name: string) => join(testDir, '.agents', 'skills', name);
+    const readLock = () => JSON.parse(readFileSync(join(testDir, 'skills-lock.json'), 'utf-8'));
 
     /** Install `gone` from `old-lib` and `kept` from `my-lib`, then drop `old-lib`. */
     function syncThenRemoveDependency(...firstSyncFlags: string[]): void {
@@ -181,6 +233,69 @@ describe('sync command', () => {
       sync(...firstSyncFlags);
       declareDeps(['my-lib']);
     }
+
+    it('preserves synced files when root package.json becomes invalid', () => {
+      declareDeps(['my-lib']);
+      const source = join(createPackage('my-lib'), 'skills', 'helper');
+      writeSkill(source, 'helper');
+      const gitignore = join(testDir, '.gitignore');
+      writeFileSync(gitignore, 'node_modules/\n');
+
+      expect(sync('--copy', '--no-remote', '--no-frozen-lockfile').exitCode).toBe(0);
+      const files = [
+        join(canonical('helper'), 'SKILL.md'),
+        join(testDir, '.claude', 'skills', 'helper', 'SKILL.md'),
+        join(source, 'SKILL.md'),
+        join(testDir, 'skills-lock.json'),
+        gitignore,
+      ];
+      const snapshot = () =>
+        files.map((file) => (existsSync(file) ? readFileSync(file, 'utf-8') : null));
+      expect(readLock().skills.helper.sourceType).toBe('node_modules');
+      expect(readFileSync(gitignore, 'utf-8')).toContain('/.claude/skills/helper');
+      const before = snapshot();
+
+      const manifest = join(realpathSync(testDir), 'package.json');
+      writeFileSync(manifest, 'MALFORMED_SECRET_PREFIX={"dependencies":');
+
+      const malformed = sync('--copy', '--no-remote', '--gitignore', '--no-frozen-lockfile');
+
+      expect(malformed.exitCode).toBe(1);
+      expect(malformed.stdout).toContain('SKILLS_INVALID_ROOT_PACKAGE_JSON');
+      expect(malformed.stdout).toContain(manifest);
+      expect(malformed.stdout).toContain('invalid JSON');
+      expect(malformed.stdout).not.toContain('MALFORMED_SECRET_PREFIX');
+      expect(malformed.stderr).not.toContain('MALFORMED_SECRET_PREFIX');
+      expect(malformed.stdout).not.toMatch(/No skills found|no longer provided|Would remove/);
+      expect(snapshot()).toEqual(before);
+
+      const externalDir = join(
+        tmpdir(),
+        `skills-sync-external-${Date.now()}-${Math.random().toString(36).slice(2)}`
+      );
+      mkdirSync(externalDir, { recursive: true });
+      try {
+        const secretFile = join(externalDir, 'secret.env');
+        writeFileSync(secretFile, 'SECRET_SYNC_TOKEN=super-secret-value\n');
+        rmSync(manifest, { force: true });
+        symlinkSync(secretFile, manifest);
+
+        const symlinked = sync('--copy', '--no-remote', '--gitignore', '--no-frozen-lockfile');
+
+        expect(symlinked.exitCode).toBe(1);
+        expect(symlinked.stdout).toContain('SKILLS_INVALID_ROOT_PACKAGE_JSON');
+        expect(symlinked.stdout).toContain(manifest);
+        expect(symlinked.stdout).toContain('symlink target is outside the project directory');
+        expect(symlinked.stdout).not.toContain('SECRET_SYNC_TOKEN');
+        expect(symlinked.stdout).not.toContain('super-secret-value');
+        expect(symlinked.stderr).not.toContain('SECRET_SYNC_TOKEN');
+        expect(symlinked.stderr).not.toContain('super-secret-value');
+        expect(symlinked.stdout).not.toMatch(/No skills found|no longer provided|Would remove/);
+        expect(snapshot()).toEqual(before);
+      } finally {
+        rmSync(externalDir, { recursive: true, force: true });
+      }
+    });
 
     it('removes an unmodified copy sync made in skills/<name>', () => {
       syncThenRemoveDependency('-a', 'openclaw', '--copy');
@@ -455,6 +570,27 @@ describe('sync command', () => {
       writeJson(join(dir, 'package.json'), { name, version: '1.0.0' });
       writeSkill(join(dir, 'skills', skill), skill);
     }
+
+    it('continues past malformed dependency and workspace manifests', () => {
+      writeJson(join(testDir, 'package.json'), {
+        name: 'root',
+        workspaces: ['packages/*'],
+        dependencies: { 'bad-lib': '*', 'good-lib': '*' },
+      });
+      createSkillPackage(join(testDir, 'node_modules', 'good-lib'), 'good-lib', 'skill-a');
+      const badLib = createPackage('bad-lib');
+      writeSkill(join(badLib, 'skills', 'broken'), 'broken');
+      writeFileSync(join(badLib, 'package.json'), '{"dependencies":');
+      const badWorkspace = join(testDir, 'packages', 'bad');
+      mkdirSync(badWorkspace, { recursive: true });
+      writeFileSync(join(badWorkspace, 'package.json'), '[]');
+
+      const result = sync('--recursive');
+
+      expect(result.exitCode).toBe(0);
+      expect(installed('skill-a')).toBe(true);
+      expect(installed('broken')).toBe(false);
+    });
 
     it('reads pnpm workspace packages and their own node_modules', () => {
       writeJson(join(testDir, 'package.json'), { name: 'root' });
