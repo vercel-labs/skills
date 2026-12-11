@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "redirects": [],
+  "hidden": [
+    {
+      "skill": "hu553in/skills/anti-slop-design",
+      "reason": "Removed from hu553in/skills with no replacement.",
+      "evidence": [
+        "https://github.com/hu553in/skills/commit/6e8787e9e6a8ff8b8ea6f813519eaf37df67da8d"
+      ],
+      "verifiedAt": "2026-12-11"
+    },
+    {
+      "skill": "hu553in/skills/human-engineering-chat-updates",
+      "reason": "Removed from hu553in/skills with no replacement.",
+      "evidence": [
+        "https://github.com/hu553in/skills/commit/8b3d40e0bb578d446f99c4c1ddf8c701f1e2cc6d"
+      ],
+      "verifiedAt": "2026-12-11"
+    },
+    {
+      "skill": "hu553in/skills/staged-code-review",
+      "reason": "Removed from hu553in/skills with no replacement.",
+      "evidence": [
+        "https://github.com/hu553in/skills/commit/d36e7c0164419c06fdc94fb746d24efd9993cf49"
+      ],
+      "verifiedAt": "2026-12-11"
+    }
+  ]
+}
