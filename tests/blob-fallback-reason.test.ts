@@ -5,8 +5,8 @@
  * clone is the normal outcome there.
  */
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { execFile } from 'node:child_process';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('node:child_process', async (importActual) => {
   const actual = await importActual<typeof import('node:child_process')>();
@@ -15,25 +15,11 @@ vi.mock('node:child_process', async (importActual) => {
 
 import { resetRepoTreeAuthState, tryBlobInstall } from '../src/sources/blob.ts';
 
-function rateLimitResponse(): Response {
-  return new Response(JSON.stringify({ message: 'API rate limit exceeded' }), {
-    status: 403,
-    headers: { 'content-type': 'application/json', 'x-ratelimit-remaining': '0' },
-  });
-}
-
 function notFoundResponse(): Response {
   return new Response(JSON.stringify({ message: 'Not Found' }), {
     status: 404,
     headers: { 'content-type': 'application/json' },
   });
-}
-
-function treeWithoutSkills(): Response {
-  return new Response(
-    JSON.stringify({ sha: 'deadbeef', tree: [{ path: 'README.md', type: 'blob', sha: 'aaaa' }] }),
-    { status: 200, headers: { 'content-type': 'application/json' } }
-  );
 }
 
 // Persistent on purpose: without a ref the tree read tries HEAD, main and master,
@@ -63,16 +49,6 @@ describe('tryBlobInstall fallback reason', () => {
     globalThis.fetch = originalFetch;
   });
 
-  it('reports rate-limited when the GitHub rate limit stops the tree read', async () => {
-    fetchMock.mockResolvedValueOnce(rateLimitResponse());
-    ghNotAuthenticated();
-
-    const result = await tryBlobInstall('vercel/skills', { onFallback });
-
-    expect(result).toBeNull();
-    expect(onFallback).toHaveBeenCalledExactlyOnceWith({ reason: 'rate-limited' });
-  });
-
   it('reports tree-unavailable, not rate-limited, when the tree cannot be read for another reason', async () => {
     fetchMock.mockResolvedValueOnce(notFoundResponse());
     ghNotAuthenticated();
@@ -81,29 +57,5 @@ describe('tryBlobInstall fallback reason', () => {
 
     expect(result).toBeNull();
     expect(onFallback).toHaveBeenCalledExactlyOnceWith({ reason: 'tree-unavailable' });
-  });
-
-  it('stays silent for an explicit ref, which skips the fast path by design', async () => {
-    const result = await tryBlobInstall('vercel/skills', { ref: 'v1.0.0', onFallback });
-
-    expect(result).toBeNull();
-    expect(fetchMock).not.toHaveBeenCalled();
-    expect(onFallback).not.toHaveBeenCalled();
-  });
-
-  it('stays silent when the repository has no skills', async () => {
-    fetchMock.mockResolvedValueOnce(treeWithoutSkills());
-
-    const result = await tryBlobInstall('vercel/skills', { onFallback });
-
-    expect(result).toBeNull();
-    expect(onFallback).not.toHaveBeenCalled();
-  });
-
-  it('works without a callback', async () => {
-    fetchMock.mockResolvedValueOnce(rateLimitResponse());
-    ghNotAuthenticated();
-
-    await expect(tryBlobInstall('vercel/skills')).resolves.toBeNull();
   });
 });

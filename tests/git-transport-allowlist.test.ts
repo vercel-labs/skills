@@ -1,10 +1,11 @@
 import { execFile } from 'child_process';
 import { existsSync } from 'fs';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { findCloneRoot, markClone, unmarkClone } from '../src/sources/clone-marker.ts';
 import { cleanupTempDir, cloneRepo } from '../src/sources/git.ts';
 
 function runGit(args: string[], env: NodeJS.ProcessEnv): Promise<string> {
@@ -111,6 +112,72 @@ describe('cloneRepo transport allowlist', () => {
     } finally {
       warn.mockRestore();
       await cleanupTempDir(cloneDir);
+    }
+  });
+
+  it('clones successfully when the configured LFS filter executable is unavailable', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'skills-lfs-test-'));
+    tempDirs.push(root);
+    const source = join(root, 'source');
+    const globalConfig = join(root, 'global.gitconfig');
+
+    await runGit(['init', source], process.env);
+    await runGit(['config', 'user.email', 'skills-test@example.com'], {
+      ...process.env,
+      GIT_DIR: join(source, '.git'),
+    });
+    await runGit(['config', 'user.name', 'Skills Test'], {
+      ...process.env,
+      GIT_DIR: join(source, '.git'),
+    });
+    await writeFile(join(source, '.gitattributes'), '*.bin filter=lfs\n');
+    await writeFile(join(source, 'asset.bin'), 'not-an-lfs-pointer\n');
+    await runGit(['-C', source, 'add', '.'], process.env);
+    await runGit(['-C', source, 'commit', '-m', 'fixture'], process.env);
+    const expectedContents = await runGit(['-C', source, 'show', 'HEAD:asset.bin'], process.env);
+
+    await writeFile(
+      globalConfig,
+      `[filter "lfs"]\n  required = true\n  smudge = skills-test-missing-lfs smudge -- %f\n  clean = skills-test-missing-lfs clean -- %f\n  process = skills-test-missing-lfs filter-process\n`
+    );
+    vi.stubEnv('GIT_CONFIG_COUNT', '1');
+    vi.stubEnv('GIT_CONFIG_KEY_0', 'credential.helper');
+    vi.stubEnv('GIT_CONFIG_VALUE_0', '');
+    vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1');
+    vi.stubEnv('GIT_CONFIG_GLOBAL', globalConfig);
+    vi.stubEnv('EDITOR', 'false');
+    vi.stubEnv('PAGER', 'cat');
+
+    try {
+      const cloneDir = await cloneRepo(source);
+      tempDirs.push(cloneDir);
+
+      const actualContents = await readFile(join(cloneDir, 'asset.bin'), 'utf8');
+      expect(actualContents.replaceAll('\r\n', '\n')).toBe(
+        expectedContents.replaceAll('\r\n', '\n')
+      );
+      await cleanupTempDir(cloneDir);
+      tempDirs.splice(tempDirs.indexOf(cloneDir), 1);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  }, 20_000);
+
+  it('findCloneRoot walks past submodule .git files and returns null after unmarking', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'skills-clone-root-'));
+    tempDirs.push(root);
+    await mkdir(join(root, '.git'));
+    await mkdir(join(root, 'skills', 'a'), { recursive: true });
+    await mkdir(join(root, 'vendor', 'lib'), { recursive: true });
+    await writeFile(join(root, 'vendor', 'lib', '.git'), 'gitdir: ../../.git/modules/lib\n');
+
+    await markClone(root);
+    try {
+      expect(await findCloneRoot(join(root, 'vendor', 'lib'))).toBe(await realpath(root));
+      await unmarkClone(root);
+      expect(await findCloneRoot(join(root, 'skills', 'a'))).toBeNull();
+    } finally {
+      await unmarkClone(root);
     }
   });
 });
