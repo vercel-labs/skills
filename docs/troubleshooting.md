@@ -32,7 +32,7 @@ npx skills config set wellKnown.maxIndexSize 8MiB
 | ------------------------- | -------------------------------------------------------------------------- |
 | `INSTALL_INTERNAL_SKILLS` | Set to `1` or `true` to show and install skills marked as `internal: true` |
 | `SKILLS_CONFIG`           | Load a single explicit YAML config file instead of local/global discovery  |
-| `SKILLS_NO_CONFIG`        | Set to `1` or `true` to ignore local and global YAML config files          |
+| `SKILLS_NO_CONFIG`        | Set to `1` or `true` to ignore all YAML config files                       |
 | `DISABLE_TELEMETRY`       | Set to disable anonymous usage telemetry                                   |
 | `DO_NOT_TRACK`            | Alternative way to disable telemetry                                       |
 | `GITHUB_TOKEN`            | Optional explicit token for authenticated GitHub API requests              |

@@ -130,8 +130,11 @@ export function fetchGitHubRepoInfo(owner: string, repo: string, options?: { fre
     if (cache.get(key) === promise) cache.delete(key);
   };
   // Outside a cache scope, only deduplicate in-flight requests. Inside one,
-  // still evict null results so transient HTTP or network errors can retry.
-  void promise.then(scopedCache ? (info) => info === null && evict() : evict, evict);
+  // still evict null/unknown results so transient HTTP or network errors can retry.
+  void promise.then(
+    scopedCache ? (info) => (info === null || info.private === null) && evict() : evict,
+    evict
+  );
 
   return promise;
 }

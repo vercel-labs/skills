@@ -22,14 +22,7 @@ export async function loadCliConfig(
   } = {}
 ): Promise<LoadedConfigInternal> {
   const noConfig = options.noConfig || args.includes('--no-config');
-  const loaded = noConfig
-    ? await loadConfigLayers({
-        cwd: options.cwd,
-        local: false,
-        global: false,
-        env: true,
-      })
-    : await loadConfigLayers({ cwd: options.cwd });
+  const loaded = await loadConfigLayers({ cwd: options.cwd, disableFiles: noConfig });
 
   applyRuntimeConfig(loaded.config, {
     noTelemetry: options.noTelemetry || args.includes('--no-telemetry'),

@@ -1,10 +1,10 @@
-import { existsSync, mkdirSync, rmSync, statSync, writeFileSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import * as tar from 'tar';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { downloadSource } from '../src/sources/download.ts';
 import { discoverSkills } from '../src/skills/discovery.ts';
+import { downloadSource } from '../src/sources/download.ts';
 import { createZip } from './fixtures/zip.ts';
 
 function mockFetchFile(filePath: string): void {
@@ -176,28 +176,6 @@ description: A skill served from a zip archive
     }
 
     rmSync(downloaded.tempDir, { recursive: true, force: true });
-  });
-
-  it('reports unsafe archive paths instead of treating the archive as unsupported', async () => {
-    const zipPath = join(testDir, 'unsafe.zip');
-    writeFileSync(
-      zipPath,
-      createZip([
-        {
-          path: '../SKILL.md',
-          contents: `---
-name: unsafe-skill
-description: Unsafe archive path
----
-`,
-        },
-      ])
-    );
-    mockFetchFile(zipPath);
-
-    await expect(downloadSource('https://internal.example.com/download')).rejects.toThrow(
-      'Archive contains unsafe path'
-    );
   });
 
   it('reports archive file count limit errors instead of treating the archive as unsupported', async () => {

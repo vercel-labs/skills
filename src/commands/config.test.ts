@@ -1,12 +1,4 @@
-import {
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from 'fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -146,37 +138,31 @@ describe('skills config CLI & integration', () => {
     expect(res.stderr).toContain('SKILLS_CONFIG_UNKNOWN_KEY');
   });
 
-  it('applies local config defaults to `skills add` and lets CLI flags override them', () => {
-    mkdirSync(join(projectDir, '.claude'), { recursive: true });
-    mkdirSync(join(projectDir, '.cursor'), { recursive: true });
+  it('skips explicit SKILLS_CONFIG with --no-config while honoring curated env overrides', () => {
+    const path = join(root, 'custom.yaml');
+    writeFileSync(path, 'mode: [\n');
+
+    const malformed = cli(['list', '--json'], { SKILLS_CONFIG: path });
+    expect(malformed.exitCode).toBe(1);
+    expect(malformed.stderr).toContain('SKILLS_CONFIG_PARSE_ERROR');
+
+    const skipped = cli(['list', '--json', '--no-config'], { SKILLS_CONFIG: path });
+    expect(skipped.exitCode).toBe(0);
+    expect(skipped.stdout.trim()).toBe('[]');
+    expect(skipped.stderr).toBe('');
+
+    writeFileSync(path, 'agents:\n  include: [claude-code]\n');
     writeFileSync(
-      join(projectDir, 'skills.config.yaml'),
-      [
-        'mode: copy',
-        'lockfile: false',
-        'agents:',
-        '  include: [claude-code, cursor]',
-        '  default: [claude-code]',
-      ].join('\n')
+      join(skillSourceDir, 'skills', 'demo-skill', 'SKILL.md'),
+      '---\nname: demo-skill\ndescription: Demo skill for config tests\nmetadata:\n  internal: true\n---\n'
     );
 
-    // 1. Disallowed agent is rejected by config.agents.include
-    const disallowed = cli(['add', skillSourceDir, '-a', 'windsurf', '-y']);
-    expect(disallowed.exitCode).toBe(1);
-    expect(disallowed.stderr + disallowed.stdout).toContain('SKILLS_AGENT_NOT_ALLOWED');
-
-    // 2. Default agents + copy mode + lockfile: false apply automatically
-    const installed = cli(['add', skillSourceDir, '-y']);
+    const installed = cli(['add', skillSourceDir, '-a', 'universal', '-y', '--no-config'], {
+      SKILLS_CONFIG: path,
+      INSTALL_INTERNAL_SKILLS: '1',
+    });
     expect(installed.exitCode).toBe(0);
-    const claudeSkillPath = join(projectDir, '.claude', 'skills', 'demo-skill');
-    expect(existsSync(join(claudeSkillPath, 'SKILL.md'))).toBe(true);
-    expect(lstatSync(claudeSkillPath).isSymbolicLink()).toBe(false);
-    expect(existsSync(join(projectDir, 'skills-lock.json'))).toBe(false);
-
-    // 3. --no-config bypasses skills.config.yaml so lockfile is written
-    const noConfig = cli(['add', skillSourceDir, '-a', 'claude-code', '-y', '--no-config']);
-    expect(noConfig.exitCode).toBe(0);
-    expect(existsSync(join(projectDir, 'skills-lock.json'))).toBe(true);
+    expect(existsSync(join(projectDir, '.agents', 'skills', 'demo-skill', 'SKILL.md'))).toBe(true);
   });
 
   it('applies global scope: global to `skills add` and `skills list`, overridden by -p', () => {

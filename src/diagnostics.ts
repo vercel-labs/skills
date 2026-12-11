@@ -45,7 +45,7 @@ const closestAgents = (name: string, valid: string[]) => {
 /**
  * Codes are `SKILLS_<WHAT_WENT_WRONG>` and permanent: never rename or reuse
  * one. Entries are grouped by area: command line, sources and skill selection,
- * download, archive, install, package.json "skills" field, Notion,
+ * download, archive, install, package.json, Notion,
  * `skills use`, internal. Groups that callers match as a whole get their own
  * catalog below, so `catalog.is(error)` checks the group.
  */
@@ -315,6 +315,10 @@ const baseDiagnostics = defineDiagnostics({
       fix: 'Install from the folder that SKILL.md links to, or make SKILL.md a real file in the skill folder',
     },
 
+    SKILLS_INVALID_ROOT_PACKAGE_JSON: {
+      why: (p: { path: string; reason: string }) =>
+        `Cannot load ${sanitizeMetadata(p.path)}: ${sanitizeMetadata(p.reason)}`,
+    },
     SKILLS_PACKAGE_SKILLS_NOT_ARRAY: {
       why: 'package.json: "skills" must be an array',
     },
