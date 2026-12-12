@@ -47,6 +47,7 @@ import {
 } from '../../skills/discovery.ts';
 import {
   fetchRepoTree,
+  fetchTreeSkillFrontmatter,
   findSkillMdPaths,
   getSkillFolderHashFromTree,
   type RepoTree,
@@ -1251,13 +1252,18 @@ function printNewGitSkillsTip(source: string, newSkills: string[], isGlobal: boo
   );
 }
 
-/** New skills in a GitHub repo tree that `--discover` could install. */
-function findNewGitHubTreeSkills(
+/**
+ * New skills in a GitHub repo tree that `--discover` could install.
+ * Each pending candidate's SKILL.md is read at the tree's commit so the tip applies
+ * the same eligibility rules as discovery (declared name, `metadata.internal`).
+ * A candidate whose metadata cannot be read is left out rather than guessed.
+ */
+async function findNewGitHubTreeSkills(
   tree: RepoTree,
   entry: SkillLockEntry,
   locks: LockMap<SkillLockEntry>,
   onDisk: ReadonlySet<string>
-): string[] {
+): Promise<string[]> {
   const { placements, lockedNames, lockedSourcePaths } = trackedSourceNewSkillContext(
     entry,
     locks,
@@ -1274,7 +1280,7 @@ function findNewGitHubTreeSkills(
     return lockedPaths.has('skill.md') ? [] : [''];
   }
 
-  // Folder names stand in for frontmatter names, which this path does not fetch.
+  // Folder names of tracked skills stand in for their frontmatter names.
   const knownNames = new Set<string>([
     ...lockedNames,
     ...[...onDisk].map(sanitizeName),
@@ -1286,7 +1292,10 @@ function findNewGitHubTreeSkills(
   const hasProjectLock = tree.tree.some(
     (item) => item.type === 'blob' && item.path === 'skills-lock.json'
   );
-  const found: string[] = [];
+  const blobShas = new Map(
+    tree.tree.filter((item) => item.type === 'blob').map((item) => [item.path, item.sha])
+  );
+  const pending: Array<{ blobSha: string | undefined }> = [];
   for (const skillPath of skillPaths) {
     const normalized = skillPath.replaceAll('\\', '/');
     if (lockedPaths.has(normalized.toLowerCase())) continue;
@@ -1296,11 +1305,28 @@ function findNewGitHubTreeSkills(
     ) {
       continue;
     }
-    const name = basename(dirname(normalized));
-    const key = sanitizeName(name);
+    const folderName = basename(dirname(normalized));
+    // Cheap pre-filter: a folder already tracked or installed under its name is not new.
+    if (knownNames.has(sanitizeName(folderName))) continue;
+    pending.push({ blobSha: blobShas.get(skillPath) });
+  }
+  if (pending.length === 0) return [];
+
+  const frontmatters = await mapConcurrent(
+    pending,
+    ({ blobSha }) =>
+      blobSha
+        ? fetchTreeSkillFrontmatter(entry.source, blobSha, getGitHubToken).catch(() => null)
+        : Promise.resolve(null),
+    httpConcurrency()
+  );
+  const found: string[] = [];
+  for (const frontmatter of frontmatters) {
+    if (!frontmatter || isInternalSkill(frontmatter.metadata)) continue;
+    const key = sanitizeName(frontmatter.name);
     if (knownNames.has(key)) continue;
     knownNames.add(key);
-    found.push(name);
+    found.push(frontmatter.name);
   }
   return found;
 }
@@ -2140,7 +2166,7 @@ async function updateScopeSkills(
         }
       }
       if (!options.discover) {
-        const newSkills = findNewGitHubTreeSkills(
+        const newSkills = await findNewGitHubTreeSkills(
           checkout.tree,
           firstEntry as SkillLockEntry,
           currentLocks as LockMap<SkillLockEntry>,
