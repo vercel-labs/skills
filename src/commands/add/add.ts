@@ -12,6 +12,7 @@ import {
 import { pc } from '../../ui/color.ts';
 import { kebabToTitle } from '../../ui/format.ts';
 import { existsSync } from 'fs';
+import { basename, dirname, relative } from 'path';
 import {
   getOwnerRepo,
   lookupGitHubRepo,
@@ -24,6 +25,7 @@ import { diagnostics, formatError, gitCloneDiagnostics } from '../../diagnostics
 import {
   filterSkillsForAdd,
   getSkillDisplayName,
+  isInternalSkill,
   matchSkillExclusions,
   shouldInstallInternalSkills,
   splitExcludePatterns,
@@ -99,17 +101,38 @@ export interface AddOptions {
 function selectAddSkills(
   discovered: Skill[],
   requested: string[],
-  exclusions: readonly string[] | undefined
+  exclusions: readonly string[] | undefined,
+  rootDir?: string
 ) {
+  // Only resolve folders after discovery has retried missing names at full depth.
+  // The source root itself may be a randomly named checkout.
+  function folderMatch(selector: string): Skill[] {
+    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(selector)) return [];
+    const matches = discovered.filter((skill) => {
+      // Snapshot candidates carry the repo-relative file path before download.
+      if ('repoPath' in skill && typeof skill.repoPath === 'string') {
+        return basename(dirname(skill.repoPath)) === selector;
+      }
+      return rootDir && basename(skill.path) === selector && relative(rootDir, skill.path) !== '';
+    });
+    const [skill] = matches;
+    return matches.length === 1 && skill && !isInternalSkill(skill.metadata) ? [skill] : [];
+  }
+
   const excluded = matchSkillExclusions(discovered, exclusions, (skill) => [
     getSkillDisplayName(skill),
   ]);
+  for (const pattern of exclusions ?? []) {
+    const [skill] = folderMatch(pattern);
+    if (skill && filterSkillsForAdd(discovered, [pattern]).length === 0) excluded.add(skill);
+  }
   const available = discovered.filter((skill) => !excluded.has(skill));
   const included = new Set<Skill>();
   const skipped: Array<{ name: string; excluded: boolean }> = [];
   for (const name of requested) {
     // Resolve exact matches and slug fallback against the complete source.
-    const matches = filterSkillsForAdd(discovered, [name]);
+    const named = filterSkillsForAdd(discovered, [name]);
+    const matches = named.length ? named : folderMatch(name);
     const kept = matches.filter((skill) => !excluded.has(skill));
     for (const skill of kept) included.add(skill);
     if (kept.length === 0) skipped.push({ name, excluded: matches.length > 0 });
@@ -397,8 +420,8 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
     }
 
     const requested = options.skill?.includes('*') ? [] : (options.skill ?? []);
-    const select = (skills: Skill[]) =>
-      selectAddSkills(skills, options.list ? [] : requested, options.exclude);
+    const select = (skills: Skill[], rootDir?: string) =>
+      selectAddSkills(skills, options.list ? [] : requested, options.exclude, rootDir);
     let snapshotSelection: ReturnType<typeof selectAddSkills> | undefined;
     const resolved = await pipeline.resolveSkills(
       parsed,
@@ -429,7 +452,8 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
       await failAndExit(diagnostics.SKILLS_NO_VALID_SKILLS(), true);
     }
 
-    const selection = snapshot ?? select(discoveredSkills);
+    const selection =
+      snapshot ?? select(discoveredSkills, resolved.downloads ? undefined : resolved.rootDir);
     const { available: skills, skipped } = selection;
     if (skills.length === 0 && (options.list || requested.length === 0)) {
       spinner.stop('All discovered skills were excluded');

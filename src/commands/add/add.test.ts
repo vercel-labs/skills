@@ -52,13 +52,16 @@ describe('add command', () => {
     }
   });
 
+  function writeSkillMd(dir: string, name: string, extra = '') {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'SKILL.md'), `---\nname: '${name}'\ndescription: Test\n${extra}---\n`);
+  }
+
   function createSkillFixture(names: string[]) {
     const sourceDir = join(testDir, 'source');
     const projectDir = join(testDir, 'project');
     for (const [index, name] of names.entries()) {
-      const dir = join(sourceDir, 'skills', `candidate-${index}`);
-      mkdirSync(dir, { recursive: true });
-      writeFileSync(join(dir, 'SKILL.md'), `---\nname: '${name}'\ndescription: Test\n---\n`);
+      writeSkillMd(join(sourceDir, 'skills', `candidate-${index}`), name);
     }
     mkdirSync(projectDir, { recursive: true });
     return { sourceDir, projectDir };
@@ -203,6 +206,68 @@ describe('add command', () => {
       { name: 'foo bar', status: 'skipped', reason: 'Excluded by --exclude' },
     ]);
     expect(existsSync(join(projectDir, 'skills-lock.json'))).toBe(false);
+  });
+
+  it.each([
+    [['--skill', 'candidate-0', '--exclude', 'candidate-*']],
+    [['--exclude', 'candidate-1']],
+  ])('matches a literal skill folder but installs under the skill name: %j', (selection) => {
+    const { sourceDir, projectDir } = createSkillFixture(['Team Alpha', 'Team Beta']);
+
+    const result = runCli(
+      ['add', sourceDir, ...selection, '--agent', 'universal', '-y'],
+      projectDir
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(existsSync(join(projectDir, '.agents/skills/team-alpha/SKILL.md'))).toBe(true);
+    expect(existsSync(join(projectDir, '.agents/skills/candidate-0'))).toBe(false);
+    const lock = JSON.parse(readFileSync(join(projectDir, 'skills-lock.json'), 'utf8'));
+    expect(Object.keys(lock.skills)).toEqual(['Team Alpha']);
+  });
+
+  it.each(['candidate-0', 'Candidate 0'])(
+    'prefers the deeper skill named %s over a folder match, even when excluded',
+    (name) => {
+      const { sourceDir, projectDir } = createSkillFixture(['Team Alpha']);
+      writeSkillMd(join(sourceDir, 'packages/nested/named'), name);
+      const selection = ['--skill', 'candidate-0', '--exclude', 'candidate?0', '--json'];
+
+      const result = runCli(['add', sourceDir, ...selection, '-a', 'universal', '-y'], projectDir);
+
+      expect(JSON.parse(result.stdout)).toEqual([
+        { name: 'candidate-0', status: 'skipped', reason: 'Excluded by --exclude' },
+      ]);
+    }
+  );
+
+  it('does not select or exclude by a folder name that two skills share', () => {
+    const { sourceDir, projectDir } = createSkillFixture(['Team Alpha']);
+    writeSkillMd(join(sourceDir, 'packages/nested/candidate-0'), 'Team Beta');
+    const args = ['--skill', 'candidate-0', 'Team Alpha', '--exclude', 'candidate-0', '--json'];
+
+    const result = runCli(['add', sourceDir, ...args, '-a', 'universal', '-y'], projectDir);
+
+    expect(result.exitCode).toBe(1);
+    expect(JSON.parse(result.stdout)).toEqual([
+      { name: 'candidate-0', status: 'skipped', reason: 'No matching skill found in source' },
+      expect.objectContaining({ name: 'Team Alpha', status: 'installed' }),
+    ]);
+  });
+
+  it('never matches folders of internal skills, by glob, or in another case', () => {
+    const { sourceDir, projectDir } = createSkillFixture(['Secret', 'Team Beta']);
+    const internal = 'metadata:\n  internal: true\n';
+    writeSkillMd(join(sourceDir, 'skills/candidate-0'), 'Secret', internal);
+    const selectors = ['candidate-0', 'candidate-*', 'CANDIDATE-1'];
+
+    const result = runCli(['add', sourceDir, '-y', '--json', '--skill', ...selectors], projectDir);
+
+    expect(result.exitCode).toBe(1);
+    const reason = 'No matching skill found in source';
+    expect(JSON.parse(result.stdout)).toEqual(
+      selectors.map((name) => ({ name, status: 'skipped', reason }))
+    );
   });
 
   it('excludes only the literal skill when an exclusion also looks like a glob', () => {

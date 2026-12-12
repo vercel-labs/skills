@@ -188,6 +188,7 @@ describe('GitHub snapshot downloads with exclusions', () => {
     { source: SOURCE + '@alpha', skill: undefined, exclude: 'beta', installed: ['alpha'] },
     { source: SOURCE, skill: ['alpha'], exclude: 'beta', installed: ['alpha'] },
     { source: SOURCE + '@a*', skill: undefined, exclude: 'beta', installed: ['alpha'] },
+    { source: SOURCE, skill: ['alpha', 'core[api]'], exclude: 'coreapi', installed: ['alpha'] },
     { source: SOURCE + '@corea', skill: undefined, exclude: 'core[api]', installed: ['corea'] },
     {
       source: SOURCE,
