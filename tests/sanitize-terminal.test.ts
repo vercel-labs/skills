@@ -93,3 +93,51 @@ describe('terminal sinks', () => {
     expect(sanitizeName('代码 \u0301审查')).toBe('代码-审查');
   });
 });
+
+describe('sanitizeName on pathological input', () => {
+  // The expression sanitizeName used before the trim became index based
+  const referenceTrim = (value: string) => value.replace(/^[.\-]+|[.\-]+$/g, '');
+  const referenceSanitize = (name: string) =>
+    referenceTrim(
+      name
+        .toLowerCase()
+        .normalize('NFC')
+        .replace(/[^a-z0-9._]+/g, '-')
+    ).substring(0, 255);
+
+  it('trims leading and trailing dots and hyphens exactly as before', () => {
+    const alphabet = ['a', '.', '-', '_', ' '];
+    let inputs = [''];
+    for (let length = 0; length < 6; length++) {
+      inputs = inputs.flatMap((prefix) => alphabet.map((char) => prefix + char));
+      for (const input of inputs) {
+        // Only names with an ASCII letter or digit skip the non-ASCII fallback
+        if (/[a-z0-9]/.test(input)) expect(sanitizeName(input)).toBe(referenceSanitize(input));
+      }
+    }
+    expect(sanitizeName('..a.b..')).toBe('a.b');
+    expect(sanitizeName('-.-a_b-.-')).toBe('a_b');
+    expect(sanitizeName('...')).toBe('unnamed-skill');
+  });
+
+  it('handles a long run of dots between letters in linear time', () => {
+    const name = 'a' + '.'.repeat(100_000) + 'b';
+    const start = performance.now();
+    const result = sanitizeName(name);
+    const elapsedMs = performance.now() - start;
+
+    expect(result).toBe('a' + '.'.repeat(254));
+    // Quadratic matching took about 15 seconds here; the bound is deliberately loose
+    expect(elapsedMs).toBeLessThan(1000);
+  });
+
+  it('handles long alternating dot and hyphen runs in linear time', () => {
+    const name = 'a' + '.-'.repeat(50_000) + 'b';
+    const start = performance.now();
+    const result = sanitizeName(name);
+    const elapsedMs = performance.now() - start;
+
+    expect(result).toBe('a' + '.-'.repeat(127));
+    expect(elapsedMs).toBeLessThan(1000);
+  });
+});
