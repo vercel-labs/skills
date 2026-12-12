@@ -13,7 +13,8 @@ import {
   type InstallMode,
 } from '../../agents/installer.ts';
 import { agents, isUniversalAgent, readsCanonicalGlobally } from '../../agents/definitions.ts';
-import type { Skill, AgentType } from '../../types.ts';
+import { getGitHubToken } from '../../lock/global.ts';
+import type { Skill, AgentType, Spinner } from '../../types.ts';
 import { getUpdateNotice } from '../update/notice.ts';
 import { targetDisplayName, targetKey, type InstallTarget } from './targets.ts';
 import type { TargetInstallResult } from './pipeline.ts';
@@ -345,6 +346,16 @@ export function showSkillList(entries: SkillListEntry[], outroMessage: string): 
   }
   console.log();
   p.outro(outroMessage);
+}
+
+export function reportBlobRateLimit(spinner: Spinner): void {
+  const warning = pc.yellow('GitHub API rate limit reached, falling back to git clone (slower)');
+  if (isQuiet()) p.log.warn(warning);
+  else spinner.stop(warning);
+  // An explicit token was already tried before falling back.
+  if (!getGitHubToken()) {
+    diagnosticDetail(pc.dim('Tip: run `gh auth login` or set GITHUB_TOKEN to use the fast path.'));
+  }
 }
 
 /**

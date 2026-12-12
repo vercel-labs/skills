@@ -407,6 +407,7 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
         fullDepth: options.fullDepth,
         requestedSkills: options.skill,
         cliSkillPatterns: true,
+        onBlobRateLimit: output.reportBlobRateLimit,
         selectBlobSkills: options.exclude?.length
           ? (candidates) => {
               snapshotSelection = select(candidates);

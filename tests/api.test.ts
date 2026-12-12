@@ -647,6 +647,45 @@ describe('symlinks', () => {
 });
 
 describe('git sources', { timeout: 30000 }, () => {
+  it('keeps the API silent when a GitHub rate limit forces a clone', async () => {
+    const sourceName = 'vercel-labs/agent-skills';
+    const repo = gitRepo(source);
+    const blob = await import('../src/sources/blob.ts');
+    const git = await import('../src/sources/git.ts');
+    const { cloneRepo } = git;
+    vi.spyOn(blob, 'fetchRepoInfo').mockResolvedValue(null);
+    vi.spyOn(blob, 'tryBlobInstall').mockImplementation(async (_, options) => {
+      options?.onFallback?.({ reason: 'rate-limited' });
+      return null;
+    });
+    vi.spyOn(git, 'cloneRepo').mockImplementation(() => cloneRepo(repo.url));
+    vi.stubEnv('GITHUB_TOKEN', undefined);
+    vi.stubEnv('GH_TOKEN', undefined);
+    const stdout = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+    const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+
+    try {
+      const handle = await api.resolveSource(sourceName, { cwd });
+      await handle.dispose();
+      expect(handle.source.commit).toBe(repo.sha);
+
+      const onWarning = vi.fn();
+      const result = await api.installSkills(sourceName, {
+        cwd,
+        agents: ['universal'],
+        skills: ['alpha'],
+        onWarning,
+      });
+      expect(result.installed).toMatchObject([{ skill: 'alpha' }]);
+      expect(onWarning).not.toHaveBeenCalled();
+      expect(stdout).not.toHaveBeenCalled();
+      expect(stderr).not.toHaveBeenCalled();
+    } finally {
+      vi.restoreAllMocks();
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('classifies fetch failures and keeps the original error', async () => {
     const repo = gitRepo(source);
     await expectCode(
