@@ -98,6 +98,12 @@ with `exclude` in `skills.config.yaml` or `~/.config/skills/config.yaml`; CLI
 config overrides global config per key). Pass `--no-config` to ignore config
 exclusions for a single run.
 
+For local directories and Git repositories, `--skill` and `--exclude` try
+exact and normalized skill names first. If neither matches, a literal lowercase
+slug like `team-review` can match a single discovered, non-internal skill in a
+subfolder named `team-review`. Globs still match skill names only. Installation
+and lockfiles keep the skill's declared name.
+
 ### Examples
 
 ```bash
