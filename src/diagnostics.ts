@@ -319,6 +319,11 @@ const baseDiagnostics = defineDiagnostics({
       why: (p: { path: string; reason: string }) =>
         `Cannot load ${sanitizeMetadata(p.path)}: ${sanitizeMetadata(p.reason)}`,
     },
+    SKILLS_INVALID_PACKAGE_JSON: {
+      why: (p: { path: string; reason: string }) =>
+        `Cannot load ${sanitizeMetadata(p.path)}: ${sanitizeMetadata(p.reason)}`,
+      fix: 'Fix or reinstall the package; skills synced earlier from it are kept until then',
+    },
     SKILLS_PACKAGE_SKILLS_NOT_ARRAY: {
       why: 'package.json: "skills" must be an array',
     },
