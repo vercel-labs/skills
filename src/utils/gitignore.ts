@@ -178,6 +178,67 @@ function isUnescapedAt(str: string, index: number): boolean {
   return backslashes % 2 === 0;
 }
 
+const escapeClassChar = (char: string) => (/[\\\]^-]/.test(char) ? `\\${char}` : char);
+
+// The ASCII-only named classes git accepts inside a bracket expression.
+const POSIX_CLASSES = new Map([
+  ['alnum', 'a-zA-Z0-9'],
+  ['alpha', 'a-zA-Z'],
+  ['blank', ' \\t'],
+  ['cntrl', '\\x00-\\x1f\\x7f'],
+  ['digit', '0-9'],
+  ['graph', '\\x21-\\x7e'],
+  ['lower', 'a-z'],
+  ['print', '\\x20-\\x7e'],
+  ['punct', '\\x21-\\x2f\\x3a-\\x40\\x5b-\\x60\\x7b-\\x7e'],
+  ['space', ' \\t\\n\\r'],
+  ['upper', 'A-Z'],
+  ['xdigit', '0-9a-fA-F'],
+]);
+
+/**
+ * Convert the bracket expression starting at `start` into a RegExp fragment,
+ * or `null` when it is never closed. Its body is re-emitted item by item
+ * because glob and RegExp classes disagree: a leading `]` is literal, `\x` is
+ * always the literal `x`, `[:name:]` is a named class, and a range that runs
+ * backwards matches only its first character instead of being an error.
+ */
+function bracketToRegex(pattern: string, start: number): { regex: string; end: number } | null {
+  const negated = pattern[start + 1] === '!' || pattern[start + 1] === '^';
+  let cursor = start + 1 + (negated ? 1 : 0);
+  let body = '';
+  let valid = true;
+
+  for (let first = true; pattern[cursor] !== ']' || first; first = false) {
+    if (cursor >= pattern.length) return null;
+
+    // `[:name:]` runs up to the next `]`, which must directly follow a `:`.
+    const classEnd = pattern.startsWith('[:', cursor) ? pattern.indexOf(']', cursor + 2) : -1;
+    if (classEnd > cursor + 2 && pattern[classEnd - 1] === ':') {
+      const named = POSIX_CLASSES.get(pattern.slice(cursor + 2, classEnd - 1));
+      if (named === undefined) valid = false;
+      else body += named;
+      cursor = classEnd + 1;
+      continue;
+    }
+
+    if (pattern[cursor] === '\\' && ++cursor >= pattern.length) return null;
+    const low = pattern[cursor++]!;
+    body += escapeClassChar(low);
+
+    if (pattern[cursor] === '-' && cursor + 1 < pattern.length && pattern[cursor + 1] !== ']') {
+      cursor++;
+      if (pattern[cursor] === '\\' && ++cursor >= pattern.length) return null;
+      const high = pattern[cursor++]!;
+      if (low <= high) body += `-${escapeClassChar(high)}`;
+    }
+  }
+
+  // git gives up on a pattern that names an unknown class.
+  const regex = valid ? `(?!/)[${negated ? '^' : ''}${body}]` : '(?!)';
+  return { regex, end: cursor + 1 };
+}
+
 /**
  * Convert a single gitignore pattern (after `!`, trailing `/`, and leading `/`
  * stripping) into a RegExp body matching POSIX paths.
@@ -212,29 +273,13 @@ function globToRegexBody(pattern: string): string {
       result += '[^/]';
       index++;
     } else if (pattern[index] === '[') {
-      // Find closing `]` (a `]` immediately after `[` or `[!`/`[^` is literal).
-      const negated = pattern[index + 1] === '!' || pattern[index + 1] === '^';
-      let cursor = index + 1 + (negated ? 1 : 0);
-      if (pattern[cursor] === ']') cursor++;
-
-      let closeIndex = -1;
-      for (; cursor < pattern.length && closeIndex === -1; cursor++) {
-        if (pattern[cursor] === '\\' && cursor + 1 < pattern.length) {
-          cursor++;
-        } else if (pattern[cursor] === ']') {
-          closeIndex = cursor;
-        }
-      }
-
-      if (closeIndex === -1) {
+      const bracket = bracketToRegex(pattern, index);
+      if (bracket === null) {
         result += '\\[';
         index++;
       } else {
-        const inner = pattern
-          .slice(index + 1 + (negated ? 1 : 0), closeIndex)
-          .replace(/\//g, '\\/');
-        result += negated ? `(?!/)(?:[^${inner}])` : `(?!/)[${inner}]`;
-        index = closeIndex + 1;
+        result += bracket.regex;
+        index = bracket.end;
       }
     } else {
       result += escapeRegexChar(pattern[index++]!);
