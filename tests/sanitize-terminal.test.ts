@@ -86,6 +86,17 @@ describe('terminal sinks', () => {
     expect(elapsedMs).toBeLessThan(500);
   });
 
+  it('trims a long run of dots in a skill name in linear time', () => {
+    const name = `a${'.'.repeat(60_000)}b`;
+    const start = performance.now();
+    const sanitized = sanitizeName(name);
+    const elapsedMs = performance.now() - start;
+
+    expect(sanitized).toBe(name.slice(0, 255));
+    expect(sanitizeName(`...a${'.'.repeat(1_000)}...`)).toBe('a');
+    expect(elapsedMs).toBeLessThan(500);
+  }, 30_000);
+
   it('drops unattached combining marks in sanitizeName and falls back when nothing else remains', () => {
     expect(sanitizeName('\u0301')).toBe('unnamed-skill');
     expect(sanitizeName('\u0301-\u0302')).toBe('unnamed-skill');
