@@ -297,6 +297,68 @@ describe('sync command', () => {
       }
     });
 
+    it('keeps synced skills when a dependency package.json becomes invalid', () => {
+      declareDeps(['dep-a']);
+      const depA = createPackage('dep-a');
+      writeSkill(join(depA, 'skills', 'dep-skill'), 'dep-skill');
+      expect(sync('--copy', '--no-remote').exitCode).toBe(0);
+      expect(readLock().skills['dep-skill'].source).toBe('dep-a');
+
+      const manifest = join(depA, 'package.json');
+      writeFileSync(manifest, '{"name":"dep-a","vers');
+
+      const result = sync('--copy', '--no-remote');
+
+      expect(result.exitCode).toBe(0);
+      expect(result.stdout).toContain('SKILLS_INVALID_PACKAGE_JSON');
+      expect(result.stdout).toContain(manifest);
+      expect(result.stdout).toContain('invalid JSON');
+      expect(result.stdout).not.toMatch(/no longer provided|Would remove/);
+      expect(existsSync(join(testDir, '.claude', 'skills', 'dep-skill', 'SKILL.md'))).toBe(true);
+      expect(readLock().skills['dep-skill'].source).toBe('dep-a');
+
+      // Once the manifest is repaired, cleanup works again
+      writeFileSync(manifest, JSON.stringify({ name: 'dep-a', version: '1.0.0' }));
+      rmSync(join(depA, 'skills'), { recursive: true });
+      sync('--copy', '--no-remote');
+      expect(existsSync(join(testDir, '.claude', 'skills', 'dep-skill'))).toBe(false);
+      expect(readLock().skills).toEqual({});
+    });
+
+    it('keeps synced skills when a workspace package.json becomes invalid', () => {
+      writeFileSync(
+        join(testDir, 'package.json'),
+        JSON.stringify({ name: 'root', workspaces: ['packages/*'] })
+      );
+      const workspace = join(testDir, 'packages', 'app');
+      mkdirSync(workspace, { recursive: true });
+      writeFileSync(
+        join(workspace, 'package.json'),
+        JSON.stringify({ name: 'app', dependencies: { 'dep-b': '*' } })
+      );
+      const depB = join(workspace, 'node_modules', 'dep-b');
+      mkdirSync(depB, { recursive: true });
+      writeFileSync(
+        join(depB, 'package.json'),
+        JSON.stringify({ name: 'dep-b', version: '1.0.0' })
+      );
+      writeSkill(join(depB, 'skills', 'ws-skill'), 'ws-skill');
+      expect(sync('--recursive', '--copy', '--no-remote').exitCode).toBe(0);
+      expect(readLock().skills['ws-skill'].source).toBe('dep-b');
+
+      const manifest = join(workspace, 'package.json');
+      writeFileSync(manifest, '{"name":"app","depend');
+
+      const result = sync('--recursive', '--copy', '--no-remote');
+
+      expect(result.exitCode).toBe(0);
+      expect(result.stdout).toContain('SKILLS_INVALID_PACKAGE_JSON');
+      expect(result.stdout).toContain(manifest);
+      expect(result.stdout).not.toMatch(/no longer provided|Would remove/);
+      expect(existsSync(join(testDir, '.claude', 'skills', 'ws-skill', 'SKILL.md'))).toBe(true);
+      expect(readLock().skills['ws-skill'].source).toBe('dep-b');
+    });
+
     it('removes an unmodified copy sync made in skills/<name>', () => {
       syncThenRemoveDependency('-a', 'openclaw', '--copy');
       expect(lstatSync(join(testDir, 'skills', 'gone')).isDirectory()).toBe(true);
