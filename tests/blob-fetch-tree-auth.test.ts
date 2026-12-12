@@ -18,6 +18,7 @@ vi.mock('node:child_process', async (importActual) => {
 import {
   fetchRepoTree,
   fetchTreeCommit,
+  fetchTreeSkillFrontmatter,
   resetRepoTreeAuthState,
   tryBlobInstall,
 } from '../src/sources/blob.ts';
@@ -223,5 +224,49 @@ describe('fetchTreeCommit', () => {
     expect(fetchMock.mock.calls[0]?.[0]).toBe(
       'https://api.github.com/repos/vercel/skills/commits?per_page=1'
     );
+  });
+});
+
+describe('fetchTreeSkillFrontmatter', () => {
+  const BLOB = 'b'.repeat(40);
+  let fetchMock: ReturnType<typeof vi.fn>;
+  let originalFetch: typeof globalThis.fetch;
+
+  beforeEach(() => {
+    resetRepoTreeAuthState();
+    originalFetch = globalThis.fetch;
+    fetchMock = vi.fn();
+    globalThis.fetch = fetchMock as unknown as typeof globalThis.fetch;
+    vi.mocked(execFile).mockReset();
+  });
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  const blobOf = (text: string) =>
+    okResponse({ encoding: 'base64', content: Buffer.from(text).toString('base64') });
+
+  it('reads the declared name and metadata from the blob at the tree commit', async () => {
+    fetchMock.mockResolvedValueOnce(
+      blobOf('---\nname: dev-copy\ndescription: D\nmetadata:\n  internal: true\n---\nBody\n')
+    );
+
+    expect(await fetchTreeSkillFrontmatter('vercel/skills', BLOB)).toEqual({
+      name: 'dev-copy',
+      metadata: { internal: true },
+    });
+    expect(fetchMock.mock.calls[0]?.[0]).toBe(
+      `https://api.github.com/repos/vercel/skills/git/blobs/${BLOB}`
+    );
+  });
+
+  it('returns null for an unreadable blob or a SKILL.md without a description', async () => {
+    fetchMock.mockResolvedValueOnce(blobOf('---\nname: x\n---\n'));
+    expect(await fetchTreeSkillFrontmatter('vercel/skills', BLOB)).toBeNull();
+
+    fetchMock.mockResolvedValueOnce(new Response('oops', { status: 500 }));
+    expect(await fetchTreeSkillFrontmatter('vercel/skills', BLOB)).toBeNull();
+    expect(await fetchTreeSkillFrontmatter('vercel/skills', 'not-a-sha')).toBeNull();
   });
 });

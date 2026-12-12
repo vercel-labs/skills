@@ -358,6 +358,50 @@ export function fetchTreeCommit(
   );
 }
 
+/** Frontmatter fields of a SKILL.md read from a repo tree. */
+export interface TreeSkillFrontmatter {
+  name: string;
+  metadata: unknown;
+}
+
+/**
+ * Read a SKILL.md's frontmatter by its blob SHA from a fetched tree, so it is the
+ * file at the same commit as the tree. Uses the same lazy authentication as
+ * fetchRepoTree. Null when the blob cannot be read or is not a valid skill.
+ */
+export async function fetchTreeSkillFrontmatter(
+  ownerRepo: string,
+  blobSha: string,
+  getToken?: () => string | null,
+  host: string = getGitHubHost()
+): Promise<TreeSkillFrontmatter | null> {
+  if (!/^[0-9a-f]{40}$/i.test(blobSha)) return null;
+  const content = await fetchFirstGitHubApi(
+    ownerRepo,
+    [
+      [
+        `repos/${ownerRepo}/git/blobs/${blobSha}`,
+        (data) => {
+          const { content, encoding } = (data ?? {}) as { content?: unknown; encoding?: unknown };
+          if (typeof content !== 'string') return null;
+          return encoding === 'base64' ? Buffer.from(content, 'base64').toString('utf8') : content;
+        },
+      ],
+    ],
+    host,
+    getToken
+  );
+  if (content === null) return null;
+  try {
+    const { data } = parseFrontmatter(content);
+    if (typeof data.name !== 'string' || !data.name) return null;
+    if (typeof data.description !== 'string' || !data.description) return null;
+    return { name: sanitizeMetadata(data.name), metadata: data.metadata };
+  } catch {
+    return null;
+  }
+}
+
 /** Extract the folder hash (tree SHA) for a specific skill path from a repo tree. */
 export function getSkillFolderHashFromTree(tree: RepoTree, skillPath: string): string | null {
   const folderPath = skillPath
