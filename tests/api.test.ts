@@ -648,7 +648,7 @@ describe('symlinks', () => {
 
 describe('git sources', { timeout: 30000 }, () => {
   it('keeps the API silent when a GitHub rate limit forces a clone', async () => {
-    const sourceName = 'vercel-labs/agent-skills';
+    const sourceName = 'https://github.com/vercel-labs/agent-skills';
     const repo = gitRepo(source);
     const blob = await import('../src/sources/blob.ts');
     const git = await import('../src/sources/git.ts');
