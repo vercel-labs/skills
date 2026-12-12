@@ -26,7 +26,7 @@ vi.mock('@clack/prompts', () => {
     cancel: noop,
     log: {
       info: noop,
-      message: noop,
+      message: vi.fn(),
       warn: noop,
       error: noop,
       step: noop,
@@ -54,6 +54,8 @@ vi.mock('../src/sources/git.ts', async (importActual) => {
 
 import { runAdd } from '../src/commands/add/add.ts';
 import { cloneRepo } from '../src/sources/git.ts';
+import { diagnostics } from '../src/diagnostics.ts';
+import { log } from '@clack/prompts';
 
 describe('private repository installs', () => {
   let base: string;
@@ -109,6 +111,83 @@ describe('private repository installs', () => {
     else process.env.DO_NOT_TRACK = originalDoNotTrack;
     vi.restoreAllMocks();
     await rm(base, { recursive: true, force: true });
+  });
+
+  it.each([
+    'https://github.com/acme/skills?tab=readme-ov-file#agent-skills',
+    'https://github.com/acme/skills#readme',
+  ])('explains a missing fragment ref for a GitHub README link: %s', async (source) => {
+    vi.mocked(log.message).mockClear();
+    vi.mocked(cloneRepo).mockRejectedValue(
+      diagnostics.SKILLS_GIT_CLONE_FAILED({
+        url: 'https://github.com/acme/skills.git',
+        detail: 'fatal: Remote branch readme not found in upstream origin',
+      })
+    );
+
+    await expect(runAdd([source], { list: true, fullDepth: true })).rejects.toThrow(
+      'process.exit called'
+    );
+    expect(vi.mocked(log.message).mock.calls.flat().join(' ')).toContain(
+      'URL fragment was treated as a Git ref'
+    );
+  });
+
+  it.each([
+    [
+      'https://github.com/acme/skills/tree/main/skills#readme',
+      'fatal: Remote branch main not found in upstream origin',
+    ],
+    ['https://github.com/acme/skills#readme', 'fatal: unable to access: network error'],
+    [
+      'https://gitlab.com/acme/skills#readme',
+      'fatal: Remote branch readme not found in upstream origin',
+    ],
+    [
+      'https://github.com/acme/skills#@readme',
+      'fatal: Remote branch readme not found in upstream origin',
+    ],
+  ])('does not suggest removing an unrelated fragment for %s', async (source, detail) => {
+    vi.mocked(log.message).mockClear();
+    vi.mocked(cloneRepo).mockRejectedValue(
+      diagnostics.SKILLS_GIT_CLONE_FAILED({ url: 'https://github.com/acme/skills.git', detail })
+    );
+    await expect(runAdd([source], { list: true, fullDepth: true })).rejects.toThrow(
+      'process.exit called'
+    );
+    expect(vi.mocked(log.message).mock.calls.flat().join(' ')).not.toContain(
+      'URL fragment was treated as a Git ref'
+    );
+  });
+
+  it('includes the fragment hint in JSON failures', async () => {
+    vi.mocked(cloneRepo).mockRejectedValue(
+      diagnostics.SKILLS_GIT_CLONE_FAILED({
+        url: 'https://github.com/acme/skills.git',
+        detail: 'fatal: Remote branch readme not found in upstream origin',
+      })
+    );
+    const output = vi.spyOn(console, 'log').mockImplementation(() => {});
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    await expect(
+      runAdd(['https://github.com/acme/skills#readme'], {
+        json: true,
+        yes: true,
+        fullDepth: true,
+      })
+    ).rejects.toThrow('process.exit called');
+    const result = JSON.parse(String(output.mock.calls.at(-1)?.[0]));
+    expect(result[0].error).toContain('Remote branch readme not found');
+    expect(result[0].error).toContain('URL fragment was treated as a Git ref');
+  });
+
+  it('continues to clone a valid fragment ref', async () => {
+    await runAdd(['https://github.com/acme/skills#v1.0.0'], {
+      yes: true,
+      agent: ['codex'],
+      fullDepth: true,
+    });
+    expect(cloneRepo).toHaveBeenCalledWith('https://github.com/acme/skills.git', 'v1.0.0');
   });
 
   it('installs from another Git host and preserves opted-in non-GitHub telemetry', async () => {

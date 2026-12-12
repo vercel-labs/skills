@@ -404,6 +404,14 @@ function parseFragmentRef(input: string): {
   };
 }
 
+/** Whether a GitHub repository-root web URL uses its fragment as a ref. */
+export function hasGitHubRootFragmentRef(input: string): boolean {
+  if (!/^https?:\/\//i.test(input)) return false;
+  const { inputWithoutFragment, ref } = parseFragmentRef(input);
+  const url = webUrlOnHost(inputWithoutFragment, 'github.com');
+  return !!ref && !!url && url.segments.length === 2;
+}
+
 /**
  * `owner/repo@name` selects a skill, except a version tag (`v1.2.3`, `1.2.3`, `v1.2`)
  * or full commit SHA in that position acts as a checkout pin (`owner/repo#ref`).
@@ -524,8 +532,8 @@ export function parseSource(
   }
 
   // Web URLs are split by hand rather than with `new URL`, which would drop `..`
-  // segments before `sanitizeSubpath` sees them, and query/fragment are ignored
-  // (e.g. GitLab `?ref_type=heads`, #2122).
+  // segments before `sanitizeSubpath` sees them. Queries are ignored, and a
+  // fragment ref is used only when the path does not provide a ref.
   const githubUrl = webUrlOnHost(input, 'github.com');
   const gitlabComUrl = webUrlOnHost(input, 'gitlab.com');
   const gitlabUrl = gitlabComUrl
