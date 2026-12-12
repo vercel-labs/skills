@@ -259,6 +259,7 @@ export async function installSkills(
         skills: skills.length,
         agents: targets.length,
       });
+      options.signal?.throwIfAborted();
 
       const installResults = await installToTargets(fetched.resolved!, skills, {
         global: isGlobal,

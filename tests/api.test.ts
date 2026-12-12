@@ -116,6 +116,29 @@ describe('diagnostics', () => {
 });
 
 describe('installSkills', () => {
+  it('honors cancellation in install:start before writing to the project', async () => {
+    const controller = new AbortController();
+    const reason = new Error('Install cancelled');
+    const progress: string[] = [];
+
+    await expect(
+      api.installSkills(source, {
+        cwd,
+        skills: ['alpha'],
+        agents: ['universal'],
+        signal: controller.signal,
+        onProgress({ type }) {
+          progress.push(type);
+          if (type === 'install:start') controller.abort(reason);
+        },
+      })
+    ).rejects.toBe(reason);
+
+    expect(progress).not.toContain('install:done');
+    expect(existsSync(join(cwd, '.agents'))).toBe(false);
+    expect(existsSync(join(cwd, 'skills-lock.json'))).toBe(false);
+  });
+
   it('copies into a missing agent directory when it is the only target (#2058)', async () => {
     mkdirSync(join(process.env.HOME!, '.augment'), { recursive: true });
     const result = await api.installSkills(source, {
