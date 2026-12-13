@@ -7,6 +7,7 @@ import {
   GITIGNORE_END_MARKER,
   GITIGNORE_START_MARKER,
   UserGitignoreChecker,
+  compileGitignoreRule,
   updateManagedBlock,
   updateSyncGitignore,
 } from './gitignore.ts';
@@ -177,6 +178,9 @@ describe('gitignore utilities', () => {
         // A range that runs backwards matches only its first character.
         ['[s-a]kip', 'skip', true],
         ['[s-a]kip', 'bkip', false],
+        // An unclosed bracket makes the whole pattern match nothing.
+        ['[[:alpha:]', '[a', false],
+        ['foo[bar', 'foo[bar', false],
       ];
 
       for (const [rule, name, ignored] of cases) {
@@ -188,6 +192,13 @@ describe('gitignore utilities', () => {
         const checker = new UserGitignoreChecker(testDir, testDir, `${rule}\n`);
         expect(await checker.isPathIgnored(name, false), label).toBe(ignored);
       }
+
+      // Repeated `[:` sequences compile in linear time rather than rescanning to EOF.
+      const start = performance.now();
+      expect(compileGitignoreRule('[[:'.repeat(8000))).toBeNull();
+      expect(compileGitignoreRule('[[:a:]'.repeat(4000))).toBeNull();
+      expect(compileGitignoreRule(`${'[[:'.repeat(8000)}x]`)).not.toBeNull();
+      expect(performance.now() - start).toBeLessThan(100);
     });
   });
 

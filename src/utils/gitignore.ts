@@ -198,7 +198,8 @@ const POSIX_CLASSES = new Map([
 
 /**
  * Convert the bracket expression starting at `start` into a RegExp fragment,
- * or `null` when it is never closed. Its body is re-emitted item by item
+ * or `null` when it is unclosed or names an unknown POSIX class (both of which
+ * cause git to reject the whole pattern). Its body is re-emitted item by item
  * because glob and RegExp classes disagree: a leading `]` is literal, `\x` is
  * always the literal `x`, `[:name:]` is a named class, and a range that runs
  * backwards matches only its first character instead of being an error.
@@ -207,19 +208,24 @@ function bracketToRegex(pattern: string, start: number): { regex: string; end: n
   const negated = pattern[start + 1] === '!' || pattern[start + 1] === '^';
   let cursor = start + 1 + (negated ? 1 : 0);
   let body = '';
-  let valid = true;
+  let nextClose = -1;
 
   for (let first = true; pattern[cursor] !== ']' || first; first = false) {
     if (cursor >= pattern.length) return null;
 
     // `[:name:]` runs up to the next `]`, which must directly follow a `:`.
-    const classEnd = pattern.startsWith('[:', cursor) ? pattern.indexOf(']', cursor + 2) : -1;
-    if (classEnd > cursor + 2 && pattern[classEnd - 1] === ':') {
-      const named = POSIX_CLASSES.get(pattern.slice(cursor + 2, classEnd - 1));
-      if (named === undefined) valid = false;
-      else body += named;
-      cursor = classEnd + 1;
-      continue;
+    if (pattern.startsWith('[:', cursor)) {
+      if (nextClose < cursor + 2) {
+        nextClose = pattern.indexOf(']', cursor + 2);
+        if (nextClose === -1) return null;
+      }
+      if (nextClose > cursor + 2 && pattern[nextClose - 1] === ':') {
+        const named = POSIX_CLASSES.get(pattern.slice(cursor + 2, nextClose - 1));
+        if (named === undefined) return null;
+        body += named;
+        cursor = nextClose + 1;
+        continue;
+      }
     }
 
     if (pattern[cursor] === '\\' && ++cursor >= pattern.length) return null;
@@ -234,16 +240,15 @@ function bracketToRegex(pattern: string, start: number): { regex: string; end: n
     }
   }
 
-  // git gives up on a pattern that names an unknown class.
-  const regex = valid ? `(?!/)[${negated ? '^' : ''}${body}]` : '(?!)';
-  return { regex, end: cursor + 1 };
+  return { regex: `(?!/)[${negated ? '^' : ''}${body}]`, end: cursor + 1 };
 }
 
 /**
  * Convert a single gitignore pattern (after `!`, trailing `/`, and leading `/`
- * stripping) into a RegExp body matching POSIX paths.
+ * stripping) into a RegExp body matching POSIX paths, or `null` if an invalid
+ * bracket expression makes the pattern unmatchable.
  */
-function globToRegexBody(pattern: string): string {
+function globToRegexBody(pattern: string): string | null {
   let result = '';
   let index = 0;
 
@@ -274,13 +279,9 @@ function globToRegexBody(pattern: string): string {
       index++;
     } else if (pattern[index] === '[') {
       const bracket = bracketToRegex(pattern, index);
-      if (bracket === null) {
-        result += '\\[';
-        index++;
-      } else {
-        result += bracket.regex;
-        index = bracket.end;
-      }
+      if (bracket === null) return null;
+      result += bracket.regex;
+      index = bracket.end;
     } else {
       result += escapeRegexChar(pattern[index++]!);
     }
@@ -289,7 +290,7 @@ function globToRegexBody(pattern: string): string {
   return result;
 }
 
-/** Compile a single `.gitignore` line into a rule, or `null` for comments/blank lines. */
+/** Compile a single `.gitignore` line into a rule, or `null` for comments, blank lines, or unmatchable patterns. */
 export function compileGitignoreRule(rawLine: string): GitignoreRule | null {
   const withoutCr = rawLine.replace(/\r$/, '');
   if (!withoutCr || withoutCr.startsWith('#')) return null;
@@ -313,6 +314,7 @@ export function compileGitignoreRule(rawLine: string): GitignoreRule | null {
   if (!line) return null;
 
   const body = globToRegexBody(line);
+  if (body === null) return null;
   return {
     negated,
     dirOnly,
