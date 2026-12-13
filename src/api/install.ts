@@ -178,7 +178,9 @@ export async function installSkills(
       }
 
       if (skills.length === 0) {
+        options.signal?.throwIfAborted();
         options.onProgress?.({ type: 'install:start', skills: 0, agents: 0 });
+        options.signal?.throwIfAborted();
         options.onProgress?.({ type: 'install:done', installed: 0, failed: 0 });
         return Object.freeze({
           source: handle.source,
