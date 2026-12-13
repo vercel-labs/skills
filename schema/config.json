@@ -87,6 +87,19 @@
       "default": "follow",
       "description": "Handling of symlinks inside a skill folder."
     },
+    "git": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Git clone settings (global config only; ignored in local skills.config.yaml).",
+      "properties": {
+        "submodules": {
+          "type": "string",
+          "enum": ["same-host", "all"],
+          "default": "same-host",
+          "description": "Which Git submodules to initialize when cloning a repository ('same-host' or 'all')."
+        }
+      }
+    },
     "agents": {
       "type": "object",
       "additionalProperties": false,

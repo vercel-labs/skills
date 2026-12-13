@@ -25,6 +25,7 @@ export type {
   DetectAgentsResult,
   Diagnostic,
   DiagnosticCode,
+  GitConfig,
   GitignoreMode,
   InstalledSkillInfo,
   InstalledSkillTarget,

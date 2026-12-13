@@ -39,6 +39,17 @@ export interface AuditConfig {
   exclude?: readonly string[];
 }
 
+/** Git clone settings. */
+export interface GitConfig {
+  /**
+   * Which Git submodules to initialize when cloning a Git repository: `same-host`
+   * only clones submodules on the same host as the repository and skips others
+   * with a `SKILLS_SUBMODULE_OTHER_HOST` warning; `all` clones submodules on any
+   * host. Global-only in YAML config files. @default 'same-host'
+   */
+  submodules?: 'same-host' | 'all';
+}
+
 /** Well-known discovery endpoint settings. */
 export interface WellKnownConfig {
   /**
@@ -92,6 +103,8 @@ export interface InstallSettings {
    * symlink. @default 'follow'
    */
   symlinks?: 'follow' | 'reject';
+  /** Git clone settings. Global-only in YAML config files. */
+  git?: GitConfig;
   /** Well-known discovery endpoint settings. */
   wellKnown?: WellKnownConfig;
 }
@@ -164,7 +177,8 @@ export type ProgressHandler = (event: ProgressEvent) => void;
  * Receives non-fatal problems as diagnostics, the same ones the CLI prints:
  * SKILLS_SKILL_SKIPPED (an invalid SKILL.md was not discovered) and
  * SKILLS_BROKEN_SYMLINK / SKILLS_SYMLINK_OUTSIDE_SKILL / SKILLS_SYMLINK_CYCLE
- * (an unsafe symlink inside a skill was not copied).
+ * (an unsafe symlink inside a skill was not copied), and
+ * SKILLS_SUBMODULE_OTHER_HOST (a Git submodule on another host was not cloned).
  */
 export type WarningHandler = (warning: Diagnostic<unknown>) => void;
 
@@ -279,6 +293,7 @@ export interface ResolveOptions extends BaseOptions {
   ref?: string;
   fullDepth?: boolean;
   includeInternal?: boolean;
+  git?: GitConfig;
   /** Well-known discovery endpoint settings. */
   wellKnown?: WellKnownConfig;
 }

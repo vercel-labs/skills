@@ -6,7 +6,8 @@ import { mkdtemp, mkdir, rm } from 'fs/promises';
 import { tmpdir } from 'os';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
-import { diagnostics } from '../diagnostics.ts';
+import { diagnostics, warn } from '../diagnostics.ts';
+import { sanitizeMetadata } from '../skills/sanitize.ts';
 import { isGitHubHost } from './github-host.ts';
 import { markClone, unmarkClone } from './clone-marker.ts';
 import { gitEnvForOtherRepo, NO_REPO_EXECUTABLES, parseGitConfigParameters } from './git-env.ts';
@@ -31,6 +32,7 @@ const GIT_CONFIG_OVERRIDES = [
   'filter.lfs.clean=',
   'filter.lfs.process=',
   'core.longpaths=true',
+  'submodule.recurse=false',
   ...NO_REPO_EXECUTABLES,
 ] as const;
 
@@ -189,10 +191,12 @@ function createGitClient(extraEnv?: NodeJS.ProcessEnv) {
     config: [...GIT_CONFIG_OVERRIDES],
     // simple-git v4.1+ emits SIMPLE_GIT_UNLISTED_CONFIG warnings for config keys outside
     // SAFE_CONFIG_KEYS unless listed in allowConfig or covered by an unsafe flag.
-    // Allow our hard-coded `filter.lfs.required` override and any concrete config keys
-    // inherited from the caller's own sanitized environment (GIT_CONFIG_KEY_*).
+    // Allow our hard-coded `filter.lfs.required` and `submodule.recurse` overrides,
+    // plus any concrete config keys inherited from the caller's own sanitized environment
+    // (GIT_CONFIG_KEY_*).
     allowConfig: [
       'filter.lfs.required',
+      'submodule.recurse',
       ...parsedEnv.config.write.map(({ key }) => key).filter((key) => !key.includes('*')),
     ],
     // simple-git v4 strips/rejects Git-related env vars (GIT_*, PAGER, SSH_ASKPASS, ...)
@@ -283,7 +287,316 @@ function hasExplicitFileProtocolOptIn(env: NodeJS.ProcessEnv): boolean {
   );
 }
 
-async function initializeSubmodules(repoDir: string, extraEnv?: NodeJS.ProcessEnv): Promise<void> {
+/** Nested submodules deeper than this are left uninitialized. */
+const MAX_SUBMODULE_DEPTH = 8;
+
+/** Maximum length of an untrusted submodule URL sanitized for warning output. */
+const MAX_SUBMODULE_WARNING_URL_LENGTH = 512;
+
+function isRemoteHelperName(url: string, start: number, end: number): boolean {
+  for (let i = start; i < end; i++) {
+    const code = url.charCodeAt(i);
+    const ok =
+      (code >= 0x61 && code <= 0x7a) || // a-z
+      (code >= 0x41 && code <= 0x5a) || // A-Z
+      (code >= 0x30 && code <= 0x39) || // 0-9
+      code === 0x2e || // .
+      code === 0x5f || // _
+      code === 0x2b || // +
+      code === 0x2d; // -
+    if (!ok) return false;
+  }
+  return end > start;
+}
+
+function isValidSchemePrefix(url: string, start: number, end: number): boolean {
+  for (let i = start; i < end; i++) {
+    const code = url.charCodeAt(i);
+    if (
+      code === 0x2f /* / */ ||
+      code === 0x3f /* ? */ ||
+      code === 0x23 /* # */ ||
+      code === 0x3a /* : */ ||
+      code === 0x40 /* @ */
+    ) {
+      return false;
+    }
+  }
+  return end > start;
+}
+
+function isLocalPath(url: string, start: number): boolean {
+  const len = url.length - start;
+  if (len <= 0) return false;
+  const c0 = url.charCodeAt(start);
+  if (c0 === 0x2f /* / */) return true;
+  if (c0 === 0x2e /* . */) {
+    if (len === 1) return true;
+    const c1 = url.charCodeAt(start + 1);
+    if (c1 === 0x2f || c1 === 0x5c /* \ */) return true;
+    if (c1 === 0x2e) {
+      if (len === 2) return true;
+      const c2 = url.charCodeAt(start + 2);
+      if (c2 === 0x2f || c2 === 0x5c) return true;
+    }
+  }
+  if (
+    len >= 3 &&
+    ((c0 >= 0x41 && c0 <= 0x5a) || (c0 >= 0x61 && c0 <= 0x7a)) &&
+    url.charCodeAt(start + 1) === 0x3a /* : */ &&
+    (url.charCodeAt(start + 2) === 0x2f || url.charCodeAt(start + 2) === 0x5c)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Strip embedded userinfo (`user@` / `user:pass@`) from a URL or Git remote
+ * string in linear O(n) time, including malformed or whitespace-containing URLs
+ * that `new URL()` cannot parse.
+ */
+function redactUrlUserinfo(url: string): string {
+  // Preserve Git remote-helper prefixes (`helper::address`) and inspect the
+  // address portion that follows.
+  let start = 0;
+  while (start < url.length) {
+    const helperSep = url.indexOf('::', start);
+    if (helperSep <= start || !isRemoteHelperName(url, start, helperSep)) break;
+    start = helperSep + 2;
+  }
+
+  // Scheme URL: `<scheme>://<authority>[/<path>][?<query>][#<fragment>]`
+  const schemeSep = url.indexOf('://', start);
+  if (schemeSep > start && isValidSchemePrefix(url, start, schemeSep)) {
+    const authorityStart = schemeSep + 3;
+    let authorityEnd = url.length;
+    for (let i = authorityStart; i < url.length; i++) {
+      const code = url.charCodeAt(i);
+      if (code === 0x2f /* / */ || code === 0x3f /* ? */ || code === 0x23 /* # */) {
+        authorityEnd = i;
+        break;
+      }
+    }
+    if (authorityEnd > authorityStart) {
+      const atIndex = url.lastIndexOf('@', authorityEnd - 1);
+      if (atIndex >= authorityStart) {
+        return url.slice(0, authorityStart) + url.slice(atIndex + 1);
+      }
+    }
+    return url;
+  }
+
+  // Local paths (absolute, relative, or Windows drive) do not carry userinfo.
+  if (isLocalPath(url, start)) {
+    return url;
+  }
+
+  // SCP-like syntax: `[user[:pass]@]host:path` (colon before the first slash).
+  const firstSlash = url.indexOf('/', start);
+  const headEnd = firstSlash === -1 ? url.length : firstSlash;
+  if (headEnd > start) {
+    const lastColon = url.lastIndexOf(':', headEnd - 1);
+    if (lastColon > start) {
+      const atIndex = url.lastIndexOf('@', lastColon - 1);
+      if (atIndex >= start) {
+        return url.slice(0, start) + url.slice(atIndex + 1);
+      }
+    }
+  }
+
+  return url;
+}
+
+/**
+ * Redact userinfo, bound length, and sanitize a repository-controlled submodule
+ * URL before embedding it in a warning diagnostic, avoiding credential leaks,
+ * unbounded work, or oversized warning output.
+ */
+export function formatSubmoduleWarningUrl(url: string): string {
+  const redacted = redactUrlUserinfo(url);
+  if (redacted.length <= MAX_SUBMODULE_WARNING_URL_LENGTH) {
+    return redactUrlUserinfo(sanitizeMetadata(redacted));
+  }
+  const lastCode = redacted.charCodeAt(MAX_SUBMODULE_WARNING_URL_LENGTH - 1);
+  const end =
+    lastCode >= 0xd800 && lastCode <= 0xdbff
+      ? MAX_SUBMODULE_WARNING_URL_LENGTH - 1
+      : MAX_SUBMODULE_WARNING_URL_LENGTH;
+  return `${redactUrlUserinfo(sanitizeMetadata(redacted.slice(0, end)))}...`;
+}
+
+/**
+ * Characters that WHATWG URL parsing drops or treats as `/` while Git and curl
+ * keep them, so `https://github.com\@attacker.example/` would read as
+ * github.com here but connect to attacker.example.
+ */
+const AMBIGUOUS_URL_CHARS = /[\\\s\u0000-\u001f\u007f]/;
+
+/**
+ * The host a Git remote URL connects to, lowercased: `''` for a local path or
+ * local `file:` URL, `null` when the URL cannot be read unambiguously. Handles
+ * URL forms (`https://`, `ssh://`, `git://`, ...) and scp-like `user@host:path`.
+ */
+export function gitRemoteHost(url: string): string | null {
+  if (!url.trim()) return null;
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(url)) {
+    if (AMBIGUOUS_URL_CHARS.test(url)) return null;
+    try {
+      const parsed = new URL(url);
+      if (parsed.protocol === 'file:') {
+        return parsed.hostname === '' ? '' : null;
+      }
+      const host = parsed.hostname.toLowerCase().replace(/\.$/, '');
+      return host || null;
+    } catch {
+      return null;
+    }
+  }
+  // Local paths: absolute, relative, or a Windows drive path.
+  if (/^(?:\/|\.{1,2}(?:[\\/]|$)|[a-z]:[\\/])/i.test(url)) return '';
+  // Remote helper syntax (`helper::address`) does not identify a host directly.
+  if (/^[a-z0-9._+-]+::/i.test(url)) return null;
+  // scp-like syntax: a colon before the first slash.
+  const scp = url.match(/^(?:[^@/]+@)?(\[[^\]/]+\]|[^:/]+):/);
+  if (scp) {
+    const rawHost = scp[1]!;
+    if (
+      url.startsWith('-') ||
+      AMBIGUOUS_URL_CHARS.test(scp[0]) ||
+      rawHost.includes('@') ||
+      /[\u0000-\u001f\u007f]/.test(url)
+    ) {
+      return null;
+    }
+    if (rawHost.startsWith('[')) {
+      try {
+        return new URL(`http://${rawHost}`).hostname;
+      } catch {
+        return null;
+      }
+    }
+    return rawHost.toLowerCase().replace(/\.$/, '');
+  }
+  return '';
+}
+
+/**
+ * Whether a submodule URL points at the same host as the repository it was
+ * cloned from. An unreadable URL never matches.
+ */
+export function isSameHostSubmoduleUrl(submoduleUrl: string, repoHost: string | null): boolean {
+  return repoHost !== null && gitRemoteHost(submoduleUrl) === repoHost;
+}
+
+type GitClient = ReturnType<typeof createGitClient>;
+
+/**
+ * Run `git config -z --get-regexp` for `submodule.*.<field>` and map each
+ * submodule name to its value. Git exits 1 when no keys match (for example an
+ * empty or stale `.gitmodules`), which maps to an empty map.
+ */
+async function readSubmoduleConfig(
+  git: GitClient,
+  sourceArgs: string[],
+  field: 'url' | 'path'
+): Promise<Map<string, string>> {
+  let output: string;
+  try {
+    output = await git.raw([
+      'config',
+      ...sourceArgs,
+      '-z',
+      '--get-regexp',
+      `^submodule\\..*\\.${field}$`,
+    ]);
+  } catch {
+    return new Map();
+  }
+  const suffix = `.${field}`;
+  const values = new Map<string, string>();
+  for (const entry of output.split('\0')) {
+    const newline = entry.indexOf('\n');
+    if (newline < 0) continue;
+    const key = entry.slice(0, newline);
+    if (!key.startsWith('submodule.') || !key.endsWith(suffix)) continue;
+    values.set(key.slice('submodule.'.length, -suffix.length), entry.slice(newline + 1));
+  }
+  return values;
+}
+
+/**
+ * Initialize the submodules of `repoDir` whose URL is on `repoHost`, then
+ * theirs, recursively. A submodule on another host is deregistered before the
+ * update and reported, so an untrusted `.gitmodules` cannot make Git connect
+ * to arbitrary hosts with the user's SSH keys or credential helpers.
+ */
+async function updateSameHostSubmodules(
+  git: GitClient,
+  repoDir: string,
+  repoHost: string | null,
+  depth: number
+): Promise<void> {
+  if (depth > MAX_SUBMODULE_DEPTH || !existsSync(join(repoDir, '.gitmodules'))) return;
+
+  await git.cwd(repoDir);
+  // `init` copies each URL into .git/config, resolving relative URLs against
+  // the remote. It does not touch the network.
+  await git.raw(['submodule', 'init']);
+  const urls = await readSubmoduleConfig(git, ['--local'], 'url');
+  if (urls.size === 0) return;
+
+  const paths = await readSubmoduleConfig(git, ['-f', '.gitmodules'], 'path');
+  let declaredUrls: Map<string, string> | undefined;
+
+  const allowedPaths: string[] = [];
+  for (const [name, url] of urls) {
+    const path = paths.get(name);
+    if (path && isSameHostSubmoduleUrl(url, repoHost)) {
+      allowedPaths.push(path);
+      continue;
+    }
+    await git.raw(['config', '--local', '--remove-section', `submodule.${name}`]);
+    await git.raw(['config', '--local', `submodule.${name}.active`, 'false']);
+    if (path) {
+      declaredUrls ??= await readSubmoduleConfig(git, ['-f', '.gitmodules'], 'url');
+      warn(
+        diagnostics.SKILLS_SUBMODULE_OTHER_HOST({
+          url: formatSubmoduleWarningUrl(declaredUrls.get(name) ?? url),
+        })
+      );
+    }
+  }
+  if (allowedPaths.length === 0) return;
+
+  await git.submoduleUpdate(['--depth', '1', '--', ...allowedPaths]);
+
+  const repoPrefix = resolve(repoDir) + sep;
+  for (const path of allowedPaths) {
+    const submoduleDir = resolve(repoDir, path);
+    if (!submoduleDir.startsWith(repoPrefix)) continue;
+    await updateSameHostSubmodules(git, submoduleDir, repoHost, depth + 1);
+  }
+}
+
+export type SubmodulesPolicy = 'same-host' | 'all';
+
+let defaultSubmodulesPolicy: SubmodulesPolicy = 'same-host';
+
+export function getSubmodulesPolicy(): SubmodulesPolicy {
+  return defaultSubmodulesPolicy;
+}
+
+export function setSubmodulesPolicy(policy: SubmodulesPolicy | undefined): void {
+  defaultSubmodulesPolicy = policy ?? 'same-host';
+}
+
+async function initializeSubmodules(
+  repoDir: string,
+  repoUrl: string,
+  submodules?: SubmodulesPolicy,
+  extraEnv?: NodeJS.ProcessEnv
+): Promise<void> {
   // Real clones always create `.git`; skip spawning `git submodule update` when
   // the cloned repository declares no `.gitmodules`.
   if (existsSync(join(repoDir, '.git')) && !existsSync(join(repoDir, '.gitmodules'))) {
@@ -297,9 +610,14 @@ async function initializeSubmodules(repoDir: string, extraEnv?: NodeJS.ProcessEn
     const git = createGitClient({
       ...extraEnv,
       GIT_ALLOW_PROTOCOL: allowFile ? TOP_LEVEL_GIT_PROTOCOLS : NETWORK_GIT_PROTOCOLS,
+      GIT_LITERAL_PATHSPECS: '1',
     });
     await git.cwd(repoDir);
-    await git.submoduleUpdate(['--init', '--recursive', '--depth', '1']);
+    if ((submodules ?? defaultSubmodulesPolicy) === 'all') {
+      await git.submoduleUpdate(['--init', '--recursive', '--depth', '1']);
+      return;
+    }
+    await updateSameHostSubmodules(git, repoDir, gitRemoteHost(repoUrl), 0);
   } catch {
     console.warn(
       'Warning: failed to initialize Git submodules; installed skills may be incomplete.'
@@ -449,7 +767,7 @@ async function trySparseClone(
 export async function cloneRepo(
   url: string,
   ref?: string,
-  options?: { subpath?: string }
+  options?: { subpath?: string; submodules?: SubmodulesPolicy }
 ): Promise<string> {
   const tempDir = await cloneIntoTempDir(url, ref, options);
   await markClone(tempDir);
@@ -459,7 +777,7 @@ export async function cloneRepo(
 async function cloneIntoTempDir(
   url: string,
   ref?: string,
-  options?: { subpath?: string }
+  options?: { subpath?: string; submodules?: SubmodulesPolicy }
 ): Promise<string> {
   if (/^ext::/i.test(url)) {
     throw diagnostics.SKILLS_UNSUPPORTED_GIT_TRANSPORT({ transport: 'ext' });
@@ -471,7 +789,7 @@ async function cloneIntoTempDir(
   const tempDir = await mkdtemp(join(tmpdir(), 'skills-'));
   const sparseSubpath = normalizeSparseSubpath(options?.subpath);
   if (sparseSubpath && (await trySparseClone(url, tempDir, sparseSubpath, ref))) {
-    await initializeSubmodules(tempDir);
+    await initializeSubmodules(tempDir, url, options?.submodules);
     return tempDir;
   }
 
@@ -486,7 +804,7 @@ async function cloneIntoTempDir(
       tempDir,
       cloneOptions
     );
-    await initializeSubmodules(tempDir);
+    await initializeSubmodules(tempDir, url, options?.submodules);
     return tempDir;
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : String(error);
@@ -498,7 +816,7 @@ async function cloneIntoTempDir(
       try {
         await resetTempDir(tempDir);
         await cloneAtSha(url, ref!, tempDir);
-        await initializeSubmodules(tempDir);
+        await initializeSubmodules(tempDir, url, options?.submodules);
         return tempDir;
       } catch {
         // Fall through to standard error handling below.
@@ -518,7 +836,7 @@ async function cloneIntoTempDir(
       try {
         await resetTempDir(tempDir);
         if (await tryGhClone(repo, tempDir, ref)) {
-          await initializeSubmodules(tempDir);
+          await initializeSubmodules(tempDir, url, options?.submodules);
           return tempDir;
         }
       } catch {
@@ -538,7 +856,7 @@ async function cloneIntoTempDir(
           await resetTempDir(tempDir);
           await cloneAtSha(repo.sshUrl, ref!, tempDir, sshEnv);
         }
-        await initializeSubmodules(tempDir, sshEnv);
+        await initializeSubmodules(tempDir, repo.sshUrl, options?.submodules, sshEnv);
         return tempDir;
       } catch {
         // Fall through to the targeted auth error below.

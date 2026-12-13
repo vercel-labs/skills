@@ -11,6 +11,7 @@ import type {
   AuditConfig,
   WellKnownConfig,
   BaseOptions,
+  GitConfig,
   GitignoreMode,
   InstallMode,
   Scope,
@@ -31,6 +32,7 @@ export interface ResolvedConfig {
   wellKnown: { maxIndexSize: number };
   duplicates: 'first' | 'error';
   symlinks: 'follow' | 'reject';
+  git: { submodules: 'same-host' | 'all' };
   telemetry: boolean;
   agents: AgentsConfig;
 }
@@ -95,6 +97,38 @@ function normalizeExcludeList(value: readonly string[] | undefined): readonly st
   return value.map((item) => item.trim());
 }
 
+function validateGitOption(value: GitConfig | undefined): GitConfig | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw diagnostics.SKILLS_INVALID_OPTION_VALUE({
+      option: 'git',
+      expected: "an object { submodules?: 'same-host' | 'all' }",
+    });
+  }
+  if (
+    value.submodules !== undefined &&
+    value.submodules !== 'same-host' &&
+    value.submodules !== 'all'
+  ) {
+    throw diagnostics.SKILLS_INVALID_OPTION_VALUE({
+      option: 'git.submodules',
+      expected: "'same-host' or 'all'",
+    });
+  }
+  return value;
+}
+
+function normalizeGitOption(
+  optionGit: GitConfig | undefined,
+  configGit: GitConfig | undefined
+): { submodules: 'same-host' | 'all' } {
+  const validConfig = validateGitOption(configGit);
+  const validOption = validateGitOption(optionGit);
+  return {
+    submodules: validOption?.submodules ?? validConfig?.submodules ?? 'same-host',
+  };
+}
+
 function assertPlainWellKnown(value: unknown): WellKnownConfig | undefined {
   if (value === undefined) return undefined;
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
@@ -155,6 +189,7 @@ export function resolveConfig(options: BaseOptions & Overrides = {}): ResolvedCo
     wellKnown: normalizeWellKnownOption(options.wellKnown, config.wellKnown),
     duplicates: pick('duplicates') ?? 'first',
     symlinks: pick('symlinks') ?? 'follow',
+    git: normalizeGitOption(options.git, config.git),
     telemetry: pick('telemetry') ?? true,
     agents: config.agents ?? {},
   };
