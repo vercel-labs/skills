@@ -1,4 +1,4 @@
-import { p, silentSpinner } from '../../ui/prompts.ts';
+import { p, isQuiet, silentSpinner, diagnosticDetail } from '../../ui/prompts.ts';
 import { pc } from '../../ui/color.ts';
 import { readFile } from 'fs/promises';
 import { sep, join, dirname, basename, relative, isAbsolute } from 'path';
@@ -67,7 +67,6 @@ import {
 } from '../../sources/blob.ts';
 import packageJson from '../../../package.json' with { type: 'json' };
 import { downloadNotionUrl, isNotionPackUrl } from '../notion-test.ts';
-import { reportBlobRateLimit } from './output.ts';
 import { targetDisplayName, type InstallTarget } from './targets.ts';
 
 setVersion(packageJson.version);
@@ -302,7 +301,7 @@ export async function resolveSkills(
     /** `add` accepts glob selectors; internal and API callers keep exact matching. */
     cliSkillPatterns?: boolean;
     /** Only CLI callers display the rate-limit message before cloning. */
-    onBlobRateLimit?: (spinner: Spinner) => void;
+    reportRateLimit?: boolean;
     /** Select snapshots using the whole collection before downloading their files. */
     selectBlobSkills?: (candidates: Skill[]) => Skill[];
     includeDuplicateNames?: boolean;
@@ -419,8 +418,18 @@ export async function resolveSkills(
           spinner.stop(`Found ${pc.green(skills.length)} skill${skills.length > 1 ? 's' : ''}`);
       } else {
         // Blob failed — fall back to git clone
-        if (blobFallback?.reason === 'rate-limited') {
-          options.onBlobRateLimit?.(spinner);
+        if (blobFallback?.reason === 'rate-limited' && options.reportRateLimit) {
+          const warning = pc.yellow(
+            'GitHub API rate limit reached, falling back to git clone (slower)'
+          );
+          if (isQuiet()) p.log.warn(warning);
+          else spinner.stop(warning);
+          // With a token already set, the authenticated retry failed too; the tip would not help.
+          if (!getGitHubToken()) {
+            diagnosticDetail(
+              pc.dim('Tip: run `gh auth login` or set GITHUB_TOKEN to use the fast path.')
+            );
+          }
           attemptedBlobInstall = false;
         }
         skills = await cloneAndDiscover(attemptedBlobInstall);
@@ -912,7 +921,7 @@ export async function fetchSource(
     maxIndexBytes,
   }: SourceRequest,
   sharedClone?: () => Promise<string>,
-  onBlobRateLimit?: (spinner: Spinner) => void
+  reportRateLimit = false
 ): Promise<FetchedSource> {
   try {
     // Arbitrary URLs: prefer the well-known endpoint, else a direct download.
@@ -928,7 +937,7 @@ export async function fetchSource(
           includeDuplicateNames,
           submodules,
           sharedClone,
-          onBlobRateLimit,
+          reportRateLimit,
         },
         silentSpinner
       ));
@@ -989,7 +998,7 @@ export async function fetchSources(requests: SourceRequest[]): Promise<FetchedSo
             return pending;
           }
         : undefined;
-    const result = await fetchSource(request, sharedClone, reportBlobRateLimit);
+    const result = await fetchSource(request, sharedClone, true);
     spinner.message(`Downloaded ${++done} of ${requests.length} ${label}…`);
     return result;
   });
