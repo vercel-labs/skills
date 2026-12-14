@@ -690,6 +690,16 @@ const AGENT_SPECS: Record<AgentType, AgentSpec> = {
     globalSkillsDir: '.codeium/windsurf/skills',
     detect: '.codeium/windsurf',
   },
+  'wp-studio': {
+    displayName: 'WordPress Studio',
+    skillsDir: '.agents/skills',
+    // WordPress Studio loads global skills only from ~/.studio/skills;
+    // skills in ~/.agents/skills must be explicitly linked in Studio settings.
+    globalSkillsDir: '.studio/skills',
+    globalReadsCanonical: false,
+    showInUniversalPrompt: false,
+    detect: '.studio',
+  },
   zed: {
     displayName: 'Zed',
     skillsDir: '.agents/skills',
