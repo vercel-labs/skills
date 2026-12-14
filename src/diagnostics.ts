@@ -315,14 +315,10 @@ const baseDiagnostics = defineDiagnostics({
       fix: 'Install from the folder that SKILL.md links to, or make SKILL.md a real file in the skill folder',
     },
 
-    SKILLS_INVALID_ROOT_PACKAGE_JSON: {
-      why: (p: { path: string; reason: string }) =>
-        `Cannot load ${sanitizeMetadata(p.path)}: ${sanitizeMetadata(p.reason)}`,
-    },
     SKILLS_INVALID_PACKAGE_JSON: {
       why: (p: { path: string; reason: string }) =>
         `Cannot load ${sanitizeMetadata(p.path)}: ${sanitizeMetadata(p.reason)}`,
-      fix: 'Fix or reinstall the package; skills synced earlier from it are kept until then',
+      fix: 'Fix package.json or reinstall the package; previously synced skills are kept until it can be read',
     },
     SKILLS_PACKAGE_SKILLS_NOT_ARRAY: {
       why: 'package.json: "skills" must be an array',

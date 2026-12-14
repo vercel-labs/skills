@@ -247,7 +247,7 @@ async function readRootPackageJson(
     }
     return {
       pkg: null,
-      error: diagnostics.SKILLS_INVALID_ROOT_PACKAGE_JSON({
+      error: diagnostics.SKILLS_INVALID_PACKAGE_JSON({
         path: manifestPath,
         reason: safeManifestErrorReason(error),
       }),
@@ -263,7 +263,7 @@ async function readRootPackageJson(
   } catch (error) {
     return {
       pkg: null,
-      error: diagnostics.SKILLS_INVALID_ROOT_PACKAGE_JSON({
+      error: diagnostics.SKILLS_INVALID_PACKAGE_JSON({
         path: manifestPath,
         reason: safeManifestErrorReason(error),
       }),
@@ -521,7 +521,10 @@ async function discoverNodeModuleSkills(
 
     // The project's own field must be valid; a dependency's only produces warnings
     const problems = declarer.name === '.' ? errors : warnings;
-    const pkg = declarer.name === '.' ? rootPkg : await readPackageJson(realDir).catch(() => null);
+    const pkg =
+      declarer.name === '.'
+        ? rootPkg
+        : await readPackageJsonOrRecord(declarer.dir, invalidManifests);
     const field = pkg?.skills;
     if (field === undefined) continue;
     if (!Array.isArray(field)) {
