@@ -406,10 +406,9 @@ function parseFragmentRef(input: string): {
 
 /** Whether a GitHub repository-root web URL uses its fragment as a ref. */
 export function hasGitHubRootFragmentRef(input: string): boolean {
-  if (!/^https?:\/\//i.test(input)) return false;
   const { inputWithoutFragment, ref } = parseFragmentRef(input);
   const url = webUrlOnHost(inputWithoutFragment, 'github.com');
-  return !!ref && !!url && url.segments.length === 2;
+  return !!ref && !!url && url.segments.length === 2 && !/\.git$/i.test(url.segments[1]!);
 }
 
 /**
