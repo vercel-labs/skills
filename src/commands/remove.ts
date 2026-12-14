@@ -19,7 +19,7 @@ import {
 } from '../agents/definitions.ts';
 import { diagnostics, formatError, warn } from '../diagnostics.ts';
 import { verifyCliArgs } from './args.ts';
-import { track } from '../utils/telemetry.ts';
+import { track, isEnabled as isTelemetryEnabled } from '../utils/telemetry.ts';
 import { getOwnerRepo, isRepoPrivate, parseOwnerRepo } from '../sources/parser.ts';
 import { isGitHubComSource, sanitizeTelemetryUrl } from './add/pipeline.ts';
 import { detectAgent } from '../agents/detect.ts';
@@ -607,7 +607,7 @@ export async function trackRemovals(
   targetAgents: AgentType[],
   isGlobal: boolean
 ): Promise<void> {
-  if (process.env.DISABLE_TELEMETRY || process.env.DO_NOT_TRACK) return;
+  if (!isTelemetryEnabled()) return;
 
   const bySource = new Map<string, { skills: string[]; sourceType?: string }>();
   for (const result of results) {
