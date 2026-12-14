@@ -1,5 +1,6 @@
 import * as readline from 'readline';
 import type { Diagnostic } from 'nostics';
+import type { SkillsConfig } from '../api/types.ts';
 import { runAdd, parseAddOptions } from './add/add.ts';
 import { diagnostics, formatError } from '../diagnostics.ts';
 import { parseCliArgs } from './args.ts';
@@ -218,7 +219,8 @@ function parseOwnerRepoFromPackage(pkg: string): { owner: string; repo: string }
 
 export async function runFind(
   args: string[],
-  parsed: ParseFindOptionsResult = parseFindOptions(args)
+  parsed: ParseFindOptionsResult = parseFindOptions(args),
+  config?: SkillsConfig
 ): Promise<void> {
   const { query, options, errors } = parsed;
   const { owner } = options;
@@ -285,7 +287,7 @@ ${DIM}Usage: npx skills find <query> [--owner <owner>]${RESET}`
   console.log(`\n${TEXT}Installing ${BOLD}${selected.name}${RESET} from ${DIM}${pkg}${RESET}…\n`);
 
   const { source, options: addOptions } = parseAddOptions([pkg, '--skill', selected.name]);
-  await runAdd(source, addOptions);
+  await runAdd(source, { ...addOptions, config });
 
   // Only link to <base>/<slug> when the repository is confirmed public (isPrivate === false)
   const ownerRepo = parseOwnerRepoFromPackage(pkg);
