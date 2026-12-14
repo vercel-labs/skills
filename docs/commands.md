@@ -312,7 +312,7 @@ npx skills remove frontend-design web-design-guidelines
 npx skills remove --global web-design-guidelines
 
 # Remove from specific agents only
-npx skills remove --agent claude-code cursor my-skill
+npx skills remove my-skill --agent claude-code cursor
 
 # Remove all lock-tracked skills without confirmation
 npx skills remove --all
