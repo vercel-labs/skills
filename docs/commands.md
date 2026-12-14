@@ -489,6 +489,19 @@ Entries from npm packages are synced from the dependencies already on disk, so
 install your npm dependencies before restoring. This command does not install
 npm packages.
 
+Suppose your team writes a skill in `.agents/skills/team/` and keeps a third-party
+skill in `packs/dep/`. Use [`skills add --gitignore`](#options) to ignore only the
+installed copy (`/.agents/skills/dep`):
+
+```bash
+npx skills add ./packs/dep -p -a codex --gitignore -y
+git add .agents/skills/team/ packs/dep/ .gitignore skills-lock.json
+```
+
+Commit these paths, including `packs/dep/` because it's the local source. After
+cloning, teammates run `npx skills install` without a source to restore `dep`
+alongside `team`. For skills from npm dependencies, see [`skills sync`](#skills-sync).
+
 Restore never prompts. It links to the agents given with `--agent`; without it, to
 the agents last selected with `skills add`; otherwise to the agents detected on this
 machine. With none of these, only `.agents/skills/` is filled. Skills recorded with
