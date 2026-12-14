@@ -300,6 +300,8 @@ export async function resolveSkills(
     requestedSkills?: string[];
     /** `add` accepts glob selectors; internal and API callers keep exact matching. */
     cliSkillPatterns?: boolean;
+    /** Only CLI callers display the rate-limit message before cloning. */
+    reportRateLimit?: boolean;
     /** Select snapshots using the whole collection before downloading their files. */
     selectBlobSkills?: (candidates: Skill[]) => Skill[];
     includeDuplicateNames?: boolean;
@@ -416,7 +418,7 @@ export async function resolveSkills(
           spinner.stop(`Found ${pc.green(skills.length)} skill${skills.length > 1 ? 's' : ''}`);
       } else {
         // Blob failed — fall back to git clone
-        if (blobFallback?.reason === 'rate-limited') {
+        if (blobFallback?.reason === 'rate-limited' && options.reportRateLimit) {
           const warning = pc.yellow(
             'GitHub API rate limit reached, falling back to git clone (slower)'
           );
@@ -905,7 +907,7 @@ export interface FetchedInstallOutcome {
 }
 
 /**
- * Download one source and discover its skills without any terminal output.
+ * Download one source and discover its skills without a progress spinner.
  * A failure is reported in `error` and never throws.
  */
 export async function fetchSource(
@@ -918,7 +920,8 @@ export async function fetchSource(
     submodules,
     maxIndexBytes,
   }: SourceRequest,
-  sharedClone?: () => Promise<string>
+  sharedClone?: () => Promise<string>,
+  reportRateLimit = false
 ): Promise<FetchedSource> {
   try {
     // Arbitrary URLs: prefer the well-known endpoint, else a direct download.
@@ -934,6 +937,7 @@ export async function fetchSource(
           includeDuplicateNames,
           submodules,
           sharedClone,
+          reportRateLimit,
         },
         silentSpinner
       ));
@@ -994,7 +998,7 @@ export async function fetchSources(requests: SourceRequest[]): Promise<FetchedSo
             return pending;
           }
         : undefined;
-    const result = await fetchSource(request, sharedClone);
+    const result = await fetchSource(request, sharedClone, true);
     spinner.message(`Downloaded ${++done} of ${requests.length} ${label}…`);
     return result;
   });
