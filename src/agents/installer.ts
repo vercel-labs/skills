@@ -1141,6 +1141,16 @@ export async function listInstalledSkills(
   // Scan all scopes in parallel, then record results in deterministic scope/entry order.
   const scopeScanResults = await Promise.all(
     scopes.map(async (scope) => {
+      // Agents with their own directory are scanned there, including links to shared skills.
+      const scopeReaders =
+        scope.agentTypes ??
+        agentFilter?.filter(
+          (agent) =>
+            (!scope.global || supportsGlobalInstall(agent)) &&
+            getAgentBaseDir(agent, scope.global, cwd) === scope.path
+        );
+      if (scopeReaders?.length === 0) return null;
+
       const realScopePath = await resolveDirPath(scope.path);
       const entries = await readResolvedDirEntries(realScopePath);
       if (!entries) return null;
@@ -1187,15 +1197,6 @@ export async function listInstalledSkills(
             ])
           );
 
-          const canonicalReaders =
-            options.includeDetails && agentFilter
-              ? agentFilter.filter(
-                  (agent) =>
-                    (!scope.global || agents[agent].globalSkillsDir !== undefined) &&
-                    getAgentBaseDir(agent, scope.global, cwd) === scope.path
-                )
-              : [];
-
           const agentChecks = await Promise.all(
             agentsToCheck.map(async (agentType) => {
               const agent = agents[agentType];
@@ -1233,6 +1234,7 @@ export async function listInstalledSkills(
           );
 
           const installedAgents: AgentType[] = [];
+          const canonicalReaders = scopeReaders ?? [];
           for (const check of agentChecks) {
             if (!check) continue;
             installedAgents.push(check.agentType);
