@@ -186,7 +186,11 @@ describe('gitignore utilities', () => {
       for (const [rule, name, ignored] of cases) {
         const label = `rule=${JSON.stringify(rule)} name=${name}`;
         writeFileSync(join(testDir, '.gitignore'), `${rule}\n`);
-        const git = spawnSync('git', ['check-ignore', '-q', '--no-index', name], { cwd: testDir });
+        const git = spawnSync(
+          'git',
+          ['-c', 'core.ignorecase=false', 'check-ignore', '-q', '--no-index', name],
+          { cwd: testDir }
+        );
         expect(git.status === 0, `git: ${label}`).toBe(ignored);
 
         const checker = new UserGitignoreChecker(testDir, testDir, `${rule}\n`);
