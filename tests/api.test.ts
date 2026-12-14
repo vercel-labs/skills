@@ -607,6 +607,26 @@ describe('skill paths and duplicate names', () => {
     await handle.dispose();
   });
 
+  it('protects a tracked skill even when the next install skips lock writes', async () => {
+    writeSkill(join(source, 'skills'), 'Code Review');
+    const agents = ['universal'];
+    await api.installSkills(source, { cwd, agents, skills: ['Code Review'] });
+    const file = join(cwd, '.agents/skills/code-review/SKILL.md');
+    const before = readFileSync(file, 'utf8');
+
+    await expectCode(
+      api.installSkills(source, {
+        cwd,
+        agents,
+        skills: ['beta'],
+        rename: { beta: 'code-review' },
+        lockfile: false,
+      }),
+      'SKILLS_INSTALL_NAME_COLLISION'
+    );
+    expect(readFileSync(file, 'utf8')).toBe(before);
+  });
+
   it.each(['string', 'handle'] as const)(
     'rejects a renamed duplicate before writing when given a source %s',
     async (kind) => {

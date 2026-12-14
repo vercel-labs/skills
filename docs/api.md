@@ -243,6 +243,7 @@ Codes most API callers handle:
 | `SKILLS_NO_MATCHING_SKILLS`                             | A requested skill name is not in the source.                         |
 | `SKILLS_AMBIGUOUS_SKILL_SELECTOR`                       | A requested name matches several different skills.                   |
 | `SKILLS_DUPLICATE_SKILL_NAME`                           | With `duplicates: 'error'`, several folders declare a selected name. |
+| `SKILLS_INSTALL_NAME_COLLISION`                         | Two selected or tracked skill names map to the same folder.          |
 | `SKILLS_SKILL_CONTAINS_SYMLINKS`                        | With `symlinks: 'reject'`, a selected skill contains a symlink.      |
 | `SKILLS_AGENT_NOT_ALLOWED`                              | `config.agents` does not allow the agent.                            |
 | `SKILLS_NO_TARGET_AGENTS`                               | No allowed agent is left to install into or remove from.             |

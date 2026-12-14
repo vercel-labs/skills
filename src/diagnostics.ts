@@ -142,6 +142,11 @@ const baseDiagnostics = defineDiagnostics({
         return `Examples:\n  skills use ${p.source}@${example}\n  skills use ${p.source} --skill ${example}`;
       },
     },
+    SKILLS_INSTALL_NAME_COLLISION: {
+      why: (p: { first: string; second: string; folder: string }) =>
+        `"${sanitizeMetadata(p.first)}" and "${sanitizeMetadata(p.second)}" both install to "${sanitizeMetadata(p.folder)}".`,
+      fix: 'Install one skill at a time and use --rename to give one a different name.',
+    },
     SKILLS_RENAME_MULTIPLE_SKILLS: {
       why: (p: { count: number }) =>
         `--rename installs one skill under a new name, but ${p.count} skills were selected.`,
