@@ -157,12 +157,19 @@ function sanitizeNonAsciiName(normalized: string): string {
 
 /** Trim leading and trailing dots and hyphens by index, so a long run cannot cost quadratic time. */
 function trimDotsAndHyphens(value: string): string {
-  const isTrimmed = (char: string | undefined) => char === '.' || char === '-';
   let start = 0;
   let end = value.length;
-  while (start < end && isTrimmed(value[start])) start++;
-  while (end > start && isTrimmed(value[end - 1])) end--;
-  return value.slice(start, end);
+  while (start < end) {
+    const code = value.charCodeAt(start);
+    if (code !== 0x2e && code !== 0x2d) break;
+    start++;
+  }
+  while (end > start) {
+    const code = value.charCodeAt(end - 1);
+    if (code !== 0x2e && code !== 0x2d) break;
+    end--;
+  }
+  return start === 0 && end === value.length ? value : value.slice(start, end);
 }
 
 /**
