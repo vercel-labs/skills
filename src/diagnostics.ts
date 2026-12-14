@@ -488,15 +488,14 @@ export const gitCloneDiagnostics = defineDiagnostics({
     },
     SKILLS_GIT_AUTH_FAILED: {
       why: (p: { url: string; sshUrl?: string; host: string }) =>
-        p.sshUrl
-          ? `Authentication failed for ${p.url}.\n` +
-            `  - For private repos, ensure you have access\n` +
-            `  - Retry with SSH: npx skills add ${p.sshUrl}\n` +
+        `Could not access ${p.url}.\n` +
+        `  - Check the repository URL. The repository may have been renamed or deleted.\n` +
+        `  - For private repos, ensure you have access\n` +
+        (p.sshUrl
+          ? `  - Retry with SSH: npx skills add ${p.sshUrl}\n` +
             `  - Check access with: gh auth status -h ${p.host} or ssh -T git@${p.host}`
-          : `Authentication failed for ${p.url}.\n` +
-            `  - For private repos, ensure you have access\n` +
-            `  - For SSH: Check your keys with 'ssh -T git@github.com'\n` +
-            `  - For HTTPS: Run 'gh auth login' or configure git credentials`,
+          : `  - For SSH: Check your keys with 'ssh -T git@github.com'\n` +
+            `  - For HTTPS: Run 'gh auth login' or configure git credentials`),
     },
     SKILLS_GIT_SAML_SSO_BLOCKED: {
       why: (p: { url: string; sshUrl: string; host: string }) =>
