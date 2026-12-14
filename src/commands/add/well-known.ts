@@ -181,12 +181,10 @@ async function installPackPointerSkills(
       }
 
       const installedSkills = outcome.installed.map(({ skill }) => skill);
-      const isPrivate = pipeline.isSourcePrivate(repo).catch(() => null);
       await pipeline.trackSourceInstall(source, installedSkills, {
         agents: targetAgents,
         global,
         metadata,
-        isPrivate,
       });
 
       // Don't fail installation if lock file update fails

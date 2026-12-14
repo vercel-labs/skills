@@ -1390,7 +1390,7 @@ export async function trackSourceInstall(
     isPrivate?: Promise<boolean | null>;
   }
 ): Promise<void> {
-  if (!resolved || skills.length === 0) return;
+  if (!resolved || skills.length === 0 || !isTelemetryEnabled()) return;
   const common = {
     event: 'install' as const,
     agents: options.agents.join(','),
@@ -1428,7 +1428,6 @@ export async function trackSourceInstall(
   if (isGitHubComSource(parsed)) {
     const ownerRepo = parseOwnerRepo(source);
     if (!ownerRepo) return;
-    if (!options.isPrivate && !isTelemetryEnabled()) return;
     const isPrivate = options.isPrivate
       ? await options.isPrivate
       : await isRepoPrivate(ownerRepo.owner, ownerRepo.repo, { fresh: true });
