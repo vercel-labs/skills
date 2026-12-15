@@ -3,12 +3,9 @@ import type { Diagnostic } from 'nostics';
 import { diagnostics } from '../diagnostics.ts';
 
 /**
- * - `boolean`: a switch; `--flag=value` is an error.
- * - `string`: one value per occurrence (`--flag value` or `--flag=value`).
- *   Set `single: true` to reject repeating the option and narrow its value to `string`.
- * - `list`: like `string`, but the space form also takes the arguments that
- *   follow, up to the next option (`--agent a b`). The `=` form takes exactly
- *   one value, so `--agent=a source` keeps `source` positional.
+ * - `boolean`: switch; rejects `--flag=value`.
+ * - `string`: one value per flag (`single: true` disallows repeats).
+ * - `list`: space form consumes trailing args until the next option; `=` takes one value.
  */
 export type OptionSpec =
   | { type: 'boolean'; short?: string }
@@ -45,21 +42,13 @@ export interface ParseCliArgsOptions {
   allowUnknown?: boolean;
 }
 
-/** Global flags honored across all commands (e.g. `src/ui/color.ts`). */
+/** Global flags accepted by all commands (e.g. `src/ui/color.ts`). */
 const GLOBAL_OPTIONS: SpecMap = {
   color: { type: 'boolean' },
   'no-color': { type: 'boolean' },
 };
 
-/**
- * Parse and verify subcommand arguments with `util.parseArgs`, which handles
- * `--flag=value`, short aliases, grouped short switches (`-gy`) and the `--`
- * terminator.
- *
- * Runs `parseArgs` in non-strict mode and validates every token here so one
- * call reports unknown options, unexpected values on booleans, missing option
- * values, and repeated `single` options.
- */
+/** Parse subcommand args via non-strict `util.parseArgs` and validate all option errors in one pass. */
 export function parseCliArgs<const S extends SpecMap>(
   args: string[],
   spec: S,
@@ -119,14 +108,13 @@ export function parseCliArgs<const S extends SpecMap>(
       continue;
     }
 
-    // parseArgs reads `-s=foo` as `-s` with value `=foo`, like getopt.
+    // parseArgs yields `=foo` for `-s=foo` (getopt style).
     let value = token.value;
     if (token.inlineValue && !token.rawName.startsWith('--') && value?.startsWith('=')) {
       value = value.slice(1);
     }
 
-    // In non-strict mode parseArgs takes the next argument as the value even
-    // when it is another option (`--agent -y`).
+    // Non-strict parseArgs consumes the next flag as a value (`--agent -y`).
     if (!value || (!token.inlineValue && value.startsWith('-'))) {
       errors.push(
         diagnostics.SKILLS_OPTION_REQUIRES_VALUE({
@@ -162,12 +150,10 @@ export function parseCliArgs<const S extends SpecMap>(
   return { values: values as OptionValues<S>, positionals, unknown, errors };
 }
 
-/** For commands without an error channel: `main()` reports thrown option diagnostics. */
 export function throwFirstError(errors: Diagnostic[]): void {
   if (errors[0]) throw errors[0];
 }
 
-/** Parse and verify subcommand arguments, throwing the first diagnostic if any option is invalid. */
 export function verifyCliArgs<const S extends SpecMap>(
   args: string[],
   spec: S

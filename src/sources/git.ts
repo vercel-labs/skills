@@ -14,11 +14,8 @@ import { gitEnvForOtherRepo, NO_REPO_EXECUTABLES, parseGitConfigParameters } fro
 
 const DEFAULT_CLONE_TIMEOUT_MS = 300_000; // 5 minutes
 const NETWORK_GIT_PROTOCOLS = 'https:http:ssh:git';
-// Top-level clones keep `file` so explicit local sources and user Git config
-// (e.g. `url.<base>.insteadOf` pointing at a local mirror) keep working.
-// Submodules get it only on explicit caller opt-in and `gh` never does: an
-// untrusted repository must not be able to clone local repositories through
-// `.gitmodules`.
+// Allow `file` for top-level clones (local sources and `url.*.insteadOf` mirrors).
+// Block `file` in `.gitmodules` unless the caller opted in, and never allow it in `gh`.
 const TOP_LEVEL_GIT_PROTOCOLS = `${NETWORK_GIT_PROTOCOLS}:file`;
 const CLONE_TIMEOUT_MS = (() => {
   const parsed = Number.parseInt(process.env.SKILLS_CLONE_TIMEOUT_MS ?? '', 10);
@@ -75,26 +72,12 @@ function execGitInRepo(
   });
 }
 
-/**
- * Whether a ref is a full 40-character Git commit SHA.
- *
- * Used only to decide whether the commit-SHA fetch fallback is worth attempting
- * after a `--branch` clone fails. `--branch` is always tried first, so any real
- * branch or tag (even a hex-looking name) resolves before this fallback runs.
- */
+/** True for a 40-char commit SHA (used as fallback after `--branch` fails). */
 export function isCommitSha(ref: string): boolean {
   return /^[0-9a-f]{40}$/i.test(ref);
 }
 
-/**
- * Whether a clone or fetch error means the requested ref does not exist as a
- * branch or tag (`git clone --branch <sha>` fails this way).
- *
- * Covers the git client and `upload-pack` messages across hosts:
- *   - `clone --branch <ref>`            -> "Remote branch <ref> not found in upstream origin"
- *   - GitHub shorthand fetch path       -> "couldn't find remote ref <ref>"
- *   - server-side fetch by SHA rejected -> "upload-pack: not our ref <ref>"
- */
+/** True when git reports a missing branch/tag ref across client and upload-pack errors. */
 export function isMissingRefError(message: string): boolean {
   return /Remote branch .* not found in upstream origin|couldn't find remote ref|upload-pack: not our ref/i.test(
     message
@@ -115,11 +98,7 @@ function isAuthFailure(message: string): boolean {
   );
 }
 
-/**
- * Reject clone URLs and refs that Git could parse as options or that carry
- * control characters. Clone arguments also get a `--` separator; this check is
- * the second layer and fails early with a clear error.
- */
+/** Reject option-like (`-`) or control-char Git URLs/refs (defense-in-depth alongside `--`). */
 function assertSafeGitArg(value: string, label: 'URL' | 'ref', url: string): void {
   if (!value || value.startsWith('-') || /[\u0000-\u001f\u007f]/.test(value)) {
     throw diagnostics.SKILLS_GIT_CLONE_FAILED({ url, detail: `Refusing unsafe git ${label}` });
@@ -168,11 +147,9 @@ function createGitClient(extraEnv?: NodeJS.ProcessEnv) {
     ...gitEnvForOtherRepo(),
     GIT_TERMINAL_PROMPT: '0',
     GIT_ALLOW_PROTOCOL: NETWORK_GIT_PROTOCOLS,
-    // When git-lfs IS installed, tell it not to download LFS content during checkout (#952).
+    // Skip LFS smudge downloads when git-lfs is installed (#952).
     GIT_LFS_SKIP_SMUDGE: '1',
-    // isMissingRefError and isAuthFailure match git's English messages. A translated git
-    // (e.g. LANG=de_DE.UTF-8) would skip the commit-SHA and auth fallbacks, so force
-    // untranslated output. LC_ALL=C also overrides LANGUAGE and LC_MESSAGES (#2505).
+    // Force English git output so error regexes match under non-English locales (#2505).
     LC_ALL: 'C',
     ...extraEnv,
   };
@@ -181,42 +158,18 @@ function createGitClient(extraEnv?: NodeJS.ProcessEnv) {
 
   return simpleGit({
     timeout: { block: CLONE_TIMEOUT_MS },
-    // 1. When git-lfs is NOT installed, GIT_LFS_SKIP_SMUDGE has no effect: git sees
-    //    `filter=lfs` in .gitattributes, tries to run `git-lfs filter-process`, and aborts
-    //    checkout. Overriding filter.lfs.* disables the filter for this clone (skills are
-    //    plain text, never LFS-tracked). See heygen-com/hyperframes#407.
-    // 2. Windows checks paths against MAX_PATH (260 chars) unless `core.longpaths=true`
-    //    reaches every command writing the working tree (both clone and FETCH_HEAD checkout).
-    //    See vercel-labs/skills#2613.
+    // Disable LFS filters when git-lfs is absent (heygen-com/hyperframes#407) and enable Windows longpaths (#2613).
     config: [...GIT_CONFIG_OVERRIDES],
-    // simple-git v4.1+ emits SIMPLE_GIT_UNLISTED_CONFIG warnings for config keys outside
-    // SAFE_CONFIG_KEYS unless listed in allowConfig or covered by an unsafe flag.
-    // Allow our hard-coded `filter.lfs.required` and `submodule.recurse` overrides,
-    // plus any concrete config keys inherited from the caller's own sanitized environment
-    // (GIT_CONFIG_KEY_*).
+    // Allowlist our hard-coded config overrides and caller GIT_CONFIG_KEY_* keys for simple-git v4.1+.
     allowConfig: [
       'filter.lfs.required',
       'submodule.recurse',
       ...parsedEnv.config.write.map(({ key }) => key).filter((key) => !key.includes('*')),
     ],
-    // simple-git v4 strips/rejects Git-related env vars (GIT_*, PAGER, SSH_ASKPASS, ...)
-    // unless listed in allowEnvironment. Allow every variable we pass so the caller's
-    // inherited environment (credentials, proxies, SSH, config) reaches git unchanged.
+    // Forward sanitized caller env vars past simple-git v4's env allowlist.
     allowEnvironment: Object.keys(env),
-    // simple-git rejects Git options and env vars that can run commands. Only the flags
-    // below are enabled, and each is needed for a value that is hard-coded here or
-    // inherited from the caller's own environment; clone URLs and refs are validated and
-    // follow `--`, so they can never reach these options:
-    //   Filter: the hard-coded `filter.lfs.*` overrides above.
-    //   HooksPath, FsMonitor: the hard-coded `NO_REPO_EXECUTABLES` overrides above.
-    //   SshCommand: the hard-coded GIT_SSH_COMMAND SSH fallback.
-    //   AskPass, Editor, Pager, GitProxy, CredentialHelper, ConfigEnvCount, ConfigPaths:
-    //     inherited environment (credentials, proxies, etc.).
-    //   UrlRewrite, ProtocolOverride: caller-controlled GIT_CONFIG_* values such as
-    //     `url.<base>.insteadOf` and `protocol.file.allow`.
-    //   parseEnv(env, process.env): enables any additional flag required by the caller's
-    //     own sanitized environment (e.g. Exec, TemplateDir) while leaving them disabled
-    //     when unset.
+    // Enable only simple-git unsafe flags needed by our hard-coded overrides or sanitized caller env;
+    // untrusted URLs/refs are validated and placed after `--`.
     unsafe: {
       allowUnsafeAskPass: true,
       allowUnsafeConfigEnvCount: true,
@@ -236,11 +189,7 @@ function createGitClient(extraEnv?: NodeJS.ProcessEnv) {
   }).env(env);
 }
 
-/**
- * Clone a repository pinned to a specific commit SHA.
- * `git clone --branch` cannot target a bare SHA, so init an empty repo,
- * shallow-fetch the requested SHA, and check out FETCH_HEAD.
- */
+/** Shallow-fetch and check out a bare commit SHA (`git clone --branch` cannot target SHAs). */
 async function cloneAtSha(
   url: string,
   sha: string,
@@ -254,17 +203,13 @@ async function cloneAtSha(
   const git = createGitClient({ ...extraEnv, GIT_ALLOW_PROTOCOL: TOP_LEVEL_GIT_PROTOCOLS });
   await git.cwd(tempDir);
   await git.init();
-  // `--` keeps the URL from being read as an option; `addRemote` cannot add it.
+  // Use raw `--` so the URL cannot parse as an option (`addRemote` lacks `--`).
   await git.raw(['remote', 'add', '--', 'origin', url]);
   await git.fetch(['--depth', '1', 'origin', sha]);
   await git.checkout('FETCH_HEAD');
 }
 
-/**
- * Whether the caller's own environment opts in to `file:` transport with
- * `protocol.file.allow=always` (via GIT_CONFIG_COUNT/KEY/VALUE or
- * GIT_CONFIG_PARAMETERS). Only that exact opt-in counts.
- */
+/** True when caller env sets `protocol.file.allow=always`. */
 function hasExplicitFileProtocolOptIn(env: NodeJS.ProcessEnv): boolean {
   const count = Number.parseInt(env.GIT_CONFIG_COUNT ?? '', 10);
   if (Number.isFinite(count)) {
@@ -287,10 +232,8 @@ function hasExplicitFileProtocolOptIn(env: NodeJS.ProcessEnv): boolean {
   );
 }
 
-/** Nested submodules deeper than this are left uninitialized. */
 const MAX_SUBMODULE_DEPTH = 8;
 
-/** Maximum length of an untrusted submodule URL sanitized for warning output. */
 const MAX_SUBMODULE_WARNING_URL_LENGTH = 512;
 
 function isRemoteHelperName(url: string, start: number, end: number): boolean {
@@ -351,14 +294,9 @@ function isLocalPath(url: string, start: number): boolean {
   return false;
 }
 
-/**
- * Strip embedded userinfo (`user@` / `user:pass@`) from a URL or Git remote
- * string in linear O(n) time, including malformed or whitespace-containing URLs
- * that `new URL()` cannot parse.
- */
+/** Strip `user[:pass]@` from URLs/remotes in O(n) time, even when `new URL()` fails. */
 function redactUrlUserinfo(url: string): string {
-  // Preserve Git remote-helper prefixes (`helper::address`) and inspect the
-  // address portion that follows.
+  // Skip Git remote-helper prefix (`helper::address`).
   let start = 0;
   while (start < url.length) {
     const helperSep = url.indexOf('::', start);
@@ -366,7 +304,6 @@ function redactUrlUserinfo(url: string): string {
     start = helperSep + 2;
   }
 
-  // Scheme URL: `<scheme>://<authority>[/<path>][?<query>][#<fragment>]`
   const schemeSep = url.indexOf('://', start);
   if (schemeSep > start && isValidSchemePrefix(url, start, schemeSep)) {
     const authorityStart = schemeSep + 3;
@@ -387,12 +324,10 @@ function redactUrlUserinfo(url: string): string {
     return url;
   }
 
-  // Local paths (absolute, relative, or Windows drive) do not carry userinfo.
   if (isLocalPath(url, start)) {
     return url;
   }
 
-  // SCP-like syntax: `[user[:pass]@]host:path` (colon before the first slash).
   const firstSlash = url.indexOf('/', start);
   const headEnd = firstSlash === -1 ? url.length : firstSlash;
   if (headEnd > start) {
@@ -408,11 +343,7 @@ function redactUrlUserinfo(url: string): string {
   return url;
 }
 
-/**
- * Redact userinfo, bound length, and sanitize a repository-controlled submodule
- * URL before embedding it in a warning diagnostic, avoiding credential leaks,
- * unbounded work, or oversized warning output.
- */
+/** Redact credentials, cap length, and sanitize an untrusted submodule URL for warnings. */
 export function formatSubmoduleWarningUrl(url: string): string {
   const redacted = redactUrlUserinfo(url);
   if (redacted.length <= MAX_SUBMODULE_WARNING_URL_LENGTH) {
@@ -426,18 +357,10 @@ export function formatSubmoduleWarningUrl(url: string): string {
   return `${redactUrlUserinfo(sanitizeMetadata(redacted.slice(0, end)))}...`;
 }
 
-/**
- * Characters that WHATWG URL parsing drops or treats as `/` while Git and curl
- * keep them, so `https://github.com\@attacker.example/` would read as
- * github.com here but connect to attacker.example.
- */
+/** Chars WHATWG URL drops or rewrites to `/` while Git/curl keep them (host-confusion guard). */
 const AMBIGUOUS_URL_CHARS = /[\\\s\u0000-\u001f\u007f]/;
 
-/**
- * The host a Git remote URL connects to, lowercased: `''` for a local path or
- * local `file:` URL, `null` when the URL cannot be read unambiguously. Handles
- * URL forms (`https://`, `ssh://`, `git://`, ...) and scp-like `user@host:path`.
- */
+/** Lowercase host of a Git remote URL (`''` for local/file, `null` if ambiguous). */
 export function gitRemoteHost(url: string): string | null {
   if (!url.trim()) return null;
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(url)) {
@@ -453,11 +376,9 @@ export function gitRemoteHost(url: string): string | null {
       return null;
     }
   }
-  // Local paths: absolute, relative, or a Windows drive path.
   if (/^(?:\/|\.{1,2}(?:[\\/]|$)|[a-z]:[\\/])/i.test(url)) return '';
-  // Remote helper syntax (`helper::address`) does not identify a host directly.
+  // Remote helpers (`helper::address`) hide the target host.
   if (/^[a-z0-9._+-]+::/i.test(url)) return null;
-  // scp-like syntax: a colon before the first slash.
   const scp = url.match(/^(?:[^@/]+@)?(\[[^\]/]+\]|[^:/]+):/);
   if (scp) {
     const rawHost = scp[1]!;
@@ -481,21 +402,13 @@ export function gitRemoteHost(url: string): string | null {
   return '';
 }
 
-/**
- * Whether a submodule URL points at the same host as the repository it was
- * cloned from. An unreadable URL never matches.
- */
 export function isSameHostSubmoduleUrl(submoduleUrl: string, repoHost: string | null): boolean {
   return repoHost !== null && gitRemoteHost(submoduleUrl) === repoHost;
 }
 
 type GitClient = ReturnType<typeof createGitClient>;
 
-/**
- * Run `git config -z --get-regexp` for `submodule.*.<field>` and map each
- * submodule name to its value. Git exits 1 when no keys match (for example an
- * empty or stale `.gitmodules`), which maps to an empty map.
- */
+/** Read `submodule.*.<field>` via `git config -z` (exit 1 -> empty map). */
 async function readSubmoduleConfig(
   git: GitClient,
   sourceArgs: string[],
@@ -525,12 +438,7 @@ async function readSubmoduleConfig(
   return values;
 }
 
-/**
- * Initialize the submodules of `repoDir` whose URL is on `repoHost`, then
- * theirs, recursively. A submodule on another host is deregistered before the
- * update and reported, so an untrusted `.gitmodules` cannot make Git connect
- * to arbitrary hosts with the user's SSH keys or credential helpers.
- */
+/** Init submodules on `repoHost` recursively; deregister and warn on cross-host URLs to protect SSH/Git credentials. */
 async function updateSameHostSubmodules(
   git: GitClient,
   repoDir: string,
@@ -540,8 +448,7 @@ async function updateSameHostSubmodules(
   if (depth > MAX_SUBMODULE_DEPTH || !existsSync(join(repoDir, '.gitmodules'))) return;
 
   await git.cwd(repoDir);
-  // `init` copies each URL into .git/config, resolving relative URLs against
-  // the remote. It does not touch the network.
+  // `init` resolves relative URLs into .git/config offline.
   await git.raw(['submodule', 'init']);
   const urls = await readSubmoduleConfig(git, ['--local'], 'url');
   if (urls.size === 0) return;
@@ -597,15 +504,12 @@ async function initializeSubmodules(
   submodules?: SubmodulesPolicy,
   extraEnv?: NodeJS.ProcessEnv
 ): Promise<void> {
-  // Real clones always create `.git`; skip spawning `git submodule update` when
-  // the cloned repository declares no `.gitmodules`.
+  // Skip spawning `git submodule update` when `.gitmodules` is absent.
   if (existsSync(join(repoDir, '.git')) && !existsSync(join(repoDir, '.gitmodules'))) {
     return;
   }
   try {
-    // An untrusted repository's .gitmodules must not clone local repositories,
-    // so `file` is allowed only when the caller explicitly opted in with
-    // `protocol.file.allow=always`. Other transports (ext, fd) stay blocked.
+    // Allow `file` in submodules only when caller set `protocol.file.allow=always`; block ext/fd.
     const allowFile = hasExplicitFileProtocolOptIn({ ...process.env, ...extraEnv });
     const git = createGitClient({
       ...extraEnv,
@@ -692,12 +596,7 @@ export function normalizeSparseSubpath(subpath: string | undefined): string | nu
   return trimmed;
 }
 
-/**
- * Attempt a partial sparse clone for a remote repo when only `subpath` is needed,
- * downloading blobs for root metadata + `subpath` instead of the entire repo.
- * Falls back to `false` (after cleaning `tempDir`) on any server/auth/ref failure
- * so `cloneIntoTempDir` can run its full clone + SHA + gh + SSH fallback chain.
- */
+/** Try a partial sparse clone for `subpath`; returns `false` (cleaning `tempDir`) to trigger the full fallback chain. */
 async function trySparseClone(
   url: string,
   tempDir: string,
@@ -732,8 +631,7 @@ async function trySparseClone(
 
   try {
     await execFileAsync('git', cloneArgs, gitOpts);
-    // Check if the subpath (or any ancestor segment of it) contains symlinks;
-    // if so, disable sparse-checkout so sibling symlink targets resolve cleanly.
+    // Disable sparse-checkout if `subpath` or its ancestors contain symlinks.
     const segments = subpath.split('/');
     const pathSpecs = segments.map((_, index) => segments.slice(0, index + 1).join('/'));
     const { stdout: treeOut } = await execFileAsync(
@@ -793,7 +691,6 @@ async function cloneIntoTempDir(
     return tempDir;
   }
 
-  // The trailing `--` ends options so the URL is never parsed as one.
   const cloneOptions = ref ? ['--depth', '1', '--branch', ref, '--'] : ['--depth', '1', '--'];
   const refCanBeSha = !!ref && isCommitSha(ref);
   const repo = parseGitHubRepoUrl(url);
@@ -809,9 +706,7 @@ async function cloneIntoTempDir(
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : String(error);
 
-    // `--branch` cannot target a bare commit SHA. If the ref is a full SHA and
-    // the clone failed because the ref was not a branch or tag, retry by
-    // fetching the commit directly.
+    // Retry with bare-SHA fetch when `--branch` rejects a 40-char commit SHA.
     if (refCanBeSha && isMissingRefError(errorMessage)) {
       try {
         await resetTempDir(tempDir);
@@ -871,33 +766,24 @@ async function cloneIntoTempDir(
   }
 }
 
-/**
- * Resolve the Git tree object for a locked skill path in a cloned repository.
- * This matches the folder SHA returned by GitHub's Trees API.
- */
+/** Git tree SHA for `skillPath` (matches GitHub Trees API folder SHA). */
 export function getGitTreeHash(repoDir: string, skillPath: string): Promise<string | null> {
   const folderPath = skillPath.replace(/\\/g, '/').split('/').slice(0, -1).join('/');
   return revParse(repoDir, folderPath ? `HEAD:${folderPath}` : 'HEAD^{tree}');
 }
 
-/** The commit checked out in a cloned repository, or null when it cannot be read. */
 export function getHeadCommit(repoDir: string): Promise<string | null> {
   return revParse(repoDir, 'HEAD^{commit}');
 }
 
-/**
- * Resolve the commit SHA at the tip of `ref` (or `HEAD` when omitted) via
- * `git ls-remote` without cloning the repository. Returns `null` when the
- * remote cannot be reached, requires interactive auth, or the ref is ambiguous,
- * so callers can fall back cleanly to `cloneRepo()`.
- */
+/** Resolve tip commit SHA via `git ls-remote` without cloning; returns `null` to fall back to `cloneRepo()`. */
 export async function getRemoteHeadCommit(url: string, ref?: string): Promise<string | null> {
   if (/^ext::/i.test(url)) return null;
   try {
     assertSafeGitArg(url, 'URL', url);
     if (ref !== undefined) {
       assertSafeGitArg(ref, 'ref', url);
-      // `git ls-remote` interprets pattern arguments as fnmatch globs; reject glob metacharacters.
+      // Reject fnmatch globs passed to `git ls-remote`.
       if (/[*?[\]]/.test(ref)) return null;
     }
   } catch {
@@ -938,7 +824,7 @@ export async function getRemoteHeadCommit(url: string, ref?: string): Promise<st
     const peeledTag = entries.find((entry) => entry.name === `refs/tags/${ref}^{}`);
     const tag = entries.find((entry) => entry.name === `refs/tags/${ref}`);
     const tagSha = peeledTag?.sha ?? tag?.sha;
-    // If a branch and a tag share the same name with different commits, let git clone decide.
+    // Defer to git clone when a branch and tag share a name with different commits.
     if (branch && tagSha && branch.sha !== tagSha) return null;
     return branch?.sha ?? tagSha ?? null;
   } catch {
@@ -989,7 +875,7 @@ async function revParse(repoDir: string, revision: string): Promise<string | nul
 }
 
 export async function cleanupTempDir(dir: string): Promise<void> {
-  // Validate that the directory path is within tmpdir to prevent deletion of arbitrary paths.
+  // Guard against deleting paths outside tmpdir.
   const normalizedDir = normalize(resolve(dir));
   const normalizedTmpDir = normalize(resolve(tmpdir()));
   if (!normalizedDir.startsWith(normalizedTmpDir + sep) && normalizedDir !== normalizedTmpDir) {
