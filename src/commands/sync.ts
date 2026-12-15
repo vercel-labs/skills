@@ -203,6 +203,29 @@ function safeManifestErrorReason(error: unknown): string {
     : 'could not read file';
 }
 
+/**
+ * Read the manifest of a dependency or workspace package. A missing file means
+ * the package is not installed; one that exists but cannot be read or parsed is
+ * recorded in `invalid`, because what it ships is unknown rather than gone.
+ */
+async function readPackageJsonOrRecord(
+  dir: string,
+  invalid: Map<string, Diagnostic>
+): Promise<PackageJson | null> {
+  try {
+    return await readPackageJson(dir);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | null)?.code !== 'ENOENT') {
+      const path = join(dir, 'package.json');
+      invalid.set(
+        path,
+        diagnostics.SKILLS_INVALID_PACKAGE_JSON({ path, reason: safeManifestErrorReason(error) })
+      );
+    }
+    return null;
+  }
+}
+
 async function readRootPackageJson(
   cwd: string
 ): Promise<{ pkg: PackageJson | null; error?: Diagnostic }> {
@@ -215,7 +238,7 @@ async function readRootPackageJson(
     }
     return {
       pkg: null,
-      error: diagnostics.SKILLS_INVALID_ROOT_PACKAGE_JSON({
+      error: diagnostics.SKILLS_INVALID_PACKAGE_JSON({
         path: manifestPath,
         reason: safeManifestErrorReason(error),
       }),
@@ -231,7 +254,7 @@ async function readRootPackageJson(
   } catch (error) {
     return {
       pkg: null,
-      error: diagnostics.SKILLS_INVALID_ROOT_PACKAGE_JSON({
+      error: diagnostics.SKILLS_INVALID_PACKAGE_JSON({
         path: manifestPath,
         reason: safeManifestErrorReason(error),
       }),
@@ -312,10 +335,11 @@ function warnSkippedSkill(name: string, reason: string, packageName?: string): v
 async function discoverPackageSkills(
   pkgDir: string,
   packageName: string,
-  depth: number
+  depth: number,
+  invalid: Map<string, Diagnostic>
 ): Promise<PackageSkill[]> {
-  const pkg = await readPackageJson(pkgDir).catch(() => null);
-  if (!pkg) return []; // not installed
+  const pkg = await readPackageJsonOrRecord(pkgDir, invalid);
+  if (!pkg) return []; // not installed, or unreadable and recorded in `invalid`
 
   const rootSkill = (await hasSkillMd(pkgDir))
     ? await parseSkillMd(join(pkgDir, 'SKILL.md'))
@@ -399,15 +423,18 @@ async function discoverNodeModuleSkills(
   remote: FieldRemoteRequest[];
   warnings: Diagnostic[];
   errors: Diagnostic[];
+  /** A manifest could not be read, so the skills found are not the full set. */
+  incomplete: boolean;
 }> {
   const warnings: Diagnostic[] = [];
   const errors: Diagnostic[] = [];
+  const invalidManifests = new Map<string, Diagnostic>();
   const remoteByKey = new Map<string, FieldRemoteRequest>();
 
   const rootManifest = await readRootPackageJson(cwd);
   if (!rootManifest.pkg) {
     if (rootManifest.error) errors.push(rootManifest.error);
-    return { skills: [], remote: [], warnings, errors };
+    return { skills: [], remote: [], warnings, errors, incomplete: false };
   }
   const rootPkg = rootManifest.pkg;
 
@@ -426,7 +453,7 @@ async function discoverNodeModuleSkills(
   const projects = [{ name: '.', dir: cwd, pkg: rootPkg, depth: 0 }];
   if (recursive) {
     for (const dir of await findWorkspacePackages(cwd, rootPkg)) {
-      const workspacePkg = await readPackageJson(dir).catch(() => null);
+      const workspacePkg = await readPackageJsonOrRecord(dir, invalidManifests);
       if (workspacePkg) {
         projects.push({
           name: workspacePkg.name ?? toRelPosix(cwd, dir),
@@ -448,7 +475,9 @@ async function discoverNodeModuleSkills(
       return dir ? [{ name, dir }] : [];
     });
     const shipped = await Promise.all(
-      installedPackages.map((pkg) => discoverPackageSkills(pkg.dir, pkg.name, project.depth))
+      installedPackages.map((pkg) =>
+        discoverPackageSkills(pkg.dir, pkg.name, project.depth, invalidManifests)
+      )
     );
     await addUniqueSkills(shipped.flat());
     declarers.push({ name: project.name, dir: project.dir, depth: project.depth });
@@ -465,7 +494,10 @@ async function discoverNodeModuleSkills(
 
     // Project `skills` field errors fail; dependency field errors only warn.
     const problems = declarer.name === '.' ? errors : warnings;
-    const pkg = declarer.name === '.' ? rootPkg : await readPackageJson(realDir).catch(() => null);
+    const pkg =
+      declarer.name === '.'
+        ? rootPkg
+        : await readPackageJsonOrRecord(declarer.dir, invalidManifests);
     const field = pkg?.skills;
     if (field === undefined) continue;
     if (!Array.isArray(field)) {
@@ -498,7 +530,12 @@ async function discoverNodeModuleSkills(
         );
         continue;
       }
-      const found = await discoverPackageSkills(targetDir, request.package, declarer.depth);
+      const found = await discoverPackageSkills(
+        targetDir,
+        request.package,
+        declarer.depth,
+        invalidManifests
+      );
       const matching = found.filter(
         (skill) =>
           request.skills.length === 0 ||
@@ -510,7 +547,14 @@ async function discoverNodeModuleSkills(
     }
   }
 
-  return { skills, remote: [...remoteByKey.values()], warnings, errors };
+  warnings.push(...invalidManifests.values());
+  return {
+    skills,
+    remote: [...remoteByKey.values()],
+    warnings,
+    errors,
+    incomplete: invalidManifests.size > 0,
+  };
 }
 
 async function matchesSyncHash(destPath: string, entry?: LocalSkillLockEntry): Promise<boolean> {
@@ -764,9 +808,9 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
     }
   };
 
-  // Collect stale sync-managed skills (removed node_modules or unrequested remote entries).
+  // Collect stale sync-managed skills (removed node_modules or unrequested remote entries); skip if discovery was incomplete.
   let staleSkills: StaleSkill[] = [];
-  if (options.cleanup !== false) {
+  if (options.cleanup !== false && !discovery.incomplete) {
     const activeDiscoveredNames = new Set(
       discoveredSkills.map((skill) => sanitizeName(skill.name))
     );
