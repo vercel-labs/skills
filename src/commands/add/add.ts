@@ -41,7 +41,7 @@ import {
 } from '../../security/audit.ts';
 import { detectAgent, getAgentType } from '../../agents/detect.ts';
 import { getSkillLockPath, isPromptDismissed, dismissPrompt } from '../../lock/global.ts';
-import { getLocalLockPath, readLocalLock } from '../../lock/local.ts';
+import { getLocalLockPath } from '../../lock/local.ts';
 import type { Skill, AgentType } from '../../types.ts';
 import { parseCliArgs } from '../args.ts';
 import { isAgentAllowed } from '../../api/config.ts';
@@ -553,8 +553,10 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
         onCancel,
       }
     );
-    // Fail fast on unreadable lock before writing to disk.
-    if (writeLockfile && !installGlobally) await readLocalLock();
+    pipeline.checkInstallNames(
+      selectedSkills.map(getSkillDisplayName),
+      writeLockfile ? await pipeline.lockedSkillNames(installGlobally) : []
+    );
 
     const updateNotice = jsonMode
       ? Promise.resolve(null)

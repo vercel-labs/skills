@@ -310,6 +310,8 @@ npx skills install
 
 `skills install` restores locked sources into `.agents/skills/` and links them into agent directories. Skills in `.agents/skills/` matching their lock hash stay untouched and receive any missing agent links; mismatched skills restore from source. Pass `--force` to reinstall every skill. Install npm dependencies before running restore; npm entries sync from dependencies on disk without running npm.
 
+To mix authored skills with installed ones in `.agents/skills/`, add external skills with `skills add <owner/repo> --gitignore` so Git ignores only the installed copies. Commit your authored skills, `.gitignore`, and `skills-lock.json`, then run `skills install` after cloning to restore the ignored skills.
+
 Restore never prompts. Target agent precedence: `--agent` > last `skills add` selection > detected agents > `.agents/skills/` only. Entries with `installMode: "copy"` copy into each agent directory instead of linking.
 
 | Option | Description |

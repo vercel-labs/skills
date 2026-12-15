@@ -107,7 +107,7 @@ describe('sync command', () => {
         const result = runCli(['sync', '-y'], testDir);
 
         expect(result.exitCode).toBe(1);
-        expect(result.stdout).toContain('SKILLS_INVALID_ROOT_PACKAGE_JSON');
+        expect(result.stdout).toContain('SKILLS_INVALID_PACKAGE_JSON');
         expect(result.stdout).toContain(manifest);
         expect(result.stdout).toContain(reason);
         for (const secret of forbidden ?? []) {
@@ -261,7 +261,7 @@ describe('sync command', () => {
       const malformed = sync('--copy', '--no-remote', '--gitignore', '--no-frozen-lockfile');
 
       expect(malformed.exitCode).toBe(1);
-      expect(malformed.stdout).toContain('SKILLS_INVALID_ROOT_PACKAGE_JSON');
+      expect(malformed.stdout).toContain('SKILLS_INVALID_PACKAGE_JSON');
       expect(malformed.stdout).toContain(manifest);
       expect(malformed.stdout).toContain('invalid JSON');
       expect(malformed.stdout).not.toContain('MALFORMED_SECRET_PREFIX');
@@ -283,7 +283,7 @@ describe('sync command', () => {
         const symlinked = sync('--copy', '--no-remote', '--gitignore', '--no-frozen-lockfile');
 
         expect(symlinked.exitCode).toBe(1);
-        expect(symlinked.stdout).toContain('SKILLS_INVALID_ROOT_PACKAGE_JSON');
+        expect(symlinked.stdout).toContain('SKILLS_INVALID_PACKAGE_JSON');
         expect(symlinked.stdout).toContain(manifest);
         expect(symlinked.stdout).toContain('symlink target is outside the project directory');
         expect(symlinked.stdout).not.toContain('SECRET_SYNC_TOKEN');
@@ -295,6 +295,70 @@ describe('sync command', () => {
       } finally {
         rmSync(externalDir, { recursive: true, force: true });
       }
+    });
+
+    it('keeps synced skills when a dependency or workspace package.json becomes invalid', () => {
+      writeFileSync(
+        join(testDir, 'package.json'),
+        JSON.stringify({
+          name: 'root',
+          workspaces: ['packages/*'],
+          dependencies: { 'dep-a': '*' },
+        })
+      );
+      const depA = createPackage('dep-a');
+      writeSkill(join(depA, 'skills', 'dep-skill'), 'dep-skill');
+
+      const workspace = join(testDir, 'packages', 'app');
+      mkdirSync(workspace, { recursive: true });
+      const wsManifest = join(workspace, 'package.json');
+      const validWsManifest = JSON.stringify({ name: 'app', dependencies: { 'dep-b': '*' } });
+      writeFileSync(wsManifest, validWsManifest);
+      const depB = join(workspace, 'node_modules', 'dep-b');
+      mkdirSync(depB, { recursive: true });
+      writeFileSync(
+        join(depB, 'package.json'),
+        JSON.stringify({ name: 'dep-b', version: '1.0.0' })
+      );
+      writeSkill(join(depB, 'skills', 'ws-skill'), 'ws-skill');
+
+      expect(sync('--recursive', '--copy', '--no-remote').exitCode).toBe(0);
+      expect(readLock().skills['dep-skill'].source).toBe('dep-a');
+      expect(readLock().skills['ws-skill'].source).toBe('dep-b');
+
+      // Broken dependency manifest: warns without leaking content and skips cleanup
+      const depManifest = join(depA, 'package.json');
+      writeFileSync(depManifest, 'MALFORMED_DEP_SECRET={"name":"dep-a"');
+      const depResult = sync('--recursive', '--copy', '--no-remote');
+      expect(depResult.exitCode).toBe(0);
+      expect(depResult.stdout).toContain('SKILLS_INVALID_PACKAGE_JSON');
+      expect(depResult.stdout).toContain(depManifest);
+      expect(depResult.stdout).toContain('invalid JSON');
+      expect(depResult.stdout).not.toContain('MALFORMED_DEP_SECRET');
+      expect(depResult.stderr).not.toContain('MALFORMED_DEP_SECRET');
+      expect(depResult.stdout).not.toMatch(/no longer provided|Would remove/);
+      expect(existsSync(join(testDir, '.claude', 'skills', 'dep-skill', 'SKILL.md'))).toBe(true);
+      expect(readLock().skills['dep-skill'].source).toBe('dep-a');
+
+      // Restore dependency manifest and break workspace manifest: warns and keeps workspace skills
+      writeFileSync(depManifest, JSON.stringify({ name: 'dep-a', version: '1.0.0' }));
+      writeFileSync(wsManifest, '{"name":"app","depend');
+      const wsResult = sync('--recursive', '--copy', '--no-remote');
+      expect(wsResult.exitCode).toBe(0);
+      expect(wsResult.stdout).toContain('SKILLS_INVALID_PACKAGE_JSON');
+      expect(wsResult.stdout).toContain(wsManifest);
+      expect(wsResult.stdout).toContain('invalid JSON');
+      expect(wsResult.stdout).not.toMatch(/no longer provided|Would remove/);
+      expect(existsSync(join(testDir, '.claude', 'skills', 'ws-skill', 'SKILL.md'))).toBe(true);
+      expect(readLock().skills['ws-skill'].source).toBe('dep-b');
+
+      // Once manifests are repaired, cleanup resumes normally
+      writeFileSync(wsManifest, validWsManifest);
+      rmSync(join(depA, 'skills'), { recursive: true });
+      expect(sync('--recursive', '--copy', '--no-remote').exitCode).toBe(0);
+      expect(existsSync(join(testDir, '.claude', 'skills', 'dep-skill'))).toBe(false);
+      expect(readLock().skills['dep-skill']).toBeUndefined();
+      expect(readLock().skills['ws-skill'].source).toBe('dep-b');
     });
 
     it('removes an unmodified copy sync made in skills/<name>', () => {

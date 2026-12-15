@@ -172,6 +172,7 @@ Per-skill failures in `result.failed` carry the same `code` and `message`. Fetch
 | `SKILLS_NO_MATCHING_SKILLS` | Requested skill name not found in source |
 | `SKILLS_AMBIGUOUS_SKILL_SELECTOR` | Requested name matches multiple distinct skills |
 | `SKILLS_DUPLICATE_SKILL_NAME` | `duplicates: 'error'` hit multiple folders declaring a selected name |
+| `SKILLS_INSTALL_NAME_COLLISION` | Two selected or tracked skill names map to the same folder |
 | `SKILLS_SKILL_CONTAINS_SYMLINKS` | `symlinks: 'reject'` hit a symlink inside a selected skill |
 | `SKILLS_AGENT_NOT_ALLOWED` | `config.agents` blocks the agent |
 | `SKILLS_NO_TARGET_AGENTS` | No allowed agent remains to install into or remove from |

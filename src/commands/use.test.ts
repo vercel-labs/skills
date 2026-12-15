@@ -121,9 +121,13 @@ describe('use command', () => {
   });
 
   describe('CLI behavior', () => {
-    it.each(['healthy', 'broken'])(
-      'only downloads supporting files for the selected well-known skill: %s',
-      async (selector) => {
+    it.each([
+      ['healthy', ''],
+      ['broken', ''],
+      ['healthy', '#@he%61lthy'],
+    ])(
+      'only downloads supporting files for the selected well-known skill: %s%s',
+      async (selector, fragment) => {
         const source = 'https://example.com';
         const baseUrl = `${source}/.well-known/agent-skills`;
         const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
@@ -163,7 +167,7 @@ describe('use command', () => {
         }) as never);
 
         if (selector === 'healthy') {
-          await runUse([source], { skill: selector });
+          await runUse([source + fragment], fragment ? {} : { skill: selector });
           const stdout = writes.join('');
           const supportDir = extractSupportDir(stdout);
           if (supportDir) cleanupDirs.push(join(supportDir, '..'));

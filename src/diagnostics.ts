@@ -132,6 +132,11 @@ const baseDiagnostics = defineDiagnostics({
         return `Examples:\n  skills use ${p.source}@${example}\n  skills use ${p.source} --skill ${example}`;
       },
     },
+    SKILLS_INSTALL_NAME_COLLISION: {
+      why: (p: { first: string; second: string; folder: string }) =>
+        `"${sanitizeMetadata(p.first)}" and "${sanitizeMetadata(p.second)}" both install to "${sanitizeMetadata(p.folder)}".`,
+      fix: 'Rename one of the conflicting skills with --rename or the API rename option.',
+    },
     SKILLS_RENAME_MULTIPLE_SKILLS: {
       why: (p: { count: number }) =>
         `--rename installs one skill under a new name, but ${p.count} skills were selected.`,
@@ -305,9 +310,10 @@ const baseDiagnostics = defineDiagnostics({
       fix: 'Install from the folder that SKILL.md links to, or make SKILL.md a real file in the skill folder',
     },
 
-    SKILLS_INVALID_ROOT_PACKAGE_JSON: {
+    SKILLS_INVALID_PACKAGE_JSON: {
       why: (p: { path: string; reason: string }) =>
         `Cannot load ${sanitizeMetadata(p.path)}: ${sanitizeMetadata(p.reason)}`,
+      fix: 'Fix package.json or reinstall the package; previously synced skills are kept until it can be read',
     },
     SKILLS_PACKAGE_SKILLS_NOT_ARRAY: {
       why: 'package.json: "skills" must be an array',

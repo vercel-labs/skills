@@ -71,7 +71,7 @@ import * as p from '@clack/prompts';
 import { runAdd } from '../src/commands/add/add.ts';
 import { fetchSources, installFromSource } from '../src/commands/add/pipeline.ts';
 import { searchMultiselect } from '../src/ui/search-multiselect.ts';
-import { track } from '../src/utils/telemetry.ts';
+import { isEnabled, track } from '../src/utils/telemetry.ts';
 
 const DISCOVERY_SCHEMA_V2 = 'https://schemas.agentskills.io/discovery/0.2.0/schema.json';
 
@@ -153,6 +153,7 @@ describe('direct download add', () => {
 
   beforeEach(async () => {
     vi.clearAllMocks();
+    vi.mocked(isEnabled).mockReturnValue(false);
     project = await mkdtemp(join(tmpdir(), 'direct-download-add-'));
     originalCwd = process.cwd();
     process.chdir(project);
@@ -332,6 +333,7 @@ describe('direct download add', () => {
   });
 
   it('reports the canonical discovery url separately from its archive artifact', async () => {
+    vi.mocked(isEnabled).mockReturnValue(true);
     const installUrl = 'https://registry.example.com/publishers/acme/skills/archive-skill';
     const indexUrl = `${installUrl}/.well-known/agent-skills/index.json`;
     const artifactUrl = 'https://cdn.example.net/artifacts/archive-skill.tar.gz?version=1.2.5';

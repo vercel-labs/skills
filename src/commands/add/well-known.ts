@@ -17,7 +17,7 @@ import {
   type WellKnownSkill,
 } from '../../sources/wellknown.ts';
 import { getSkillLockPath } from '../../lock/global.ts';
-import { getLocalLockPath, readLocalLock } from '../../lock/local.ts';
+import { getLocalLockPath } from '../../lock/local.ts';
 import type { Skill, AgentType, ParsedSource, Spinner } from '../../types.ts';
 import type { BlobSkill } from '../../sources/blob.ts';
 import {
@@ -169,12 +169,10 @@ async function installPackPointerSkills(
       }
 
       const installedSkills = outcome.installed.map(({ skill }) => skill);
-      const isPrivate = pipeline.isSourcePrivate(repo).catch(() => null);
       await pipeline.trackSourceInstall(source, installedSkills, {
         agents: targetAgents,
         global,
         metadata,
-        isPrivate,
       });
 
       const lockUpdate = global
@@ -357,7 +355,11 @@ export async function handleWellKnownSkills(
     }
   );
 
-  if (!installGlobally) await readLocalLock();
+  const writeLockfile = options.lockfile ?? options.config?.lockfile ?? true;
+  pipeline.checkInstallNames(
+    selectedSkills.map((skill) => skill.installName),
+    writeLockfile ? await pipeline.lockedSkillNames(installGlobally) : []
+  );
 
   const updateNotice = output.startUpdateNotice(installGlobally, selectedSkills);
   const cwd = process.cwd();
@@ -458,23 +460,29 @@ export async function handleWellKnownSkills(
   });
 
   if (successful.length > 0) {
-    if (installGlobally) {
-      const installedWellKnown = sourceSkills
-        .filter((skill) => successfulSkillNames.has(skill.name))
-        .map((skill) => ({ skill, hash: '' }));
-      await pipeline.recordGlobalWellKnownLock(url, installedWellKnown, {
-        ...lockedInstallMode,
-        onWriteFailure: pipeline.createLockWriteFailureHandler(getSkillLockPath()),
-      });
-    } else {
-      const writtenResults = successful.filter((result) => !result.skipped || result.canonicalPath);
-      const installed = await pipeline.collectInstalled(sourceSkills, writtenResults);
-      await pipeline.recordProjectLock(wellKnownSource, installed, undefined, {
-        cwd,
-        ...lockedInstallMode,
-        onWriteFailure: pipeline.createLockWriteFailureHandler(getLocalLockPath(cwd)),
-      });
-      if (shouldUpdateGitignore) await output.applyResultsGitignore(cwd, successful);
+    if (writeLockfile) {
+      if (installGlobally) {
+        const installedWellKnown = sourceSkills
+          .filter((skill) => successfulSkillNames.has(skill.name))
+          .map((skill) => ({ skill, hash: '' }));
+        await pipeline.recordGlobalWellKnownLock(url, installedWellKnown, {
+          ...lockedInstallMode,
+          onWriteFailure: pipeline.createLockWriteFailureHandler(getSkillLockPath()),
+        });
+      } else {
+        const writtenResults = successful.filter(
+          (result) => !result.skipped || result.canonicalPath
+        );
+        const installed = await pipeline.collectInstalled(sourceSkills, writtenResults);
+        await pipeline.recordProjectLock(wellKnownSource, installed, undefined, {
+          cwd,
+          ...lockedInstallMode,
+          onWriteFailure: pipeline.createLockWriteFailureHandler(getLocalLockPath(cwd)),
+        });
+      }
+    }
+    if (shouldUpdateGitignore && !installGlobally) {
+      await output.applyResultsGitignore(cwd, successful);
     }
   }
 
