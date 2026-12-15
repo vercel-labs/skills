@@ -540,7 +540,7 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
     );
     pipeline.checkInstallNames(
       selectedSkills.map(getSkillDisplayName),
-      await pipeline.lockedSkillNames(installGlobally)
+      writeLockfile ? await pipeline.lockedSkillNames(installGlobally) : []
     );
 
     const updateNotice = jsonMode

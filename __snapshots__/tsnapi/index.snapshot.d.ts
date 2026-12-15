@@ -493,7 +493,7 @@ export declare const diagnostics: Omit<import("nostics").Diagnostics<{
       second: string;
       folder: string;
     }) => string;
-    readonly fix: "Install one skill at a time and use --rename to give one a different name.";
+    readonly fix: "Rename one of the conflicting skills with --rename or the API rename option.";
   };
   readonly SKILLS_RENAME_MULTIPLE_SKILLS: {
     readonly why: (p: {

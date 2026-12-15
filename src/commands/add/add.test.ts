@@ -91,6 +91,15 @@ describe('add command', () => {
     expect(add('code-review').exitCode).toBe(1);
     expect(readFileSync(file, 'utf8')).toBe(installed);
     expect(readFileSync(lock, 'utf8')).toBe(before);
+
+    writeFileSync(lock, '{not valid json');
+    const batch = runCli(
+      ['add', sourceDir, '--skill', '*', '-a', 'universal', '-y', '--no-lockfile'],
+      projectDir
+    );
+    expect(batch.exitCode).toBe(1);
+    expect(batch.stdout).toContain('SKILLS_INSTALL_NAME_COLLISION');
+    expect(readFileSync(lock, 'utf8')).toBe('{not valid json');
   });
 
   it('installs and locks only the skills left by a comma-separated exclusion', () => {

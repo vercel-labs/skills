@@ -97,7 +97,7 @@ export async function installSkills(
 
   async function run(): Promise<InstallResult> {
     const isGlobal = config.scope === 'global';
-    const locked = await lockedSkillNames(isGlobal, config.cwd);
+    const locked = config.lockfile ? await lockedSkillNames(isGlobal, config.cwd) : [];
 
     options.signal?.throwIfAborted();
 

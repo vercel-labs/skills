@@ -607,12 +607,14 @@ describe('skill paths and duplicate names', () => {
     await handle.dispose();
   });
 
-  it('protects a tracked skill even when the next install skips lock writes', async () => {
+  it('rejects colliding skill names against tracked skills and isolates lockfile: false', async () => {
     writeSkill(join(source, 'skills'), 'Code Review');
     const agents = ['universal'];
     await api.installSkills(source, { cwd, agents, skills: ['Code Review'] });
     const file = join(cwd, '.agents/skills/code-review/SKILL.md');
-    const before = readFileSync(file, 'utf8');
+    const lockPath = join(cwd, 'skills-lock.json');
+    const beforeFile = readFileSync(file, 'utf8');
+    const beforeLock = readFileSync(lockPath, 'utf8');
 
     await expectCode(
       api.installSkills(source, {
@@ -620,11 +622,34 @@ describe('skill paths and duplicate names', () => {
         agents,
         skills: ['beta'],
         rename: { beta: 'code-review' },
+      }),
+      'SKILLS_INSTALL_NAME_COLLISION'
+    );
+    expect(readFileSync(file, 'utf8')).toBe(beforeFile);
+    expect(readFileSync(lockPath, 'utf8')).toBe(beforeLock);
+
+    writeSkill(join(source, 'skills'), 'code-review');
+    writeFileSync(lockPath, '{not valid json');
+
+    const ok = await api.installSkills(source, {
+      cwd,
+      agents,
+      skills: ['alpha'],
+      lockfile: false,
+    });
+    expect(ok.installed.map((target) => target.skill)).toEqual(['alpha']);
+
+    await expectCode(
+      api.installSkills(source, {
+        cwd,
+        agents,
+        skills: ['Code Review', 'code-review'],
         lockfile: false,
       }),
       'SKILLS_INSTALL_NAME_COLLISION'
     );
-    expect(readFileSync(file, 'utf8')).toBe(before);
+    expect(readFileSync(file, 'utf8')).toBe(beforeFile);
+    expect(readFileSync(lockPath, 'utf8')).toBe('{not valid json');
   });
 
   it.each(['string', 'handle'] as const)(
