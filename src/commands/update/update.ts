@@ -47,9 +47,12 @@ import {
 } from '../../skills/discovery.ts';
 import {
   fetchRepoTree,
+  fetchTreeSkillFrontmatters,
   findSkillMdPaths,
   getSkillFolderHashFromTree,
   type RepoTree,
+  type TreeSkillCandidate,
+  type TreeSkillFrontmatter,
 } from '../../sources/blob.ts';
 import { httpConcurrency, mapConcurrent } from '../../utils/concurrency.ts';
 import { parseSource } from '../../sources/parser.ts';
@@ -175,6 +178,7 @@ type RecordDownloadUpdate = (
 
 const COMMIT_SHA_RE = /^[0-9a-f]{40}$/i;
 const MAX_NEW_SKILL_NAMES = 5;
+export const MAX_TREE_TIP_CANDIDATES = 20;
 
 function logDim(message: string): void {
   console.log(`${DIM}${message}${RESET}`);
@@ -246,7 +250,7 @@ function groupBy<T>(items: T[], keyOf: (item: T) => string): Map<string, T[]> {
   return grouped;
 }
 
-function countNormalizedSkillNames(skills: Skill[]): Map<string, number> {
+function countNormalizedSkillNames(skills: ReadonlyArray<{ name: string }>): Map<string, number> {
   const counts = new Map<string, number>();
   for (const skill of skills) {
     const key = sanitizeName(skill.name);
@@ -1252,13 +1256,35 @@ function printNewGitSkillsTip(source: string, newSkills: string[], isGlobal: boo
   );
 }
 
-/** New skills in a GitHub repo tree that `--discover` could install. */
-function findNewGitHubTreeSkills(
+async function readTreeSkillFrontmatters(
+  source: string,
+  branch: string,
+  candidates: readonly TreeSkillCandidate[]
+): Promise<Array<TreeSkillFrontmatter | null>> {
+  try {
+    const result = await fetchTreeSkillFrontmatters(source, branch, candidates, {
+      getToken: getGitHubToken,
+    });
+    return Array.isArray(result) ? result : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * New skills in a GitHub repo tree that `--discover` could install.
+ * Pending candidates' SKILL.md files are read at the tree's commit (preferring
+ * anonymous raw.githubusercontent.com with Git blob SHA verification) up to a
+ * fixed cap so the tip applies the same eligibility rules as discovery
+ * (declared name, `metadata.internal`, unique names). Unreadable candidates
+ * are omitted rather than guessed.
+ */
+async function findNewGitHubTreeSkills(
   tree: RepoTree,
   entry: SkillLockEntry,
   locks: LockMap<SkillLockEntry>,
   onDisk: ReadonlySet<string>
-): string[] {
+): Promise<string[]> {
   const { placements, lockedNames, lockedSourcePaths } = trackedSourceNewSkillContext(
     entry,
     locks,
@@ -1269,13 +1295,7 @@ function findNewGitHubTreeSkills(
   if (skillPaths.length === 0) return [];
 
   const lockedPaths = new Set([...lockedSourcePaths].map((path) => path.toLowerCase()));
-  // Match discoverSkills() without --full-depth: a root SKILL.md hides nested skills.
-  // The tree has no frontmatter, so the tip can only count that unnamed skill.
-  if (skillPaths.some((path) => path.toLowerCase() === 'skill.md')) {
-    return lockedPaths.has('skill.md') ? [] : [''];
-  }
-
-  // Folder names stand in for frontmatter names, which this path does not fetch.
+  // Folder names of tracked skills stand in for their frontmatter names.
   const knownNames = new Set<string>([
     ...lockedNames,
     ...[...onDisk].map(sanitizeName),
@@ -1284,12 +1304,36 @@ function findNewGitHubTreeSkills(
       return dir === '.' ? [] : [sanitizeName(basename(dir))];
     }),
   ]);
+  const blobShas = new Map(
+    tree.tree
+      .filter((item) => item.type === 'blob' && item.mode !== '120000')
+      .map((item) => [item.path, item.sha])
+  );
+
+  // Match discoverSkills() without --full-depth: a valid, public root SKILL.md hides
+  // nested skills. Read its frontmatter rather than blindly suggesting an unnamed skill.
+  const rootSkillPath = skillPaths.find((path) => path.toLowerCase() === 'skill.md');
+  if (rootSkillPath) {
+    if (lockedPaths.has('skill.md')) return [];
+    const rootSha = blobShas.get(rootSkillPath);
+    if (!rootSha) return [];
+    const [rootFrontmatter] = await readTreeSkillFrontmatters(entry.source, tree.branch, [
+      { path: rootSkillPath, blobSha: rootSha },
+    ]);
+    if (!rootFrontmatter) return [];
+    if (!isInternalSkill(rootFrontmatter.metadata)) {
+      return knownNames.has(sanitizeName(rootFrontmatter.name)) ? [] : [rootFrontmatter.name];
+    }
+    // An internal root SKILL.md is skipped by discoverSkills(), which continues to nested skills.
+  }
+
   const hasProjectLock = tree.tree.some(
     (item) => item.type === 'blob' && item.path === 'skills-lock.json'
   );
-  const found: string[] = [];
+  const pending: TreeSkillCandidate[] = [];
   for (const skillPath of skillPaths) {
     const normalized = skillPath.replaceAll('\\', '/');
+    if (normalized.toLowerCase() === 'skill.md') continue;
     if (lockedPaths.has(normalized.toLowerCase())) continue;
     if (
       hasProjectLock &&
@@ -1297,13 +1341,28 @@ function findNewGitHubTreeSkills(
     ) {
       continue;
     }
-    const name = basename(dirname(normalized));
-    const key = sanitizeName(name);
-    if (knownNames.has(key)) continue;
-    knownNames.add(key);
-    found.push(name);
+    const folderName = basename(dirname(normalized));
+    // Cheap pre-filter: a folder already tracked or installed under its name is not new.
+    if (knownNames.has(sanitizeName(folderName))) continue;
+    const blobSha = blobShas.get(skillPath);
+    if (!blobSha) continue;
+    pending.push({ path: normalized, blobSha });
+    if (pending.length >= MAX_TREE_TIP_CANDIDATES) break;
   }
-  return found;
+  if (pending.length === 0) return [];
+
+  const frontmatters = await readTreeSkillFrontmatters(entry.source, tree.branch, pending);
+  const eligible = frontmatters.filter(
+    (frontmatter): frontmatter is TreeSkillFrontmatter =>
+      frontmatter !== null && !isInternalSkill(frontmatter.metadata)
+  );
+  const candidateCounts = countNormalizedSkillNames(eligible);
+  return eligible
+    .filter((frontmatter) => {
+      const key = sanitizeName(frontmatter.name);
+      return !knownNames.has(key) && candidateCounts.get(key) === 1;
+    })
+    .map((frontmatter) => frontmatter.name);
 }
 
 /**
@@ -2141,7 +2200,7 @@ async function updateScopeSkills(
         }
       }
       if (!options.discover) {
-        const newSkills = findNewGitHubTreeSkills(
+        const newSkills = await findNewGitHubTreeSkills(
           checkout.tree,
           firstEntry as SkillLockEntry,
           currentLocks as LockMap<SkillLockEntry>,
