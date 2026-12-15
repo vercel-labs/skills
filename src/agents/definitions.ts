@@ -196,7 +196,7 @@ const AGENT_SPECS: Record<AgentType, AgentSpec> = {
   amp: {
     displayName: 'Amp',
     skillsDir: '.agents/skills',
-    globalSkillsDir: ({ configHome }) => join(configHome, 'agents/skills'),
+    globalSkillsDir: '.agents/skills',
     detect: ({ configHome }) => existsSync(join(configHome, 'amp')),
   },
   antigravity: {
@@ -215,9 +215,8 @@ const AGENT_SPECS: Record<AgentType, AgentSpec> = {
   'antigravity-cli': {
     displayName: 'Antigravity CLI',
     skillsDir: '.agents/skills',
-    // agy, IDE, and Antigravity 2.0 read global skills from ~/.gemini/config/skills only.
-    globalSkillsDir: '.gemini/config/skills',
-    globalReadsCanonical: false,
+    // Antigravity CLI reads ~/.agents/skills; standalone Antigravity IDE still uses ~/.gemini/config/skills.
+    globalSkillsDir: '.agents/skills',
     showInUniversalPrompt: false,
     detect: '.gemini/antigravity-cli',
   },
@@ -230,14 +229,16 @@ const AGENT_SPECS: Record<AgentType, AgentSpec> = {
   },
   'autohand-code': {
     displayName: 'Autohand Code CLI',
-    skillsDir: '.autohand/skills',
-    globalSkillsDir: ({ home }) => join(envHome('AUTOHAND_HOME', '.autohand', home), 'skills'),
+    skillsDir: '.agents/skills',
+    globalSkillsDir: '.agents/skills',
+    showInUniversalPrompt: false,
     detect: ({ home }) => existsSync(envHome('AUTOHAND_HOME', '.autohand', home)),
   },
   augment: {
     displayName: 'Augment',
-    skillsDir: '.augment/skills',
-    globalSkillsDir: '.augment/skills',
+    skillsDir: '.agents/skills',
+    globalSkillsDir: '.agents/skills',
+    showInUniversalPrompt: false,
     detect: '.augment',
   },
   bob: {
@@ -257,8 +258,10 @@ const AGENT_SPECS: Record<AgentType, AgentSpec> = {
   },
   openclaw: {
     displayName: 'OpenClaw',
-    skillsDir: 'skills',
+    skillsDir: '.agents/skills',
     globalSkillsDir: ({ home }) => getOpenClawGlobalSkillsDir(home),
+    globalReadsCanonical: false,
+    showInUniversalPrompt: false,
     detect: ({ home }) =>
       existsSync(join(home, '.openclaw')) ||
       existsSync(join(home, '.clawdbot')) ||
@@ -291,8 +294,9 @@ const AGENT_SPECS: Record<AgentType, AgentSpec> = {
   },
   codestudio: {
     displayName: 'Code Studio',
-    skillsDir: '.codestudio/skills',
-    globalSkillsDir: '.codestudio/skills',
+    skillsDir: '.agents/skills',
+    globalSkillsDir: '.agents/skills',
+    showInUniversalPrompt: false,
     detect: '.codestudio',
   },
   codex: {
@@ -305,8 +309,9 @@ const AGENT_SPECS: Record<AgentType, AgentSpec> = {
   },
   'command-code': {
     displayName: 'Command Code',
-    skillsDir: '.commandcode/skills',
-    globalSkillsDir: '.commandcode/skills',
+    skillsDir: '.agents/skills',
+    globalSkillsDir: '.agents/skills',
+    showInUniversalPrompt: false,
     detect: '.commandcode',
   },
   continue: {
@@ -318,33 +323,37 @@ const AGENT_SPECS: Record<AgentType, AgentSpec> = {
   },
   cortex: {
     displayName: 'Cortex Code',
-    skillsDir: '.cortex/skills',
+    skillsDir: '.agents/skills',
     globalSkillsDir: '.snowflake/cortex/skills',
+    globalReadsCanonical: false,
+    showInUniversalPrompt: false,
     detect: '.snowflake/cortex',
   },
   crush: {
     displayName: 'Crush',
-    skillsDir: '.crush/skills',
-    globalSkillsDir: '.config/crush/skills',
+    skillsDir: '.agents/skills',
+    globalSkillsDir: '.agents/skills',
+    showInUniversalPrompt: false,
     detect: '.config/crush',
   },
   cursor: {
     displayName: 'Cursor',
     skillsDir: '.agents/skills',
-    globalSkillsDir: '.cursor/skills',
+    globalSkillsDir: '.agents/skills',
     detect: '.cursor',
   },
   deepagents: {
     displayName: 'Deep Agents',
     skillsDir: '.agents/skills',
-    globalSkillsDir: '.deepagents/agent/skills',
+    globalSkillsDir: '.agents/skills',
     showInUniversalPrompt: false,
     detect: '.deepagents',
   },
   devin: {
     displayName: 'Devin for Terminal',
-    skillsDir: '.devin/skills',
-    globalSkillsDir: ({ configHome }) => join(configHome, 'devin/skills'),
+    skillsDir: '.agents/skills',
+    globalSkillsDir: '.agents/skills',
+    showInUniversalPrompt: false,
     detect: ({ configHome }) => existsSync(join(configHome, 'devin')),
   },
   dexto: {
@@ -356,9 +365,8 @@ const AGENT_SPECS: Record<AgentType, AgentSpec> = {
   },
   droid: {
     displayName: 'Droid',
-    // Droid reads .agents/skills and ~/.agents/skills; keep globalSkillsDir on ~/.factory/skills so `remove` cleans legacy installs.
     skillsDir: '.agents/skills',
-    globalSkillsDir: '.factory/skills',
+    globalSkillsDir: '.agents/skills',
     detect: '.factory',
   },
   eve: {
@@ -385,14 +393,14 @@ const AGENT_SPECS: Record<AgentType, AgentSpec> = {
   firebender: {
     displayName: 'Firebender',
     skillsDir: '.agents/skills',
-    globalSkillsDir: '.firebender/skills',
+    globalSkillsDir: '.agents/skills',
     showInUniversalPrompt: false,
     detect: '.firebender',
   },
   forgecode: {
     displayName: 'ForgeCode',
     skillsDir: '.forge/skills',
-    globalSkillsDir: '.forge/skills',
+    globalSkillsDir: '.agents/skills',
     detect: '.forge',
   },
   fx: {
@@ -405,31 +413,34 @@ const AGENT_SPECS: Record<AgentType, AgentSpec> = {
   'gemini-cli': {
     displayName: 'Gemini CLI',
     skillsDir: '.agents/skills',
-    globalSkillsDir: '.gemini/skills',
+    globalSkillsDir: '.agents/skills',
     detect: '.gemini',
   },
   'github-copilot': {
     displayName: 'GitHub Copilot',
     skillsDir: '.agents/skills',
-    globalSkillsDir: '.copilot/skills',
+    globalSkillsDir: '.agents/skills',
     detect: '.copilot',
   },
   goose: {
     displayName: 'Goose',
     skillsDir: '.agents/skills',
-    globalSkillsDir: ({ configHome }) => join(configHome, 'goose/skills'),
+    globalSkillsDir: '.agents/skills',
     detect: ({ configHome }) => existsSync(join(configHome, 'goose')),
   },
   grok: {
     displayName: 'Grok Build',
-    skillsDir: '.grok/skills',
-    globalSkillsDir: ({ home }) => join(envHome('GROK_HOME', '.grok', home), 'skills'),
+    skillsDir: '.agents/skills',
+    globalSkillsDir: '.agents/skills',
+    showInUniversalPrompt: false,
     detect: ({ home }) => existsSync(envHome('GROK_HOME', '.grok', home)),
   },
   'hermes-agent': {
     displayName: 'Hermes Agent',
-    skillsDir: '.hermes/skills',
+    skillsDir: '.agents/skills',
     globalSkillsDir: ({ home }) => join(envHome('HERMES_HOME', '.hermes', home), 'skills'),
+    globalReadsCanonical: false,
+    showInUniversalPrompt: false,
     detect: ({ home }) => existsSync(envHome('HERMES_HOME', '.hermes', home)),
   },
   'inference-sh': {
@@ -441,13 +452,14 @@ const AGENT_SPECS: Record<AgentType, AgentSpec> = {
   jazz: {
     displayName: 'Jazz',
     skillsDir: '.jazz/skills',
-    globalSkillsDir: '.jazz/skills',
+    globalSkillsDir: '.agents/skills',
     detect: ({ cwd, home }) => existsSync(join(home, '.jazz')) || existsSync(join(cwd, '.jazz')),
   },
   junie: {
     displayName: 'Junie',
-    skillsDir: '.junie/skills',
-    globalSkillsDir: '.junie/skills',
+    skillsDir: '.agents/skills',
+    globalSkillsDir: '.agents/skills',
+    showInUniversalPrompt: false,
     detect: '.junie',
   },
   'iflow-cli': {
@@ -459,15 +471,16 @@ const AGENT_SPECS: Record<AgentType, AgentSpec> = {
   kilo: {
     displayName: 'Kilo Code',
     skillsDir: '.agents/skills',
-    globalSkillsDir: '.kilo/skills',
+    globalSkillsDir: '.agents/skills',
     detect: ({ home }) =>
       // Keep legacy `.kilocode` dir for detection.
       existsSync(join(home, '.kilo')) || existsSync(join(home, '.kilocode')),
   },
   kimchi: {
     displayName: 'Kimchi',
-    skillsDir: '.kimchi/skills',
-    globalSkillsDir: '.config/kimchi/harness/skills',
+    skillsDir: '.agents/skills',
+    globalSkillsDir: '.agents/skills',
+    showInUniversalPrompt: false,
     detect: ({ home }) => isKimchiInstalled(home),
   },
   'kimi-code-cli': {
@@ -478,8 +491,9 @@ const AGENT_SPECS: Record<AgentType, AgentSpec> = {
   },
   'kiro-cli': {
     displayName: 'Kiro CLI',
-    skillsDir: '.kiro/skills',
-    globalSkillsDir: '.kiro/skills',
+    skillsDir: '.agents/skills',
+    globalSkillsDir: '.agents/skills',
+    showInUniversalPrompt: false,
     detect: '.kiro',
   },
   kode: {
@@ -503,20 +517,23 @@ const AGENT_SPECS: Record<AgentType, AgentSpec> = {
   },
   mcpjam: {
     displayName: 'MCPJam',
-    skillsDir: '.mcpjam/skills',
-    globalSkillsDir: '.mcpjam/skills',
+    skillsDir: '.agents/skills',
+    globalSkillsDir: '.agents/skills',
+    showInUniversalPrompt: false,
     detect: '.mcpjam',
   },
   'minimax-code': {
     displayName: 'MiniMax Code',
-    skillsDir: '.minimax/skills',
-    globalSkillsDir: '.minimax/skills',
+    skillsDir: '.agents/skills',
+    globalSkillsDir: '.agents/skills',
+    showInUniversalPrompt: false,
     detect: ({ home }) => isMiniMaxCodeInstalled(home),
   },
   'mistral-vibe': {
     displayName: 'Mistral Vibe',
-    skillsDir: '.vibe/skills',
-    globalSkillsDir: ({ home }) => join(envHome('VIBE_HOME', '.vibe', home), 'skills'),
+    skillsDir: '.agents/skills',
+    globalSkillsDir: '.agents/skills',
+    showInUniversalPrompt: false,
     detect: ({ home }) => existsSync(envHome('VIBE_HOME', '.vibe', home)),
   },
   moxby: {
@@ -527,26 +544,30 @@ const AGENT_SPECS: Record<AgentType, AgentSpec> = {
   },
   mux: {
     displayName: 'Mux',
-    skillsDir: '.mux/skills',
-    globalSkillsDir: '.mux/skills',
+    skillsDir: '.agents/skills',
+    globalSkillsDir: '.agents/skills',
+    showInUniversalPrompt: false,
     detect: '.mux',
   },
   opencode: {
     displayName: 'OpenCode',
     skillsDir: '.agents/skills',
-    globalSkillsDir: ({ configHome }) => join(configHome, 'opencode/skills'),
+    globalSkillsDir: '.agents/skills',
     detect: ({ configHome }) => existsSync(join(configHome, 'opencode')),
   },
   openhands: {
     displayName: 'OpenHands',
-    skillsDir: '.openhands/skills',
-    globalSkillsDir: '.openhands/skills',
+    skillsDir: '.agents/skills',
+    globalSkillsDir: '.agents/skills',
+    showInUniversalPrompt: false,
     detect: '.openhands',
   },
   ona: {
     displayName: 'Ona',
-    skillsDir: '.ona/skills',
+    skillsDir: '.agents/skills',
     globalSkillsDir: '.ona/skills',
+    globalReadsCanonical: false,
+    showInUniversalPrompt: false,
     detect: '.ona',
   },
   pi: {
@@ -558,52 +579,60 @@ const AGENT_SPECS: Record<AgentType, AgentSpec> = {
   },
   'posit-assistant': {
     displayName: 'Posit Assistant',
-    skillsDir: '.posit/assistant/skills',
-    globalSkillsDir: '.posit/assistant/skills',
+    skillsDir: '.agents/skills',
+    globalSkillsDir: '.agents/skills',
+    showInUniversalPrompt: false,
     detect: ({ home }) => isPositAssistantInstalled(home),
   },
   qoder: {
     displayName: 'Qoder',
-    skillsDir: '.qoder/skills',
-    globalSkillsDir: '.qoder/skills',
+    skillsDir: '.agents/skills',
+    globalSkillsDir: '.agents/skills',
+    showInUniversalPrompt: false,
     detect: '.qoder',
   },
   'qoder-cn': {
     displayName: 'Qoder CN',
-    skillsDir: '.qoder/skills',
-    globalSkillsDir: '.qoder-cn/skills',
+    skillsDir: '.agents/skills',
+    globalSkillsDir: '.agents/skills',
+    showInUniversalPrompt: false,
     detect: '.qoder-cn',
   },
   'qwen-code': {
     displayName: 'Qwen Code',
-    skillsDir: '.qwen/skills',
-    globalSkillsDir: '.qwen/skills',
+    skillsDir: '.agents/skills',
+    globalSkillsDir: '.agents/skills',
+    showInUniversalPrompt: false,
     detect: '.qwen',
   },
   replit: {
     displayName: 'Replit',
     skillsDir: '.agents/skills',
-    globalSkillsDir: ({ configHome }) => join(configHome, 'agents/skills'),
+    globalSkillsDir: undefined,
     showInUniversalList: false,
+    showInUniversalPrompt: false,
     excludeFromFindSkills: true,
     detect: ({ cwd }) => existsSync(join(cwd, '.replit')),
   },
   reasonix: {
     displayName: 'Reasonix',
-    skillsDir: '.reasonix/skills',
-    globalSkillsDir: ({ home }) => join(getReasonixHome(home), 'skills'),
+    skillsDir: '.agents/skills',
+    globalSkillsDir: '.agents/skills',
+    showInUniversalPrompt: false,
     detect: ({ home }) => existsSync(getReasonixHome(home)),
   },
   rovodev: {
     displayName: 'Rovo Dev',
-    skillsDir: '.rovodev/skills',
-    globalSkillsDir: '.rovodev/skills',
+    skillsDir: '.agents/skills',
+    globalSkillsDir: '.agents/skills',
+    showInUniversalPrompt: false,
     detect: '.rovodev',
   },
   roo: {
     displayName: 'Roo Code',
-    skillsDir: '.roo/skills',
-    globalSkillsDir: '.roo/skills',
+    skillsDir: '.agents/skills',
+    globalSkillsDir: '.agents/skills',
+    showInUniversalPrompt: false,
     detect: '.roo',
   },
   'sarvam-code': {
@@ -616,8 +645,9 @@ const AGENT_SPECS: Record<AgentType, AgentSpec> = {
   },
   'tabnine-cli': {
     displayName: 'Tabnine CLI',
-    skillsDir: '.tabnine/agent/skills',
-    globalSkillsDir: '.tabnine/agent/skills',
+    skillsDir: '.agents/skills',
+    globalSkillsDir: '.agents/skills',
+    showInUniversalPrompt: false,
     detect: '.tabnine',
   },
   terramind: {
@@ -652,8 +682,9 @@ const AGENT_SPECS: Record<AgentType, AgentSpec> = {
   },
   windsurf: {
     displayName: 'Windsurf',
-    skillsDir: '.windsurf/skills',
-    globalSkillsDir: '.codeium/windsurf/skills',
+    skillsDir: '.agents/skills',
+    globalSkillsDir: '.agents/skills',
+    showInUniversalPrompt: false,
     detect: '.codeium/windsurf',
   },
   zed: {
@@ -673,8 +704,9 @@ const AGENT_SPECS: Record<AgentType, AgentSpec> = {
   },
   zcode: {
     displayName: 'ZCode',
-    skillsDir: '.zcode/skills',
-    globalSkillsDir: '.zcode/skills',
+    skillsDir: '.agents/skills',
+    globalSkillsDir: '.agents/skills',
+    showInUniversalPrompt: false,
     detect: ({ home }) => isZCodeInstalled(home),
   },
   zencoder: {
@@ -685,8 +717,9 @@ const AGENT_SPECS: Record<AgentType, AgentSpec> = {
   },
   zenflow: {
     displayName: 'Zenflow',
-    skillsDir: '.zencoder/skills',
-    globalSkillsDir: '.zencoder/skills',
+    skillsDir: '.agents/skills',
+    globalSkillsDir: '.agents/skills',
+    showInUniversalPrompt: false,
     detect: '.zencoder',
   },
   neovate: {
@@ -697,8 +730,9 @@ const AGENT_SPECS: Record<AgentType, AgentSpec> = {
   },
   pochi: {
     displayName: 'Pochi',
-    skillsDir: '.pochi/skills',
-    globalSkillsDir: '.pochi/skills',
+    skillsDir: '.agents/skills',
+    globalSkillsDir: '.agents/skills',
+    showInUniversalPrompt: false,
     detect: '.pochi',
   },
   promptscript: {
@@ -812,15 +846,43 @@ export const agents: Record<AgentType, AgentConfig> = new Proxy(
 
 // Legacy project skill dirs from before these agents moved to `.agents/skills`.
 const LEGACY_AGENT_PROJECT_SKILL_DIRS = [
+  '.augment/skills',
+  '.autohand/skills',
   '.cline/skills',
+  '.codestudio/skills',
   '.codex/skills',
+  '.commandcode/skills',
+  '.cortex/skills',
+  '.crush/skills',
+  '.devin/skills',
   '.factory/skills',
   '.github/skills',
   '.goose/skills',
+  '.grok/skills',
+  '.hermes/skills',
+  '.junie/skills',
   '.kilo/skills',
   '.kilocode/skills',
+  '.kimchi/skills',
+  '.kiro/skills',
+  '.mcpjam/skills',
+  '.minimax/skills',
+  '.mux/skills',
+  '.ona/skills',
   '.opencode/skills',
+  '.openhands/skills',
   '.pi/skills',
+  '.pochi/skills',
+  '.posit/assistant/skills',
+  '.qoder/skills',
+  '.qwen/skills',
+  '.reasonix/skills',
+  '.roo/skills',
+  '.rovodev/skills',
+  '.tabnine/agent/skills',
+  '.vibe/skills',
+  '.windsurf/skills',
+  '.zcode/skills',
   '.zencoder/skills',
 ];
 
@@ -873,7 +935,9 @@ export function isUniversalAgent(type: AgentType): boolean {
 }
 
 export function readsCanonicalGlobally(type: AgentType): boolean {
-  return isUniversalAgent(type) && AGENT_SPECS[type].globalReadsCanonical !== false;
+  const spec = AGENT_SPECS[type];
+  if (spec.globalSkillsDir === undefined || spec.globalReadsCanonical === false) return false;
+  return isUniversalAgent(type) || spec.globalSkillsDir === '.agents/skills';
 }
 
 export function supportsGlobalInstall(type: AgentType): boolean {

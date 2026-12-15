@@ -218,16 +218,15 @@ This is a test skill.
     });
   });
 
-  // OpenClaw's project dir is a bare `skills/`, the natural home of a skills
-  // repo's own sources, so a real directory there is only deleted when it is
+  // Plain agent dirs like AstrBot's `data/skills` are only deleted when they are
   // provably a copy the CLI installed (#1771).
   describe('plain agent dirs that double as source folders (#1771)', () => {
-    it('removes an unmodified OpenClaw copy install', () => {
+    it('removes an unmodified AstrBot copy install', () => {
       const sourceRoot = join(testDir, 'vendor');
       createTestSkill('copied-skill', 'from elsewhere', sourceRoot);
-      const add = runCli(['add', sourceRoot, '-a', 'openclaw', '--copy', '-y'], testDir);
+      const add = runCli(['add', sourceRoot, '-a', 'astrbot', '--copy', '-y'], testDir);
       expect(add.exitCode).toBe(0);
-      const copyDir = join(testDir, 'skills', 'copied-skill');
+      const copyDir = join(testDir, 'data', 'skills', 'copied-skill');
       expect(lstatSync(copyDir).isDirectory()).toBe(true);
 
       const result = runCli(['remove', 'copied-skill', '-y'], testDir);
