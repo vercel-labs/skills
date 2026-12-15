@@ -48,11 +48,7 @@ export interface ParsedConfigFile {
   warnings: Diagnostic<unknown>[];
 }
 
-/**
- * Read, parse, and validate one YAML config file.
- * Throws `SKILLS_CONFIG_PARSE_ERROR` on syntax errors, non-mapping roots,
- * oversized files, YAML alias bombs, or local symlinks escaping `cwd`.
- */
+/** Read and validate one YAML config file (guards size, alias bombs, and escaping local symlinks). */
 export async function readConfigFile(
   filePath: string,
   layer: ConfigLayer,
@@ -178,7 +174,6 @@ function mergeLayerInto(
       origins['audit.exclude'] = source;
       origins.audit = source;
     }
-    // Preserve boolean shorthand when only `enabled` is set and no `exclude` exists
     target.audit =
       merged.exclude === undefined && merged.enabled !== undefined ? merged.enabled : merged;
   }
@@ -241,9 +236,8 @@ function applyCuratedEnvOverrides(
 }
 
 export interface InternalLoadConfigOptions extends LoadConfigOptions {
-  /** Skip all YAML config files while retaining curated environment overrides. */
   disableFiles?: boolean;
-  /** Process environment override (primarily for tests). @default process.env */
+  /** @default process.env */
   processEnv?: NodeJS.ProcessEnv;
 }
 
@@ -251,11 +245,7 @@ export interface LoadedConfigInternal extends LoadConfigResult {
   readonly warnings: readonly Diagnostic<unknown>[];
 }
 
-/**
- * Load, validate, and merge config layers (`global` -> `local` -> curated `env`).
- * Reports non-fatal diagnostics via `warn()` (which routes to `onWarning` inside
- * `withWarnings()` or prints in the CLI) and also returns them in `warnings`.
- */
+/** Load and merge `global` -> `local` -> env config layers, emitting non-fatal diagnostics via `warn()`. */
 export async function loadConfigLayers(
   options: InternalLoadConfigOptions = {}
 ): Promise<LoadedConfigInternal> {
@@ -359,7 +349,6 @@ export async function loadConfigLayers(
   });
 }
 
-/** Return effective value for a dot-path key with built-in defaults applied. */
 export function getEffectiveConfigValue(config: SkillsConfig, key: string): unknown {
   switch (key) {
     case 'scope':
@@ -410,7 +399,6 @@ export function getEffectiveConfigValue(config: SkillsConfig, key: string): unkn
   }
 }
 
-/** Return raw (unset -> undefined) value for a dot-path key within a single layer. */
 export function getRawConfigValue(config: SkillsConfig, key: string): unknown {
   switch (key) {
     case 'scope':

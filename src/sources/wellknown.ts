@@ -29,10 +29,8 @@ const SIZE_UNIT_BYTES = new Map<string, number>([
 
 const MAX_SKILL_MD_BYTES = 2 * 1024 * 1024;
 const TAR_BLOCK_BYTES = 512;
-// Tar adds a header per entry plus end-of-archive blocks on top of the file bytes.
 const MAX_TAR_BYTES = MAX_ARCHIVE_UNPACKED_BYTES + (MAX_ARCHIVE_FILES + 4) * TAR_BLOCK_BYTES;
 const DISCOVERY_TIMEOUT_MS = 10_000;
-/** Bounds each skill file download, matching download.ts. */
 const FILE_FETCH_TIMEOUT_MS = 30_000;
 const SKILL_NAME_PATTERN = /^(?!.*--)[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
 
@@ -65,7 +63,7 @@ export interface HostProvider {
   getSourceIdentifier(url: string): string;
 }
 
-/** Legacy pre-0.2.0 well-known index.json structure. */
+/** Legacy pre-0.2.0 index.json. */
 export interface WellKnownIndexV1 {
   skills: WellKnownSkillEntryV1[];
 }
@@ -76,7 +74,7 @@ export interface WellKnownSkillEntryV1 {
   files: string[];
 }
 
-/** Current v0.2.0 well-known discovery index. */
+/** v0.2.0 well-known index.json. */
 export interface WellKnownIndexV2 {
   $schema: typeof DISCOVERY_SCHEMA_V2;
   skills: WellKnownSkillEntryV2[];
@@ -117,20 +115,16 @@ export interface WellKnownSkill extends RemoteSkill {
   indexEntry: WellKnownSkillEntry;
 }
 
-/** Skill metadata available before downloading legacy supporting files. */
 export interface DiscoveredWellKnownSkill extends RemoteSkill {
   filePaths: string[];
   load(): Promise<WellKnownSkill>;
 }
 
 export interface FetchAllSkillsOptions {
-  /** Include skills marked with metadata.internal: true. */
   includeInternal?: boolean;
-  /** Maximum well-known index.json response size in bytes. */
   maxIndexBytes?: number;
 }
 
-/** A fetched and normalized index, with the base URL and well-known path it was found at. */
 interface ResolvedWellKnownIndex {
   index: WellKnownIndex;
   entries: NormalizedWellKnownEntry[];
@@ -141,7 +135,6 @@ interface ResolvedWellKnownIndex {
 
 let runtimeMaxIndexBytes: number | undefined;
 
-/** Parse a well-known index size limit (positive integer bytes or size string up to 64MiB). */
 export function parseWellKnownMaxIndexBytes(value: unknown): number | null {
   if (typeof value === 'number') {
     return Number.isInteger(value) && value > 0 && value <= MAX_WELLKNOWN_INDEX_BYTES
@@ -169,17 +162,14 @@ export function parseWellKnownMaxIndexBytes(value: unknown): number | null {
   return bytes > 0 ? bytes : null;
 }
 
-/** Set the process-level CLI default for well-known index size limit (`undefined` resets to 1MiB). */
 export function setWellKnownMaxIndexBytes(bytes: number | undefined): void {
   runtimeMaxIndexBytes = bytes;
 }
 
-/** Current CLI default for the well-known index size limit in bytes. */
 export function getWellKnownMaxIndexBytes(): number {
   return runtimeMaxIndexBytes ?? DEFAULT_MAX_INDEX_BYTES;
 }
 
-/** Render a byte count for diagnostics, preferring the largest whole unit. */
 function formatBytes(bytes: number): string {
   const units: Array<[string, number]> = [
     ['GiB', 1024 ** 3],
@@ -192,7 +182,6 @@ function formatBytes(bytes: number): string {
   return `${bytes} bytes`;
 }
 
-/** Read a response body, failing as soon as it grows past `maxBytes`. */
 async function readResponseBytes(
   response: Response,
   maxBytes: number,
@@ -229,7 +218,7 @@ async function readResponseBytes(
   return new Uint8Array(Buffer.concat(chunks, totalBytes));
 }
 
-/** Artifacts must use https:, or http: only when the index itself was fetched over http:. */
+/** Require https: for artifacts, or http: only if the index used http:. */
 function isAllowedArtifactUrl(artifactUrl: string, indexUrl: string): boolean {
   const { protocol } = new URL(artifactUrl);
   return protocol === 'https:' || (protocol === 'http:' && new URL(indexUrl).protocol === 'http:');
@@ -240,7 +229,6 @@ function legacySkillUrls(entry: Extract<NormalizedWellKnownEntry, { version: '0.
   return { directory, skillMd: `${directory}/SKILL.md` };
 }
 
-/** The URL an installation records for this index entry. */
 export function wellKnownEntrySourceUrl(entry: NormalizedWellKnownEntry): string {
   return entry.version === '0.2.0' ? entry.artifactUrl : legacySkillUrls(entry).skillMd;
 }
@@ -253,10 +241,7 @@ function hasValidBaseFields(record: Record<string, unknown>): boolean {
   );
 }
 
-/**
- * Preserve stricter legacy file-path rules: reject absolute paths, Windows
- * absolute-ish paths, NUL bytes, and any occurrence of "..".
- */
+/** Reject absolute, Windows-rooted, NUL, and `..` legacy file paths. */
 function isSafeLegacyFilePath(filePath: unknown): filePath is string {
   return isNonEmptyString(filePath) && !/^[\\/]|\0|\.\./.test(filePath);
 }
@@ -287,7 +272,6 @@ function isValidSkillEntryV2(entry: unknown): entry is WellKnownSkillEntryV2 {
     return false;
   }
   try {
-    // Ensure URL is resolvable as either absolute or relative.
     new URL(record.url, 'https://example.com/.well-known/agent-skills/index.json');
     return true;
   } catch {
@@ -331,15 +315,7 @@ function parseWellKnownSkill(
   };
 }
 
-/**
- * Well-known skills provider using RFC 8615 well-known URIs.
- *
- * Supports both v0.2.0 ($schema + type/url/digest single-artifact model) and
- * legacy/v0.1.0 (name/description/files directory model).
- *
- * Prefers /.well-known/agent-skills/index.json over /.well-known/skills/index.json,
- * and checks path-relative indexes before root .well-known for scoped URLs.
- */
+/** RFC 8615 well-known provider (v0.2.0 artifacts and v0.1.0 files; prefers `agent-skills` over `skills`, path-relative before root). */
 export class WellKnownProvider implements HostProvider {
   readonly id = 'well-known';
   readonly displayName = 'Well-Known Skills';
@@ -399,7 +375,6 @@ export class WellKnownProvider implements HostProvider {
         }
       }
 
-      // Probe all candidate index URLs in parallel, then collect in priority order.
       const probeResults = await Promise.all(
         urlsToTry.map(async ({ indexUrl, baseUrl: resolvedBaseUrl, wellKnownPath }) => {
           try {
@@ -493,8 +468,7 @@ export class WellKnownProvider implements HostProvider {
         : null;
     }
 
-    // Per the v0.2.0 draft, an absent $schema means legacy/v0.1.0.
-    // Unknown schemas are rejected because their shape may have changed incompatibly.
+    // Absent $schema means legacy v0.1.0; reject unknown schemas.
     if (schema !== undefined) return null;
 
     const parsedIndex = new URL(indexUrl);
@@ -503,7 +477,6 @@ export class WellKnownProvider implements HostProvider {
     const v1Entries: WellKnownSkillEntryV1[] = [];
     const entries: NormalizedWellKnownEntry[] = [];
 
-    // Preserve legacy all-or-nothing validation behavior for the old files[] format.
     for (const entry of skills) {
       if (!isValidSkillEntryV1(entry)) return null;
       v1Entries.push(entry);
@@ -533,10 +506,6 @@ export class WellKnownProvider implements HostProvider {
     }
   }
 
-  /**
-   * Fetch a skill by its normalized index entry. Kept public for tests and
-   * internal add flow; callers with legacy arguments are also supported.
-   */
   async fetchSkillByEntry(
     baseUrlOrEntry: string | NormalizedWellKnownEntry,
     legacyEntry?: WellKnownSkillEntryV1,
@@ -645,9 +614,7 @@ export class WellKnownProvider implements HostProvider {
 
       let { contentType, bytes, actualDigest } = initial;
       if (actualDigest !== entry.digest) {
-        // Some CDNs (e.g. CloudFront) serve stale compressed variants for the default
-        // Accept-Encoding header. Retry once with Accept-Encoding: identity while
-        // preserving strict digest verification.
+        // Retry once with Accept-Encoding: identity for CDNs (e.g. CloudFront) serving stale compressed variants.
         let retry: Awaited<ReturnType<typeof fetchArtifact>> = null;
         try {
           retry = await fetchArtifact({ 'Accept-Encoding': 'identity' });
@@ -666,7 +633,6 @@ export class WellKnownProvider implements HostProvider {
         }
       }
 
-      // A `skill-md` artifact is the SKILL.md itself; anything else is an archive holding one.
       const { files, executables } =
         entry.type === 'skill-md'
           ? {
@@ -681,7 +647,7 @@ export class WellKnownProvider implements HostProvider {
       files.set('SKILL.md', content);
       return parseWellKnownSkill(content, entry, entry.artifactUrl, files, executables);
     } catch (error) {
-      // Never downgrade a digest mismatch to an unverified index or download.
+      // Never downgrade a digest mismatch.
       if (diagnostics.SKILLS_WELLKNOWN_DIGEST_MISMATCH.is(error)) throw error;
       return null;
     }
@@ -751,7 +717,7 @@ export class WellKnownProvider implements HostProvider {
       }
       offset += TAR_BLOCK_BYTES;
 
-      // Reject symlinks (0x32) and hard links (0x31). Skip directories and metadata entries.
+      // Reject symlinks (0x32) and hard links (0x31).
       if (typeFlag === 0x32 || typeFlag === 0x31) {
         throw diagnostics.SKILLS_ARCHIVE_LINK_ENTRY();
       }
@@ -783,17 +749,7 @@ export class WellKnownProvider implements HostProvider {
     return { files, executables };
   }
 
-  /**
-   * Discover skills before downloading legacy supporting files. Call load()
-   * only after selection so unrelated download failures cannot block a skill.
-   *
-   * When the URL is scoped to a path, only path-relative indexes are used.
-   * If the scope yields no skills but the host publishes a root index, this
-   * throws SKILLS_WELLKNOWN_SCOPE_NOT_FOUND instead of silently widening to the
-   * root index and installing the host's entire catalog.
-   * Digest mismatches throw SKILLS_WELLKNOWN_DIGEST_MISMATCH rather than
-   * downgrading to an index or download without integrity verification.
-   */
+  /** Discover skills without fetching legacy supporting files. Scoped URLs throw `SKILLS_WELLKNOWN_SCOPE_NOT_FOUND` rather than widening to root; digest mismatches always throw. */
   async discoverSkills(
     url: string,
     options: FetchAllSkillsOptions = {}
@@ -820,7 +776,6 @@ export class WellKnownProvider implements HostProvider {
         const loaded = await Promise.all(
           entries.map(async (entry) => {
             if (entry.version === '0.1.0') return this.discoverLegacySkillByEntry(entry);
-            // Artifact metadata lives inside the verified artifact, so it is fetched together.
             const skill = await this.fetchArtifactSkillByEntry(entry);
             return skill
               ? { ...skill, filePaths: [...skill.files.keys()], load: async () => skill }
@@ -844,7 +799,6 @@ export class WellKnownProvider implements HostProvider {
     }
   }
 
-  /** Fetch every visible skill with all of its listed files. */
   async fetchAllSkills(
     url: string,
     options: FetchAllSkillsOptions = {}

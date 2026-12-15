@@ -8,18 +8,14 @@ export interface GitConfigParameter {
 }
 
 const CALLER_CONFIG_VARS = ['GIT_CONFIG_PARAMETERS', 'GIT_CONFIG_COUNT'];
-// Path-bearing Git variables are resolved relative to the caller's cwd before
-// switching cwd into a cloned repository, so a relative value (such as
-// `GIT_EXEC_PATH=.githooks`) can never resolve inside an untrusted clone.
+// Resolve relative path-bearing Git env vars against caller cwd before entering an untrusted clone.
 const CALLER_PATH_VARS = new Set([
   'GIT_EXEC_PATH',
   'GIT_TEMPLATE_DIR',
   'GIT_CONFIG_GLOBAL',
   'GIT_CONFIG_SYSTEM',
 ]);
-// Path-bearing Git config keys carried via GIT_CONFIG_COUNT / GIT_CONFIG_PARAMETERS.
-// Resolving relative values against the caller's cwd prevents a cloned repo from
-// supplying e.g. `.template/config` during submodule checkout.
+// Resolve relative path-bearing GIT_CONFIG_* values against caller cwd before submodule checkout.
 function isCallerPathConfigKey(key: string): boolean {
   const lower = key.toLowerCase();
   return (
@@ -40,11 +36,7 @@ function isGitSpace(ch: string | undefined): boolean {
   return ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r';
 }
 
-/**
- * Decode one single-quoted token according to Git's `sq_dequote_step` rules:
- * backslashes inside single quotes are literal, and `'\''` / `'\!'` re-enter
- * single quotes after emitting `'` or `!`.
- */
+/** Decode one single-quoted token per Git's `sq_dequote_step` rules. */
 function readSingleQuotedToken(
   raw: string,
   start: number,
@@ -73,12 +65,7 @@ function readSingleQuotedToken(
   return null;
 }
 
-/**
- * Parse `GIT_CONFIG_PARAMETERS` using Git's `parse_config_env_list` grammar,
- * supporting both modern split-quoted entries (`'key'='value'`, `'key'=`) and
- * legacy single-token entries (`'key=value'`, `'key'`). Returns `null` if the
- * string is malformed so callers can fail closed.
- */
+/** Parse `GIT_CONFIG_PARAMETERS` per Git's `parse_config_env_list`; returns `null` on malformed input (fail closed). */
 export function parseGitConfigParameters(raw: string): GitConfigParameter[] | null {
   const entries: GitConfigParameter[] = [];
   let pos = 0;
@@ -123,11 +110,7 @@ function sqQuote(value: string): string {
   return `'${value.replace(/'/g, "'\\''").replace(/!/g, "'\\!'")}'`;
 }
 
-/**
- * Normalize relative paths for path-bearing keys in `GIT_CONFIG_PARAMETERS`.
- * Returns `undefined` when the value cannot be parsed cleanly under Git's
- * quoting rules so callers drop it rather than forwarding un-rebased paths.
- */
+/** Rebase relative paths in `GIT_CONFIG_PARAMETERS`; returns `undefined` if unparseable so callers drop it. */
 function normalizeConfigParameters(raw: string): string | undefined {
   const entries = parseGitConfigParameters(raw);
   if (!entries) return undefined;

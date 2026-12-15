@@ -1,9 +1,8 @@
 export interface AuditPolicy {
-  /** Whether audits are enabled via config/flags. Undefined means fall back to default (telemetry). */
+  /** `undefined` falls back to telemetry setting. */
   enabled?: boolean;
-  /** Explicit `--audit` override that runs audits even if DISABLE_TELEMETRY/DO_NOT_TRACK is set. */
+  /** `--audit` override (runs even with `DISABLE_TELEMETRY`/`DO_NOT_TRACK`). */
   forceEnabled?: boolean;
-  /** Glob patterns of skills/sources to exclude from audit checks. */
   exclude?: readonly string[];
 }
 

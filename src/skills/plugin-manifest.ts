@@ -2,10 +2,6 @@ import { readFile, realpath } from 'fs/promises';
 import { join, normalize, resolve, sep } from 'path';
 import { sanitizeMetadata } from './sanitize.ts';
 
-/**
- * Check if a path is contained within a base directory.
- * Prevents path traversal attacks via `..` segments or absolute paths.
- */
 function isContainedIn(targetPath: string, basePath: string): boolean {
   const normalizedBase = normalize(resolve(basePath));
   const normalizedTarget = normalize(resolve(targetPath));
@@ -26,14 +22,13 @@ async function readContainedJson<T>(basePath: string, relativePath: string): Pro
   }
 }
 
-/** Per the Claude Code plugin manifest spec, local relative paths must start with `./`. */
+/** Claude Code plugin manifest spec requires local paths to start with `./`. */
 function isValidRelativePath(path: string): boolean {
   return path.startsWith('./');
 }
 
 interface PluginManifest {
   skills?: string[];
-  /** Optional name for grouping skills (e.g., "document-skills") */
   name?: string;
 }
 
@@ -42,11 +37,7 @@ interface MarketplaceManifest {
   plugins?: Array<PluginManifest & { source?: string | { source: string; repo?: string } }>;
 }
 
-/**
- * Visit every local plugin declared in `marketplace.json` (multi-plugin catalog)
- * and `plugin.json` (single plugin at root). Remote sources and plugin directories
- * escaping `basePath` are skipped.
- */
+/** Visit local plugins in `marketplace.json` and `plugin.json`, skipping remote or out-of-root paths. */
 async function forEachLocalPlugin(
   basePath: string,
   visit: (pluginBase: string, plugin: PluginManifest) => void
@@ -58,7 +49,6 @@ async function forEachLocalPlugin(
   const pluginRoot = marketplace?.metadata?.pluginRoot;
   if (marketplace && (pluginRoot === undefined || isValidRelativePath(pluginRoot))) {
     for (const plugin of marketplace.plugins ?? []) {
-      // Only handle local `./` paths; skip remote source objects.
       if (
         plugin.source !== undefined &&
         (typeof plugin.source !== 'string' || !isValidRelativePath(plugin.source))
@@ -81,12 +71,7 @@ async function forEachLocalPlugin(
   }
 }
 
-/**
- * Extract skill search directories from plugin manifests (local paths only).
- * Each entry in a manifest's `skills` array is a directory containing
- * `<name>/SKILL.md` subfolders or a folder holding `SKILL.md` directly,
- * so it is added directly alongside the conventional `skills/` directory.
- */
+/** Local skill search paths declared in plugin manifests. */
 export async function getPluginSkillPaths(basePath: string): Promise<string[]> {
   const searchDirs: string[] = [];
   await forEachLocalPlugin(basePath, (pluginBase, plugin) => {
@@ -102,14 +87,11 @@ export async function getPluginSkillPaths(basePath: string): Promise<string[]> {
   return searchDirs;
 }
 
-/** Map absolute skill directory paths declared in plugin manifests to their parent plugin name. */
 export async function getPluginGroupings(basePath: string): Promise<Map<string, string>> {
   const groupings = new Map<string, string>();
   await forEachLocalPlugin(basePath, (pluginBase, plugin) => {
     if (typeof plugin.name !== 'string' || !plugin.name || !plugin.skills?.length) return;
-    // The name is rendered as a group header and persisted in the lock, so
-    // store the display-safe form rather than raw manifest text. Lazily sanitize
-    // only once a valid local skill path is found.
+    // Store terminal-safe plugin names once a valid local skill path exists.
     let name: string | undefined;
     for (const skillPath of plugin.skills) {
       if (!isValidRelativePath(skillPath)) continue;
