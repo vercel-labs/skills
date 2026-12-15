@@ -1,8 +1,8 @@
 # Supported agents
 
-[Back to the README](../README.md)
+[README](../README.md)
 
-Skills can be installed to any of these agents:
+`skills` detects installed coding agents and prompts you to select targets when it finds none.
 
 <!-- supported-agents:start -->
 | Agent | `--agent` | Project Path | Global Path |
@@ -76,8 +76,7 @@ Skills can be installed to any of these agents:
 <!-- supported-agents:end -->
 
 > [!NOTE]
-> **Kiro CLI users:** The default agent automatically loads skills from `.kiro/skills/` and `~/.kiro/skills/` — no
-> configuration needed. If you use a **custom agent**, add skills to its `resources` in `.kiro/agents/<agent>.json`:
+> **Kiro CLI:** The default agent loads skills from `.kiro/skills/` and `~/.kiro/skills/` with no configuration. Custom agents require adding skills to `resources` in `.kiro/agents/<agent>.json`:
 >
 > ```json
 > {
@@ -85,50 +84,48 @@ Skills can be installed to any of these agents:
 > }
 > ```
 
-The CLI automatically detects which coding agents you have installed. If none are detected, you'll be prompted to select
-which agents to install to.
-
 ## Compatibility
 
-Skills are generally compatible across agents since they follow a
-shared [Agent Skills specification](https://agentskills.io). However, some features may be agent-specific:
+All agents follow the [Agent Skills specification](https://agentskills.io). Optional feature support varies by agent:
 
-| Feature         | OpenCode | OpenHands | Claude Code | Cline | CodeBuddy | Codex | Command Code | Kiro CLI | Cursor | Antigravity | Roo Code | Github Copilot | Amp | OpenClaw | Neovate | Pi  | Qoder | Zencoder |
-| --------------- | -------- | --------- | ----------- | ----- | --------- | ----- | ------------ | -------- | ------ | ----------- | -------- | -------------- | --- | -------- | ------- | --- | ----- | -------- |
-| Basic skills    | Yes      | Yes       | Yes         | Yes   | Yes       | Yes   | Yes          | Yes      | Yes    | Yes         | Yes      | Yes            | Yes | Yes      | Yes     | Yes | Yes   | Yes      |
-| `allowed-tools` | Yes      | Yes       | Yes         | Yes   | Yes       | Yes   | Yes          | No       | Yes    | Yes         | Yes      | Yes            | Yes | Yes      | Yes     | Yes | Yes   | No       |
-| `context: fork` | No       | No        | Yes         | No    | No        | No    | No           | No       | No     | No          | No       | No             | No  | No       | No      | No  | No    | No       |
-| Hooks           | No       | No        | Yes         | Yes   | No        | No    | No           | Yes      | No     | No          | No       | No             | No  | No       | No      | No  | No    | No       |
+| Feature | OpenCode | OpenHands | Claude Code | Cline | CodeBuddy | Codex | Command Code | Kiro CLI | Cursor | Antigravity | Roo Code | Github Copilot | Amp | OpenClaw | Neovate | Pi | Qoder | Zencoder |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Basic skills | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
+| `allowed-tools` | Yes | Yes | Yes | Yes | Yes | Yes | Yes | No | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | No |
+| `context: fork` | No | No | Yes | No | No | No | No | No | No | No | No | No | No | No | No | No | No | No |
+| Hooks | No | No | Yes | Yes | No | No | No | Yes | No | No | No | No | No | No | No | No | No | No |
 
 ## Related Links
 
 - [Agent Skills Specification](https://agentskills.io)
 - [Skills Directory](https://skills.sh)
-- [Amp Skills Documentation](https://ampcode.com/manual#agent-skills)
-- [Antigravity Skills Documentation](https://antigravity.google/docs/skills)
-- [Factory AI / Droid Skills Documentation](https://docs.factory.ai/cli/configuration/skills)
-- [Claude Code Skills Documentation](https://code.claude.com/docs/en/skills)
-- [OpenClaw Skills Documentation](https://docs.openclaw.ai/tools/skills)
-- [Cline Skills Documentation](https://docs.cline.bot/features/skills)
-- [CodeBuddy Skills Documentation](https://www.codebuddy.ai/docs/ide/Features/Skills)
-- [Codex Skills Documentation](https://developers.openai.com/codex/skills)
-- [Command Code Skills Documentation](https://commandcode.ai/docs/skills)
-- [Crush Skills Documentation](https://github.com/charmbracelet/crush?tab=readme-ov-file#agent-skills)
-- [Cursor Skills Documentation](https://cursor.com/docs/context/skills)
-- [Firebender Skills Documentation](https://docs.firebender.com/multi-agent/skills)
-- [Gemini CLI Skills Documentation](https://geminicli.com/docs/cli/skills/)
-- [GitHub Copilot Agent Skills](https://docs.github.com/en/copilot/concepts/agents/about-agent-skills)
-- [iFlow CLI Skills Documentation](https://platform.iflow.cn/en/cli/examples/skill)
-- [Kimi Code CLI Skills Documentation](https://moonshotai.github.io/kimi-code/en/customization/skills)
-- [Kiro CLI Skills Documentation](https://kiro.dev/docs/cli/custom-agents/configuration-reference/#skill-resources)
-- [Kode Skills Documentation](https://github.com/shareAI-lab/kode/blob/main/docs/skills.md)
-- [OpenCode Skills Documentation](https://opencode.ai/docs/skills)
-- [Qwen Code Skills Documentation](https://qwenlm.github.io/qwen-code-docs/en/users/features/skills/)
-- [OpenHands Skills Documentation](https://docs.openhands.ai/modules/usage/how-to/using-skills)
-- [Pi Skills Documentation](https://github.com/badlogic/pi-mono/blob/main/packages/coding-agent/docs/skills.md)
-- [Posit Assistant Skills Documentation](https://assistant.posit.co/docs/features/skills/)
-- [Qoder Skills Documentation](https://docs.qoder.com/cli/Skills)
-- [Replit Skills Documentation](https://docs.replit.com/replitai/skills)
-- [Roo Code Skills Documentation](https://docs.roocode.com/features/skills)
-- [Trae Skills Documentation](https://docs.trae.ai/ide/skills)
-- [Vercel Agent Skills Repository](https://github.com/vercel-labs/agent-skills)
+- [Vercel Agent Skills](https://github.com/vercel-labs/agent-skills)
+
+Agent skill docs:
+[Amp](https://ampcode.com/manual#agent-skills),
+[Antigravity](https://antigravity.google/docs/skills),
+[Claude Code](https://code.claude.com/docs/en/skills),
+[Cline](https://docs.cline.bot/features/skills),
+[CodeBuddy](https://www.codebuddy.ai/docs/ide/Features/Skills),
+[Codex](https://developers.openai.com/codex/skills),
+[Command Code](https://commandcode.ai/docs/skills),
+[Crush](https://github.com/charmbracelet/crush?tab=readme-ov-file#agent-skills),
+[Cursor](https://cursor.com/docs/context/skills),
+[Factory AI / Droid](https://docs.factory.ai/cli/configuration/skills),
+[Firebender](https://docs.firebender.com/multi-agent/skills),
+[Gemini CLI](https://geminicli.com/docs/cli/skills/),
+[GitHub Copilot](https://docs.github.com/en/copilot/concepts/agents/about-agent-skills),
+[iFlow CLI](https://platform.iflow.cn/en/cli/examples/skill),
+[Kimi Code CLI](https://moonshotai.github.io/kimi-code/en/customization/skills),
+[Kiro CLI](https://kiro.dev/docs/cli/custom-agents/configuration-reference/#skill-resources),
+[Kode](https://github.com/shareAI-lab/kode/blob/main/docs/skills.md),
+[OpenClaw](https://docs.openclaw.ai/tools/skills),
+[OpenCode](https://opencode.ai/docs/skills),
+[OpenHands](https://docs.openhands.ai/modules/usage/how-to/using-skills),
+[Pi](https://github.com/badlogic/pi-mono/blob/main/packages/coding-agent/docs/skills.md),
+[Posit Assistant](https://assistant.posit.co/docs/features/skills/),
+[Qoder](https://docs.qoder.com/cli/Skills),
+[Qwen Code](https://qwenlm.github.io/qwen-code-docs/en/users/features/skills/),
+[Replit](https://docs.replit.com/replitai/skills),
+[Roo Code](https://docs.roocode.com/features/skills),
+[Trae](https://docs.trae.ai/ide/skills).

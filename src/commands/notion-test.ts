@@ -37,7 +37,6 @@ interface NotionDirectory {
   url: string;
 }
 
-/** A directory a Notion install was downloaded into, and the URL that downloads it again. */
 export interface NotionDownloadRoot {
   url: string;
   rootDir: string;
@@ -52,7 +51,6 @@ export interface PreparedNotionSkillSource {
 export interface PreparedNotionPackSource extends PreparedNotionSkillSource {
   packCount: number;
   skillCount: number;
-  /** One per selected pack, so each skill can be locked to its pack. */
   downloads: NotionDownloadRoot[];
 }
 
@@ -112,7 +110,7 @@ function normalizeSelector(value: string): string {
     .replace(/^-|-$/g, '');
 }
 
-/** Directory downloads must use https:, or http: only for loopback hosts (local test servers). */
+/** Require https:, or http: for loopback hosts only. */
 function isAllowedDirectoryUrl(value: string): boolean {
   let url: URL;
   try {
@@ -305,10 +303,7 @@ export async function fetchNotionPackDirectory(
   return directory;
 }
 
-/**
- * Workspace `ntn` is authenticated against. Null on any failure, so a probe
- * can never block an install.
- */
+/** Authenticated `ntn` workspace name, or `null` on failure. */
 export async function fetchNotionWorkspaceName(
   options: NtnApiOptions = {}
 ): Promise<string | null> {
@@ -329,10 +324,7 @@ export function isNotionSource(source: string): boolean {
   return source.toLowerCase() === 'notion';
 }
 
-/**
- * The lock URL of a Notion pack. ntn hands out a temporary download URL, so
- * the lock records the pack id and `update` asks ntn for a fresh one.
- */
+/** Lock URL for a Notion pack (`ntn` download URLs expire, so lock the pack id). */
 export function notionPackUrl(packId: string): string {
   return NOTION_PACK_URL_PREFIX + encodeURIComponent(packId);
 }
@@ -343,7 +335,6 @@ function parseNotionPackUrl(url: string): string | null {
   return packId || null;
 }
 
-/** The lock URL of a Notion skill page: its id only, without the title slug or query. */
 export function notionPageUrl(pageId: string): string {
   return `https://www.notion.so/${pageId.replace(/-/g, '')}`;
 }
@@ -352,10 +343,6 @@ export function isNotionPackUrl(url: string): boolean {
   return parseNotionPackUrl(url) !== null;
 }
 
-/**
- * Page ID from a Notion page URL, else null so other source formats still
- * fall through to the ordinary handling.
- */
 export function parseNotionSkillUrl(source: string): string | null {
   let url: URL;
   try {
@@ -383,10 +370,6 @@ export function parseNotionSkillUrl(source: string): string | null {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
-/**
- * Download a Notion pack or skill page recorded in a lock file, without
- * terminal output. Null when `url` is not a Notion lock URL.
- */
 export async function downloadNotionUrl(
   url: string,
   options: NotionDownloadOptions = {}
@@ -421,10 +404,6 @@ export async function fetchNotionSkillDirectory(
   return parseDirectory(value, 'skill');
 }
 
-/**
- * The archive's one top-level directory holds SKILL.md, so the extracted root
- * is already usable as a local source.
- */
 export async function prepareNotionSkillSource(
   pageId: string,
   options: NotionDownloadOptions = {}
