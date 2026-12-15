@@ -37,6 +37,14 @@ const codes = await Promise.all([
     '--tsBuildInfoFile',
     join(cacheDir, 'tsconfig.e2e.tsbuildinfo'),
   ]),
+  runTsc([
+    '--noEmit',
+    '-p',
+    'storybook',
+    '--incremental',
+    '--tsBuildInfoFile',
+    join(cacheDir, 'tsconfig.storybook.tsbuildinfo'),
+  ]),
 ]);
 
 if (codes.some((code) => code !== 0)) {

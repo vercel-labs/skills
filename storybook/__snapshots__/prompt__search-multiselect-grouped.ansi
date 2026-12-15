@@ -1,0 +1,18 @@
+[32m◆[0m  [1mSelect skills to install[0m
+[2m│[0m  [2mSearch:[0m [7m [0m
+[2m│[0m  [2m↑↓ move, ←→ collapse/expand, space select, ctrl+a select all, enter confirm[0m
+[2m│[0m
+[2m│[0m [36m❯[0m [2m▾[0m [33m◐[0m [1;4mEngineering[0m
+[2m│[0m   [2m├─[0m [32m●[0m ask-matt
+[2m│[0m   [2m└─[0m [2m○[0m tdd
+[2m│[0m   [2m▾[0m [2m○[0m [1mTeam Mobile[0m
+[2m│[0m   [2m├─[0m [2m○[0m kmp-module-setup
+[2m│[0m   [2m└─[0m [2m○[0m kmp-test-seams
+[2m│[0m   [2m○[0m release-notes
+[2m│[0m
+[2m│[0m  [2mDescription[0m
+[2m│[0m  [2mSelect all 2 skills in Engineering.[0m
+[2m│[0m
+[2m│[0m
+[2m│[0m  [32mSelected:[0m ask-matt
+[2m└[0m
