@@ -41,13 +41,10 @@ export interface InstallFromLockOptions {
 
 interface SourceRestoreGroup {
   source: string;
-  /** Set when `source` is pinned to the locked commit: the ref the lock keeps tracking. */
   lockedRef?: { ref?: string };
   copy: boolean;
   download: boolean;
-  /** Lock keys: the installed names. */
   skills: string[];
-  /** Installed names per lowercased source name; a renamed skill differs from its source name. */
   installNames: Map<string, string[]>;
 }
 
@@ -61,12 +58,7 @@ const INSTALL_OPTIONS = {
   'no-telemetry': { type: 'boolean' },
 } as const;
 
-/**
- * The agents a restore installs to, without prompting: `--agent` when given,
- * else `config.agents.default`, else the last selection saved by `skills add`,
- * else the agents detected on this machine. Universal agents are always
- * included, so with nothing else the restore only fills `.agents/skills/`.
- */
+/** Non-interactive restore targets: `--agent` > `config.agents.default` > last `add` selection > detected agents (+ universal). */
 export async function resolveRestoreAgents(
   requested: string[] | undefined,
   cwd: string,
@@ -117,18 +109,7 @@ export function parseInstallOptions(args: string[]): { options: InstallFromLockO
   return { options };
 }
 
-/**
- * Install the skills from the local skills-lock.json that are not already in
- * .agents/skills/ (all of them with --force) into the agents picked by
- * `resolveRestoreAgents`, honouring each entry's recorded `installMode`.
- * Skills already installed only get the agent links they are missing.
- * Groups skills by source and installs each group. A source that cannot be
- * fetched, or no longer has a locked skill, fails only its own entries: the
- * rest are restored, failed entries keep their lock entries unchanged, and the
- * command ends with a summary and exit code 1.
- *
- * node_modules skills are handled via sync.
- */
+/** Restore project skills from `skills-lock.json` grouped by source; source failures isolate to their entries and exit 1. `node_modules` entries delegate to sync. */
 export async function runInstallFromLock(
   args: string[],
   config?: SkillsConfig,
@@ -140,7 +121,6 @@ export async function runInstallFromLock(
   const dryRun = Boolean(installOptions.dryRun);
   const force = Boolean(installOptions.force);
 
-  // A v1 lock is rewritten as v2 unless this run must not write the lock
   const lock = await readLocalLock(cwd, { persistMigration: !frozen && !dryRun });
   const skillEntries = Object.entries(lock.skills);
 
@@ -171,11 +151,8 @@ export async function runInstallFromLock(
 
   const nodeModuleSkills: string[] = [];
   const alreadyInstalled: string[] = [];
-  // Installed, but the files no longer match the lock; restored over
   const modifiedSkills: string[] = [];
-  // Lock entries that could not be restored; their lock entries are left untouched
   const failedSkills: string[] = [];
-  // Keyed by source, install mode, download, and pinned ref, so copied skills stay copies
   const sourceGroups = new Map<string, SourceRestoreGroup>();
 
   for (const [skillName, entry] of skillEntries) {
@@ -193,8 +170,7 @@ export async function runInstallFromLock(
       if (state === 'modified') modifiedSkills.push(skillName);
     }
 
-    // A download is fetched again from its URL as-is; it has no folder or ref to append.
-    // A Git source is fetched at its locked commit, so upstream changes cannot break the restore.
+    // Fetch downloads by URL as-is; fetch Git sources at their locked commit.
     const download = entry.sourceType === 'download';
     const copy = entry.installMode === 'copy';
     const pinned = !download && Boolean(entry.commit);
@@ -261,21 +237,17 @@ export async function runInstallFromLock(
         `${formatSkillNames(skills)} ${pc.dim(`from ${source}${copy ? ' (copy)' : ''}`)}`
       );
     }
-    // Nothing is fetched or installed; node_modules entries below are reported by sync's own dry run.
     sourceGroups.clear();
   } else {
     await linkInstalledSkills(alreadyInstalled, lock, linkedAgents, cwd);
   }
 
-  // Download every source at once, then install them in order
   const requests = [...sourceGroups.values()].map((group) => ({
     group,
     parsed: group.download
       ? { type: 'download' as const, url: group.source }
       : parseSource(group.source),
-    // Fetch renamed skills by the name their source uses
     skills: group.skills.map((name) => lock.skills[name]?.skillName ?? name),
-    // A pack or archive can hold its skills at any depth.
     ...(group.download && { fullDepth: true }),
   }));
 
@@ -284,7 +256,6 @@ export async function runInstallFromLock(
 
   for (const [index, { group, skills: sourceNames }] of requests.entries()) {
     const fetchedSource = fetched[index]!;
-    // Fetched at the locked commit; the lock keeps tracking the branch or tag it came from.
     const installTarget = group.lockedRef
       ? { ...fetchedSource, parsed: { ...fetchedSource.parsed, ref: group.lockedRef.ref } }
       : fetchedSource;
@@ -299,7 +270,6 @@ export async function runInstallFromLock(
 
     const result = await installFromSource(installTarget, {
       skills: sourceNames,
-      // Install each found skill under every name the lock has it as
       ...(hasRenamedSkill && { select: selectRenamedSkills }),
       agents: targetAgents,
       ...(group.copy && { installMode: 'copy' as const }),
@@ -317,7 +287,6 @@ export async function runInstallFromLock(
     restoredCount += result.installed.length;
     p.log.success(`Restored ${formatSkillNames(result.installed)}`);
 
-    // A skill renamed or removed upstream is missing from the source
     const installedNames = new Set(result.installed.map((name) => name.toLowerCase()));
     const notFound = group.skills.filter((name) => !installedNames.has(name.toLowerCase()));
     if (notFound.length > 0) {
@@ -331,7 +300,6 @@ export async function runInstallFromLock(
     if (result.failed.length > 0) process.exitCode = 1;
   }
 
-  // Restored skills record their commit; also pin installed Git skills an older lock left unpinned
   if (!frozen && !dryRun) {
     try {
       const pinnedCount = await pinProjectSkillCommits(alreadyInstalled, cwd);
@@ -345,7 +313,6 @@ export async function runInstallFromLock(
     }
   }
 
-  // Handle node_modules skills via sync
   if (nodeModuleSkills.length > 0) {
     p.log.info(`${formatSkillCount(nodeModuleSkills.length)} from node_modules`);
     try {
@@ -376,11 +343,7 @@ export async function runInstallFromLock(
   }
 }
 
-/**
- * Give already installed skills the agent links they lack: a symlink to the
- * canonical copy, or a copy when the entry was installed with `--copy`. Agent
- * dirs that already hold the skill are left as they are.
- */
+/** Add missing agent symlinks/copies for already-installed skills without touching existing agent dirs. */
 async function linkInstalledSkills(
   skillNames: string[],
   lock: Awaited<ReturnType<typeof readLocalLock>>,

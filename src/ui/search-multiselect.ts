@@ -3,7 +3,6 @@ import { stripVTControlCharacters } from 'node:util';
 import { Writable } from 'stream';
 import { pc } from './color.ts';
 
-// Silent writable stream to prevent readline from echoing input
 const silentOutput = new Writable({
   write(_chunk, _encoding, callback) {
     callback();
@@ -14,9 +13,7 @@ export interface SearchItem<T> {
   value: T;
   label: string;
   hint?: string;
-  /** Optional group heading shown before this item. */
   group?: string;
-  /** Optional detail rendered in a fixed pane for the highlighted item. */
   detail?: string;
 }
 
@@ -31,21 +28,17 @@ export interface SearchMultiselectOptions<T> {
   items: SearchItem<T>[];
   maxVisible?: number;
   initialSelected?: T[];
-  /** If true, require at least one item to be selected before submitting */
   required?: boolean;
-  /** Locked section shown above the searchable list - items are always selected and can't be toggled */
+  /** Always-selected locked items shown above the searchable list. */
   lockedSection?: LockedSection<T>;
-  /** Whether to render a search input and accept text input. Defaults to true. */
+  /** @default true */
   searchable?: boolean;
-  /** Whether to render a fixed-height detail pane for the highlighted item. */
   showDetail?: boolean;
-  /** Number of rows reserved for the detail pane. Defaults to two. */
+  /** @default 2 */
   detailLines?: number;
-  /** Whether to display the selected-item summary. Defaults to true. */
+  /** @default true */
   showSelectedSummary?: boolean;
-  /** Whether group headings are selectable and toggle every item in the group. */
   selectGroups?: boolean;
-  /** Whether to show a distinct Select All row above the selectable items. */
   selectAll?: boolean;
 }
 
@@ -64,10 +57,7 @@ const S_BAR_H = pc.dim('─');
 
 export const cancelSymbol = Symbol('cancel');
 
-/**
- * Approximate terminal display width (cells) for a string with no ANSI sequences.
- * Matches common East Asian / emoji double-width behavior used by modern terminals.
- */
+/** Approximate terminal cell width for plain text (handles East Asian / emoji double-width). */
 export function approxStringWidth(plain: string): number {
   let width = 0;
   for (const ch of plain) {
@@ -123,9 +113,6 @@ export function approxStringWidth(plain: string): number {
   return width;
 }
 
-/**
- * How many physical terminal rows one logical line occupies after soft-wrapping.
- */
 export function visualRowsForLine(line: string, columns: number): number {
   const plain = stripVTControlCharacters(line);
   const cols = Math.max(1, columns);
@@ -133,9 +120,6 @@ export function visualRowsForLine(line: string, columns: number): number {
   return Math.max(1, Math.ceil(w / cols));
 }
 
-/**
- * Total physical rows for a block of logical lines (used to erase/redraw TUI output).
- */
 export function countVisualRowsForLines(lines: string[], columns: number | undefined): number {
   const cols =
     columns !== undefined && columns > 0
@@ -155,11 +139,7 @@ function truncateToWidth(text: string, width: number): string {
   return truncated;
 }
 
-/**
- * Wrap description text into a fixed number of terminal-width-safe lines.
- * Empty lines are appended so changing the highlighted item never changes the
- * prompt's logical height.
- */
+/** Wrap detail text into fixed row count so prompt height stays constant across selection changes. */
 export function formatDetailLines(
   detail: string | undefined,
   width: number,
@@ -197,7 +177,6 @@ export function formatDetailLines(
   return lines;
 }
 
-/** Build the navigable rows for a prompt, including selectable group headings. */
 export function buildSearchEntries<T>(
   items: SearchItem<T>[],
   selectGroups: boolean,
@@ -232,7 +211,6 @@ export function buildSearchEntries<T>(
   return entries;
 }
 
-/** Narrow a list to items whose label or value matches the query (case-insensitive). */
 export function filterSearchItems<T>(items: SearchItem<T>[], query: string): SearchItem<T>[] {
   if (!query) return items;
   const lowerQuery = query.toLowerCase();
@@ -243,7 +221,6 @@ export function filterSearchItems<T>(items: SearchItem<T>[], query: string): Sea
   );
 }
 
-/** Toggle one item, or every item represented by a selectable group heading. */
 export function toggleSearchEntry<T>(selected: Set<T>, entry: SearchEntry<T> | undefined): void {
   if (entry?.type === 'group') {
     const allSelected = entry.items.every((item) => selected.has(item.value));
@@ -264,7 +241,6 @@ export function toggleSearchEntry<T>(selected: Set<T>, entry: SearchEntry<T> | u
 }
 export type SelectAllState = 'none' | 'partial' | 'all';
 
-/** Return the aggregate selection state represented by a Select All row. */
 export function getSelectAllState<T>(
   selected: ReadonlySet<T>,
   items: SearchItem<T>[]
@@ -275,7 +251,6 @@ export function getSelectAllState<T>(
   return 'partial';
 }
 
-/** Select every item unless they are all selected, in which case clear them all. */
 export function toggleAllItems<T>(selected: Set<T>, items: SearchItem<T>[]): void {
   const shouldClear = getSelectAllState(selected, items) === 'all';
   for (const item of items) {
@@ -287,11 +262,6 @@ export function toggleAllItems<T>(selected: Set<T>, items: SearchItem<T>[]): voi
   }
 }
 
-/**
- * Interactive search multiselect prompt.
- * Allows users to filter a long list by typing and select multiple items.
- * Optionally supports a "locked" section that displays always-selected items.
- */
 export async function searchMultiselect<T>(
   options: SearchMultiselectOptions<T>
 ): Promise<T[] | symbol> {
@@ -317,7 +287,6 @@ export async function searchMultiselect<T>(
       terminal: false,
     });
 
-    // Enable raw mode for keypress detection
     if (process.stdin.isTTY) {
       process.stdin.setRawMode(true);
     }
@@ -329,13 +298,11 @@ export async function searchMultiselect<T>(
     const collapsedGroups = new Set<string>();
     let lastRenderHeight = 0;
 
-    // Locked items are always included in the result
     const lockedValues = lockedSection ? lockedSection.items.map((i) => i.value) : [];
 
     const getFiltered = (): SearchItem<T>[] => filterSearchItems(items, query);
 
-    // While filtering, groups stay temporarily expanded so matches inside
-    // collapsed groups remain visible without mutating the user's collapse set.
+    // Expand groups while filtering without mutating the user's collapsed set.
     const canCollapse = (): boolean => selectGroups && !query;
 
     const render = (state: 'active' | 'submit' | 'cancel' = 'active'): void => {
@@ -349,13 +316,11 @@ export async function searchMultiselect<T>(
       const hasSelectAll = selectAll && items.length > 0;
       const entryCursor = cursor - (hasSelectAll ? 1 : 0);
 
-      // Header
       const icon =
         state === 'active' ? S_STEP_ACTIVE : state === 'cancel' ? S_STEP_CANCEL : S_STEP_SUBMIT;
       lines.push(`${icon}  ${pc.bold(message)}`);
 
       if (state === 'active') {
-        // Locked section (universal agents)
         if (lockedSection && lockedSection.items.length > 0) {
           lines.push(`${S_BAR}`);
           const lockedTitle = `${pc.bold(lockedSection.title)} ${pc.dim('── always included')}`;
@@ -420,7 +385,6 @@ export async function searchMultiselect<T>(
                 : entry?.type === 'group'
                   ? `Select all ${entry.items.length} skills in ${entry.group}.`
                   : entry?.item.detail;
-            // Keep a small margin for the left rail and terminal wrapping behavior.
             const detailWidth = Math.max(1, columns - 5);
             footerLines.push(`${S_BAR}`);
             footerLines.push(`${S_BAR}  ${pc.dim('Description')}`);
@@ -430,7 +394,6 @@ export async function searchMultiselect<T>(
           }
 
           if (includeSelectedSummary) {
-            // Selected summary (include locked items)
             footerLines.push(`${S_BAR}`);
             const allSelectedLabels = [
               ...(lockedSection ? lockedSection.items.map((i) => i.label) : []),
@@ -550,8 +513,7 @@ export async function searchMultiselect<T>(
         let includeSelectedSummary = showSelectedSummary;
         let fitted = fitFrame(includeDetail, includeSelectedSummary);
 
-        // On very short terminals, preserve controls and selectable rows before
-        // optional context panes. The detail returns automatically when space grows.
+        // Drop optional detail pane on short terminals before shrinking selectable rows.
         if (maxFrameRows && fitted.frameRows > maxFrameRows && includeDetail) {
           includeDetail = false;
           fitted = fitFrame(includeDetail, includeSelectedSummary);
@@ -563,7 +525,6 @@ export async function searchMultiselect<T>(
 
         lines.push(...fitted.itemLines, ...fitted.footerLines);
       } else if (state === 'submit') {
-        // Final state - show what was selected (including locked)
         const allSelectedLabels = [
           ...(lockedSection ? lockedSection.items.map((i) => i.label) : []),
           ...items.filter((item) => selected.has(item.value)).map((item) => item.label),
@@ -573,13 +534,10 @@ export async function searchMultiselect<T>(
         lines.push(`${S_BAR}  ${pc.strikethrough(pc.dim('Cancelled'))}`);
       }
 
-      // Write the clear sequence and next frame together. Clearing individual rows first
-      // makes larger prompts visibly flash between redraws in some terminals.
+      // Emit clear sequence and next frame together to avoid redraw flicker.
       const clearPreviousFrame = lastRenderHeight > 0 ? `\x1b[${lastRenderHeight}A\x1b[J` : '';
       process.stdout.write(clearPreviousFrame + lines.join('\n') + '\n');
-      // Use wrapped row count: logical lines can span multiple terminal rows when hints
-      // or labels exceed column width. Using lines.length alone under-counts and fails to
-      // clear the full previous frame, causing the prompt to re-print stale rows on redraw.
+      // Track wrapped physical rows so redraw clears the full previous frame.
       lastRenderHeight = countVisualRowsForLines(lines, process.stdout.columns);
     };
 
@@ -596,14 +554,12 @@ export async function searchMultiselect<T>(
 
     const submit = (): void => {
       if (settled) return;
-      // If required and no locked items, don't allow submitting with no selection
       if (required && selected.size === 0 && lockedValues.length === 0) {
         return;
       }
       settled = true;
       render('submit');
       cleanup();
-      // Include locked values in the result
       resolve([...lockedValues, ...Array.from(selected)]);
     };
 
@@ -615,14 +571,11 @@ export async function searchMultiselect<T>(
       resolve(cancelSymbol);
     };
 
-    // Treat end of input as a cancel. Without this, a non-TTY stdin (CI,
-    // piped input) that reaches EOF leaves the promise pending forever and
-    // the process exits 0 as if the prompt had succeeded.
+    // Cancel on stdin EOF so non-TTY/piped runs do not hang or exit 0.
     const closeHandler = (): void => {
       cancel();
     };
 
-    // Handle keypresses
     const keypressHandler = (_str: string, key: readline.Key): void => {
       if (!key) return;
 
@@ -706,7 +659,6 @@ export async function searchMultiselect<T>(
         return;
       }
 
-      // Regular character input
       if (searchable && key.sequence && !key.ctrl && !key.meta && key.sequence.length === 1) {
         query += key.sequence;
         cursor = 0;
@@ -718,15 +670,12 @@ export async function searchMultiselect<T>(
     process.stdin.on('keypress', keypressHandler);
     rl.on('close', closeHandler);
 
-    // stdin may have already reached EOF before this prompt attached (an
-    // earlier readline consumer, such as a spinner, reads the stream), in
-    // which case the interface above never emits 'close'.
+    // Guard against stdin already at EOF (e.g. consumed by an earlier spinner) where 'close' never fires.
     if (process.stdin.readableEnded || process.stdin.destroyed) {
       cancel();
       return;
     }
 
-    // Initial render
     render();
   });
 }

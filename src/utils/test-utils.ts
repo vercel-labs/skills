@@ -30,10 +30,7 @@ function withTestCompileCache(
   return testEnv;
 }
 
-// CLI subprocesses only inherit OS/runtime essentials. Everything else (agent markers, CI flags,
-// proxies, tokens, XDG and agent home overrides) is dropped so tests behave the same in any
-// shell, agent session or CI. Pass per-test variables through `overrides`. E2E tests keep their
-// own, network-aware allowlist in e2e/env.ts.
+// Subprocess allowlist: strip ambient agent/CI/XDG/token/proxy vars for deterministic tests (E2E uses e2e/env.ts).
 const CLI_TEST_ENV_PASSTHROUGH = new Set(
   [
     'PATH',
@@ -61,8 +58,7 @@ const CLI_TEST_ENV_PASSTHROUGH = new Set(
   ].map((name) => name.toUpperCase())
 );
 
-// Variables that make in-process code detect an agent session or a CI run. For tests that do not
-// spawn the CLI and therefore cannot rely on the allowlist above.
+// Agent/CI env vars for in-process tests that bypass the subprocess allowlist.
 const AMBIENT_AGENT_ENV_VARS = new Set([
   'AI_AGENT',
   'ANTIGRAVITY_AGENT',
@@ -92,7 +88,6 @@ const AMBIENT_AGENT_ENV_VARS = new Set([
 ]);
 const AMBIENT_AGENT_ENV_PREFIX = /^(OPENCODE|CLAUDE|CODEX|CURSOR|COPILOT)/i;
 
-/** Names in `env` that mark the surrounding agent session or CI run. */
 export function ambientAgentEnvKeys(env: NodeJS.ProcessEnv = process.env): string[] {
   return Object.keys(env).filter(
     (name) => AMBIENT_AGENT_ENV_VARS.has(name.toUpperCase()) || AMBIENT_AGENT_ENV_PREFIX.test(name)
@@ -190,7 +185,6 @@ export function runCli(
   }
 }
 
-/** Run the CLI without blocking the event loop, for tests with local servers. */
 export async function runCliAsync(
   args: string[],
   cwd?: string,

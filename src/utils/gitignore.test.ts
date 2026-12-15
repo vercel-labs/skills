@@ -1,4 +1,4 @@
-import { execFileSync } from 'child_process';
+import { execFileSync, spawnSync } from 'child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
@@ -7,6 +7,7 @@ import {
   GITIGNORE_END_MARKER,
   GITIGNORE_START_MARKER,
   UserGitignoreChecker,
+  compileGitignoreRule,
   updateManagedBlock,
   updateSyncGitignore,
 } from './gitignore.ts';
@@ -155,6 +156,53 @@ describe('gitignore utilities', () => {
           `rule=${JSON.stringify(rule)} path=${relPath} isDir=${isDir}`
         ).toBe(expectedIgnoredByGit);
       }
+    });
+
+    it('reads bracket expressions the way git does', async () => {
+      execFileSync('git', ['init', '-q'], { cwd: testDir });
+
+      const cases: Array<[rule: string, name: string, ignored: boolean]> = [
+        // A `]` right after the opening bracket, or after its negation, is a member.
+        ['[]s]kip', ']kip', true],
+        ['[!]]kip', 'skip', true],
+        ['[!]]kip', ']kip', false],
+        // Named classes; an unknown name makes the whole pattern match nothing.
+        ['[[:alpha:]]kip', 'skip', true],
+        ['[![:upper:][:digit:]]kip', 'skip', true],
+        ['[[:digit:]_]kip', 'skip', false],
+        ['[[:nope:]s]kip', 'skip', false],
+        // A backslash makes the next character literal, never a RegExp class.
+        ['[\\d]kip', 'dkip', true],
+        ['[\\d]kip', '1kip', false],
+        ['[\\w]kip', 'skip', false],
+        // A range that runs backwards matches only its first character.
+        ['[s-a]kip', 'skip', true],
+        ['[s-a]kip', 'bkip', false],
+        // An unclosed bracket makes the whole pattern match nothing.
+        ['[[:alpha:]', '[a', false],
+        ['foo[bar', 'foo[bar', false],
+      ];
+
+      for (const [rule, name, ignored] of cases) {
+        const label = `rule=${JSON.stringify(rule)} name=${name}`;
+        writeFileSync(join(testDir, '.gitignore'), `${rule}\n`);
+        const git = spawnSync(
+          'git',
+          ['-c', 'core.ignorecase=false', 'check-ignore', '-q', '--no-index', name],
+          { cwd: testDir }
+        );
+        expect(git.status === 0, `git: ${label}`).toBe(ignored);
+
+        const checker = new UserGitignoreChecker(testDir, testDir, `${rule}\n`);
+        expect(await checker.isPathIgnored(name, false), label).toBe(ignored);
+      }
+
+      // Repeated `[:` sequences compile in linear time rather than rescanning to EOF.
+      const start = performance.now();
+      expect(compileGitignoreRule('[[:'.repeat(8000))).toBeNull();
+      expect(compileGitignoreRule('[[:a:]'.repeat(4000))).toBeNull();
+      expect(compileGitignoreRule(`${'[[:'.repeat(8000)}x]`)).not.toBeNull();
+      expect(performance.now() - start).toBeLessThan(100);
     });
   });
 

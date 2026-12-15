@@ -3,6 +3,7 @@ import { agents as agentConfigs } from '../agents/definitions.ts';
 import type {
   AgentsConfig,
   AuditConfig,
+  GitConfig,
   GitignoreMode,
   InstallMode,
   Scope,
@@ -15,7 +16,7 @@ import { WELLKNOWN_MAX_INDEX_EXPECTED, parseWellKnownMaxIndexBytes } from '../so
 
 export type ConfigLayer = 'local' | 'global' | 'file';
 
-export const GLOBAL_ONLY_KEYS = new Set<string>(['scope', 'telemetry', 'audit']);
+export const GLOBAL_ONLY_KEYS = new Set<string>(['scope', 'telemetry', 'audit', 'git']);
 
 export function isGlobalOnlyKeyPath(key: string): boolean {
   const topLevel = key.split('.')[0]!;
@@ -34,15 +35,16 @@ export const TOP_LEVEL_CONFIG_KEYS = [
   'exclude',
   'duplicates',
   'symlinks',
+  'git',
   'agents',
   'wellKnown',
 ] as const;
 
 export const AUDIT_SUBKEYS = ['enabled', 'exclude'] as const;
+export const GIT_SUBKEYS = ['submodules'] as const;
 export const AGENTS_SUBKEYS = ['include', 'exclude', 'default'] as const;
 export const WELL_KNOWN_SUBKEYS = ['maxIndexSize'] as const;
 
-/** All dot-path keys accepted by `skills config get / set / unset`. */
 export const CONFIG_KEY_PATHS = [
   'scope',
   'telemetry',
@@ -57,6 +59,7 @@ export const CONFIG_KEY_PATHS = [
   'exclude',
   'duplicates',
   'symlinks',
+  'git.submodules',
   'agents.include',
   'agents.exclude',
   'agents.default',
@@ -82,6 +85,7 @@ export const DEFAULT_CONFIG_VALUES: Readonly<{
   exclude: readonly string[];
   duplicates: 'first' | 'error';
   symlinks: 'follow' | 'reject';
+  git: { submodules: 'same-host' | 'all' };
   agents: AgentsConfig;
   wellKnown: Readonly<{ maxIndexSize: string }>;
 }> = Object.freeze({
@@ -96,6 +100,7 @@ export const DEFAULT_CONFIG_VALUES: Readonly<{
   exclude: Object.freeze([]),
   duplicates: 'first',
   symlinks: 'follow',
+  git: Object.freeze({ submodules: 'same-host' }),
   agents: Object.freeze({}),
   wellKnown: Object.freeze({ maxIndexSize: '1MiB' }),
 });
@@ -156,12 +161,7 @@ export interface ValidatedConfig {
   warnings: Diagnostic<unknown>[];
 }
 
-/**
- * Validate a parsed YAML root value against the `SkillsConfig` schema.
- * Throws `SKILLS_CONFIG_PARSE_ERROR` when the root is not a mapping (or empty).
- * Emits non-fatal warnings and ignores unknown keys, global-only keys in local
- * config, and invalid/unsupported field values.
- */
+/** Validate parsed YAML mapping against `SkillsConfig`; warns and drops unknown, disallowed-scope, or invalid keys. */
 export function validateRawConfig(
   raw: unknown,
   options: { path: string; layer: ConfigLayer }
@@ -394,6 +394,49 @@ export function validateRawConfig(
         }
         break;
 
+      case 'git':
+        if (isPlainObject(value)) {
+          const gitObj: GitConfig = {};
+          const validGitKeys = [...GIT_SUBKEYS];
+          for (const [subKey, subValue] of Object.entries(value)) {
+            if (!validGitKeys.includes(subKey as (typeof GIT_SUBKEYS)[number])) {
+              warnings.push(
+                diagnostics.SKILLS_CONFIG_UNKNOWN_KEY({
+                  path,
+                  key: `git.${sanitizeMetadata(subKey)}`,
+                  valid: validGitKeys.map((k) => `git.${k}`),
+                })
+              );
+              continue;
+            }
+            if (subKey === 'submodules') {
+              if (subValue === 'same-host' || subValue === 'all') {
+                gitObj.submodules = subValue;
+              } else {
+                warnings.push(
+                  diagnostics.SKILLS_CONFIG_INVALID_VALUE({
+                    path,
+                    key: 'git.submodules',
+                    expected: "'same-host' or 'all'",
+                  })
+                );
+              }
+            }
+          }
+          if (gitObj.submodules !== undefined) {
+            config.git = gitObj;
+          }
+        } else {
+          warnings.push(
+            diagnostics.SKILLS_CONFIG_INVALID_VALUE({
+              path,
+              key,
+              expected: "a mapping with git settings (e.g. { submodules: 'same-host' | 'all' })",
+            })
+          );
+        }
+        break;
+
       case 'agents':
         if (isPlainObject(value)) {
           const agentsObj: AgentsConfig = {};
@@ -481,7 +524,6 @@ export function validateRawConfig(
   return { config, warnings };
 }
 
-/** Normalize `audit` (`boolean | AuditConfig | undefined`) into `{ enabled?, exclude? }`. */
 export function normalizeAuditFields(value: boolean | AuditConfig | undefined): AuditConfig {
   if (value === undefined) return {};
   if (typeof value === 'boolean') return { enabled: value };
@@ -491,10 +533,6 @@ export function normalizeAuditFields(value: boolean | AuditConfig | undefined): 
   };
 }
 
-/**
- * Whether a source (`owner/repo`) or skill (`owner/repo@skill`) is excluded
- * from security audit warnings by `audit.exclude`.
- */
 export function isAuditExcluded(
   exclude: readonly string[] | undefined,
   ownerRepo: string,

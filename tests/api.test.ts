@@ -92,6 +92,7 @@ afterEach(() => {
   for (const [key, value] of Object.entries(ambientEnv)) process.env[key] = value;
   vi.doUnmock('../src/commands/add/pipeline.ts');
   vi.doUnmock('../src/agents/detect.ts');
+  vi.doUnmock('../src/sources/git.ts');
   rmSync(root, { recursive: true, force: true });
 });
 
@@ -105,6 +106,16 @@ async function expectCode(promise: Promise<unknown>, code: DiagnosticCode): Prom
 }
 
 describe('diagnostics', () => {
+  it('explains that a Git repository may be missing or private (#3036)', () => {
+    const error = api.diagnostics.SKILLS_GIT_AUTH_FAILED({
+      url: 'https://github.com/owner/repo.git',
+      sshUrl: 'git@github.com:owner/repo.git',
+      host: 'github.com',
+    });
+    expect(error.message).toContain('Check the repository URL');
+    expect(error.message).toContain('private');
+  });
+
   it('keeps the deprecated isDiagnostic working', () => {
     const error = api.diagnostics.SKILLS_GIT_AUTH_FAILED({ url: 'u', host: 'h' });
     expect(api.isDiagnostic(error, 'SKILLS_GIT_CLONE_TIMEOUT', 'SKILLS_GIT_AUTH_FAILED')).toBe(
@@ -646,6 +657,45 @@ describe('symlinks', () => {
 });
 
 describe('git sources', { timeout: 30000 }, () => {
+  it('keeps the API silent when a GitHub rate limit forces a clone', async () => {
+    const sourceName = 'https://github.com/vercel-labs/agent-skills';
+    const repo = gitRepo(source);
+    const blob = await import('../src/sources/blob.ts');
+    const git = await import('../src/sources/git.ts');
+    const { cloneRepo } = git;
+    vi.spyOn(blob, 'fetchRepoInfo').mockResolvedValue(null);
+    vi.spyOn(blob, 'tryBlobInstall').mockImplementation(async (_, options) => {
+      options?.onFallback?.({ reason: 'rate-limited' });
+      return null;
+    });
+    vi.spyOn(git, 'cloneRepo').mockImplementation(() => cloneRepo(repo.url));
+    vi.stubEnv('GITHUB_TOKEN', undefined);
+    vi.stubEnv('GH_TOKEN', undefined);
+    const stdout = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+    const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+
+    try {
+      const handle = await api.resolveSource(sourceName, { cwd });
+      await handle.dispose();
+      expect(handle.source.commit).toBe(repo.sha);
+
+      const onWarning = vi.fn();
+      const result = await api.installSkills(sourceName, {
+        cwd,
+        agents: ['universal'],
+        skills: ['alpha'],
+        onWarning,
+      });
+      expect(result.installed).toMatchObject([{ skill: 'alpha' }]);
+      expect(onWarning).not.toHaveBeenCalled();
+      expect(stdout).not.toHaveBeenCalled();
+      expect(stderr).not.toHaveBeenCalled();
+    } finally {
+      vi.restoreAllMocks();
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('classifies fetch failures and keeps the original error', async () => {
     const repo = gitRepo(source);
     await expectCode(
@@ -774,6 +824,111 @@ describe('git sources', { timeout: 30000 }, () => {
       }),
       'SKILLS_INVALID_OPTION_VALUE'
     );
+  });
+
+  it('validates and forwards git.submodules option and config per call without reading disk config', async () => {
+    await expectCode(
+      api.resolveSource(source, { cwd, git: 'invalid' as never }),
+      'SKILLS_INVALID_OPTION_VALUE'
+    );
+    await expectCode(
+      api.resolveSource(source, { cwd, git: { submodules: 'invalid' as never } }),
+      'SKILLS_INVALID_OPTION_VALUE'
+    );
+    await expectCode(
+      api.installSkills(source, {
+        cwd,
+        agents: ['universal'],
+        config: { git: 'invalid' as never },
+      }),
+      'SKILLS_INVALID_OPTION_VALUE'
+    );
+    await expectCode(
+      api.installSkills(source, {
+        cwd,
+        agents: ['universal'],
+        config: { git: { submodules: 'invalid' as never } },
+      }),
+      'SKILLS_INVALID_OPTION_VALUE'
+    );
+
+    // Global YAML config on disk must not affect operational API calls implicitly.
+    mkdirSync(join(process.env.XDG_CONFIG_HOME!, 'skills'), { recursive: true });
+    writeFileSync(
+      join(process.env.XDG_CONFIG_HOME!, 'skills', 'config.yaml'),
+      'git:\n  submodules: all\n'
+    );
+
+    const cloneRepo = vi.fn(async () => source);
+    const cleanupTempDir = vi.fn(async () => {});
+    vi.doMock('../src/sources/git.ts', async (importOriginal) => ({
+      ...(await importOriginal<typeof import('../src/sources/git.ts')>()),
+      cloneRepo,
+      cleanupTempDir,
+    }));
+    vi.resetModules();
+    const mocked: Api = await import('../src/index.ts');
+    const { setSubmodulesPolicy } = await import('../src/sources/git.ts');
+    setSubmodulesPolicy('all');
+
+    const repoUrl = 'https://gitlab.com/acme/skills.git';
+
+    // Default stays 'same-host' even with disk config and CLI runtime policy set to 'all'.
+    const defaultHandle = await mocked.resolveSource(repoUrl, { cwd });
+    await defaultHandle.dispose();
+    expect(cloneRepo).toHaveBeenLastCalledWith(repoUrl, undefined, { submodules: 'same-host' });
+
+    // Direct option and config option both forward 'all' for resolveSource().
+    const directHandle = await mocked.resolveSource(repoUrl, {
+      cwd,
+      git: { submodules: 'all' },
+    });
+    await directHandle.dispose();
+    expect(cloneRepo).toHaveBeenLastCalledWith(repoUrl, undefined, { submodules: 'all' });
+
+    const configHandle = await mocked.resolveSource(repoUrl, {
+      cwd,
+      config: { git: { submodules: 'all' } },
+    });
+    await configHandle.dispose();
+    expect(cloneRepo).toHaveBeenLastCalledWith(repoUrl, undefined, { submodules: 'all' });
+
+    // installSkills() forwards direct option, config option, and call-option precedence over config.
+    await mocked.installSkills(repoUrl, {
+      cwd,
+      skills: ['alpha'],
+      agents: ['universal'],
+      git: { submodules: 'all' },
+    });
+    expect(cloneRepo).toHaveBeenLastCalledWith(repoUrl, undefined, { submodules: 'all' });
+
+    await mocked.installSkills(repoUrl, {
+      cwd,
+      skills: ['alpha'],
+      agents: ['universal'],
+      config: { git: { submodules: 'all' } },
+    });
+    expect(cloneRepo).toHaveBeenLastCalledWith(repoUrl, undefined, { submodules: 'all' });
+
+    await mocked.installSkills(repoUrl, {
+      cwd,
+      skills: ['alpha'],
+      agents: ['universal'],
+      config: { git: { submodules: 'all' } },
+      git: {},
+    });
+    expect(cloneRepo).toHaveBeenLastCalledWith(repoUrl, undefined, { submodules: 'all' });
+
+    await mocked.installSkills(repoUrl, {
+      cwd,
+      skills: ['alpha'],
+      agents: ['universal'],
+      config: { git: { submodules: 'all' } },
+      git: { submodules: 'same-host' },
+    });
+    expect(cloneRepo).toHaveBeenLastCalledWith(repoUrl, undefined, { submodules: 'same-host' });
+
+    setSubmodulesPolicy(undefined);
   });
 
   it('configures wellKnown.maxIndexSize explicitly per call without reading disk config or env var', async () => {

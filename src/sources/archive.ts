@@ -225,10 +225,7 @@ function readZip64EntryValues(
   return { compressedSize, uncompressedSize, localHeaderOffset };
 }
 
-/**
- * Parse and validate a ZIP archive in memory, enforcing entry count,
- * unpacked size, path safety, link rejection, header consistency, and CRC32.
- */
+/** Parse and validate a ZIP in memory (entry/size caps, path safety, no links, header/CRC32 checks). */
 export function readZipArchive(
   bytes: Uint8Array,
   limits: ArchiveLimits
@@ -295,7 +292,7 @@ export function readZipArchive(
     if (fileName === null) throw diagnostics.SKILLS_ARCHIVE_UNSAFE_PATH({ path: rawFileName });
     if (flags & 0x1) throw diagnostics.SKILLS_ARCHIVE_ENCRYPTED_ENTRY();
 
-    // Reject symlinks and other non-regular/non-directory Unix file types.
+    // Reject symlinks and special Unix file types.
     const fileType = (externalAttributes >>> 16) & 0o170000;
     if (fileType !== 0 && fileType !== 0o100000 && fileType !== 0o040000) {
       throw diagnostics.SKILLS_ARCHIVE_LINK_ENTRY();
@@ -342,7 +339,7 @@ export function readZipArchive(
     if (method === 0) {
       contents = compressed;
     } else if (method === 8) {
-      // Bound decompression output so zip bombs fail before exhausting memory.
+      // Bound inflate output against zip bombs.
       contents = inflateRawSync(compressed, { maxOutputLength: uncompressedSize + 1 });
     } else {
       throw diagnostics.SKILLS_ARCHIVE_UNSUPPORTED_COMPRESSION({ method });

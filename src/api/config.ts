@@ -11,6 +11,7 @@ import type {
   AuditConfig,
   WellKnownConfig,
   BaseOptions,
+  GitConfig,
   GitignoreMode,
   InstallMode,
   Scope,
@@ -31,6 +32,7 @@ export interface ResolvedConfig {
   wellKnown: { maxIndexSize: number };
   duplicates: 'first' | 'error';
   symlinks: 'follow' | 'reject';
+  git: { submodules: 'same-host' | 'all' };
   telemetry: boolean;
   agents: AgentsConfig;
 }
@@ -95,6 +97,38 @@ function normalizeExcludeList(value: readonly string[] | undefined): readonly st
   return value.map((item) => item.trim());
 }
 
+function validateGitOption(value: GitConfig | undefined): GitConfig | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw diagnostics.SKILLS_INVALID_OPTION_VALUE({
+      option: 'git',
+      expected: "an object { submodules?: 'same-host' | 'all' }",
+    });
+  }
+  if (
+    value.submodules !== undefined &&
+    value.submodules !== 'same-host' &&
+    value.submodules !== 'all'
+  ) {
+    throw diagnostics.SKILLS_INVALID_OPTION_VALUE({
+      option: 'git.submodules',
+      expected: "'same-host' or 'all'",
+    });
+  }
+  return value;
+}
+
+function normalizeGitOption(
+  optionGit: GitConfig | undefined,
+  configGit: GitConfig | undefined
+): { submodules: 'same-host' | 'all' } {
+  const validConfig = validateGitOption(configGit);
+  const validOption = validateGitOption(optionGit);
+  return {
+    submodules: validOption?.submodules ?? validConfig?.submodules ?? 'same-host',
+  };
+}
+
 function assertPlainWellKnown(value: unknown): WellKnownConfig | undefined {
   if (value === undefined) return undefined;
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
@@ -127,13 +161,7 @@ function normalizeWellKnownOption(
   return { maxIndexSize: bytes };
 }
 
-/**
- * Merge settings for one call. Precedence per key: the call's options, then
- * `options.config`, then defaults (`exclude` unions `config.exclude` and
- * `options.exclude`, preserving order and deduplicating). Config files are
- * never loaded implicitly; callers can load them with `loadConfig()` and pass
- * `options.config`.
- */
+/** Merge per-call options > `options.config` > defaults (`exclude` unions both). Never reads config files on disk. */
 export function resolveConfig(options: BaseOptions & Overrides = {}): ResolvedConfig {
   const config = options.config ?? {};
   const pick = <K extends keyof Overrides>(key: K): Overrides[K] =>
@@ -155,6 +183,7 @@ export function resolveConfig(options: BaseOptions & Overrides = {}): ResolvedCo
     wellKnown: normalizeWellKnownOption(options.wellKnown, config.wellKnown),
     duplicates: pick('duplicates') ?? 'first',
     symlinks: pick('symlinks') ?? 'follow',
+    git: normalizeGitOption(options.git, config.git),
     telemetry: pick('telemetry') ?? true,
     agents: config.agents ?? {},
   };
@@ -193,7 +222,7 @@ function isKnownAgent(id: string): id is AgentType {
   return Object.hasOwn(agentConfigs, id);
 }
 
-/** Throw UNKNOWN_AGENT for any id that is not a supported agent. */
+/** Throw `SKILLS_INVALID_AGENTS` for any unsupported agent id. */
 export function assertKnownAgents(
   ids: readonly string[] | undefined
 ): asserts ids is readonly AgentType[] | undefined {
@@ -203,7 +232,6 @@ export function assertKnownAgents(
   }
 }
 
-/** Whether `config.agents` allows targeting `agent`. */
 export function isAgentAllowed(agent: string, config: AgentsConfig): boolean {
   if (config.include && !config.include.includes(agent)) return false;
   return !config.exclude?.includes(agent);
