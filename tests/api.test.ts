@@ -126,6 +126,39 @@ describe('diagnostics', () => {
 });
 
 describe('installSkills', () => {
+  it('honors cancellation in install:start before writing to the project', async () => {
+    const reason = new Error('Install cancelled');
+    const runCancelled = async (abortOn: string, extra?: { exclude?: string[] }) => {
+      const controller = new AbortController();
+      const progress: string[] = [];
+      await expect(
+        api.installSkills(source, {
+          cwd,
+          skills: ['alpha'],
+          agents: ['universal'],
+          signal: controller.signal,
+          ...extra,
+          onProgress({ type }) {
+            progress.push(type);
+            if (type === abortOn) controller.abort(reason);
+          },
+        })
+      ).rejects.toBe(reason);
+      return progress;
+    };
+
+    expect(await runCancelled('install:start')).not.toContain('install:done');
+    expect(existsSync(join(cwd, '.agents'))).toBe(false);
+    expect(existsSync(join(cwd, 'skills-lock.json'))).toBe(false);
+
+    expect(await runCancelled('install:start', { exclude: ['alpha'] })).not.toContain(
+      'install:done'
+    );
+    expect(await runCancelled('resolve:done', { exclude: ['alpha'] })).not.toContain(
+      'install:start'
+    );
+  });
+
   it('copies into a missing agent directory when it is the only target (#2058)', async () => {
     mkdirSync(join(process.env.HOME!, '.augment'), { recursive: true });
     const result = await api.installSkills(source, {
