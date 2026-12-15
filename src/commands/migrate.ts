@@ -1,5 +1,17 @@
-import { cp, lstat, mkdir, readdir, realpath, rename, rm, unlink } from 'fs/promises';
-import { join } from 'path';
+import {
+  cp,
+  lstat,
+  mkdir,
+  readdir,
+  readFile,
+  readlink,
+  realpath,
+  rename,
+  rm,
+  unlink,
+} from 'fs/promises';
+import { homedir } from 'os';
+import { dirname, join, relative, resolve, sep } from 'path';
 import { getMigratableLegacySkillsDirs } from '../agents/definitions.ts';
 import { findCategoryDirSkills, getCanonicalSkillsDir, isPathSafe } from '../agents/installer.ts';
 import type { SkillsConfig } from '../api/types.ts';
@@ -7,7 +19,7 @@ import { diagnostics, formatError } from '../diagnostics.ts';
 import { readSkillLock } from '../lock/global.ts';
 import { readLocalLock } from '../lock/local.ts';
 import { findSkillMdFile } from '../skills/discovery.ts';
-import { computeSkillFolderHash } from '../skills/hash.ts';
+import { computeSkillFolderHash, isExcluded } from '../skills/hash.ts';
 import { sanitizeMetadata, sanitizeName } from '../skills/sanitize.ts';
 import { BOLD, CYAN, DIM, pc, RESET, YELLOW } from '../ui/color.ts';
 import { shortenPath } from '../ui/format.ts';
@@ -25,7 +37,8 @@ export interface MigrateOptions {
 
 export type MigrateActionKind = 'move' | 'unlink-symlink' | 'remove-duplicate' | 'remove-legacy';
 
-export type MigrateSkipReason = 'external-symlink' | 'category-dir' | 'untracked' | 'conflict';
+export type MigrateSkipReason =
+  'external-symlink' | 'category-dir' | 'untracked' | 'conflict' | 'unsafe-destination';
 
 export interface MigrateAction {
   kind: MigrateActionKind;
@@ -48,6 +61,7 @@ export interface MigrateFailure {
 
 export interface MigrationPlan {
   scope: 'global' | 'project';
+  boundaryRoot: string;
   canonicalDir: string;
   actions: MigrateAction[];
   skipped: MigrateSkipped[];
@@ -125,6 +139,158 @@ function expandFolderNames(names: Iterable<string>): Set<string> {
   return expanded;
 }
 
+type DestinationValidation =
+  | { ok: true; realBoundary: string; realCanonicalDir: string | null }
+  | { ok: false; reason: string };
+
+/**
+ * Validate that every existing segment from `boundaryRoot` to `canonicalDir` is a real
+ * non-symlink directory and that the nearest existing ancestor resolves inside `boundaryRoot`.
+ */
+export async function validateCanonicalDestination(
+  canonicalDir: string,
+  boundaryRoot: string
+): Promise<DestinationValidation> {
+  const resolvedBoundary = resolve(boundaryRoot);
+  const resolvedCanonical = resolve(canonicalDir);
+
+  if (!isPathSafe(resolvedBoundary, resolvedCanonical)) {
+    return { ok: false, reason: 'canonical destination is outside the boundary root' };
+  }
+
+  const realBoundary = await realpath(resolvedBoundary).catch(() => null);
+  if (!realBoundary) {
+    return { ok: false, reason: 'boundary root does not exist' };
+  }
+
+  const rel = relative(resolvedBoundary, resolvedCanonical);
+  const segments = rel ? rel.split(sep).filter(Boolean) : [];
+  let current = resolvedBoundary;
+  let nearestExisting = resolvedBoundary;
+
+  for (const segment of segments) {
+    current = join(current, segment);
+    const stat = await lstat(current).catch(() => null);
+    if (!stat) break;
+    if (stat.isSymbolicLink() || !stat.isDirectory()) {
+      return {
+        ok: false,
+        reason: `canonical path segment is a symlink or non-directory: ${current}`,
+      };
+    }
+    nearestExisting = current;
+  }
+
+  const realAncestor = await realpath(nearestExisting).catch(() => null);
+  if (!realAncestor || !isPathSafe(realBoundary, realAncestor)) {
+    return { ok: false, reason: 'canonical destination resolves outside the boundary root' };
+  }
+
+  return {
+    ok: true,
+    realBoundary,
+    realCanonicalDir: nearestExisting === resolvedCanonical ? realAncestor : null,
+  };
+}
+
+/**
+ * Strict byte-for-byte recursive equality check between two real directories (zero exclusions).
+ * Returns false on any extra file, dotfile, empty dir, type mismatch, symlink target mismatch,
+ * special file (FIFO/socket/device), or I/O error.
+ */
+export async function directoriesMatchExact(dirA: string, dirB: string): Promise<boolean> {
+  try {
+    const [statA, statB] = await Promise.all([lstat(dirA), lstat(dirB)]);
+    if (
+      statA.isSymbolicLink() ||
+      statB.isSymbolicLink() ||
+      !statA.isDirectory() ||
+      !statB.isDirectory()
+    ) {
+      return false;
+    }
+
+    const [entriesA, entriesB] = await Promise.all([
+      readdir(dirA, { withFileTypes: true }),
+      readdir(dirB, { withFileTypes: true }),
+    ]);
+    if (entriesA.length !== entriesB.length) return false;
+
+    const byName = (a: { name: string }, b: { name: string }) =>
+      a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
+    entriesA.sort(byName);
+    entriesB.sort(byName);
+
+    for (let i = 0; i < entriesA.length; i++) {
+      const name = entriesA[i]!.name;
+      if (name !== entriesB[i]!.name) return false;
+
+      const pathA = join(dirA, name);
+      const pathB = join(dirB, name);
+      const [childA, childB] = await Promise.all([lstat(pathA), lstat(pathB)]);
+
+      if (childA.isSymbolicLink() || childB.isSymbolicLink()) {
+        if (!childA.isSymbolicLink() || !childB.isSymbolicLink()) return false;
+        const [targetA, targetB] = await Promise.all([readlink(pathA), readlink(pathB)]);
+        if (targetA !== targetB) return false;
+        continue;
+      }
+
+      if (childA.isDirectory() || childB.isDirectory()) {
+        if (!childA.isDirectory() || !childB.isDirectory()) return false;
+        if (!(await directoriesMatchExact(pathA, pathB))) return false;
+        continue;
+      }
+
+      if (childA.isFile() && childB.isFile()) {
+        if (childA.size !== childB.size) return false;
+        const [bufA, bufB] = await Promise.all([readFile(pathA), readFile(pathB)]);
+        if (!bufA.equals(bufB)) return false;
+        continue;
+      }
+
+      // Reject special files (FIFOs, sockets, devices).
+      return false;
+    }
+
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * True only when every entry inside `dir` is a non-excluded regular file or non-empty directory
+ * of such files (no symlinks, no excluded entries like `metadata.json`/`.git`, no empty dirs).
+ * Guarantees `computeSkillFolderHash(dir)` covers 100% of the directory's contents.
+ */
+export async function hasOnlyHashableRegularFiles(dir: string): Promise<boolean> {
+  try {
+    const dirStat = await lstat(dir);
+    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return false;
+
+    const entries = await readdir(dir, { withFileTypes: true });
+    if (entries.length === 0) return false;
+
+    for (const entry of entries) {
+      const fullPath = join(dir, entry.name);
+      const stat = await lstat(fullPath);
+      if (stat.isSymbolicLink()) return false;
+      if (isExcluded(entry.name, stat.isDirectory())) return false;
+
+      if (stat.isDirectory()) {
+        if (!(await hasOnlyHashableRegularFiles(fullPath))) return false;
+      } else if (!stat.isFile()) {
+        return false;
+      }
+    }
+
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function moveDirectory(from: string, to: string): Promise<void> {
   try {
     await rename(from, to);
@@ -145,17 +311,27 @@ export async function planLegacyMigration(
   const cwd = options.cwd ?? process.cwd();
   const isGlobal = options.global;
   const mode = options.mode ?? 'migrate';
+  const boundaryRoot = isGlobal ? homedir() : cwd;
   const canonicalDir = getCanonicalSkillsDir(isGlobal, cwd);
   const legacyDirs = getMigratableLegacySkillsDirs(isGlobal, cwd);
 
   const actions: MigrateAction[] = [];
   const skipped: MigrateSkipped[] = [];
 
-  const realCwd = isGlobal ? null : await realpath(cwd).catch(() => null);
-  if (!isGlobal && !realCwd) {
-    return { scope: 'project', canonicalDir, actions, skipped };
+  const destCheck = await validateCanonicalDestination(canonicalDir, boundaryRoot);
+  if (!destCheck.ok) {
+    skipped.push({ reason: 'unsafe-destination', skill: '', from: canonicalDir });
+    return {
+      scope: isGlobal ? 'global' : 'project',
+      boundaryRoot,
+      canonicalDir,
+      actions,
+      skipped,
+    };
   }
-  const realCanonicalDir = await realpath(canonicalDir).catch(() => null);
+
+  const realCwd = isGlobal ? null : destCheck.realBoundary;
+  const realCanonicalDir = destCheck.realCanonicalDir;
 
   const lockedRaw = options.lockedNames ?? (await readLockedSkillNames(isGlobal, cwd, false));
   const lockedFolderNames = expandFolderNames(lockedRaw);
@@ -168,6 +344,17 @@ export async function planLegacyMigration(
       prevHashesByFolder.set(sanitizeName(name), hash);
     }
   }
+
+  const matchesPreviousLockHash = async (
+    entryPath: string,
+    entryName: string
+  ): Promise<boolean> => {
+    const prevHash = prevHashesByFolder.get(entryName);
+    if (prevHash === undefined) return false;
+    if (!(await hasOnlyHashableRegularFiles(entryPath))) return false;
+    const legacyHash = await computeSkillFolderHash(entryPath).catch(() => null);
+    return legacyHash !== null && legacyHash === prevHash;
+  };
 
   const plannedMoves = new Map<string, string>();
 
@@ -247,17 +434,32 @@ export async function planLegacyMigration(
         continue;
       }
 
+      const canonicalStat = await lstat(canonicalTarget).catch(() => null);
+
       if (mode === 'remove') {
-        actions.push({
-          kind: 'remove-legacy',
-          skill: entry.name,
-          from: entryPath,
-          to: canonicalTarget,
-        });
+        const safeToRemove =
+          canonicalStat?.isDirectory() && !canonicalStat.isSymbolicLink()
+            ? await directoriesMatchExact(entryPath, canonicalTarget)
+            : !canonicalStat && (await matchesPreviousLockHash(entryPath, entry.name));
+
+        if (safeToRemove) {
+          actions.push({
+            kind: 'remove-legacy',
+            skill: entry.name,
+            from: entryPath,
+            to: canonicalTarget,
+          });
+        } else {
+          skipped.push({
+            reason: 'conflict',
+            skill: entry.name,
+            from: entryPath,
+            to: canonicalTarget,
+          });
+        }
         continue;
       }
 
-      const canonicalStat = await lstat(canonicalTarget).catch(() => null);
       if (!canonicalStat) {
         const firstSource = plannedMoves.get(entry.name);
         if (!firstSource) {
@@ -268,40 +470,28 @@ export async function planLegacyMigration(
             from: entryPath,
             to: canonicalTarget,
           });
+        } else if (await directoriesMatchExact(entryPath, firstSource)) {
+          actions.push({
+            kind: 'remove-duplicate',
+            skill: entry.name,
+            from: entryPath,
+            to: canonicalTarget,
+          });
         } else {
-          const [entryHash, firstHash] = await Promise.all([
-            computeSkillFolderHash(entryPath).catch(() => null),
-            computeSkillFolderHash(firstSource).catch(() => null),
-          ]);
-          if (entryHash && firstHash && entryHash === firstHash) {
-            actions.push({
-              kind: 'remove-duplicate',
-              skill: entry.name,
-              from: entryPath,
-              to: canonicalTarget,
-            });
-          } else {
-            skipped.push({
-              reason: 'conflict',
-              skill: entry.name,
-              from: entryPath,
-              to: canonicalTarget,
-            });
-          }
+          skipped.push({
+            reason: 'conflict',
+            skill: entry.name,
+            from: entryPath,
+            to: canonicalTarget,
+          });
         }
         continue;
       }
 
       if (canonicalStat.isDirectory() && !canonicalStat.isSymbolicLink()) {
-        const [legacyHash, canonicalHash] = await Promise.all([
-          computeSkillFolderHash(entryPath).catch(() => null),
-          computeSkillFolderHash(canonicalTarget).catch(() => null),
-        ]);
-        const prevHash = prevHashesByFolder.get(entry.name);
         if (
-          legacyHash &&
-          ((canonicalHash && legacyHash === canonicalHash) ||
-            (prevHash !== undefined && legacyHash === prevHash))
+          (await directoriesMatchExact(entryPath, canonicalTarget)) ||
+          (await matchesPreviousLockHash(entryPath, entry.name))
         ) {
           actions.push({
             kind: 'remove-duplicate',
@@ -330,6 +520,7 @@ export async function planLegacyMigration(
 
   return {
     scope: isGlobal ? 'global' : 'project',
+    boundaryRoot,
     canonicalDir,
     actions,
     skipped,
@@ -338,25 +529,83 @@ export async function planLegacyMigration(
 
 export async function executeMigrationPlan(plan: MigrationPlan): Promise<MigrationResult> {
   const applied: MigrateAction[] = [];
+  const skipped: MigrateSkipped[] = [...plan.skipped];
   const failed: MigrateFailure[] = [];
 
+  const destCheck = await validateCanonicalDestination(plan.canonicalDir, plan.boundaryRoot);
+  if (!destCheck.ok) {
+    for (const action of plan.actions) {
+      failed.push({ action, error: destCheck.reason });
+    }
+    return { applied, skipped, failed };
+  }
+
+  const failedMoveSkills = new Set<string>();
   let canonicalDirReady = false;
 
   for (const action of plan.actions) {
     try {
       if (action.kind === 'move') {
+        if (!isPathSafe(plan.canonicalDir, action.to) || action.to === plan.canonicalDir) {
+          throw new Error('canonical target escapes canonical skills directory');
+        }
+        const recheck = await validateCanonicalDestination(plan.canonicalDir, plan.boundaryRoot);
+        if (!recheck.ok) {
+          throw new Error(recheck.reason);
+        }
         if (!canonicalDirReady) {
           await mkdir(plan.canonicalDir, { recursive: true });
           canonicalDirReady = true;
         }
+        const realDestParent = await realpath(dirname(action.to));
+        if (!isPathSafe(recheck.realBoundary, realDestParent)) {
+          throw new Error('canonical destination parent resolves outside the boundary root');
+        }
+        const existingTarget = await lstat(action.to).catch(() => null);
+        if (existingTarget) {
+          throw new Error('canonical target already exists');
+        }
         await moveDirectory(action.from, action.to);
       } else if (action.kind === 'unlink-symlink') {
+        if (failedMoveSkills.has(action.skill)) {
+          skipped.push({
+            reason: 'conflict',
+            skill: action.skill,
+            from: action.from,
+            to: action.to,
+          });
+          continue;
+        }
         await unlink(action.from);
+      } else if (action.kind === 'remove-duplicate') {
+        if (failedMoveSkills.has(action.skill)) {
+          skipped.push({
+            reason: 'conflict',
+            skill: action.skill,
+            from: action.from,
+            to: action.to,
+          });
+          continue;
+        }
+        const targetStat = await lstat(action.to).catch(() => null);
+        if (!targetStat || targetStat.isSymbolicLink() || !targetStat.isDirectory()) {
+          skipped.push({
+            reason: 'conflict',
+            skill: action.skill,
+            from: action.from,
+            to: action.to,
+          });
+          continue;
+        }
+        await rm(action.from, { recursive: true, force: true });
       } else {
         await rm(action.from, { recursive: true, force: true });
       }
       applied.push(action);
     } catch (error) {
+      if (action.kind === 'move') {
+        failedMoveSkills.add(action.skill);
+      }
       failed.push({
         action,
         error: error instanceof Error ? error.message : String(error),
@@ -364,7 +613,7 @@ export async function executeMigrationPlan(plan: MigrationPlan): Promise<Migrati
     }
   }
 
-  return { applied, skipped: plan.skipped, failed };
+  return { applied, skipped, failed };
 }
 
 /**
@@ -444,6 +693,7 @@ export async function runMigrate(args: string[], config?: SkillsConfig): Promise
     return;
   }
 
+  const unsafeDest = plan.skipped.filter((s) => s.reason === 'unsafe-destination');
   const conflicts = plan.skipped.filter((s) => s.reason === 'conflict');
   const untracked = plan.skipped.filter((s) => s.reason === 'untracked');
   const externalSymlinks = plan.skipped.filter((s) => s.reason === 'external-symlink');
@@ -451,6 +701,14 @@ export async function runMigrate(args: string[], config?: SkillsConfig): Promise
 
   const scopeLabel = isGlobal ? 'global' : 'project';
   const targetLabel = shortenPath(plan.canonicalDir, cwd);
+
+  if (unsafeDest.length > 0) {
+    console.error(
+      `${YELLOW}Skipped migration: ${sanitizeMetadata(targetLabel)} contains a symlink or resolves outside the ${scopeLabel} directory.${RESET}`
+    );
+    process.exitCode = 1;
+    return;
+  }
 
   if (plan.actions.length === 0) {
     console.log(`${DIM}No ${scopeLabel} legacy skills to migrate into ${targetLabel}.${RESET}`);

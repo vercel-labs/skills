@@ -493,10 +493,15 @@ export async function removeInstalledSkills(
       const isStillUsed = keptByAgents.length > 0;
       if (!isStillUsed) {
         if (targetsCanonical) {
+          const previousHashes = new Map<string, string>();
+          if (!isGlobal && lockEntry && 'computedHash' in lockEntry && lockEntry.computedHash) {
+            previousHashes.set(skillName, lockEntry.computedHash);
+          }
           await cleanupLegacySkillDirs([skillName], {
             global: isGlobal,
             cwd,
             lockedNames: new Set(lockEntry ? [skillName] : []),
+            previousHashes,
             mode: 'remove',
           });
         }

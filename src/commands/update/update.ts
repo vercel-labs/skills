@@ -100,7 +100,7 @@ import {
 } from '../../sources/wellknown.ts';
 import { diagnostics, formatError, warn, withWarnings } from '../../diagnostics.ts';
 import { removeCommand } from '../remove.ts';
-import { cleanupLegacySkillDirs } from '../migrate.ts';
+import { cleanupLegacySkillDirs, hasOnlyHashableRegularFiles } from '../migrate.ts';
 import { sanitizeMetadata, sanitizeName } from '../../skills/sanitize.ts';
 import { track } from '../../utils/telemetry.ts';
 import {
@@ -1824,6 +1824,17 @@ async function updateScopeSkills(
           : []
       )
     : getProjectSkillsForUpdate(allLocked as LockMap<LocalSkillLockEntry>, options);
+
+  if (isGlobal && !options.reportOutdated && selected.length > 0) {
+    await Promise.all(
+      selected.map(async ({ name }) => {
+        const canonicalPath = getCanonicalPath(name, { global: true });
+        if (!(await hasOnlyHashableRegularFiles(canonicalPath))) return;
+        const hash = await computeSkillFolderHash(canonicalPath).catch(() => null);
+        if (hash) previousHashes.set(name, hash);
+      })
+    );
+  }
 
   if (isGlobal ? Object.keys(allLocked).length === 0 : selected.length === 0) {
     if (!options.skills && !options.source) {

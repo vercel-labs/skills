@@ -295,6 +295,9 @@ describe('skills migrate', () => {
       'beta',
       '# local edit\n'
     );
+    // Same SKILL.md as v1, plus an extra file excluded from computeSkillFolderHash (`metadata.json`)
+    const betaExtraFileCopy = writeSkill(join(project, '.junie', 'skills'), 'beta', '# v1\n');
+    writeFileSync(join(betaExtraFileCopy, 'metadata.json'), '{"note":"keep me"}\n');
     writeFileSync(
       join(project, 'skills-lock.json'),
       JSON.stringify({
@@ -324,8 +327,150 @@ describe('skills migrate', () => {
     expect(lstatSync(betaLink, { throwIfNoEntry: false })).toBeUndefined();
     expect(existsSync(betaOldCopy)).toBe(false);
     expect(readFileSync(join(betaEditedCopy, 'SKILL.md'), 'utf8')).toContain('# local edit');
+    expect(readFileSync(join(betaExtraFileCopy, 'metadata.json'), 'utf8')).toContain('keep me');
 
     // Direct helper no-op check
     expect((await cleanupLegacySkillDirs([], { global: false, cwd: project })).applied).toEqual([]);
+  });
+
+  it('blocks canonical destination symlink attacks (.agents/skills and .agents -> outside)', async () => {
+    for (const symlinkTarget of ['skills-dir', 'agents-dir'] as const) {
+      const subProject = join(root, `proj-${symlinkTarget}`);
+      const outside = join(root, `outside-${symlinkTarget}`);
+      mkdirSync(subProject, { recursive: true });
+      mkdirSync(outside, { recursive: true });
+
+      const legacySkill = writeSkill(
+        join(subProject, '.windsurf', 'skills'),
+        'evil',
+        '# payload\n'
+      );
+      writeLocalLock(subProject, {
+        evil: { computedHash: await computeSkillFolderHash(legacySkill) },
+      });
+
+      if (symlinkTarget === 'skills-dir') {
+        mkdirSync(join(subProject, '.agents'), { recursive: true });
+        symlinkSync(outside, join(subProject, '.agents', 'skills'), dirLinkType);
+      } else {
+        symlinkSync(outside, join(subProject, '.agents'), dirLinkType);
+      }
+
+      // 1. Planning fails closed with zero actions
+      const plan = await planLegacyMigration({ global: false, cwd: subProject, all: true });
+      expect(plan.actions).toEqual([]);
+      expect(plan.skipped).toEqual([
+        {
+          reason: 'unsafe-destination',
+          skill: '',
+          from: join(subProject, '.agents', 'skills'),
+        },
+      ]);
+
+      // 2. Direct execution of a crafted plan also fails closed without touching outside or legacy
+      const crafted = await executeMigrationPlan({
+        scope: 'project',
+        boundaryRoot: subProject,
+        canonicalDir: join(subProject, '.agents', 'skills'),
+        actions: [
+          {
+            kind: 'move',
+            skill: 'evil',
+            from: legacySkill,
+            to: join(subProject, '.agents', 'skills', 'evil'),
+          },
+        ],
+        skipped: [],
+      });
+      expect(crafted.applied).toEqual([]);
+      expect(crafted.failed).toHaveLength(1);
+      expect(existsSync(join(outside, 'evil'))).toBe(false);
+      expect(existsSync(join(outside, 'skills', 'evil'))).toBe(false);
+      expect(existsSync(join(legacySkill, 'SKILL.md'))).toBe(true);
+    }
+  });
+
+  it('preserves legacy copies with extra/excluded files, user edits on remove, and duplicates when move fails', async () => {
+    const canonical = join(project, '.agents', 'skills');
+    const windsurf = join(project, '.windsurf', 'skills');
+    const roo = join(project, '.roo', 'skills');
+    const augment = join(project, '.augment', 'skills');
+
+    // 1. Canonical and legacy share identical SKILL.md, but legacy has extra dotfile + metadata.json
+    const canonicalAlpha = writeSkill(canonical, 'alpha', '# same\n');
+    const legacyWithDotfile = writeSkill(windsurf, 'alpha', '# same\n');
+    writeFileSync(join(legacyWithDotfile, '.notes'), 'user notes\n');
+    const legacyWithMetadata = writeSkill(roo, 'alpha', '# same\n');
+    writeFileSync(join(legacyWithMetadata, 'metadata.json'), '{"user":true}\n');
+    const legacyEdited = writeSkill(augment, 'alpha', '# user edited\n');
+    const legacyExact = writeSkill(join(project, '.junie', 'skills'), 'alpha', '# same\n');
+
+    writeLocalLock(project, {
+      alpha: { computedHash: await computeSkillFolderHash(canonicalAlpha) },
+    });
+
+    // Migrate: only the exact byte-for-byte duplicate is deduped; all modified/extra-file copies stay as conflicts
+    const migratePlan = await planLegacyMigration({ global: false, cwd: project });
+    expect(migratePlan.actions).toEqual([
+      {
+        kind: 'remove-duplicate',
+        skill: 'alpha',
+        from: legacyExact,
+        to: canonicalAlpha,
+      },
+    ]);
+    expect(
+      migratePlan.skipped
+        .filter((s) => s.reason === 'conflict')
+        .map((s) => s.from)
+        .sort()
+    ).toEqual([legacyEdited, legacyWithDotfile, legacyWithMetadata].sort());
+
+    // Remove: removes canonical + exact duplicate, preserves all 3 user-modified/extra-file legacy copies
+    const removed = await removeInstalledSkills(['alpha'], {
+      global: false,
+      cwd: project,
+      targetAgents: ['codex', 'windsurf'],
+    });
+    expect(removed[0]?.success).toBe(true);
+    expect(existsSync(canonicalAlpha)).toBe(false);
+    expect(existsSync(legacyExact)).toBe(false);
+    expect(readFileSync(join(legacyWithDotfile, '.notes'), 'utf8')).toBe('user notes\n');
+    expect(readFileSync(join(legacyWithMetadata, 'metadata.json'), 'utf8')).toBe('{"user":true}\n');
+    expect(readFileSync(join(legacyEdited, 'SKILL.md'), 'utf8')).toContain('# user edited');
+
+    // 2. If a `move` action fails during executeMigrationPlan, subsequent `remove-duplicate` for that skill is NOT deleted
+    const dupSource = writeSkill(roo, 'fail-move', '# v1\n');
+    const result = await executeMigrationPlan({
+      scope: 'project',
+      boundaryRoot: project,
+      canonicalDir: canonical,
+      actions: [
+        {
+          kind: 'move',
+          skill: 'fail-move',
+          from: join(windsurf, 'does-not-exist'),
+          to: join(canonical, 'fail-move'),
+        },
+        {
+          kind: 'remove-duplicate',
+          skill: 'fail-move',
+          from: dupSource,
+          to: join(canonical, 'fail-move'),
+        },
+      ],
+      skipped: [],
+    });
+    expect(result.applied).toEqual([]);
+    expect(result.failed).toHaveLength(1);
+    expect(result.skipped).toEqual([
+      {
+        reason: 'conflict',
+        skill: 'fail-move',
+        from: dupSource,
+        to: join(canonical, 'fail-move'),
+      },
+    ]);
+    expect(existsSync(join(dupSource, 'SKILL.md'))).toBe(true);
   });
 });
