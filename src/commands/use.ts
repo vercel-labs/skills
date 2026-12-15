@@ -12,7 +12,7 @@ import { cloneRepo, cleanupTempDir } from '../sources/git.ts';
 import { copyDirectory, sanitizeName } from '../agents/installer.ts';
 import { getGitHubToken } from '../lock/global.ts';
 import { discoverSkills, filterSkills, getSkillDisplayName } from '../skills/discovery.ts';
-import { getOwnerRepo, parseSource } from '../sources/parser.ts';
+import { getOwnerRepo, parseAddSource } from '../sources/parser.ts';
 import type { AgentType, Skill } from '../types.ts';
 import { downloadSource } from '../sources/download.ts';
 import { confirmFlaggedSkill, findFlaggedAudits } from '../security/audit.ts';
@@ -170,12 +170,7 @@ export function buildUsePrompt(input: {
   return sections.join('\n\n') + '\n';
 }
 
-/**
- * Copy or write the selected skill into a fresh OS temp directory so the prompt
- * can point the agent at a stable path for any supporting files. The temp
- * directory is intentionally left on disk after `skills use` exits so piped
- * commands (e.g. `skills use ... | claude`) can still read supporting files.
- */
+/** Materialize the skill into a temp dir left on disk after exit so piped agents (e.g. `| claude`) can read supporting files. */
 export async function materializeUseSkill(skill: UseSkill): Promise<MaterializedUseSkill> {
   const tempRoot = await mkdtemp(join(tmpdir(), 'skills-use-'));
   const skillDir = join(tempRoot, sanitizeName(skill.directoryName || skill.name));
@@ -250,7 +245,7 @@ async function resolveUseSkill(
   registerTempDir: (dir: string) => void,
   useAgent?: AgentType
 ): Promise<UseSkill | null> {
-  const parsed = parseSource(source);
+  const parsed = parseAddSource(source);
   const { skillFilter, type, url, localPath, subpath, ref } = parsed;
 
   if (skillFilter && options.skill && skillFilter.toLowerCase() !== options.skill.toLowerCase()) {
@@ -348,8 +343,7 @@ async function resolveUseSkill(
 
   const selected = pickDiskSkill(skills);
 
-  // Only prompt interactively for flagged audits when launching an agent in a TTY;
-  // stdout-piped invocations stay non-interactive so they never corrupt the prompt stream.
+  // Prompt on flagged audits only when launching an agent in a TTY (keep piped stdout clean).
   if (!options.bypassAudit) {
     const flagged = (await findFlaggedAudits([{ parsed, skills: [selected] }])).get(selected);
     const allowed = await confirmFlaggedSkill(flagged, {
@@ -385,8 +379,6 @@ export async function runUse(
   options: UseOptions = {},
   parseErrors: Diagnostic[] = []
 ): Promise<void> {
-  // Temporary clone/download directory, cleaned up as soon as the skill is materialized
-  // into its own temp directory (or on early exit / failure).
   let cloneTempDir: string | null = null;
   const cleanupClone = async () => {
     if (!cloneTempDir) return;

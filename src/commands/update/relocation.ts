@@ -17,13 +17,7 @@ function normalizeSkillPath(path: string): string {
   return path.replace(/\\/g, '/').replace(/\/+/g, '/');
 }
 
-/**
- * Match a locked `skillPath` against the blob paths in a GitHub repository tree.
- * Prefers an exact match; if none exists, falls back to a unique case-insensitive
- * match so locks recorded with different casing (e.g. `SKILL.md` vs `skill.md`)
- * still resolve and can self-heal without forcing a full clone. Returns null when
- * no match exists or multiple case-variants make the match ambiguous.
- */
+/** Match locked `skillPath` in a GitHub tree (exact, else unique case-insensitive match; `null` if absent/ambiguous). */
 export function resolveTreeSkillPath(
   treePaths: ReadonlySet<string>,
   skillPath: string
@@ -42,15 +36,7 @@ export function resolveTreeSkillPath(
   return match;
 }
 
-/**
- * Resolve locked skills against their currently discovered locations.
- *
- * An exact locked path wins, even when same-name mirrors exist elsewhere in
- * the repository: every update installs from the locked folder. A missing
- * path is treated as a relocation only when exactly one discovered skill has
- * the same normalized name. Other ambiguous matches fail closed: they are
- * neither migrated nor offered for deletion.
- */
+/** Resolve locked skills: exact path wins; missing path relocates only on a unique name match (ambiguous fails closed). */
 export function resolveSkillLocations(
   lockedSkillNames: string[],
   lockSkills: Record<string, { skillPath?: string; skillName?: string }>,
@@ -83,7 +69,6 @@ export function resolveSkillLocations(
     const entry = lockSkills[name];
     if (!entry?.skillPath) continue;
 
-    // A renamed skill is found by the name its source uses.
     const sourceName = entry.skillName ?? name;
     const normalizedLockedPath = normalizeSkillPath(entry.skillPath);
     if (discoveredPaths.has(normalizedLockedPath)) {
@@ -91,9 +76,7 @@ export function resolveSkillLocations(
       continue;
     }
 
-    // Locks written before skill discovery preserved on-disk casing can differ
-    // from the repo only in casing; match by case-insensitive path before
-    // falling back to name-based relocation.
+    // Try case-insensitive path match before name-based relocation for older lock casing.
     const candidates =
       pathsByLowerPath.get(normalizedLockedPath.toLowerCase()) ??
       pathsByName.get(normalizeSkillName(sourceName));

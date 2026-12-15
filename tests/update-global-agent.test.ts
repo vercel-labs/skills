@@ -5,7 +5,9 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { runCliAsync } from '../src/utils/test-utils.ts';
+import { installSkills } from '../src/index.ts';
+import { getSkillFromLock } from '../src/lock/global.ts';
+import { createTestHomeEnvironment, runCliAsync } from '../src/utils/test-utils.ts';
 
 function skillContent(version: string): string {
   return `---\nname: scope-skill\ndescription: Update regression\n---\n\n# ${version}\n`;
@@ -59,6 +61,33 @@ describe('global update agent selection', () => {
     vi.unstubAllEnvs();
     await new Promise<void>((resolve) => server.close(() => resolve()));
     rmSync(root, { recursive: true, force: true });
+  });
+
+  it('refreshes both global copies of a well-known skill installed through the API', async () => {
+    const env = createTestHomeEnvironment(home);
+    for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value);
+
+    const expectCopies = (expected: string) => {
+      for (const base of ['.agents', '.claude']) {
+        const dir = join(home, base, 'skills', 'scope-skill');
+        expect(lstatSync(dir).isDirectory()).toBe(true);
+        expect(readFileSync(join(dir, 'SKILL.md'), 'utf-8'), dir).toBe(skillContent(expected));
+      }
+    };
+
+    await installSkills(sourceUrl, {
+      cwd: project,
+      scope: 'global',
+      agents: ['codex', 'claude-code'],
+      mode: 'copy',
+    });
+    expectCopies('v1');
+
+    version = 'v2';
+    const update = await runCliAsync(['update', '-g', '-y'], project, env);
+    expect(update.exitCode, update.stdout + update.stderr).toBe(0);
+    expectCopies('v2');
+    expect((await getSkillFromLock('scope-skill'))?.installMode).toBe('copy');
   });
 
   it.each(['agent context'])(

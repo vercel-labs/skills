@@ -305,6 +305,32 @@ describe('processWellKnownUpdates in check mode', () => {
     expect(output).not.toContain('beta-skill');
   });
 
+  it('counts a global well-known source that cannot be fetched as failed', async () => {
+    const state = mkdtempSync(join(tmpdir(), 'skills-wellknown-fail-'));
+    vi.stubEnv('XDG_STATE_HOME', state);
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+      rmSync(state, { recursive: true, force: true });
+    });
+    await addSkillToLock('alpha-skill', {
+      source: 'skills.example.com',
+      sourceType: 'well-known',
+      sourceBaseUrl: BASE_URL,
+      sourceUrl: `${BASE_URL}/.well-known/skills/alpha-skill/SKILL.md`,
+      skillFolderHash: '',
+      wellKnownDigest: DIGEST_A,
+    });
+    stubWellKnownServer(null);
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+    const result = await updateGlobalSkills({ yes: true });
+
+    expect(result.failCount).toBe(1);
+    const output = log.mock.calls.map(([line]) => String(line ?? '')).join('\n');
+    expect(output).toContain(`Failed to check skills from ${BASE_URL}`);
+    expect(output).not.toContain('All global skills are up to date');
+  });
+
   it('reports deleted skills from a filtered well-known group', async () => {
     stubWellKnownServer(v2Index([{ name: 'beta-skill', digest: DIGEST_B }]), {});
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
@@ -341,12 +367,13 @@ describe('processWellKnownUpdates in check mode', () => {
     );
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
 
-    await processWellKnownUpdates(
+    const result = await processWellKnownUpdates(
       new Map([[BASE_URL, [{ name: 'alpha-skill', digest: DIGEST_A }]]]),
       false,
       { reportOutdated: () => {} }
     );
 
+    expect(result.failCount).toBe(1);
     const output = log.mock.calls.map(([line]) => String(line ?? '')).join('\n');
     expect(output).toContain(`Failed to check skills from ${BASE_URL}`);
     expect(output).toContain('SKILLS_WELLKNOWN_INDEX_TOO_LARGE');

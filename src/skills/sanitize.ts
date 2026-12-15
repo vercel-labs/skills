@@ -1,7 +1,4 @@
-/**
- * Sanitize untrusted strings before terminal output (CWE-150 escape injection defense)
- * and sanitize skill names into safe filesystem directory names.
- */
+/** Terminal escape sanitization (CWE-150) and safe skill directory naming. */
 
 let graphemeSegmenter: Intl.Segmenter | undefined;
 
@@ -9,16 +6,12 @@ function getGraphemeSegmenter(): Intl.Segmenter {
   return (graphemeSegmenter ??= new Intl.Segmenter(undefined, { granularity: 'grapheme' }));
 }
 
-/**
- * Strip all terminal escape sequences and dangerous control characters from untrusted input.
- * Parses in a single O(n) pass with cached terminator positions so repeated unterminated
- * OSC/DCS/PM/APC introducers cannot cause quadratic backtracking.
- */
+/** Strip terminal escapes/control chars in one O(n) pass with cached terminators to prevent quadratic backtracking. */
 export function stripTerminalEscapes(str: string): string {
   const len = str.length;
   let out = '';
   let chunkStart = 0;
-  // -2 = not searched yet, -1 = none remaining in the tail of the string.
+  // -2 = unsearched, -1 = none left.
   let nextBel = -2;
   let nextSt = -2;
 
@@ -51,7 +44,7 @@ export function stripTerminalEscapes(str: string): string {
         } else if (nextSt !== -1) {
           i = nextSt + 2;
         } else {
-          // Unterminated OSC: strip the two-byte introducer ESC ]
+          // Unterminated OSC: drop ESC ].
           i = start;
         }
         chunkStart = i;
@@ -91,27 +84,26 @@ export function stripTerminalEscapes(str: string): string {
             continue;
           }
         }
-        // Unterminated or malformed CSI: strip the two-byte introducer ESC [
+        // Unterminated CSI: drop ESC [
         i += 2;
         chunkStart = i;
         continue;
       }
 
       if (next >= 0x20 && next <= 0x7e) {
-        // Simple two-byte escape sequence (e.g. DECSC/DECRC/RIS)
+        // Two-byte escape (e.g. DECSC/DECRC/RIS)
         i += 2;
         chunkStart = i;
         continue;
       }
 
-      // Lone ESC followed by control/non-ASCII char: strip only ESC so the next
-      // character is handled independently and cannot rebuild an escape sequence.
+      // Drop lone ESC so the next char cannot reform an escape sequence.
       i += 1;
       chunkStart = i;
       continue;
     }
 
-    // Strip C1 control codes (0x80-0x9f) and C0/DEL control chars except tab (\x09) and newline (\x0a)
+    // Strip C0/DEL/C1 controls except tab (0x09) and LF (0x0a).
     if ((code <= 0x1f && code !== 0x09 && code !== 0x0a) || (code >= 0x7f && code <= 0x9f)) {
       if (i > chunkStart) out += str.slice(chunkStart, i);
       i += 1;
@@ -127,22 +119,17 @@ export function stripTerminalEscapes(str: string): string {
   return out;
 }
 
-/** Sanitize skill metadata (name, description, etc.) for single-line terminal display. */
 export function sanitizeMetadata(str: string): string {
   return stripTerminalEscapes(str)
     .replace(/[\r\n]+/g, ' ')
     .trim();
 }
 
-/**
- * Folder name for a skill name without ASCII letters or digits (e.g. "代码审查").
- * Keeps letters, combining marks, and numbers of any script while excluding path
- * separators, dots, and control characters, truncating at 255 UTF-8 bytes by grapheme cluster.
- */
+/** Non-ASCII folder name (e.g. "代码审查"), truncated to 255 UTF-8 bytes on grapheme boundaries. */
 function sanitizeNonAsciiName(normalized: string): string {
   const cleaned = normalized
     .replace(/[^\p{L}\p{M}\p{N}]+/gu, '-')
-    // Drop leading hyphens and combining marks that have no base character to attach to.
+    // Drop leading hyphens and orphan combining marks.
     .replace(/(^|-)[\p{M}-]+/gu, '$1');
 
   let result = '';
@@ -155,18 +142,30 @@ function sanitizeNonAsciiName(normalized: string): string {
   return result.replace(/-+$/, '');
 }
 
-/**
- * Sanitize a skill name into a kebab-case directory name safe against path traversal.
- */
-export function sanitizeName(name: string): string {
-  // Normalize to NFC first so composed and decomposed forms (e.g. macOS NFD paths) map identically.
-  const normalized = name.toLowerCase().normalize('NFC');
-  const sanitized = normalized
-    // Replace path separators, spaces, and special chars with hyphens; trim leading/trailing dots/hyphens.
-    .replace(/[^a-z0-9._]+/g, '-')
-    .replace(/^[.\-]+|[.\-]+$/g, '');
+/** Trim leading and trailing dots and hyphens by index, so a long run cannot cost quadratic time. */
+function trimDotsAndHyphens(value: string): string {
+  let start = 0;
+  let end = value.length;
+  while (start < end) {
+    const code = value.charCodeAt(start);
+    if (code !== 0x2e && code !== 0x2d) break;
+    start++;
+  }
+  while (end > start) {
+    const code = value.charCodeAt(end - 1);
+    if (code !== 0x2e && code !== 0x2d) break;
+    end--;
+  }
+  return start === 0 && end === value.length ? value : value.slice(start, end);
+}
 
-  // Preserve non-ASCII script names so distinct non-Latin skills do not collide in one folder.
+/** Sanitize a skill name into a traversal-safe kebab-case folder name. */
+export function sanitizeName(name: string): string {
+  // Normalize to NFC so macOS NFD paths match NFC names.
+  const normalized = name.toLowerCase().normalize('NFC');
+  const sanitized = trimDotsAndHyphens(normalized.replace(/[^a-z0-9._]+/g, '-'));
+
+  // Keep non-ASCII script names distinct.
   if (/[a-z0-9]/.test(sanitized)) {
     return sanitized.substring(0, 255);
   }
