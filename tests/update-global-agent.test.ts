@@ -1,6 +1,14 @@
 import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -10,6 +18,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installSkills } from '../src/index.ts';
 import { updateGlobalSkills } from '../src/commands/update/update.ts';
 import { addSkillToLock, getSkillFromLock } from '../src/lock/global.ts';
+import { getGitTreeHash } from '../src/sources/git.ts';
 import { createTestHomeEnvironment, runCliAsync } from '../src/utils/test-utils.ts';
 
 function skillContent(version: string): string {
@@ -269,5 +278,25 @@ describe('global GitHub submodule updates', () => {
       skillFolderHash: git(pack, 'rev-parse', `${v2}:scope-skill`),
     });
     expect(await updateGlobalSkills(options)).toMatchObject({ successCount: 0, failCount: 0 });
+  });
+
+  it('keeps the Git object hash for a symlinked skill folder outside submodules', async () => {
+    root = mkdtempSync(join(tmpdir(), 'skills-global-symlink-'));
+    const git = (...args: string[]) =>
+      execFileSync(
+        'git',
+        ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...args],
+        { cwd: root, encoding: 'utf8' }
+      ).trim();
+    git('init', '-q');
+    mkdirSync(join(root, 'real-skill'));
+    writeFileSync(join(root, 'real-skill', 'SKILL.md'), skillContent('v1'));
+    symlinkSync('real-skill', join(root, 'linked-skill'));
+    git('add', '.');
+    git('commit', '-qm', 'Add skills');
+
+    expect(await getGitTreeHash(root, 'linked-skill/SKILL.md')).toBe(
+      git('rev-parse', 'HEAD:linked-skill')
+    );
   });
 });

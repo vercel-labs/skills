@@ -786,7 +786,8 @@ export async function getGitTreeHash(repoDir: string, skillPath: string): Promis
       (entry) =>
         entry.mode === '160000' && (folder === entry.path || folder.startsWith(`${entry.path}/`))
     );
-    if (!gitlink) return null;
+    // Without a gitlink, keep the plain rev-parse result (for example a symlinked skill folder).
+    if (!gitlink) return revParse(repoDir, `${revision}:${folder}`);
 
     repoDir = join(repoDir, gitlink.path);
     // An uninitialized submodule must not resolve Git commands against the parent checkout.
