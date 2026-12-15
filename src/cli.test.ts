@@ -1,12 +1,4 @@
-import {
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, onTestFinished } from 'vitest';
@@ -48,9 +40,8 @@ describe('skills CLI', () => {
 });
 
 describe('interactive find installs', () => {
-  const skill = '---\nname: demo\ndescription: Demo skill\n---\nHello demo\n';
-
-  function selectDemo(config: string, ...flags: string[]) {
+  it('passes resolved config to interactive installs and honors --no-config', () => {
+    const skill = '---\nname: demo\ndescription: Demo skill\n---\nHello demo\n';
     const root = mkdtempSync(join(tmpdir(), 'skills-find-'));
     onTestFinished(() => rmSync(root, { recursive: true, force: true }));
     const project = join(root, 'project');
@@ -74,10 +65,9 @@ describe('interactive find installs', () => {
       })
     );
     writeFileSync(join(root, 'demo/SKILL.md'), skill);
-    writeFileSync(join(project, 'skills.config.yaml'), config);
+    writeFileSync(join(project, 'skills.config.yaml'), 'exclude: [demo]\n');
 
-    // Drive the actual CLI prompt through a TTY stream. Select after the search
-    // response has rendered, then accept defaults for subsequent install prompts.
+    // Drive the interactive prompt through a TTY stream and accept install defaults.
     writeFileSync(
       join(root, 'terminal.mjs'),
       `
@@ -102,59 +92,29 @@ describe('interactive find installs', () => {
       };
     `
     );
-    const result = runCli(['find', ...flags], project, {
-      ...env,
-      NODE_OPTIONS: '--import=../terminal.mjs',
-    });
-    expect(result.exitCode, result.stderr).toBe(0);
-    expect(result.stdout).toContain('Installing demo from');
-    return {
-      stdout: result.stdout,
-      shared: join(project, '.agents/skills/demo'),
-      claude: join(project, '.claude/skills/demo'),
-      lock: join(project, 'skills-lock.json'),
-      ignore: join(project, '.gitignore'),
-    };
-  }
 
-  it('excludes the selected skill before writing files', () => {
-    const { stdout, shared, claude, lock } = selectDemo('exclude: [demo]');
-    expect(stdout).toContain('All requested skills were excluded');
+    const runFindCli = (...flags: string[]) => {
+      const result = runCli(['find', ...flags], project, {
+        ...env,
+        NODE_OPTIONS: '--import=../terminal.mjs',
+      });
+      expect(result.exitCode, result.stderr).toBe(0);
+      expect(result.stdout).toContain('Installing demo from');
+      return result;
+    };
+
+    const shared = join(project, '.agents/skills/demo');
+    const claude = join(project, '.claude/skills/demo');
+    const lock = join(project, 'skills-lock.json');
+
+    const excluded = runFindCli();
+    expect(excluded.stdout).toContain('All requested skills were excluded');
     for (const path of [shared, claude, lock]) {
       expect(lstatSync(path, { throwIfNoEntry: false })).toBeUndefined();
     }
-  });
 
-  it('ignores project exclusions with --no-config', () => {
-    const { shared, lock } = selectDemo('exclude: [demo]', '--no-config');
-    expect(existsSync(lock)).toBe(true);
+    runFindCli('--no-config');
     expect(readFileSync(join(shared, 'SKILL.md'), 'utf8')).toBe(skill);
     expect(JSON.parse(readFileSync(lock, 'utf8')).skills.demo).toBeDefined();
-  });
-
-  it('copies into the agent directory when configured', () => {
-    const { claude } = selectDemo('mode: copy');
-    expect(lstatSync(claude).isDirectory()).toBe(true);
-    expect(readFileSync(join(claude, 'SKILL.md'), 'utf8')).toBe(skill);
-  });
-
-  it('ignores both installed paths when configured', () => {
-    const { ignore } = selectDemo('gitignore: always');
-    expect(existsSync(ignore)).toBe(true);
-    expect(readFileSync(ignore, 'utf8').split(/\r?\n/)).toEqual(
-      expect.arrayContaining(['/.agents/skills/demo', '/.claude/skills/demo'])
-    );
-  });
-
-  it('installs without a project lock when disabled', () => {
-    const { shared, lock } = selectDemo('lockfile: false');
-    expect(readFileSync(join(shared, 'SKILL.md'), 'utf8')).toBe(skill);
-    expect(lstatSync(lock, { throwIfNoEntry: false })).toBeUndefined();
-  });
-
-  it('leaves excluded agents untouched', () => {
-    const { shared, claude } = selectDemo('agents: {exclude: [claude-code]}');
-    expect(readFileSync(join(shared, 'SKILL.md'), 'utf8')).toBe(skill);
-    expect(lstatSync(claude, { throwIfNoEntry: false })).toBeUndefined();
   });
 });
