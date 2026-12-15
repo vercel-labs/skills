@@ -75,7 +75,8 @@ const moveToColumn = (column: number) => `\x1b[${column}G`;
 async function runSearchPrompt(initialQuery = '', owner?: string): Promise<SearchSkill | null> {
   let results: SearchSkill[] = [];
   let selectedIndex = 0;
-  let query = initialQuery;
+  // Keep one Unicode code point per element for editing and search thresholds.
+  const query = [...initialQuery];
   let loading = false;
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
   let lastRenderedLines = 0;
@@ -92,7 +93,7 @@ async function runSearchPrompt(initialQuery = '', owner?: string): Promise<Searc
     }
     stdout.write(CLEAR_DOWN);
 
-    const lines = [`${TEXT}Search skills:${RESET} ${query}${BOLD}_${RESET}`, ''];
+    const lines = [`${TEXT}Search skills:${RESET} ${query.join('')}${BOLD}_${RESET}`, ''];
 
     if (query.length < 2) {
       lines.push(`${DIM}Start typing to search (min 2 chars)${RESET}`);
@@ -116,14 +117,14 @@ async function runSearchPrompt(initialQuery = '', owner?: string): Promise<Searc
     lastRenderedLines = lines.length;
   }
 
-  function triggerSearch(nextQuery: string): void {
+  function triggerSearch(): void {
     if (debounceTimer) {
       clearTimeout(debounceTimer);
       debounceTimer = null;
     }
     loading = false;
 
-    if (nextQuery.length < 2) {
+    if (query.length < 2) {
       results = [];
       selectedIndex = 0;
       render();
@@ -134,7 +135,8 @@ async function runSearchPrompt(initialQuery = '', owner?: string): Promise<Searc
     render();
 
     // Adaptive debounce: 2 chars = 250ms, 3 = 200ms, 4+ = 150ms.
-    const debounceMs = Math.max(150, 350 - nextQuery.length * 50);
+    const nextQuery = query.join('');
+    const debounceMs = Math.max(150, 350 - query.length * 50);
     debounceTimer = setTimeout(async () => {
       try {
         results = (await searchSkills(nextQuery, owner)).skills;
@@ -149,7 +151,7 @@ async function runSearchPrompt(initialQuery = '', owner?: string): Promise<Searc
     }, debounceMs);
   }
 
-  if (initialQuery) triggerSearch(initialQuery);
+  if (initialQuery) triggerSearch();
   render();
 
   return new Promise((resolve) => {
@@ -184,20 +186,19 @@ async function runSearchPrompt(initialQuery = '', owner?: string): Promise<Searc
       }
       if (key.name === 'backspace') {
         if (query.length > 0) {
-          query = query.slice(0, -1);
-          triggerSearch(query);
+          query.pop();
+          triggerSearch();
         }
         return;
       }
       if (
-        key.sequence?.length === 1 &&
+        key.sequence &&
         !key.ctrl &&
         !key.meta &&
-        key.sequence >= ' ' &&
-        key.sequence <= '~'
+        !/[\p{Cc}\p{Cs}\p{Zl}\p{Zp}]/u.test(key.sequence)
       ) {
-        query += key.sequence;
-        triggerSearch(query);
+        query.push(...key.sequence);
+        triggerSearch();
       }
     }
 
