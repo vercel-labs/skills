@@ -450,12 +450,6 @@ const AGENT_SPECS: Record<AgentType, AgentSpec> = {
     globalSkillsDir: '.junie/skills',
     detect: '.junie',
   },
-  'iflow-cli': {
-    displayName: 'iFlow CLI',
-    skillsDir: '.iflow/skills',
-    globalSkillsDir: '.iflow/skills',
-    detect: '.iflow',
-  },
   kilo: {
     displayName: 'Kilo Code',
     skillsDir: '.agents/skills',
