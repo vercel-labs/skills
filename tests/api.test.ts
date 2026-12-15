@@ -495,12 +495,12 @@ describe('listSkills and removeSkills', () => {
   );
 
   it('keeps the agent attribution when multiple agents read one copy', async () => {
-    mkdirSync(join(cwd, '.qoder'));
-    await api.installSkills(source, { cwd, skills: ['alpha'], agents: ['qoder'], mode: 'copy' });
+    mkdirSync(join(cwd, '.trae'));
+    await api.installSkills(source, { cwd, skills: ['alpha'], agents: ['trae'], mode: 'copy' });
     const { skills } = await api.listSkills({ cwd, scope: 'project' });
     const alpha = skills.find(({ name }) => name === 'alpha')!;
-    expect(alpha.agents).toEqual(['qoder']);
-    expect(alpha.targets.map(({ agent }) => agent).sort()).toEqual(['qoder', 'qoder-cn']);
+    expect(alpha.agents).toEqual(['trae']);
+    expect(alpha.targets.map(({ agent }) => agent).sort()).toEqual(['trae', 'trae-cn']);
   });
 
   it('reports both targets when the shared skills directory links to a physical agent copy', async () => {
