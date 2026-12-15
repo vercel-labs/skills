@@ -40,6 +40,7 @@ import {
   getCanonicalPath,
   getCanonicalSkillsDir,
   isDirEntryOrSymlinkToDir,
+  checkInstallNames,
   pathsOverlap,
   resolveParentSymlinks,
   sanitizeName,
@@ -109,7 +110,11 @@ export function resolveSkillsToRemove(
       if (sourceByKey[key] === name) matched.add(key);
     }
   }
-  return Array.from(matched);
+
+  const selected = Array.from(matched);
+  checkInstallNames(selected, lockKeys);
+
+  return selected;
 }
 
 /** Untracked skill folders skipped by `remove --all` (#604). */

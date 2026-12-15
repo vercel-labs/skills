@@ -99,6 +99,27 @@ This is a test skill.
     expect(existsSync(join(skillsDir, 'managed/SKILL.md'))).toBe(true);
   });
 
+  it('keeps the folder and lock intact when two locked names share a folder', () => {
+    const file = join(createTestSkill('code-review'), 'SKILL.md');
+    createTestSkill('other');
+    writeProjectLock(['Code Review', 'code-review', 'other']);
+    const lock = join(testDir, 'skills-lock.json');
+    const before = readFileSync(lock, 'utf8');
+    const installed = readFileSync(file, 'utf8');
+
+    for (const args of [['other', 'Code Review'], ['example/code-review'], ['--all']]) {
+      const result = runCli(['remove', ...args, '-y'], testDir);
+      expect(result.exitCode).toBe(1);
+      expect(result.stdout + result.stderr).toContain('SKILLS_INSTALL_NAME_COLLISION');
+      expect(readFileSync(lock, 'utf8')).toBe(before);
+      expect(readFileSync(file, 'utf8')).toBe(installed);
+      expect(existsSync(join(skillsDir, 'other'))).toBe(true);
+    }
+
+    expect(runCli(['remove', 'other', '-y'], testDir).exitCode).toBe(0);
+    expect(readProjectLockKeys()).toEqual(['Code Review', 'code-review']);
+  });
+
   describe('with skills installed', () => {
     beforeEach(() => {
       createTestSkill('skill-one', 'First test skill');
