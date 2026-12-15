@@ -324,6 +324,33 @@ Restore never prompts. Target agent precedence: `--agent` > last `skills add` se
 
 With `--frozen-lockfile` (default in CI; override with `--no-frozen-lockfile`), every restored and skipped skill must match its hash in `skills-lock.json`. Missing hashes (including unverified v1 lock entries) and missing or empty locks fail. Any mismatched source skips install, leaves the lock untouched, and exits with code `1`.
 
+## `skills migrate`
+
+Move skills from legacy per-agent directories into `.agents/skills/` (or `~/.agents/skills/` with `-g`) after agents switch to the universal directory:
+
+```bash
+# Preview planned project migration without modifying files
+npx skills migrate --dry-run
+
+# Migrate locked project skills and redundant canonical symlinks
+npx skills migrate -y
+
+# Migrate global legacy skills (including untracked local skills)
+npx skills migrate -g --all -y
+```
+
+By default, `skills migrate` unlinks redundant symlinks pointing at `.agents/skills/<name>` and moves or deduplicates skills recorded in `skills-lock.json` (or `~/.agents/.skill-lock.json` globally). Untracked real skill directories stay untouched unless `--all` is passed. Directories that remain active for another agent, external or dangling symlinks, category directories with nested skills, and differing canonical copies are skipped without overwriting files.
+
+`skills update` and `skills remove` also clean up redundant canonical symlinks and locked legacy copies for the updated or removed skills automatically.
+
+| Option | Description |
+| --- | --- |
+| `-g, --global` | Migrate global legacy directories into `~/.agents/skills/` |
+| `--dry-run` | Show planned actions without modifying files |
+| `-y, --yes` | Skip confirmation prompts |
+| `--all` | Include untracked legacy skills containing `SKILL.md` |
+| `--json` | Output planned or applied actions as JSON |
+
 ## `skills config`
 
 View, edit, and validate local (`./skills.config.yaml`) and global (`$XDG_CONFIG_HOME/skills/config.yaml`, fallback `~/.config/skills/config.yaml`) YAML config.

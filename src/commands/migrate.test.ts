@@ -1,0 +1,331 @@
+import { execFileSync } from 'child_process';
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'fs';
+import { homedir, tmpdir } from 'os';
+import { join, resolve } from 'path';
+import { pathToFileURL } from 'url';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { getMigratableLegacySkillsDirs } from '../agents/definitions.ts';
+import { computeSkillFolderHash } from '../skills/hash.ts';
+import {
+  cleanupLegacySkillDirs,
+  executeMigrationPlan,
+  planLegacyMigration,
+  runMigrate,
+} from './migrate.ts';
+import { removeInstalledSkills } from './remove.ts';
+import { updateProjectSkills } from './update/update.ts';
+
+const dirLinkType = process.platform === 'win32' ? 'junction' : 'dir';
+
+function writeSkill(baseDir: string, name: string, body = `# ${name}\n`): string {
+  const dir = join(baseDir, name);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(
+    join(dir, 'SKILL.md'),
+    `---\nname: ${name}\ndescription: ${name} skill\n---\n\n${body}`
+  );
+  return dir;
+}
+
+function writeLocalLock(cwd: string, skills: Record<string, { computedHash: string }>): void {
+  const entries: Record<string, unknown> = {};
+  for (const [name, { computedHash }] of Object.entries(skills)) {
+    entries[name] = {
+      source: 'acme/skills',
+      sourceType: 'github',
+      computedHash,
+    };
+  }
+  writeFileSync(join(cwd, 'skills-lock.json'), JSON.stringify({ version: 2, skills: entries }));
+}
+
+describe('skills migrate', () => {
+  let root: string;
+  let project: string;
+  let originalCwd: string;
+
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), 'skills-migrate-'));
+    project = join(root, 'project');
+    mkdirSync(project, { recursive: true });
+    originalCwd = process.cwd();
+  });
+
+  afterEach(() => {
+    process.chdir(originalCwd);
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  it('unlinks redundant canonical symlinks while skipping external, dangling, and escaping symlinks', async () => {
+    const canonical = join(project, '.agents', 'skills');
+    const canonicalSkill = writeSkill(canonical, 'alpha');
+
+    // Redundant canonical symlink in a legacy dir -> should unlink
+    const windsurfSkills = join(project, '.windsurf', 'skills');
+    mkdirSync(windsurfSkills, { recursive: true });
+    const redundantLink = join(windsurfSkills, 'alpha');
+    symlinkSync(canonicalSkill, redundantLink, dirLinkType);
+
+    // External and dangling symlinks -> must be skipped, never followed or unlinked
+    const outsideSkill = writeSkill(join(root, 'outside'), 'ext-skill');
+    const externalLink = join(windsurfSkills, 'ext-skill');
+    symlinkSync(outsideSkill, externalLink, dirLinkType);
+    const danglingLink = join(windsurfSkills, 'dangling-skill');
+    symlinkSync(join(canonical, 'does-not-exist'), danglingLink, dirLinkType);
+
+    // Symlinked legacy `skills/` dir escaping project -> ignored completely
+    const escapedLegacy = join(root, 'escaped-legacy');
+    const escapedSkill = writeSkill(escapedLegacy, 'alpha');
+    mkdirSync(join(project, '.roo'), { recursive: true });
+    symlinkSync(escapedLegacy, join(project, '.roo', 'skills'), dirLinkType);
+
+    // Symlinked parent `.junie` -> outside -> ignored completely
+    const escapedParent = join(root, 'escaped-parent');
+    const escapedParentSkill = writeSkill(join(escapedParent, 'skills'), 'alpha');
+    symlinkSync(escapedParent, join(project, '.junie'), dirLinkType);
+
+    // Symlinked legacy dir pointing directly at `.agents/skills` -> never delete canonical!
+    mkdirSync(join(project, '.kiro'), { recursive: true });
+    symlinkSync(canonical, join(project, '.kiro', 'skills'), dirLinkType);
+
+    const plan = await planLegacyMigration({ global: false, cwd: project, all: true });
+    expect(plan.actions).toEqual([
+      {
+        kind: 'unlink-symlink',
+        skill: 'alpha',
+        from: redundantLink,
+        to: canonicalSkill,
+      },
+    ]);
+    expect(plan.skipped).toEqual(
+      expect.arrayContaining([
+        { reason: 'external-symlink', skill: 'ext-skill', from: externalLink },
+        { reason: 'external-symlink', skill: 'dangling-skill', from: danglingLink },
+      ])
+    );
+
+    const result = await executeMigrationPlan(plan);
+    expect(result.failed).toEqual([]);
+    expect(result.applied).toHaveLength(1);
+    expect(lstatSync(redundantLink, { throwIfNoEntry: false })).toBeUndefined();
+    expect(existsSync(join(canonicalSkill, 'SKILL.md'))).toBe(true);
+    expect(lstatSync(externalLink).isSymbolicLink()).toBe(true);
+    expect(lstatSync(danglingLink).isSymbolicLink()).toBe(true);
+    expect(existsSync(join(outsideSkill, 'SKILL.md'))).toBe(true);
+    expect(existsSync(join(escapedSkill, 'SKILL.md'))).toBe(true);
+    expect(existsSync(join(escapedParentSkill, 'SKILL.md'))).toBe(true);
+  });
+
+  it('moves locked copies when canonical is missing, dedupes identical copies, and skips conflicts and category dirs', async () => {
+    const canonical = join(project, '.agents', 'skills');
+    const windsurf = join(project, '.windsurf', 'skills');
+    const roo = join(project, '.roo', 'skills');
+
+    // 1. Locked copy with no canonical target (duplicated identically in two legacy dirs)
+    const moveSrc = writeSkill(windsurf, 'move-me', '# v1\n');
+    const secondCopy = writeSkill(roo, 'move-me', '# v1\n');
+
+    // 2. Locked copy identical to existing canonical -> dedupe
+    writeSkill(canonical, 'same-skill', '# identical\n');
+    const sameLegacy = writeSkill(windsurf, 'same-skill', '# identical\n');
+
+    // 3. Locked copy differing from existing canonical -> conflict (untouched)
+    const diffCanonical = writeSkill(canonical, 'diff-skill', '# canonical version\n');
+    const diffLegacy = writeSkill(windsurf, 'diff-skill', '# edited legacy version\n');
+
+    // 4. Category dir containing nested skills -> skipped (untouched)
+    const categoryDir = join(project, '.hermes', 'skills', 'research');
+    writeSkill(categoryDir, 'arxiv');
+
+    writeLocalLock(project, {
+      'move-me': { computedHash: await computeSkillFolderHash(moveSrc) },
+      'same-skill': { computedHash: await computeSkillFolderHash(sameLegacy) },
+      'diff-skill': { computedHash: await computeSkillFolderHash(diffCanonical) },
+      research: { computedHash: 'dummy' },
+    });
+
+    const plan = await planLegacyMigration({ global: false, cwd: project });
+    expect(plan.actions.map((a) => [a.kind, a.skill])).toEqual([
+      ['move', 'move-me'],
+      ['remove-duplicate', 'move-me'],
+      ['remove-duplicate', 'same-skill'],
+    ]);
+    expect(plan.skipped).toEqual(
+      expect.arrayContaining([
+        {
+          reason: 'conflict',
+          skill: 'diff-skill',
+          from: diffLegacy,
+          to: diffCanonical,
+        },
+        {
+          reason: 'category-dir',
+          skill: 'research',
+          from: categoryDir,
+        },
+      ])
+    );
+
+    const result = await executeMigrationPlan(plan);
+    expect(result.failed).toEqual([]);
+    expect(existsSync(join(canonical, 'move-me', 'SKILL.md'))).toBe(true);
+    expect(existsSync(moveSrc)).toBe(false);
+    expect(existsSync(secondCopy)).toBe(false);
+    expect(existsSync(sameLegacy)).toBe(false);
+    expect(existsSync(join(canonical, 'same-skill', 'SKILL.md'))).toBe(true);
+    // Conflict & category dir remain intact
+    expect(readFileSync(join(diffCanonical, 'SKILL.md'), 'utf8')).toContain('canonical version');
+    expect(readFileSync(join(diffLegacy, 'SKILL.md'), 'utf8')).toContain('edited legacy version');
+    expect(existsSync(join(categoryDir, 'arxiv', 'SKILL.md'))).toBe(true);
+  });
+
+  it('leaves untracked copies untouched by default and migrates them with --all; --dry-run writes nothing', async () => {
+    const legacy = join(project, '.augment', 'skills');
+    const untracked = writeSkill(legacy, 'handwritten', '# mine\n');
+
+    // Default plan skips untracked
+    const defaultPlan = await planLegacyMigration({ global: false, cwd: project });
+    expect(defaultPlan.actions).toEqual([]);
+    expect(defaultPlan.skipped).toEqual([
+      { reason: 'untracked', skill: 'handwritten', from: untracked },
+    ]);
+
+    // --dry-run with --all plans the move without modifying disk
+    process.chdir(project);
+    const logs: string[] = [];
+    vi.spyOn(console, 'log').mockImplementation((msg) => logs.push(String(msg)));
+    await runMigrate(['--all', '--dry-run', '--json']);
+
+    const payload = JSON.parse(logs.join('\n'));
+    expect(payload.dryRun).toBe(true);
+    expect(payload.actions).toHaveLength(1);
+    expect(payload.applied).toEqual([]);
+    expect(existsSync(join(untracked, 'SKILL.md'))).toBe(true);
+    expect(existsSync(join(project, '.agents', 'skills', 'handwritten'))).toBe(false);
+
+    // Applying with --all -y --json moves it
+    logs.length = 0;
+    await runMigrate(['--all', '-y', '--json']);
+    const appliedPayload = JSON.parse(logs.join('\n'));
+    expect(appliedPayload.applied).toHaveLength(1);
+    expect(existsSync(untracked)).toBe(false);
+    expect(existsSync(join(project, '.agents', 'skills', 'handwritten', 'SKILL.md'))).toBe(true);
+  });
+
+  it('excludes active agent directories from getMigratableLegacySkillsDirs', () => {
+    const home = homedir();
+    const globalLegacy = getMigratableLegacySkillsDirs(true);
+    // Antigravity IDE still uses ~/.gemini/config/skills, so it must NOT be migrated!
+    expect(globalLegacy).not.toContain(resolve(join(home, '.gemini', 'config', 'skills')));
+    expect(globalLegacy).not.toContain(resolve(join(home, '.claude', 'skills')));
+    expect(globalLegacy).not.toContain(resolve(join(home, '.agents', 'skills')));
+    expect(globalLegacy).not.toContain(resolve(join(home, '.snowflake', 'cortex', 'skills')));
+    // Migrated global dirs ARE included
+    expect(globalLegacy).toContain(resolve(join(home, '.cursor', 'skills')));
+    expect(globalLegacy).toContain(resolve(join(home, '.codeium', 'windsurf', 'skills')));
+    expect(globalLegacy).toContain(resolve(join(home, '.forge', 'skills')));
+    expect(globalLegacy).toContain(resolve(join(home, '.factory', 'skills')));
+
+    const projectLegacy = getMigratableLegacySkillsDirs(false, project);
+    expect(projectLegacy).not.toContain(resolve(join(project, '.agents', 'skills')));
+    expect(projectLegacy).not.toContain(resolve(join(project, '.claude', 'skills')));
+    expect(projectLegacy).not.toContain(resolve(join(project, '.forge', 'skills')));
+    expect(projectLegacy).not.toContain(resolve(join(project, 'skills')));
+    expect(projectLegacy).toContain(resolve(join(project, '.windsurf', 'skills')));
+    expect(projectLegacy).toContain(resolve(join(project, '.augment', 'skills')));
+    expect(projectLegacy).toContain(resolve(join(project, '.hermes', 'skills')));
+  });
+
+  it('cleans up legacy copies and redundant symlinks automatically during remove and update', async () => {
+    // 1. Remove cleans redundant symlink + locked legacy copy while preserving unrelated untracked skill
+    const canonical = join(project, '.agents', 'skills');
+    const canonicalAlpha = writeSkill(canonical, 'alpha', '# v1\n');
+    const windsurfSkills = join(project, '.windsurf', 'skills');
+    const rooSkills = join(project, '.roo', 'skills');
+    mkdirSync(windsurfSkills, { recursive: true });
+    const legacyLink = join(windsurfSkills, 'alpha');
+    symlinkSync(canonicalAlpha, legacyLink, dirLinkType);
+    const legacyCopy = writeSkill(rooSkills, 'alpha', '# v1\n');
+    const unrelated = writeSkill(rooSkills, 'keep-me', '# custom\n');
+    writeLocalLock(project, {
+      alpha: { computedHash: await computeSkillFolderHash(canonicalAlpha) },
+    });
+
+    const removed = await removeInstalledSkills(['alpha'], {
+      global: false,
+      cwd: project,
+      targetAgents: ['codex', 'windsurf'],
+    });
+    expect(removed[0]?.success).toBe(true);
+    expect(existsSync(canonicalAlpha)).toBe(false);
+    expect(lstatSync(legacyLink, { throwIfNoEntry: false })).toBeUndefined();
+    expect(existsSync(legacyCopy)).toBe(false);
+    expect(existsSync(join(unrelated, 'SKILL.md'))).toBe(true);
+
+    // 2. Project update cleans redundant symlink and previous-version locked copy, while keeping locally edited legacy copy
+    const repo = join(root, 'repo');
+    const repoSkill = writeSkill(join(repo, 'skills'), 'beta', '# v1\n');
+    const git = (...args: string[]) =>
+      execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], {
+        cwd: repo,
+        stdio: 'ignore',
+      });
+    git('init', '-q');
+    git('add', '.');
+    git('commit', '-q', '-m', 'v1');
+    const v1Hash = await computeSkillFolderHash(repoSkill);
+
+    const canonicalBeta = writeSkill(canonical, 'beta', '# v1\n');
+    const betaLink = join(windsurfSkills, 'beta');
+    symlinkSync(canonicalBeta, betaLink, dirLinkType);
+    const betaOldCopy = writeSkill(rooSkills, 'beta', '# v1\n');
+    const betaEditedCopy = writeSkill(
+      join(project, '.augment', 'skills'),
+      'beta',
+      '# local edit\n'
+    );
+    writeFileSync(
+      join(project, 'skills-lock.json'),
+      JSON.stringify({
+        version: 2,
+        skills: {
+          beta: {
+            source: 'acme/repo',
+            sourceType: 'git',
+            sourceUrl: pathToFileURL(repo).href,
+            skillPath: 'skills/beta/SKILL.md',
+            computedHash: v1Hash,
+          },
+        },
+      })
+    );
+
+    // Advance upstream repo to v2
+    writeSkill(join(repo, 'skills'), 'beta', '# v2\n');
+    git('add', '.');
+    git('commit', '-q', '-m', 'v2');
+
+    process.chdir(project);
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const updated = await updateProjectSkills({ yes: true, skills: ['beta'] });
+    expect(updated.successCount).toBe(1);
+    expect(readFileSync(join(canonicalBeta, 'SKILL.md'), 'utf8')).toContain('# v2');
+    expect(lstatSync(betaLink, { throwIfNoEntry: false })).toBeUndefined();
+    expect(existsSync(betaOldCopy)).toBe(false);
+    expect(readFileSync(join(betaEditedCopy, 'SKILL.md'), 'utf8')).toContain('# local edit');
+
+    // Direct helper no-op check
+    expect((await cleanupLegacySkillDirs([], { global: false, cwd: project })).applied).toEqual([]);
+  });
+});
