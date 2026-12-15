@@ -1,26 +1,26 @@
 # Troubleshooting and configuration
 
-[Back to the README](../README.md)
+[README](../README.md)
 
 ## Troubleshooting
 
 ### "No skills found"
 
-Ensure the repository contains valid `SKILL.md` files with both `name` and `description` in the frontmatter.
+Verify the repository contains `SKILL.md` files with both `name` and `description` in YAML frontmatter.
 
 ### Skill not loading in agent
 
-- Verify the skill was installed to the correct path
-- Check the agent's documentation for skill loading requirements
-- Ensure the `SKILL.md` frontmatter is valid YAML
+- Verify the installed path matches the agent's skill directory.
+- Check the agent's skill-loading documentation.
+- Validate the `SKILL.md` YAML frontmatter.
 
 ### Permission errors
 
-Ensure you have write access to the target directory.
+Confirm write access to the target directory.
 
 ### Well-known index too large
 
-Well-known `index.json` responses are capped at 1 MiB by default. To raise the limit (up to 64 MiB), set `wellKnown.maxIndexSize` in local or global YAML config:
+`skills` caps well-known `index.json` responses at 1 MiB by default. Raise the limit up to 64 MiB with `wellKnown.maxIndexSize` in local or global YAML config:
 
 ```bash
 npx skills config set wellKnown.maxIndexSize 8MiB
@@ -28,39 +28,34 @@ npx skills config set wellKnown.maxIndexSize 8MiB
 
 ## Environment Variables
 
-| Variable                  | Description                                                                |
-| ------------------------- | -------------------------------------------------------------------------- |
-| `INSTALL_INTERNAL_SKILLS` | Set to `1` or `true` to show and install skills marked as `internal: true` |
-| `SKILLS_CONFIG`           | Load a single explicit YAML config file instead of local/global discovery  |
-| `SKILLS_NO_CONFIG`        | Set to `1` or `true` to ignore all YAML config files                       |
-| `DISABLE_TELEMETRY`       | Set to disable anonymous usage telemetry                                   |
-| `DO_NOT_TRACK`            | Alternative way to disable telemetry                                       |
-| `GITHUB_TOKEN`            | Optional explicit token for authenticated GitHub API requests              |
-| `GH_TOKEN`                | Fallback explicit token for authenticated GitHub API requests              |
+| Variable | Description |
+| --- | --- |
+| `INSTALL_INTERNAL_SKILLS` | Set to `1` or `true` to show and install `internal: true` skills |
+| `SKILLS_CONFIG` | Load one YAML config file instead of local/global discovery |
+| `SKILLS_NO_CONFIG` | Set to `1` or `true` to ignore all YAML config files |
+| `DISABLE_TELEMETRY` | Disable anonymous usage telemetry and security audits |
+| `DO_NOT_TRACK` | Alternative flag to disable telemetry and security audits |
+| `GITHUB_TOKEN` | Optional token for authenticated GitHub API requests |
+| `GH_TOKEN` | Fallback token for authenticated GitHub API requests |
 
 ```bash
-# Install internal skills
 INSTALL_INTERNAL_SKILLS=1 npx skills add vercel-labs/agent-skills --list
 ```
 
 ## Git Submodules
 
-Git submodules of a cloned skill repository are initialized only when they live on the same host
-as the repository. Others are skipped with a `SKILLS_SUBMODULE_OTHER_HOST` warning, because an
-untrusted `.gitmodules` could otherwise make Git connect to any host with your SSH keys or
-credential helpers.
+`skills` initializes submodules in a cloned repository on the same host only. It skips cross-host submodules with a `SKILLS_SUBMODULE_OTHER_HOST` warning so an untrusted `.gitmodules` cannot send your SSH keys or Git credentials to another host.
 
-To allow cloning submodules on other hosts from repositories you trust, set `git.submodules: all` in
-your global configuration (`~/.config/skills/config.yaml`):
+To allow cross-host submodules from trusted repositories, set `git.submodules: all` in global config (`~/.config/skills/config.yaml`):
 
 ```bash
 npx skills config set -g git.submodules all
 ```
 
-`git` is global-only and is ignored if placed in a project's `skills.config.yaml`.
+`skills` ignores `git` keys in project `skills.config.yaml`.
 
 ## Telemetry
 
-This CLI collects anonymous usage data to help improve the tool. No personal information is collected.
+`skills` collects anonymous usage telemetry without personal information.
 
-GitHub repository and skill identifiers are sent only for repositories that GitHub positively confirms are public. Other remote source types may include source and skill identifiers in install telemetry because their visibility cannot be checked through GitHub. Security-audit requests remain limited to confirmed-public GitHub repositories. Set `DISABLE_TELEMETRY=1` or `DO_NOT_TRACK=1` to disable both entirely.
+For GitHub repositories, `skills` sends repository and skill identifiers only when GitHub confirms the repository is public. Other remote source types may include source and skill identifiers because GitHub cannot verify their visibility. Security-audit requests run for confirmed-public GitHub repositories only. Set `DISABLE_TELEMETRY=1` or `DO_NOT_TRACK=1` to disable both.

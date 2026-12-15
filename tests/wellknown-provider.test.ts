@@ -1,11 +1,11 @@
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { installWellKnownSkillForAgent } from '../src/agents/installer.ts';
-import { getPackSkillPointer } from '../src/commands/add/well-known.ts';
+import { getPackSkillPointer, handleWellKnownSkills } from '../src/commands/add/well-known.ts';
 import { diagnostics } from '../src/diagnostics.ts';
 import { readZipArchive } from '../src/sources/archive.ts';
 import { collectSkillsShFiles, computeSkillsShTreeHash } from '../src/sources/skills-sh.ts';
@@ -661,6 +661,80 @@ describe('WellKnownProvider', () => {
           { path: 'é.md', contents: 'ünï\0code' },
         ])
       ).toBe('bdba12bbdf840b14d7670ebaa0585309bf922a4b0a070f220038cffbd90569cc');
+    });
+
+    it('rejects colliding install names before writing and honors lockfile: false', async () => {
+      const origin = 'https://skills.example.com';
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+        const href = String(input);
+        if (href === `${origin}/.well-known/agent-skills/index.json`) {
+          return response({
+            $schema: SCHEMA_V2,
+            skills: [
+              {
+                name: 'code-review',
+                type: 'skill-md',
+                description: 'Review code.',
+                url: '/skills/code-review/SKILL.md',
+                digest: digest(INDEXED_SKILL_MD),
+              },
+            ],
+          });
+        }
+        if (href === `${origin}/skills/code-review/SKILL.md`) {
+          return response(INDEXED_SKILL_MD);
+        }
+        return response('not found', { status: 404 });
+      });
+
+      const dir = await mkdtemp(join(tmpdir(), 'skills-wk-collision-'));
+      const spinner = { start() {}, stop() {}, message() {}, clear() {} };
+      try {
+        vi.spyOn(process, 'cwd').mockReturnValue(dir);
+        const skillFile = join(dir, '.agents', 'skills', 'code-review', 'SKILL.md');
+        const lockFile = join(dir, 'skills-lock.json');
+        await mkdir(join(dir, '.agents', 'skills', 'code-review'), { recursive: true });
+        await writeFile(skillFile, '---\nname: Code Review\ndescription: Existing\n---\n');
+        const initialLock = JSON.stringify({
+          version: 2,
+          skills: {
+            'Code Review': {
+              source: 'local',
+              sourceType: 'local',
+              computedHash: 'abc',
+            },
+          },
+        });
+        await writeFile(lockFile, initialLock);
+
+        const err = await handleWellKnownSkills(
+          origin,
+          origin,
+          { agent: ['universal'], yes: true },
+          spinner,
+          new Set(['universal'])
+        ).catch((error: unknown) => error);
+
+        expect(diagnostics.SKILLS_INSTALL_NAME_COLLISION.is(err)).toBe(true);
+        expect(await readFile(skillFile, 'utf8')).toBe(
+          '---\nname: Code Review\ndescription: Existing\n---\n'
+        );
+        expect(await readFile(lockFile, 'utf8')).toBe(initialLock);
+
+        await writeFile(lockFile, '{not valid json');
+        const agents = await handleWellKnownSkills(
+          origin,
+          origin,
+          { agent: ['universal'], yes: true, lockfile: false },
+          spinner,
+          new Set(['universal'])
+        );
+        expect(agents).toEqual(['universal']);
+        expect(await readFile(skillFile, 'utf8')).toBe(INDEXED_SKILL_MD);
+        expect(await readFile(lockFile, 'utf8')).toBe('{not valid json');
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
     });
   });
 });

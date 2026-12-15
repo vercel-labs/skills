@@ -1,11 +1,7 @@
 import { parse as parseYaml, stringify } from 'yaml';
 import { frontmatterOffset, matchFrontmatter, tryFastParseSimpleYaml } from './frontmatter-fast.ts';
 
-/**
- * Minimal frontmatter parser. Only supports YAML (the `---` delimiter).
- * Does NOT support `---js` / `---javascript` to avoid eval()-based RCE
- * that exists in gray-matter's built-in JS engine.
- */
+/** YAML-only (`---`) frontmatter parser; rejects `---js`/`---javascript` to avoid eval RCE. */
 export function parseFrontmatter(raw: string): {
   data: Record<string, unknown>;
   content: string;

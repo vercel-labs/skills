@@ -274,10 +274,6 @@ Discover more skills at ${TEXT}https://skills.sh/${RESET}
 `);
 }
 
-// ============================================
-// Main
-// ============================================
-
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
 
@@ -302,10 +298,7 @@ async function main(): Promise<void> {
     return;
   }
 
-  // Subcommand --help / -h must short-circuit before dispatch so that running
-  // e.g. `skills update --help` prints help instead of executing the update
-  // flow. Without this pre-check, every subcommand handler that doesn't
-  // inspect `--help` itself ends up running its side-effecting work.
+  // Short-circuit --help/-h before dispatch so handlers never run side effects.
   if (restArgs.includes('--help') || restArgs.includes('-h')) {
     if (command === 'remove' || command === 'rm' || command === 'r') {
       showRemoveHelp();
@@ -378,7 +371,7 @@ async function runCommand(command: string, restArgs: string[], inAgent: boolean)
       runInit(restArgs, initOptions);
       break;
     }
-    // Pre-1.9 name, kept as a compatibility alias
+    // Pre-1.9 alias
     case 'experimental_install': {
       const [{ runInstallFromLock, parseInstallOptions }, { loadCliConfig }] = await Promise.all([
         import('./commands/install.ts'),
@@ -402,7 +395,7 @@ async function runCommand(command: string, restArgs: string[], inAgent: boolean)
         import('./config/cli.ts'),
       ]);
       const { source: addSource, options: addOpts, errors } = parseAddOptions(restArgs);
-      // `skills install` with no source restores skills-lock.json, like `npm install`
+      // `skills install` with no source restores skills-lock.json.
       if ((command === 'i' || command === 'install') && addSource.length === 0) {
         const { runInstallFromLock, parseInstallOptions } = await import('./commands/install.ts');
         const { options: installOptions } = parseInstallOptions(restArgs);
@@ -417,12 +410,12 @@ async function runCommand(command: string, restArgs: string[], inAgent: boolean)
       if (errors.length > 0) {
         const { formatError } = await import('./diagnostics.ts');
         for (const error of errors) console.error(`Error: ${formatError(error)}`);
-        // JSON mode promises exactly one JSON value on stdout, even here
+        // Keep stdout a single JSON value.
         if (addOpts.json) console.log('[]');
         process.exitCode = 1;
         break;
       }
-      // JSON mode must keep stdout parseable — no logo
+      // Keep stdout valid JSON (no logo).
       if (!inAgent && !addOpts.json && !addOpts.quiet) showLogo();
       const { config } = await loadCliConfig(restArgs, {
         noConfig: addOpts.noConfig,
@@ -465,7 +458,7 @@ async function runCommand(command: string, restArgs: string[], inAgent: boolean)
       break;
     }
     case 'sync':
-    // Pre-1.9 name, kept as a compatibility alias
+    // Pre-1.9 alias
     case 'experimental_sync': {
       const [{ runSync, parseSyncOptions }, { loadCliConfig }] = await Promise.all([
         import('./commands/sync.ts'),
@@ -505,9 +498,7 @@ async function runCommand(command: string, restArgs: string[], inAgent: boolean)
   }
 }
 
-// Exit by draining the event loop rather than process.exit(): on Windows,
-// forcing exit while a telemetry fetch's socket teardown is still in flight
-// aborts the process with a libuv UV_HANDLE_CLOSING assertion.
+// Drain the event loop instead of process.exit() to avoid Windows libuv UV_HANDLE_CLOSING aborts during telemetry socket teardown.
 main()
   .catch(async (error: unknown) => {
     const { diagnostics, formatError } = await import('./diagnostics.ts');

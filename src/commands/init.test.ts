@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
-import { join } from 'path';
+import { basename, join } from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { runCliOutput, stripLogo } from '../utils/test-utils.ts';
 
@@ -16,6 +16,22 @@ describe('init command', () => {
     if (existsSync(testDir)) {
       rmSync(testDir, { recursive: true, force: true });
     }
+  });
+
+  it('uses the last directory as the skill name but keeps the full relative path in instructions', () => {
+    const dir = join('.agents', 'skills', 'my-skill');
+    const output = stripLogo(runCliOutput(['init', dir], testDir));
+    const content = readFileSync(join(testDir, dir, 'SKILL.md'), 'utf-8');
+
+    expect(content).toContain('name: my-skill\n');
+    expect(content).toContain('# my-skill\n');
+    expect(output).toContain('https://example.com/.agents/skills/my-skill/SKILL.md');
+  });
+
+  it('uses the current directory name for an explicit dot', () => {
+    runCliOutput(['init', '.'], testDir);
+    const content = readFileSync(join(testDir, 'SKILL.md'), 'utf-8');
+    expect(content).toContain(`name: ${basename(testDir)}\n`);
   });
 
   it('should initialize a skill and create SKILL.md', () => {
