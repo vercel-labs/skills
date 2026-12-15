@@ -142,11 +142,28 @@ function sanitizeNonAsciiName(normalized: string): string {
   return result.replace(/-+$/, '');
 }
 
+/** Trim leading and trailing dots and hyphens by index, so a long run cannot cost quadratic time. */
+function trimDotsAndHyphens(value: string): string {
+  let start = 0;
+  let end = value.length;
+  while (start < end) {
+    const code = value.charCodeAt(start);
+    if (code !== 0x2e && code !== 0x2d) break;
+    start++;
+  }
+  while (end > start) {
+    const code = value.charCodeAt(end - 1);
+    if (code !== 0x2e && code !== 0x2d) break;
+    end--;
+  }
+  return start === 0 && end === value.length ? value : value.slice(start, end);
+}
+
 /** Sanitize a skill name into a traversal-safe kebab-case folder name. */
 export function sanitizeName(name: string): string {
   // Normalize to NFC so macOS NFD paths match NFC names.
   const normalized = name.toLowerCase().normalize('NFC');
-  const sanitized = normalized.replace(/[^a-z0-9._]+/g, '-').replace(/^[.\-]+|[.\-]+$/g, '');
+  const sanitized = trimDotsAndHyphens(normalized.replace(/[^a-z0-9._]+/g, '-'));
 
   // Keep non-ASCII script names distinct.
   if (/[a-z0-9]/.test(sanitized)) {
