@@ -268,6 +268,10 @@ Projects and dependencies can declare a `skills` array in `package.json`:
 
 `npm:` entries reference installed packages; other entries fetch Git sources (pin a Git ref for reproducible content). Packages can publish this array as a shareable skill pack (see [field specification](https://github.com/antfu/skills-npm/blob/main/SPEC.md) and [RFC](https://github.com/vercel-labs/skills/issues/2323)).
 
+For contributor-only skills, use the same entries in `devSkills` in the project's root `package.json`. Dependencies and workspace packages selected by `--recursive` share only `skills`. If a contributor-only `npm:` package isn't installed, sync warns and skips cleanup so previously installed skills are preserved.
+
+If one sync selects the same skill from the same source at different Git refs, it stops before writing. Use one ref or select different skills. Frozen sync checks the locked commits. If a pack spans several commits, it checks the locked skills and any skills present in every snapshot.
+
 Sync tracks its entries in `skills-lock.json`, prunes removed ones, and preserves `skills add` installs. Name-conflict precedence:
 
 1. `skills add` installs and non-sync paths are never shadowed or replaced.
