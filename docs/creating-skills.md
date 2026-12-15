@@ -71,6 +71,7 @@ metadata:
 - `.kode/skills/`
 - `.lingma/skills/`
 - `.moxby/skills/`
+- `.qoder/skills/`
 - `.terramind/skills/`
 - `.tinycloud/skills/`
 - `.trae/skills/`

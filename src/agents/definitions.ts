@@ -662,11 +662,8 @@ const AGENT_SPECS: Record<AgentType, AgentSpec> = {
   },
   'qoder-cn': {
     displayName: 'Qoder CN',
-    skillsDir: '.agents/skills',
-    globalSkillsDir: '.agents/skills',
-    legacySkillsDirs: ['.qoder/skills'],
-    legacyGlobalSkillsDirs: ['.qoder-cn/skills'],
-    showInUniversalPrompt: false,
+    skillsDir: '.qoder/skills',
+    globalSkillsDir: '.qoder-cn/skills',
     detect: '.qoder-cn',
   },
   'qwen-code': {
