@@ -1,4 +1,12 @@
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, onTestFinished } from 'vitest';
@@ -116,5 +124,17 @@ describe('interactive find installs', () => {
     runFindCli('--no-config');
     expect(readFileSync(join(shared, 'SKILL.md'), 'utf8')).toBe(skill);
     expect(JSON.parse(readFileSync(lock, 'utf8')).skills.demo).toBeDefined();
+
+    // Project config `gitignore: always` must not write through a symlinked .gitignore.
+    const external = join(root, 'external-gitconfig');
+    const externalContent = '[user]\n\tname = keep\n';
+    writeFileSync(external, externalContent);
+    writeFileSync(join(project, 'skills.config.yaml'), 'gitignore: always\n');
+    symlinkSync(external, join(project, '.gitignore'));
+
+    const withGitignore = runFindCli();
+    expect(readFileSync(external, 'utf8')).toBe(externalContent);
+    expect(lstatSync(join(project, '.gitignore')).isSymbolicLink()).toBe(true);
+    expect(withGitignore.stdout).toContain('Skipped updating');
   });
 });
