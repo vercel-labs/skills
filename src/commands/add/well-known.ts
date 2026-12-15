@@ -168,12 +168,10 @@ async function installPackPointerSkills(
       }
 
       const installedSkills = outcome.installed.map(({ skill }) => skill);
-      const isPrivate = pipeline.isSourcePrivate(repo).catch(() => null);
       await pipeline.trackSourceInstall(source, installedSkills, {
         agents: targetAgents,
         global,
         metadata,
-        isPrivate,
       });
 
       const lockUpdate = global
