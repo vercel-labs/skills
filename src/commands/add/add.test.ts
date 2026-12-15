@@ -64,6 +64,44 @@ describe('add command', () => {
     return { sourceDir, projectDir };
   }
 
+  it('rejects distinct names that share a folder before installing any skill', () => {
+    const { sourceDir, projectDir } = createSkillFixture(['other', 'Code Review', 'code-review']);
+    const result = runCli(['add', sourceDir, '--skill', '*', '-a', 'universal', '-y'], projectDir);
+
+    expect(result.exitCode).toBe(1);
+    expect(result.stdout).toContain('Code Review');
+    expect(result.stdout).toContain('code-review');
+    expect(existsSync(join(projectDir, '.agents/skills/other'))).toBe(false);
+    expect(existsSync(join(projectDir, '.agents/skills/code-review'))).toBe(false);
+    expect(existsSync(join(projectDir, 'skills-lock.json'))).toBe(false);
+  });
+
+  it('keeps the installed skill when a later add targets the same folder', () => {
+    const { sourceDir, projectDir } = createSkillFixture(['Code Review', 'code-review']);
+
+    const add = (name: string) =>
+      runCli(['add', sourceDir, '--skill', name, '-a', 'universal', '-y'], projectDir);
+
+    expect(add('Code Review').exitCode).toBe(0);
+    const file = join(projectDir, '.agents/skills/code-review/SKILL.md');
+    const lock = join(projectDir, 'skills-lock.json');
+    const before = readFileSync(lock, 'utf8');
+    const installed = readFileSync(file, 'utf8');
+
+    expect(add('code-review').exitCode).toBe(1);
+    expect(readFileSync(file, 'utf8')).toBe(installed);
+    expect(readFileSync(lock, 'utf8')).toBe(before);
+
+    writeFileSync(lock, '{not valid json');
+    const batch = runCli(
+      ['add', sourceDir, '--skill', '*', '-a', 'universal', '-y', '--no-lockfile'],
+      projectDir
+    );
+    expect(batch.exitCode).toBe(1);
+    expect(batch.stdout).toContain('SKILLS_INSTALL_NAME_COLLISION');
+    expect(readFileSync(lock, 'utf8')).toBe('{not valid json');
+  });
+
   it('installs and locks only the skills left by a comma-separated exclusion', () => {
     const { sourceDir, projectDir } = createSkillFixture(['alpha', 'skip-one', 'skip-two']);
 

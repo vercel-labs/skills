@@ -1,9 +1,4 @@
-/**
- * File handling shared by the project lock (`skills-lock.json`) and the global
- * lock (`~/.agents/.skill-lock.json`): reading and validating, writing with
- * sorted keys, atomic replacement, and a cross-process mutex for updates.
- * The schemas themselves live in `local.ts` and `global.ts`.
- */
+/** Shared lock file I/O: validated read, sorted atomic write, and cross-process mutex. */
 import { randomBytes } from 'crypto';
 import type { Stats } from 'fs';
 import { constants } from 'fs';
@@ -20,7 +15,6 @@ import {
 } from 'fs/promises';
 import { resolve } from 'path';
 
-/** The fields every lock file has. */
 export interface LockFileShape {
   version: number;
   skills: Record<string, unknown>;
@@ -45,11 +39,7 @@ function isLockFileShape(value: unknown): value is LockFileShape {
   );
 }
 
-/**
- * Read and validate a lock file. Returns `empty()` when it does not exist and
- * throws `invalid(...)` when it is not JSON or lacks `version` and `skills`:
- * treating such a file as empty would let the next write drop every entry.
- */
+/** Read and validate a lock file; throws on corrupt JSON instead of returning empty (which would wipe entries on write). */
 export async function readLockFile<T extends LockFileShape>(
   path: string,
   {
@@ -82,10 +72,7 @@ export async function readLockFile<T extends LockFileShape>(
   return parsed as T;
 }
 
-/**
- * Serialize a lock file with object keys sorted at every level, so the output
- * only depends on its content and diffs stay clean. Array order is kept.
- */
+/** Deterministic JSON serialization with recursive key sorting (preserves array order). */
 export function stringifyLock(lock: unknown): string {
   return JSON.stringify(
     lock,
@@ -97,21 +84,19 @@ export function stringifyLock(lock: unknown): string {
   );
 }
 
-/** Write a lock file atomically, with keys sorted at every level. */
 export async function writeLockFile(path: string, lock: LockFileShape): Promise<void> {
   await writeFileAtomic(path, stringifyLock(lock) + '\n');
 }
 
 export async function writeFileAtomic(path: string, content: string): Promise<void> {
-  // Preserve write-permission errors on read-only lock files across POSIX (where rename mutates the parent dir).
+  // Check write permission on POSIX, where rename checks parent dir permissions.
   try {
     await access(path, constants.W_OK);
   } catch (error) {
     if (!isNodeErrorCode(error, 'ENOENT')) throw error;
   }
 
-  // If `path` is a symlink (e.g. a shared lock tracked in dotfiles or another repo),
-  // rename must replace the link's target rather than replacing the symlink with a regular file.
+  // Resolve symlink targets so atomic rename preserves dotfiles symlinks.
   const target = await realpath(path).catch(() => path);
   const tempPath = `${target}.${process.pid}.${randomSuffix()}.tmp`;
   try {
@@ -122,7 +107,7 @@ export async function writeFileAtomic(path: string, content: string): Promise<vo
         await rename(tempPath, target);
         return;
       } catch (error) {
-        // On Windows, AV scanners or concurrent readers can transiently hold the target with EPERM/EBUSY.
+        // Retry Windows EPERM/EBUSY from AV scanners or concurrent readers.
         if (attempt < maxAttempts && isNodeErrorCode(error, 'EPERM', 'EBUSY')) {
           await sleep(attempt * 15);
           continue;
@@ -136,17 +121,11 @@ export async function writeFileAtomic(path: string, content: string): Promise<vo
   }
 }
 
-// The lock is held only for one read and one write, so a lock older than
-// STALE_LOCK_MS was left by a crashed process. It must be shorter than the
-// acquire timeout, or a waiter gives up before it may break the stale lock.
+// STALE_LOCK_MS must stay below LOCK_ACQUIRE_TIMEOUT_MS so waiters can recover crashed locks.
 const LOCK_ACQUIRE_TIMEOUT_MS = 10_000;
 const STALE_LOCK_MS = 5_000;
 
-/**
- * Remove a stale lock without removing a live one. Moving it to a unique name
- * lets only one waiter claim it. If another waiter broke it first and a new
- * holder took the lock in between, the moved file is that live lock: put it back.
- */
+/** Claim stale mutex via unique rename; restore it if a new live holder took the lock first. */
 async function breakStaleLock(mutexPath: string, staleStat: Stats): Promise<void> {
   const claimedPath = `${mutexPath}.${process.pid}.${randomSuffix()}.stale`;
   try {
@@ -161,11 +140,7 @@ async function breakStaleLock(mutexPath: string, staleStat: Stats): Promise<void
   await unlink(claimedPath).catch(() => {});
 }
 
-/**
- * Serialize lock file updates both in-process and across OS processes using
- * an exclusive companion `<path>.lock` file. Not reentrant: `fn` must not
- * take the same lock again.
- */
+/** Cross-process file mutex via exclusive `<path>.lock` (not reentrant). */
 export async function withFileLock<T>(
   path: string,
   busy: (params: { path: string; cause?: unknown }) => Error,
@@ -180,8 +155,7 @@ export async function withFileLock<T>(
       await handle.close().catch(() => {});
       break;
     } catch (error) {
-      // On Windows, creating the mutex while its previous holder is still
-      // deleting it fails with EPERM/EBUSY instead of EEXIST. It is still held.
+      // Windows reports EPERM/EBUSY instead of EEXIST while a previous holder deletes the mutex.
       const pendingDelete =
         process.platform === 'win32' && isNodeErrorCode(error, 'EPERM', 'EBUSY');
       if (!pendingDelete && !isNodeErrorCode(error, 'EEXIST')) throw error;

@@ -106,6 +106,16 @@ async function expectCode(promise: Promise<unknown>, code: DiagnosticCode): Prom
 }
 
 describe('diagnostics', () => {
+  it('explains that a Git repository may be missing or private (#3036)', () => {
+    const error = api.diagnostics.SKILLS_GIT_AUTH_FAILED({
+      url: 'https://github.com/owner/repo.git',
+      sshUrl: 'git@github.com:owner/repo.git',
+      host: 'github.com',
+    });
+    expect(error.message).toContain('Check the repository URL');
+    expect(error.message).toContain('private');
+  });
+
   it('keeps the deprecated isDiagnostic working', () => {
     const error = api.diagnostics.SKILLS_GIT_AUTH_FAILED({ url: 'u', host: 'h' });
     expect(api.isDiagnostic(error, 'SKILLS_GIT_CLONE_TIMEOUT', 'SKILLS_GIT_AUTH_FAILED')).toBe(
@@ -116,6 +126,39 @@ describe('diagnostics', () => {
 });
 
 describe('installSkills', () => {
+  it('honors cancellation in install:start before writing to the project', async () => {
+    const reason = new Error('Install cancelled');
+    const runCancelled = async (abortOn: string, extra?: { exclude?: string[] }) => {
+      const controller = new AbortController();
+      const progress: string[] = [];
+      await expect(
+        api.installSkills(source, {
+          cwd,
+          skills: ['alpha'],
+          agents: ['universal'],
+          signal: controller.signal,
+          ...extra,
+          onProgress({ type }) {
+            progress.push(type);
+            if (type === abortOn) controller.abort(reason);
+          },
+        })
+      ).rejects.toBe(reason);
+      return progress;
+    };
+
+    expect(await runCancelled('install:start')).not.toContain('install:done');
+    expect(existsSync(join(cwd, '.agents'))).toBe(false);
+    expect(existsSync(join(cwd, 'skills-lock.json'))).toBe(false);
+
+    expect(await runCancelled('install:start', { exclude: ['alpha'] })).not.toContain(
+      'install:done'
+    );
+    expect(await runCancelled('resolve:done', { exclude: ['alpha'] })).not.toContain(
+      'install:start'
+    );
+  });
+
   it('copies into a missing agent directory when it is the only target (#2058)', async () => {
     mkdirSync(join(process.env.HOME!, '.augment'), { recursive: true });
     const result = await api.installSkills(source, {
@@ -597,6 +640,51 @@ describe('skill paths and duplicate names', () => {
     await handle.dispose();
   });
 
+  it('rejects colliding skill names against tracked skills and isolates lockfile: false', async () => {
+    writeSkill(join(source, 'skills'), 'Code Review');
+    const agents = ['universal'];
+    await api.installSkills(source, { cwd, agents, skills: ['Code Review'] });
+    const file = join(cwd, '.agents/skills/code-review/SKILL.md');
+    const lockPath = join(cwd, 'skills-lock.json');
+    const beforeFile = readFileSync(file, 'utf8');
+    const beforeLock = readFileSync(lockPath, 'utf8');
+
+    await expectCode(
+      api.installSkills(source, {
+        cwd,
+        agents,
+        skills: ['beta'],
+        rename: { beta: 'code-review' },
+      }),
+      'SKILLS_INSTALL_NAME_COLLISION'
+    );
+    expect(readFileSync(file, 'utf8')).toBe(beforeFile);
+    expect(readFileSync(lockPath, 'utf8')).toBe(beforeLock);
+
+    writeSkill(join(source, 'skills'), 'code-review');
+    writeFileSync(lockPath, '{not valid json');
+
+    const ok = await api.installSkills(source, {
+      cwd,
+      agents,
+      skills: ['alpha'],
+      lockfile: false,
+    });
+    expect(ok.installed.map((target) => target.skill)).toEqual(['alpha']);
+
+    await expectCode(
+      api.installSkills(source, {
+        cwd,
+        agents,
+        skills: ['Code Review', 'code-review'],
+        lockfile: false,
+      }),
+      'SKILLS_INSTALL_NAME_COLLISION'
+    );
+    expect(readFileSync(file, 'utf8')).toBe(beforeFile);
+    expect(readFileSync(lockPath, 'utf8')).toBe('{not valid json');
+  });
+
   it.each(['string', 'handle'] as const)(
     'rejects a renamed duplicate before writing when given a source %s',
     async (kind) => {
@@ -647,6 +735,45 @@ describe('symlinks', () => {
 });
 
 describe('git sources', { timeout: 30000 }, () => {
+  it('keeps the API silent when a GitHub rate limit forces a clone', async () => {
+    const sourceName = 'https://github.com/vercel-labs/agent-skills';
+    const repo = gitRepo(source);
+    const blob = await import('../src/sources/blob.ts');
+    const git = await import('../src/sources/git.ts');
+    const { cloneRepo } = git;
+    vi.spyOn(blob, 'fetchRepoInfo').mockResolvedValue(null);
+    vi.spyOn(blob, 'tryBlobInstall').mockImplementation(async (_, options) => {
+      options?.onFallback?.({ reason: 'rate-limited' });
+      return null;
+    });
+    vi.spyOn(git, 'cloneRepo').mockImplementation(() => cloneRepo(repo.url));
+    vi.stubEnv('GITHUB_TOKEN', undefined);
+    vi.stubEnv('GH_TOKEN', undefined);
+    const stdout = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+    const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+
+    try {
+      const handle = await api.resolveSource(sourceName, { cwd });
+      await handle.dispose();
+      expect(handle.source.commit).toBe(repo.sha);
+
+      const onWarning = vi.fn();
+      const result = await api.installSkills(sourceName, {
+        cwd,
+        agents: ['universal'],
+        skills: ['alpha'],
+        onWarning,
+      });
+      expect(result.installed).toMatchObject([{ skill: 'alpha' }]);
+      expect(onWarning).not.toHaveBeenCalled();
+      expect(stdout).not.toHaveBeenCalled();
+      expect(stderr).not.toHaveBeenCalled();
+    } finally {
+      vi.restoreAllMocks();
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('classifies fetch failures and keeps the original error', async () => {
     const repo = gitRepo(source);
     await expectCode(

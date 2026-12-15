@@ -16,7 +16,7 @@ import {
   type WellKnownSkill,
 } from '../../sources/wellknown.ts';
 import { getSkillLockPath } from '../../lock/global.ts';
-import { getLocalLockPath, readLocalLock } from '../../lock/local.ts';
+import { getLocalLockPath } from '../../lock/local.ts';
 import type { Skill, AgentType, ParsedSource, Spinner } from '../../types.ts';
 import type { BlobSkill } from '../../sources/blob.ts';
 import {
@@ -41,18 +41,13 @@ function normalizeSkillName(name: string): string {
     .replace(/^-|-$/g, '');
 }
 
-/** A skills.sh pack entry that points at a public skill in its original repo. */
 export interface PackSkillPointer {
   repo: string;
   skill: string;
-  /** skills.sh tree hash (skills-sh-tree-v2) the pack pinned the skill to. */
   treeHash: string;
 }
 
-/**
- * skills.sh packs list public registry skills with `source: { repo, skill,
- * treeHash }` alongside the pack's own (pinned) copy. Older CLIs ignore it.
- */
+/** Extract `source: { repo, skill, treeHash }` pointer from a skills.sh pack entry. */
 export function getPackSkillPointer(skill: WellKnownSkill): PackSkillPointer | null {
   const source = (skill.indexEntry as { source?: unknown }).source;
   if (!source || typeof source !== 'object') return null;
@@ -68,7 +63,6 @@ export function getPackSkillPointer(skill: WellKnownSkill): PackSkillPointer | n
   return validRepo && validSkill ? { repo, skill: skillId, treeHash } : null;
 }
 
-/** skills.sh tree hash of a fetched skill: its snapshot files, or the folder on disk. */
 async function computeFetchedSkillTreeHash(skill: Skill): Promise<string | null> {
   try {
     const files =
@@ -79,13 +73,7 @@ async function computeFetchedSkillTreeHash(skill: Skill): Promise<string | null>
   }
 }
 
-/**
- * Install pack entries that point at public repos from those repos (snapshot
- * download, else clone), recording the original repo in the lock files and
- * telemetry. Only content matching the pack's pinned hash is installed this
- * way. Returns the pack entries installed; the caller installs the rest
- * (changed upstream, or failed) from the pack's own pinned copy.
- */
+/** Install public skills.sh pack pointers from their upstream repos when content still matches the pinned hash; caller installs remaining entries from the pack copy. */
 async function installPackPointerSkills(
   skills: WellKnownSkill[],
   options: {
@@ -140,7 +128,6 @@ async function installPackPointerSkills(
     const group = byRepo.get(repo)!;
     try {
       const select = async (candidates: Skill[]): Promise<Skill[]> => {
-        // Install from the repo only what still matches the pack's pin.
         const matching: Skill[] = [];
         for (const candidate of candidates) {
           const pinnedHash = group.pins.get(normalizeSkillName(candidate.name));
@@ -181,15 +168,12 @@ async function installPackPointerSkills(
       }
 
       const installedSkills = outcome.installed.map(({ skill }) => skill);
-      const isPrivate = pipeline.isSourcePrivate(repo).catch(() => null);
       await pipeline.trackSourceInstall(source, installedSkills, {
         agents: targetAgents,
         global,
         metadata,
-        isPrivate,
       });
 
-      // Don't fail installation if lock file update fails
       const lockUpdate = global
         ? pipeline.recordGlobalLock(source, installedSkills, { onWriteFailure: () => {} })
         : pipeline.recordProjectLock(source, outcome.installed);
@@ -214,11 +198,6 @@ const DISCOVERY_ERRORS = [
   [diagnostics.SKILLS_WELLKNOWN_INDEX_TOO_LARGE, 'Well-known index too large'],
 ] as const;
 
-/**
- * Handle skills from a well-known endpoint (RFC 8615).
- * Discovers skills from /.well-known/agent-skills/index.json (preferred)
- * or /.well-known/skills/index.json (legacy fallback).
- */
 export async function handleWellKnownSkills(
   _source: string,
   url: string,
@@ -232,7 +211,6 @@ export async function handleWellKnownSkills(
     process.exit(1);
   };
 
-  // Discover metadata before downloading the selected skills' supporting files.
   spinner.start('Discovering skills from well-known endpoint...');
   let discoveredSkills: DiscoveredWellKnownSkill[] = [];
   const includeInternal = pipeline.includesNamedInternalSkills(options.skill);
@@ -264,7 +242,6 @@ export async function handleWellKnownSkills(
     `Found ${pc.green(availableSkills.length)} skill${availableSkills.length > 1 ? 's' : ''}`
   );
 
-  // Log discovered skills
   for (const skill of availableSkills) {
     p.log.info(`Skill: ${pc.cyan(skill.installName)}`);
     p.log.message(pc.dim(skill.description));
@@ -289,8 +266,7 @@ export async function handleWellKnownSkills(
   let selectedEntries: DiscoveredWellKnownSkill[];
 
   if (requested.length > 0) {
-    // Resolve selectors against the complete source, so an excluded exact
-    // match is not replaced by a glob match.
+    // Match selectors against full source so excluded exact names do not fall through to globs.
     const matchSelector = (selector: string): DiscoveredWellKnownSkill[] => {
       const lower = selector.toLowerCase();
       const exactMatches = discoveredSkills.filter(
@@ -324,7 +300,6 @@ export async function handleWellKnownSkills(
       }))
     );
   } else {
-    // Prompt user to select skills
     const items = availableSkills.map((skill) => ({
       value: skill,
       label: skill.installName,
@@ -343,7 +318,6 @@ export async function handleWellKnownSkills(
     selectedEntries = selected as DiscoveredWellKnownSkill[];
   }
 
-  // Finish all selected downloads before any installation or lock-file writes.
   let selectedSkills: WellKnownSkill[];
   spinner.start('Downloading skill files...');
   try {
@@ -356,8 +330,6 @@ export async function handleWellKnownSkills(
     throw error;
   }
 
-  // --rename: install the one selected skill under the new name; `renamedFrom`
-  // keeps the name the endpoint publishes it under.
   let renamedFrom: string | undefined;
   if (options.rename !== undefined) {
     if (selectedSkills.length !== 1) {
@@ -380,8 +352,11 @@ export async function handleWellKnownSkills(
     }
   );
 
-  // Surface an unusable lock before touching disk rather than after installing.
-  if (!installGlobally) await readLocalLock();
+  const writeLockfile = options.lockfile ?? options.config?.lockfile ?? true;
+  pipeline.checkInstallNames(
+    selectedSkills.map((skill) => skill.installName),
+    writeLockfile ? await pipeline.lockedSkillNames(installGlobally) : []
+  );
 
   const updateNotice = output.startUpdateNotice(installGlobally, selectedSkills);
   const cwd = process.cwd();
@@ -394,7 +369,6 @@ export async function handleWellKnownSkills(
     }
   );
 
-  // Build installation summary and check for overwrites / category directory conflicts
   const summaryItems = selectedSkills.map((skill) => {
     const pointer = isPack ? getPackSkillPointer(skill) : null;
     const extra: string[] = [];
@@ -418,10 +392,7 @@ export async function handleWellKnownSkills(
   const createMissingAgentRoot = (agent: AgentType) =>
     chosen.explicit || explicitlySelected.has(agent);
 
-  // Public skills in skills.sh packs install from their original repo, so
-  // updates, lock entries, and install counts follow the real skill. Anything
-  // that fails there still installs from the pack's own copy below. A renamed
-  // skill always installs from the pack's copy.
+  // Install unrenamed skills.sh pack pointers from their upstream repo; fall back to pack copy on mismatch/error.
   if (isPack && renamedFrom === undefined) {
     const installedFromSource = await installPackPointerSkills(selectedSkills, {
       targets: installTargets,
@@ -446,7 +417,6 @@ export async function handleWellKnownSkills(
     }
   }
 
-  // Kick off privacy check early so it runs in parallel with installation
   const sourceIdentifier = wellKnownProvider.getSourceIdentifier(url);
   const wellKnownPrivacyPromise = pipeline.isSourcePrivate(sourceIdentifier).catch(() => null);
 
@@ -479,7 +449,6 @@ export async function handleWellKnownSkills(
     resolved: emptyResolved,
   };
 
-  // Privacy promise was started before installation — should be resolved by now
   await pipeline.trackSourceInstall(wellKnownSource, sourceSkills, {
     agents: targetAgents,
     global: installGlobally,
@@ -488,26 +457,29 @@ export async function handleWellKnownSkills(
   });
 
   if (successful.length > 0) {
-    if (installGlobally) {
-      // Add to skill lock file for update tracking (only for global installs)
-      const installedWellKnown = sourceSkills
-        .filter((skill) => successfulSkillNames.has(skill.name))
-        .map((skill) => ({ skill, hash: '' }));
-      await pipeline.recordGlobalWellKnownLock(url, installedWellKnown, {
-        ...lockedInstallMode,
-        onWriteFailure: pipeline.createLockWriteFailureHandler(getSkillLockPath()),
-      });
-    } else {
-      // Add to local lock file for project-scoped installs
-      const writtenResults = successful.filter((result) => !result.skipped || result.canonicalPath);
-      const installed = await pipeline.collectInstalled(sourceSkills, writtenResults);
-      await pipeline.recordProjectLock(wellKnownSource, installed, undefined, {
-        cwd,
-        ...lockedInstallMode,
-        onWriteFailure: pipeline.createLockWriteFailureHandler(getLocalLockPath(cwd)),
-      });
-      // Update .gitignore for project-scoped installs when --gitignore or config `gitignore: always` is set
-      if (shouldUpdateGitignore) await output.applyResultsGitignore(cwd, successful);
+    if (writeLockfile) {
+      if (installGlobally) {
+        const installedWellKnown = sourceSkills
+          .filter((skill) => successfulSkillNames.has(skill.name))
+          .map((skill) => ({ skill, hash: '' }));
+        await pipeline.recordGlobalWellKnownLock(url, installedWellKnown, {
+          ...lockedInstallMode,
+          onWriteFailure: pipeline.createLockWriteFailureHandler(getSkillLockPath()),
+        });
+      } else {
+        const writtenResults = successful.filter(
+          (result) => !result.skipped || result.canonicalPath
+        );
+        const installed = await pipeline.collectInstalled(sourceSkills, writtenResults);
+        await pipeline.recordProjectLock(wellKnownSource, installed, undefined, {
+          cwd,
+          ...lockedInstallMode,
+          onWriteFailure: pipeline.createLockWriteFailureHandler(getLocalLockPath(cwd)),
+        });
+      }
+    }
+    if (shouldUpdateGitignore && !installGlobally) {
+      await output.applyResultsGitignore(cwd, successful);
     }
   }
 

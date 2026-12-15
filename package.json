@@ -1,6 +1,6 @@
 {
   "name": "skills",
-  "version": "1.10.1",
+  "version": "1.11.0",
   "description": "The open agent skills ecosystem",
   "type": "module",
   "exports": {
