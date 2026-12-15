@@ -19,10 +19,6 @@ function isGenericGitOrGitLab(sourceType?: string): boolean {
   return sourceType === 'git' || sourceType === 'gitlab';
 }
 
-/**
- * Derive the skill's folder path from a SKILL.md-terminated skillPath.
- * Returns '' when the skill lives at the repo root.
- */
 function deriveSkillFolder(skillPath: string): string {
   return skillPath
     .replace(/\\/g, '/')
@@ -31,14 +27,7 @@ function deriveSkillFolder(skillPath: string): string {
     .replace(/\/$/, '');
 }
 
-/**
- * Whether a skill folder can be safely appended to the given source as a
- * subpath. Only true for sources the source-parser can resolve as a
- * GitHub/GitLab tree URL — owner/repo shorthand or an HTTPS URL on those
- * hosts. Full SSH URLs (`git@host:owner/repo.git` or `ssh://...`) and generic Git URLs
- * (anything ending in `.git`, or hosts other than github.com/gitlab.com)
- * cannot have a subpath appended without producing an unclonable URL.
- */
+/** True for GitHub/GitLab shorthand or HTTPS URLs that accept an appended subpath (false for SSH/`.git`/other hosts). */
 function supportsAppendedSubpath(source: string): boolean {
   if (/^(?:git@|ssh:\/\/)/.test(source) || source.endsWith('.git')) return false;
   if (/^https?:\/\//.test(source)) {
@@ -73,7 +62,6 @@ function normalizeGitHubSource(source: string, allowShorthand = true): string | 
   return GITHUB_FULL_NAME.test(repoName) ? repoName.toLowerCase() : undefined;
 }
 
-/** Match a source without replacing the repository URL or ref in the lock. */
 export function matchesUpdateSource(
   entry: Partial<UpdateSourceEntry> & { sourceBaseUrl?: string },
   source?: string
@@ -81,8 +69,7 @@ export function matchesUpdateSource(
   if (source === undefined) return true;
   if (source === entry.sourceUrl || source === entry.sourceBaseUrl) return true;
 
-  // Older generic Git and GitLab locks could record an ambiguous owner/repo
-  // in `source`. Match those entries using the original full URL instead.
+  // Match legacy generic Git/GitLab shorthand entries via `sourceUrl`.
   const isAmbiguous = isGenericGitOrGitLab(entry.sourceType) && isBareShorthand(source);
   if (!isAmbiguous && source === entry.source) return true;
 
@@ -109,7 +96,6 @@ export function formatSourceInput(sourceUrl: string, ref?: string): string {
   return ref ? `${sourceUrl}#${ref}` : sourceUrl;
 }
 
-/** Compare the two checked revisions, even if the upstream branch has since moved. */
 export function buildGitHubCompareUrl(
   cloneSource: string,
   installed?: string,
@@ -130,9 +116,7 @@ export function buildGitHubCompareUrl(
 
 function getLocalSource(entry: LocalUpdateSourceEntry): string | null {
   if (entry.sourceUrl) return entry.sourceUrl;
-  // Older project locks normalized both generic Git and GitLab sources to an
-  // owner/repo shorthand. Without the original URL, treating either one as a
-  // source would incorrectly redirect the operation to GitHub.
+  // Reject legacy generic Git/GitLab shorthand without `sourceUrl` so it cannot redirect to GitHub.
   if (isGenericGitOrGitLab(entry.sourceType) && isBareShorthand(entry.source)) {
     return null;
   }
@@ -159,7 +143,6 @@ function formatSourceWithPath(
   return formatSourceInput(folder ? `${source}/${folder}` : source, ref);
 }
 
-/** Build a cloneable repository URL for project update source checks. */
 export function buildLocalCloneSource(entry: LocalUpdateSourceEntry): string | null {
   const source = getLocalSource(entry);
   if (!source) return null;
@@ -175,32 +158,18 @@ export function shouldUseFullDepthForUpdate(entry: LocalUpdateSourceEntry): bool
   return source !== null && !supportsAppendedSubpath(source);
 }
 
-/**
- * The locked skill folder to discover from when the install source cannot
- * carry it (generic Git and SSH URLs). The whole repository is cloned, so the
- * folder is applied after cloning instead, and a same-name mirror elsewhere in
- * the repository is never picked up.
- */
+/** Locked skill folder applied post-clone for generic Git/SSH sources that cannot embed a subpath. */
 export function lockedSubpathForUpdate(entry: LocalUpdateSourceEntry): string | undefined {
   if (!entry.skillPath || !shouldUseFullDepthForUpdate(entry)) return undefined;
   return deriveSkillFolder(entry.skillPath) || undefined;
 }
 
-/**
- * Build the source argument for `skills add` during update.
- * Uses shorthand form for path-targeted updates to avoid branch/path ambiguity.
- */
 export function buildUpdateInstallSource(entry: UpdateSourceEntry): string | null {
   const source = getSourceForEntry(entry, !entry.skillPath);
   return formatSourceWithPath(source, entry.skillPath, entry.ref);
 }
 
-/**
- * Build the source argument for `skills add` during project-level update.
- * Returns null for legacy generic-Git or GitLab lock entries whose source was
- * normalized to an ambiguous owner/repo shorthand. Those entries lack the
- * original host, so reinterpreting them as GitHub would be unsafe.
- */
+/** Build update source for project locks; returns `null` for ambiguous legacy Git/GitLab shorthand without host. */
 export function buildLocalUpdateSource(entry: LocalUpdateSourceEntry): string | null {
   return formatSourceWithPath(getLocalSource(entry), entry.skillPath, entry.ref);
 }

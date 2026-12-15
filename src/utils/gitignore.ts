@@ -7,11 +7,8 @@ export const GITIGNORE_END_MARKER = '# skills:end';
 export type GitignoreMode = 'auto' | 'always' | 'never';
 
 export interface ManagedBlock {
-  /** 0-based line index of GITIGNORE_START_MARKER */
   startLine: number;
-  /** 0-based line index of GITIGNORE_END_MARKER */
   endLine: number;
-  /** Entries inside the managed block (trimmed, non-empty, non-comment lines) */
   entries: string[];
 }
 
@@ -22,9 +19,8 @@ export interface GitignoreRule {
 }
 
 export interface SyncedSkillPath {
-  /** POSIX path relative to cwd, without leading or trailing slash (e.g. `.agents/skills/helper`). */
   relPath: string;
-  /** Whether the path is a real directory on disk (false for symlinks or unknown teammate paths). */
+  /** True for real dirs on disk (false for symlinks or unknown teammate paths). */
   isDir: boolean;
 }
 
@@ -34,7 +30,7 @@ export interface UpdateSyncGitignoreResult {
   removed: string[];
 }
 
-// Synthetic sibling name used to probe whether a negated path sits inside an ignored parent dir.
+// Synthetic sibling name to probe whether a parent dir ignores siblings.
 const PROBE_NAME = 'x7f3a9c2e';
 
 const toPosix = (filePath: string) => filePath.split(sep).join('/');
@@ -58,16 +54,12 @@ function trimTrailingBlankLines(lines: string[]): string[] {
   return lines;
 }
 
-// Prefer `false` (symlink/conservative) if seen with both values; in practice each path appears once.
 function addCandidate(candidates: Map<string, boolean>, relPath: string, isDir: boolean): void {
   const existing = candidates.get(relPath);
   candidates.set(relPath, existing === undefined ? isDir : existing && isDir);
 }
 
-/**
- * Walk up from `cwd` looking for `.git` (a directory in standard repos or a file
- * in worktrees/submodules). Returns the repository root or `null`.
- */
+/** Find repo root containing `.git` dir or worktree/submodule file. */
 export function findGitRoot(cwd: string): string | null {
   let dir = resolve(cwd);
   while (true) {
@@ -86,10 +78,6 @@ function splitLines(content: string): { lines: string[]; eol: '\n' | '\r\n' } {
   return { lines, eol };
 }
 
-/**
- * Locate the `# skills:start` ... `# skills:end` managed section in `lines`.
- * Returns `'malformed'` if a start marker has no matching end marker after it.
- */
 export function findManagedBlock(lines: readonly string[]): ManagedBlock | 'malformed' | null {
   const startLine = lines.findIndex((line) => line.trim() === GITIGNORE_START_MARKER);
   if (startLine === -1) return null;
@@ -104,10 +92,6 @@ export function findManagedBlock(lines: readonly string[]): ManagedBlock | 'malf
   return { startLine, endLine, entries };
 }
 
-/**
- * Return `.gitignore` content with our managed block removed so user rules can
- * be evaluated without matching entries that `skills` itself wrote.
- */
 export function stripManagedBlock(content: string): string {
   const { lines, eol } = splitLines(content);
   const block = findManagedBlock(lines);
@@ -115,12 +99,7 @@ export function stripManagedBlock(content: string): string {
   return [...lines.slice(0, block.startLine), ...lines.slice(block.endLine + 1)].join(eol);
 }
 
-/**
- * Compute updated `.gitignore` content for `entries`.
- * - Returns `null` when no `.gitignore` exists and `entries` is empty, or when
- *   an existing `# skills:start` marker has no matching `# skills:end`.
- * - Preserves existing line endings and content outside the managed block.
- */
+/** Update managed `.gitignore` block preserving surrounding content and line endings; `null` if unchanged/malformed. */
 export function updateManagedBlock(
   existingContent: string | null,
   entries: readonly string[]
@@ -145,7 +124,6 @@ export function updateManagedBlock(
       return formatLines([...before, ...managedBlock, ...after]);
     }
 
-    // Remove the managed block and clean up adjacent separator blank lines.
     const hasBefore = before.some((line) => line.trim().length > 0);
     const hasAfter = after.some((line) => line.trim().length > 0);
     if (!hasBefore && !hasAfter) return '';
@@ -160,7 +138,6 @@ export function updateManagedBlock(
     return formatLines([...before, ...after]);
   }
 
-  // No managed block exists yet.
   if (sorted.length === 0) return existingContent;
   const hasExistingContent = lines.some((line) => line.trim().length > 0);
   return formatLines(
@@ -180,7 +157,6 @@ function isUnescapedAt(str: string, index: number): boolean {
 
 const escapeClassChar = (char: string) => (/[\\\]^-]/.test(char) ? `\\${char}` : char);
 
-// The ASCII-only named classes git accepts inside a bracket expression.
 const POSIX_CLASSES = new Map([
   ['alnum', 'a-zA-Z0-9'],
   ['alpha', 'a-zA-Z'],
@@ -196,14 +172,7 @@ const POSIX_CLASSES = new Map([
   ['xdigit', '0-9a-fA-F'],
 ]);
 
-/**
- * Convert the bracket expression starting at `start` into a RegExp fragment,
- * or `null` when it is unclosed or names an unknown POSIX class (both of which
- * cause git to reject the whole pattern). Its body is re-emitted item by item
- * because glob and RegExp classes disagree: a leading `]` is literal, `\x` is
- * always the literal `x`, `[:name:]` is a named class, and a range that runs
- * backwards matches only its first character instead of being an error.
- */
+/** Convert gitignore bracket expression to RegExp (`null` if unclosed or unknown POSIX class); handles literal leading `]`, `\x`, `[:class:]`, and reversed ranges. */
 function bracketToRegex(pattern: string, start: number): { regex: string; end: number } | null {
   const negated = pattern[start + 1] === '!' || pattern[start + 1] === '^';
   let cursor = start + 1 + (negated ? 1 : 0);
@@ -213,7 +182,7 @@ function bracketToRegex(pattern: string, start: number): { regex: string; end: n
   for (let first = true; pattern[cursor] !== ']' || first; first = false) {
     if (cursor >= pattern.length) return null;
 
-    // `[:name:]` runs up to the next `]`, which must directly follow a `:`.
+    // `[:name:]` ends at `:` followed by `]`.
     if (pattern.startsWith('[:', cursor)) {
       if (nextClose < cursor + 2) {
         nextClose = pattern.indexOf(']', cursor + 2);
@@ -243,11 +212,6 @@ function bracketToRegex(pattern: string, start: number): { regex: string; end: n
   return { regex: `(?!/)[${negated ? '^' : ''}${body}]`, end: cursor + 1 };
 }
 
-/**
- * Convert a single gitignore pattern (after `!`, trailing `/`, and leading `/`
- * stripping) into a RegExp body matching POSIX paths, or `null` if an invalid
- * bracket expression makes the pattern unmatchable.
- */
 function globToRegexBody(pattern: string): string | null {
   let result = '';
   let index = 0;
@@ -255,7 +219,7 @@ function globToRegexBody(pattern: string): string | null {
   while (index < pattern.length) {
     const atSegmentStart = index === 0 || pattern[index - 1] === '/';
 
-    // Handle `/**/`, `/**`, `**/`, and standalone `**` per gitignore(5).
+    // gitignore(5) `**` rules.
     if (atSegmentStart && pattern.slice(index) === '**') {
       result += '.*';
       index += 2;
@@ -290,7 +254,6 @@ function globToRegexBody(pattern: string): string | null {
   return result;
 }
 
-/** Compile a single `.gitignore` line into a rule, or `null` for comments, blank lines, or unmatchable patterns. */
 export function compileGitignoreRule(rawLine: string): GitignoreRule | null {
   const withoutCr = rawLine.replace(/\r$/, '');
   if (!withoutCr || withoutCr.startsWith('#')) return null;
@@ -307,8 +270,7 @@ export function compileGitignoreRule(rawLine: string): GitignoreRule | null {
   const dirOnly = line.endsWith('/') && isUnescapedAt(line, line.length - 1);
   if (dirOnly) line = line.slice(0, -1);
 
-  // Per gitignore(5): a slash at the beginning or middle anchors the pattern
-  // to the directory containing the `.gitignore` file.
+  // Leading or interior `/` anchors to the `.gitignore` directory (gitignore(5)).
   const anchored = line.includes('/');
   if (line.startsWith('/')) line = line.slice(1);
   if (!line) return null;
@@ -322,7 +284,6 @@ export function compileGitignoreRule(rawLine: string): GitignoreRule | null {
   };
 }
 
-/** Parse all active rules from `.gitignore` file text. */
 export function parseGitignoreRules(content: string): GitignoreRule[] {
   return content
     .split('\n')
@@ -332,11 +293,7 @@ export function parseGitignoreRules(content: string): GitignoreRule[] {
 
 type EvalState = 'ignored' | 'negated' | 'unmatched';
 
-/**
- * Evaluate whether paths under `cwd` are ignored by `.gitignore` files belonging
- * to the repository (from `topDir` down to each target's parent directory),
- * excluding our managed block in `cwd/.gitignore`.
- */
+/** Check user `.gitignore` rules from `topDir` down to target parent, excluding our managed block. */
 export class UserGitignoreChecker {
   private readonly topDir: string;
   private readonly resolvedCwd: string;
@@ -395,8 +352,7 @@ export class UserGitignoreChecker {
     const relFromTop = toPosix(relative(this.topDir, targetAbs));
     if (!relFromTop || relFromTop.startsWith('..')) return 'unmatched';
 
-    // 1. Check every ancestor directory from top to bottom. If any ancestor is
-    //    ignored, git will not descend into it, so the target is ignored.
+    // Git prunes ignored ancestor directories top-down.
     let current = this.topDir;
     for (const segment of relFromTop.split('/').slice(0, -1)) {
       const parentDir = current;
@@ -406,24 +362,14 @@ export class UserGitignoreChecker {
       }
     }
 
-    // 2. Check the target path itself against rules from topDir down to its parent.
     return this.evaluateAt(targetAbs, isDir, dirname(targetAbs));
   }
 
-  /**
-   * Check whether `relPath` (POSIX path relative to `cwd`) is ignored by user
-   * `.gitignore` rules, following git's top-down directory-pruning semantics.
-   */
   async isPathIgnored(relPath: string, isDir: boolean): Promise<boolean> {
     return (await this.evaluatePath(relPath, isDir)) === 'ignored';
   }
 
-  /**
-   * Check whether a synced skill path (`<dir>/<skill>`) is already covered by
-   * user `.gitignore` rules — either directly ignored, or explicitly negated
-   * inside an already-ignored target folder (e.g. `.agents/skills/*` with
-   * `!.agents/skills/<skill>`).
-   */
+  /** True if `relPath` is ignored by user rules, or negated inside an ignored target folder (e.g. `.agents/skills/*` + `!.agents/skills/<skill>`). */
   async isCoveredByUserRules(relPath: string, isDir: boolean): Promise<boolean> {
     const state = await this.evaluatePath(relPath, isDir);
     if (state === 'ignored') return true;
@@ -435,27 +381,16 @@ export class UserGitignoreChecker {
   }
 }
 
-/**
- * Normalize a relative POSIX path into a `.gitignore` entry anchored at `cwd`,
- * without a trailing slash so git ignores both symlinks and directories.
- */
+/** Anchor relative POSIX path at `cwd` without trailing slash (matches symlinks and dirs). */
 export function formatGitignoreEntry(relPath: string): string {
   return `/${stripSlashes(relPath)}`;
 }
 
-/**
- * Extract the relative POSIX path (without leading/trailing slashes) from an
- * entry inside our managed block.
- */
 export function parseManagedEntryPath(entry: string): string {
   return stripSlashes(entry.trim());
 }
 
-/**
- * Whether any directory between `cwd` and `dirname(dest)` is itself a symlink
- * (e.g. `.claude/skills -> ../.agents/skills`). Git tracks the directory symlink
- * itself rather than paths beneath it, so entries beneath it do not belong in `.gitignore`.
- */
+/** True if an ancestor dir between `cwd` and `dest` is a symlink (git tracks the link, not children). */
 export async function hasSymlinkParentDir(dest: string, cwd: string): Promise<boolean> {
   const relParent = relative(cwd, dirname(dest));
   if (!isRelativePathInside(relParent)) return false;
@@ -469,10 +404,6 @@ export async function hasSymlinkParentDir(dest: string, cwd: string): Promise<bo
   return false;
 }
 
-/**
- * Inspect absolute paths written inside `cwd` and return normalized POSIX entries
- * for paths that actually exist on disk and do not sit beneath a symlinked parent.
- */
 export async function collectInstalledPathsForGitignore(
   cwd: string,
   paths: readonly string[]
@@ -492,7 +423,6 @@ export async function collectInstalledPathsForGitignore(
 async function reconcileManagedGitignore(options: {
   cwd: string;
   paths: readonly SyncedSkillPath[];
-  /** Return whether to keep a previously managed entry (as `isDir` boolean), or `null` to drop it. */
   decidePreviousEntry: (normalizedPath: string, stats: Stats | null) => boolean | null;
   dryRun?: boolean;
   skipWhenNoGitOrFile?: boolean;
@@ -563,12 +493,7 @@ async function reconcileManagedGitignore(options: {
   };
 }
 
-/**
- * Add installed skill paths (e.g. from `skills add --gitignore`) into the
- * `# skills:start` / `# skills:end` managed section of `cwd/.gitignore`,
- * preserving existing managed entries and skipping any path whose target folder
- * is already ignored by user `.gitignore` rules.
- */
+/** Add installed paths to the managed `.gitignore` block, skipping paths covered by user rules. */
 export function addPathsToGitignore(options: {
   cwd: string;
   paths: readonly SyncedSkillPath[];
@@ -584,24 +509,15 @@ export function addPathsToGitignore(options: {
   });
 }
 
-/** Reconcile `cwd/.gitignore` with the current set of synced skill paths. */
 export function updateSyncGitignore(options: {
   cwd: string;
   mode: GitignoreMode;
   frozen: boolean;
   dryRun: boolean;
-  /** Synced skill paths currently present (or planned under --dry-run) on disk. */
   syncedPaths: readonly SyncedSkillPath[];
-  /** Active sanitized skill names owned by sync (used to preserve teammate agent entries). */
   activeSkillNames: ReadonlySet<string>;
-  /**
-   * Skill names installed outside sync (e.g. `skills add --gitignore`) whose
-   * existing entries in the managed block should be preserved.
-   */
   preservedSkillNames?: ReadonlySet<string>;
-  /** Exact relative POSIX paths proven sync-owned and scheduled for pruning (for `--dry-run`). */
   prunedPaths?: ReadonlySet<string>;
-  /** Known project-relative skills directories (e.g. `.agents/skills`, `.claude/skills`). */
   knownSkillsDirs: ReadonlySet<string>;
 }): Promise<UpdateSyncGitignoreResult> {
   if (options.mode === 'never' || (options.mode === 'auto' && options.frozen)) {
@@ -614,24 +530,20 @@ export function updateSyncGitignore(options: {
     dryRun: options.dryRun,
     skipWhenNoGitOrFile: options.mode === 'auto',
     decidePreviousEntry: (normalizedPath, stats) => {
-      // Sync never installs outside known skills directories (e.g. Eve subagents),
-      // so never drop those entries even if a dependency ships a colliding name.
+      // Preserve entries outside known skills dirs (e.g. Eve subagents).
       if (!options.knownSkillsDirs.has(posix.dirname(normalizedPath))) {
         return stats?.isDirectory() ?? false;
       }
 
       if (stats) {
-        // Files still exist at this path on disk. In a real run, any sync-owned
-        // pruned path has already been deleted; in a dry run, drop only exact
-        // paths proven sync-owned and scheduled for pruning.
+        // In dry-run, drop paths scheduled for pruning even though they remain on disk.
         if (options.dryRun && options.prunedPaths?.has(normalizedPath)) {
           return null;
         }
         return stats.isDirectory();
       }
 
-      // Path does not exist on disk: keep teammate agent entries for skills that
-      // are still active or preserved (e.g. `skills add --gitignore`).
+      // Keep missing-on-disk teammate entries for active or preserved skills.
       const skillName = posix.basename(normalizedPath);
       const isStillRelevant =
         options.activeSkillNames.has(skillName) ||
