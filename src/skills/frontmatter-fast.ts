@@ -9,12 +9,7 @@ const YAML_NUMBER_LIKE_RE = /^[+-]?(?:\d|\.\d|0x|0o|\.inf|\.nan)/i;
 
 const BAIL = Symbol('bail');
 
-/**
- * Byte offset of the opening `---` delimiter after an optional UTF-8 BOM,
- * blank lines, and leading HTML comment blocks (`<!-- ... -->`). Uses a linear
- * scan so adversarial whitespace or unclosed comments cannot trigger regex
- * backtracking.
- */
+/** Offset of opening `---` after optional BOM, blank lines, and HTML comments (linear scan, no ReDoS). */
 export function frontmatterOffset(raw: string): number {
   let i = raw.startsWith('\uFEFF') ? 1 : 0;
   while (i < raw.length) {
@@ -94,11 +89,7 @@ function parseSimpleScalar(raw: string): string | boolean | typeof BAIL {
   return val;
 }
 
-/**
- * Conservative fast-path parser for simple flat (or 1-level nested) YAML
- * frontmatter. Returns `null` for anything that needs the full YAML parser
- * (multiline blocks, arrays, comments, escapes, numbers, flow syntax, etc.).
- */
+/** Fast path for flat/1-level scalar YAML; returns `null` to fall back to `yaml`. */
 export function tryFastParseSimpleYaml(body: string): Record<string, unknown> | null {
   if (body.includes('\t')) return null;
 
@@ -171,10 +162,7 @@ export function matchFrontmatter(raw: string): { yamlBody: string; content: stri
   return { yamlBody: match[1]!, content: match[2] ?? '' };
 }
 
-/**
- * Async frontmatter parser that avoids loading the `yaml` package on the
- * common fast path (plain/quoted scalar frontmatter).
- */
+/** Parse frontmatter without loading `yaml` on the scalar fast path. */
 export async function parseFrontmatterAsync(raw: string): Promise<{
   data: Record<string, unknown>;
   content: string;

@@ -1,14 +1,4 @@
-/**
- * Blob-based skill download utilities.
- *
- * Enables fast skill installation by fetching pre-built skill snapshots
- * from the skills.sh download API instead of cloning git repos.
- *
- * Flow:
- *   1. GitHub Trees API -> discover SKILL.md locations
- *   2. raw.githubusercontent.com -> fetch frontmatter anonymously to get skill names
- *   3. skills.sh/api/download -> fetch full file contents from cached blob
- */
+/** Fast skill install via GitHub Trees API + raw.githubusercontent.com frontmatter + skills.sh blob snapshots. */
 
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
@@ -33,16 +23,11 @@ export interface SkillDownloadResponse {
   hash: string; // skillsComputedHash
 }
 
-/**
- * A skill resolved from blob storage, carrying file contents in memory
- * instead of referencing a directory on disk.
- */
 export interface BlobSkill extends Skill {
   files: SkillSnapshotFile[];
-  /** Snapshot paths that are executable (Git mode 100755) in the repo tree. */
+  /** Executable snapshot paths (Git mode 100755). */
   executables: ReadonlySet<string>;
   snapshotHash: string;
-  /** Path of the SKILL.md within the repo (e.g., "skills/react-best-practices/SKILL.md"). */
   repoPath: string;
 }
 
@@ -51,7 +36,7 @@ export interface TreeEntry {
   type: 'blob' | 'tree';
   sha: string;
   size?: number;
-  /** Git file mode, e.g. `120000` for a symlink (passed through from the Trees API). */
+  /** Git mode from Trees API (e.g. `120000` for symlinks). */
   mode?: string;
 }
 
@@ -61,22 +46,19 @@ export interface RepoTree {
   tree: TreeEntry[];
 }
 
-/** What `GET repos/<owner>/<repo>` says about a GitHub repository. */
 export interface GitHubRepoInfo {
   private: boolean | null;
-  /** Canonical `owner/repo`, which differs from the request after a rename. */
+  /** Canonical `owner/repo` after renames. */
   fullName: string | null;
 }
 
 export interface BlobInstallResult {
-  /** Downloaded skills, which can be empty if the caller selected none. */
   skills: BlobSkill[];
   tree: RepoTree;
-  /** Commit whose tree the snapshots were checked against, when it could be read. */
+  /** Commit SHA verified against the snapshot tree, when available. */
   commit?: string;
 }
 
-/** Why the repo tree could not be read, so the caller can tell the user what to fix. */
 export type BlobFallbackReason = 'rate-limited' | 'tree-unavailable';
 
 export interface BlobFallback {
@@ -87,7 +69,6 @@ const DOWNLOAD_BASE_URL = process.env.SKILLS_DOWNLOAD_URL || 'https://skills.sh'
 const FETCH_TIMEOUT_MS = 10_000;
 const GH_API_MAX_BUFFER = 16 * 1024 * 1024;
 
-/** Known directories where SKILL.md files are commonly found (relative to repo root). */
 const PRIORITY_PREFIXES = [
   '',
   'skills/',
@@ -97,7 +78,7 @@ const PRIORITY_PREFIXES = [
   ...AGENT_PROJECT_SKILL_DIRS.map((dir) => `${dir}/`),
 ];
 
-// Repos that self-host their downloads on the blob fast-path.
+// Self-hosted blob fast-path repos.
 export const BLOB_ALLOWED_REPOS: Record<string, { downloadUrl: (slug: string) => string }> = {
   'zapier/connectors': {
     downloadUrl: (slug) =>
@@ -105,10 +86,7 @@ export const BLOB_ALLOWED_REPOS: Record<string, { downloadUrl: (slug: string) =>
   },
 };
 
-/**
- * Convert a skill name to a URL-safe slug.
- * Must match the server-side toSkillSlug() exactly.
- */
+/** URL-safe skill slug; must match server-side `toSkillSlug()`. */
 export function toSkillSlug(name: string): string {
   return name
     .toLowerCase()
@@ -118,12 +96,7 @@ export function toSkillSlug(name: string): string {
     .replace(/^-|-$/g, '');
 }
 
-/**
- * Within-process memos:
- * - Once the GitHub API rate-limits this IP, skip straight to auth fallback
- *   instead of burning round trips on requests guaranteed to 403.
- * - Once `gh` returns ENOENT, stop spawning it for the rest of the process.
- */
+/** Process memos: skip unauth API after IP rate limit, and stop spawning `gh` after ENOENT. */
 let _rateLimitedThisSession = false;
 let _ghCliUnavailable = false;
 
@@ -182,12 +155,10 @@ async function fetchGitHubApi<T>(
     }
   }
 
-  // GitHub signals rate-limit with 403 + X-RateLimit-Remaining: 0.
-  // (A bare 403 means permission denied, which is not retryable here.)
+  // Rate limit is 403 + X-RateLimit-Remaining: 0 (bare 403 is permission denied).
   const rateLimited =
     response.status === 403 && response.headers.get('x-ratelimit-remaining') === '0';
-  // A private repo answers 401/404 to an anonymous request (GitHub hides its
-  // existence); a token may turn that into a 200. See issue #1318.
+  // Private repos return 401/404 unauthenticated; retry with auth (#1318).
   const authRetryable = response.status === 401 || response.status === 404;
   return { value: null, rateLimited, authRetryable };
 }
@@ -233,19 +204,12 @@ async function fetchGitHubApiWithAvailableAuth<T>(
         _ghCliUnavailable = true;
         return null;
       }
-      // Try the next candidate endpoint, then let the caller fall back to clone.
     }
   }
   return null;
 }
 
-/**
- * GET the first target endpoint that answers, using lazy authentication:
- * unauthenticated first (60 req/hr per IP), retrying with an explicit token or
- * `gh api` (without exporting its stored credential) only on rate-limit 403 or
- * private-repo 401/404. A bare permission-denied 403 is not retried.
- * See issues #523 and #1318.
- */
+/** GET first responding endpoint: unauth first, then token or `gh api` on rate-limit 403 or private-repo 401/404 (#523, #1318). */
 async function fetchFirstGitHubApi<T>(
   ownerRepo: string,
   targets: ApiTarget<T>[],
@@ -263,8 +227,7 @@ async function fetchFirstGitHubApi<T>(
     const result = await fetchGitHubApi(endpoint, null, parse, host);
     if (result.value) return result.value;
     if (result.rateLimited) {
-      // Remember an IP-level rate limit so later calls skip the unauth pass.
-      // A private-repo 404 is per-repo, not per-IP, so it must not set this flag.
+      // Memoize IP-level rate limit (do not set on per-repo 404).
       _rateLimitedThisSession = true;
       return (await fetchGitHubApiWithAvailableAuth(targets, host, getToken)) ?? unanswered;
     }
@@ -275,10 +238,6 @@ async function fetchFirstGitHubApi<T>(
   return unanswered;
 }
 
-/**
- * Fetch a GitHub.com repository's visibility and canonical name.
- * Uses the same lazy authentication as fetchRepoTree.
- */
 export function fetchRepoInfo(
   ownerRepo: string,
   getToken?: () => string | null
@@ -303,10 +262,7 @@ export function fetchRepoInfo(
   );
 }
 
-/**
- * Fetch the full recursive tree for a GitHub repo.
- * Tries branches in order: ref (if specified), then HEAD, main, and master.
- */
+/** Fetch recursive GitHub repo tree, trying ref -> HEAD -> main -> master. */
 export function fetchRepoTree(
   ownerRepo: string,
   ref?: string,
@@ -326,18 +282,14 @@ export function fetchRepoTree(
   return fetchFirstGitHubApi(ownerRepo, targets, host, getToken);
 }
 
-/**
- * The commit at the tip of `tree.branch`, when it is still the commit `tree` was read from.
- * Null when it cannot be read or the branch has moved since `tree` was fetched,
- * so a recorded commit always matches the files that were installed.
- */
+/** Tip commit of `tree.branch` if it still matches `tree.sha`, else `null`. */
 export function fetchTreeCommit(
   ownerRepo: string,
   tree: RepoTree,
   getToken?: () => string | null,
   host: string = getGitHubHost()
 ): Promise<string | null> {
-  // The list endpoint omits per-file stats, unlike `commits/<ref>`.
+  // List endpoint omits per-file stats (lighter than `commits/<ref>`).
   const branchQuery = tree.branch === 'HEAD' ? '' : `&sha=${encodeURIComponent(tree.branch)}`;
   const parseCommit = (data: unknown): string | null => {
     const latest = (Array.isArray(data) ? data[0] : null) as {
@@ -346,7 +298,7 @@ export function fetchTreeCommit(
     } | null;
     const sha = latest?.sha;
     if (typeof sha !== 'string' || !/^[0-9a-f]{40}$/i.test(sha)) return null;
-    // Asked for a branch, the Trees API answers with the commit's SHA, not the root tree's.
+    // Trees API returns the commit SHA (not root tree SHA) for branch lookups.
     const matchesTree = sha === tree.sha || latest?.commit?.tree?.sha === tree.sha;
     return matchesTree ? sha.toLowerCase() : null;
   };
@@ -358,7 +310,6 @@ export function fetchTreeCommit(
   );
 }
 
-/** Extract the folder hash (tree SHA) for a specific skill path from a repo tree. */
 export function getSkillFolderHashFromTree(tree: RepoTree, skillPath: string): string | null {
   const folderPath = skillPath
     .replace(/\\/g, '/')
@@ -369,9 +320,7 @@ export function getSkillFolderHashFromTree(tree: RepoTree, skillPath: string): s
   const exact = tree.tree.find((entry) => entry.type === 'tree' && entry.path === folderPath);
   if (exact) return exact.sha;
 
-  // Locks written before skill discovery preserved on-disk casing can hold a
-  // differently-cased folder path (`skills/x` for a repo's `Skills/x`). Fall
-  // back to a unique case-insensitive match so those skills stay trackable.
+  // Fall back to a unique case-insensitive match for older lock paths with wrong casing.
   const lowerFolderPath = folderPath.toLowerCase();
   const matches = tree.tree.filter(
     (entry) => entry.type === 'tree' && entry.path.toLowerCase() === lowerFolderPath
@@ -379,11 +328,7 @@ export function getSkillFolderHashFromTree(tree: RepoTree, skillPath: string): s
   return matches.length === 1 ? matches[0]!.sha : null;
 }
 
-/**
- * Find all SKILL.md file paths in a repo tree, applying the same priority
- * directory logic as discoverSkills(). `extraContainers` are additional container
- * dirs relative to the search root (e.g. from skills.sh.json `paths`).
- */
+/** Find SKILL.md paths in a repo tree mirroring `discoverSkills()` priority and `skills.sh.json` containers. */
 export function findSkillMdPaths(
   tree: RepoTree,
   subpath?: string,
@@ -406,8 +351,7 @@ export function findSkillMdPaths(
   const extraPrefixes = new Set(
     extraContainers.map((dir) => `${dir}/`).filter((prefix) => !PRIORITY_PREFIXES.includes(prefix))
   );
-  // A subpath that is itself a `skills` dir (without its own `skills/` subdir)
-  // is walked as a container, matching discoverSkills().
+  // Treat a `skills` subpath as a container unless it contains `skills/`, matching `discoverSkills()`.
   const subpathIsContainer =
     (subpathPrefix === 'skills/' || subpathPrefix.endsWith('/skills/')) &&
     !tree.tree.some((entry) => entry.path.startsWith(`${subpathPrefix}skills/`));
@@ -415,7 +359,6 @@ export function findSkillMdPaths(
   for (const priorityPrefix of [...PRIORITY_PREFIXES, ...extraPrefixes]) {
     const fullPrefix = subpathPrefix + priorityPrefix;
     const isContainer = priorityPrefix !== '' || subpathIsContainer;
-    // Declared containers only search their children, like the disk walk.
     const isExtraContainer = extraPrefixes.has(priorityPrefix);
 
     for (const skillMdPath of filteredPaths) {
@@ -431,8 +374,7 @@ export function findSkillMdPaths(
         parts.length >= 3 &&
         parts.length <= DEFAULT_SKILL_CONTAINER_DEPTH + 1
       ) {
-        // Catalog-layout nesting under a known container (e.g., skills/<category>/<skill>/SKILL.md).
-        // Skip if an ancestor dir already has its own SKILL.md or any segment is an ignored directory.
+        // Skip catalog entries shadowed by an ancestor SKILL.md or inside ignored dirs.
         const skillDirs = parts.slice(0, -1);
         const hasAncestorSkill = skillDirs.slice(0, -1).some((_, index) => {
           const ancestorPath = skillDirs.slice(0, index + 1).join('/');
@@ -446,7 +388,7 @@ export function findSkillMdPaths(
   }
 
   if (found.size > 0) return [...found];
-  // Fallback: return all SKILL.md files up to 5 levels deep (5 dirs + SKILL.md itself).
+  // Fallback: SKILL.md up to depth 5.
   return filteredPaths.filter((path) => path.split('/').length <= 6);
 }
 
@@ -499,22 +441,17 @@ function hasCurrentSnapshot(
       .map((entry) => [entry.path.slice(folderPrefix.length), entry.sha])
   );
 
-  // Root skills install only SKILL.md; nested skills need every installable blob.
   const requiredPaths = folderPath
     ? [...treeBlobs.keys()].filter((path) => !isExcludedPath(path))
     : [skillMdPath];
   const snapshotPaths = new Set(files.map((file) => file.path));
   if (!requiredPaths.every((path) => snapshotPaths.has(path))) return false;
 
-  // A complete snapshot can still lag behind the tree used for update tracking.
-  // Compare every installed file's Git blob SHA, including files deleted upstream.
+  // Verify every installed file's Git blob SHA against the tree to catch stale snapshots.
   return files.every((file) => treeBlobs.get(file.path) === gitBlobSha(file.contents));
 }
 
-/**
- * Attempt to resolve skills from a GitHub repo via the blob fast path instead of cloning.
- * Returns null when the caller should fall back to git clone.
- */
+/** Resolve skills via the blob fast path; returns `null` to fall back to git clone. */
 export async function tryBlobInstall(
   ownerRepo: string,
   options: {
@@ -528,12 +465,10 @@ export async function tryBlobInstall(
     onFallback?: (fallback: BlobFallback) => void;
   } = {}
 ): Promise<BlobInstallResult | null> {
-  // Snapshot downloads are keyed only by owner, repository, and skill slug. They
-  // are not bound to the requested ref, so an explicit ref must use git clone.
+  // Snapshots are not ref-bound, so pinned refs must clone.
   if (options.ref !== undefined || !GITHUB_FULL_NAME.test(ownerRepo)) return null;
 
-  // 1. Fetch the full repo tree. The blob path serves github.com repositories only,
-  // so GH_HOST must not decide where the API request or its token goes.
+  // Blob fast path targets github.com only; ignore GH_HOST.
   const tree = await fetchRepoTree(ownerRepo, options.ref, options.getToken, 'github.com');
   if (!tree) {
     options.onFallback?.({
@@ -542,8 +477,7 @@ export async function tryBlobInstall(
     return null;
   }
 
-  // 2. Discover SKILL.md paths, including container dirs declared in skills.sh.json.
-  // Checking the tree first avoids an extra request when the repo has no config file.
+  // Check tree before fetching skills.sh.json to avoid wasted requests.
   let trimmedSubpath = '';
   if (options.subpath) {
     let end = options.subpath.length;
@@ -560,7 +494,6 @@ export async function tryBlobInstall(
   let skillMdPaths = findSkillMdPaths(tree, options.subpath, extraContainers);
   if (skillMdPaths.length === 0) return null;
 
-  // 3. Narrow down by folder name when a skill filter (owner/repo@skill) is set.
   const filterSlug = options.skillFilter ? toSkillSlug(options.skillFilter) : null;
   if (filterSlug) {
     const matchedByFolder = skillMdPaths.filter((path) => {
@@ -570,10 +503,8 @@ export async function tryBlobInstall(
     if (matchedByFolder.length > 0) skillMdPaths = matchedByFolder;
   }
 
-  // 4. Fetch SKILL.md content anonymously from raw.githubusercontent.com in parallel.
-  // Do not contact skills.sh before this succeeds: an authenticated tree fetch can
-  // resolve a private repo, and the anonymous raw fetch prevents leaking private
-  // repo/skill identifiers to skills.sh.
+  // Fetch SKILL.md unauthenticated from raw.githubusercontent.com before contacting skills.sh
+  // so private repos resolved via auth tree fetches never leak identifiers.
   const rawFetches = await Promise.all(
     skillMdPaths.map(async (mdPath) => ({
       mdPath,
@@ -581,8 +512,7 @@ export async function tryBlobInstall(
     }))
   );
 
-  // Selection depends on every name in the tree. Missing or stale metadata
-  // could turn a literal exclusion into a glob and silently skip another skill.
+  // Require complete metadata before selection so literal exclusions cannot misbehave.
   if (options.selectSkills) {
     const hashes = new Map(tree.tree.map((entry) => [entry.path, entry.sha]));
     if (
@@ -632,8 +562,6 @@ export async function tryBlobInstall(
     if (matchedByName.length > 0) filteredSkills = matchedByName;
   }
 
-  // 5. Fetch full snapshots from skills.sh download API in parallel,
-  // overlapped with resolving the tree's commit SHA.
   const source = ownerRepo.toLowerCase();
   const downloadPromises = filteredSkills.map(async (skill) => ({
     skill,
@@ -644,20 +572,18 @@ export async function tryBlobInstall(
   );
   const downloads = await Promise.all(downloadPromises);
 
-  // If ANY download failed, fall back to clone — we don't do partial blob installs.
+  // Fall back to clone on any failed download (no partial blob installs).
   if (downloads.some(({ download }) => download === null)) return null;
 
-  // 6. Convert to BlobSkill objects.
   const blobSkills: BlobSkill[] = downloads.map(({ skill, download }) => {
     const folderPath = getSkillFolderPath(skill.repoPath);
 
-    // A root-level SKILL.md means the repository root is a skill entrypoint, not that
-    // the entire repo is installable payload. Keep root skills to their SKILL.md.
+    // Root-level skills install SKILL.md only, not the whole repo.
     const files = folderPath
       ? download!.files
       : download!.files.filter((file) => file.path.toLowerCase() === 'skill.md');
 
-    // Snapshots carry no file modes, so take the executable bit from the tree.
+    // Restore executable bit from tree mode (snapshots omit modes).
     const folderPrefix = folderPath ? `${folderPath}/` : '';
     const executables = new Set(
       tree.tree
@@ -673,8 +599,7 @@ export async function tryBlobInstall(
       metadata: skill.metadata,
       files,
       executables,
-      // Hash locally rather than trusting download.hash, so the lock records the
-      // same computedHash a clone install of this skill would.
+      // Compute hash locally so lock entries match git-clone installs.
       snapshotHash: hashSkillFiles(
         files
           .filter((file) => !isExcludedPath(file.path))
@@ -684,8 +609,7 @@ export async function tryBlobInstall(
     };
   });
 
-  // A successful response can still be incomplete or stale. Only install bytes
-  // that match the tree used for update tracking; otherwise use the clone path.
+  // Fall back to clone if snapshot bytes lag behind the repo tree.
   const allCurrent = blobSkills.every((skill) =>
     hasCurrentSnapshot(tree, skill.repoPath, skill.files)
   );

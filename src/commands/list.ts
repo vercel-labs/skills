@@ -18,7 +18,6 @@ interface ListOptions {
   noConfig?: boolean;
 }
 
-/** ` (renamed from <name>)` for a skill installed under another name, else empty. */
 function renamedLabel(entry: ListLockEntry | undefined): string {
   return entry?.skillName
     ? ` ${DIM}(renamed from ${sanitizeMetadata(entry.skillName)})${RESET}`
@@ -37,7 +36,6 @@ export function parseListOptions(args: string[]): ListOptions {
   return { global, json: values.json, agent: values.agent, noConfig: values['no-config'] };
 }
 
-/** Listing is read-only, so an unusable lock only costs source info. */
 async function readLockOrWarn(
   read: () => Promise<{ skills: Record<string, ListLockEntry> }>
 ): Promise<Record<string, ListLockEntry>> {
@@ -58,7 +56,6 @@ async function readLockOrWarn(
 export async function runList(args: string[], config?: SkillsConfig): Promise<void> {
   const options = parseListOptions(args);
 
-  // Default to project (or global when configured), overridden by -g / -p
   const isGlobal = options.global ?? config?.scope === 'global';
 
   let agentFilter: AgentType[] | undefined;
@@ -85,7 +82,6 @@ export async function runList(args: string[], config?: SkillsConfig): Promise<vo
     statusOf,
   } = await getSkillListState(installedSkills, lockedSkills, cwd, agentFilter !== undefined);
 
-  // JSON output mode: structured, no ANSI, untruncated agent lists
   if (options.json) {
     const formatJsonRow = (base: object, entry: ListLockEntry | undefined, status: string) => ({
       ...base,
@@ -124,7 +120,6 @@ export async function runList(args: string[], config?: SkillsConfig): Promise<vo
     return;
   }
 
-  /** Print skills aligned to the longest name and path among them. */
   const printSkills = (skills: InstalledSkill[], indent: boolean) => {
     const prefix = indent ? '  ' : '';
     const maxNameLength = Math.max(
@@ -171,7 +166,6 @@ export async function runList(args: string[], config?: SkillsConfig): Promise<vo
     }
   }
 
-  // Groups sorted alphabetically, then the ungrouped rest; a flat list when nothing is grouped.
   const sortedGroups = Object.keys(groupedSkills).sort();
   for (const group of sortedGroups) {
     console.log(`${BOLD}${kebabToTitle(group)}${RESET}`);

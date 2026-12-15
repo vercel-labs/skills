@@ -15,7 +15,6 @@ const SOURCE_ALIASES: Record<string, string> = {
   'vercel-labs/vercel-skills': 'vercel-labs/agent-skills',
 };
 
-/** An http(s) URL split into parts. The query and fragment are dropped. */
 interface WebUrl {
   /** `scheme://authority`, userinfo and port kept; `https` when the input has no scheme. */
   origin: string;
@@ -23,10 +22,7 @@ interface WebUrl {
   host: string;
   /** Lowercase host without port or userinfo. */
   hostname: string;
-  /**
-   * Raw path segments, empty ones dropped. Unlike `new URL`, `.` and `..` stay
-   * as-is, so `sanitizeSubpath` still sees them.
-   */
+  /** Raw non-empty path segments (keeps `.` and `..` for `sanitizeSubpath`). */
   segments: string[];
 }
 
@@ -62,10 +58,7 @@ function buildParsedSource(
   };
 }
 
-/**
- * Extract owner/repo (or group/subgroup/repo for GitLab) from a parsed source
- * for lockfile tracking and telemetry. Returns null for local/download sources.
- */
+/** Extract `owner/repo` (or GitLab `group/.../repo`), or `null` for local/download sources. */
 export function getOwnerRepo(parsed: ParsedSource): string | null {
   if (parsed.type === 'local' || parsed.type === 'download') return null;
 
@@ -88,18 +81,13 @@ export function parseOwnerRepo(ownerRepo: string): { owner: string; repo: string
 const repoInfoCacheStorage = new AsyncLocalStorage<Map<string, Promise<GitHubRepoInfo | null>>>();
 const inFlightRepoInfo = new Map<string, Promise<GitHubRepoInfo | null>>();
 
-/**
- * Scope GitHub repository visibility/rename memoization to a single CLI or API
- * operation so lookups never go stale across separate operations.
- */
+/** Scope GitHub repo-info memoization to one operation. */
 export function withGitHubRepoInfoCache<T>(fn: () => Promise<T>): Promise<T> {
   return repoInfoCacheStorage.run(new Map(), fn);
 }
 
 async function loadGitHubRepoInfo(slug: string): Promise<GitHubRepoInfo | null> {
-  // Loaded lazily: blob.ts imports this module. The anonymous request falls back
-  // to GITHUB_TOKEN/GH_TOKEN or `gh api` when GitHub rate-limits this IP, so a
-  // public repo is not reported as "unknown" (which skips install telemetry).
+  // Dynamic import breaks circular dep with blob.ts; rate-limited calls fall back to auth so public repos stay identifiable.
   const [{ fetchRepoInfo }, { getGitHubToken }] = await Promise.all([
     import('./blob.ts'),
     import('../lock/global.ts'),
@@ -107,11 +95,7 @@ async function loadGitHubRepoInfo(slug: string): Promise<GitHubRepoInfo | null> 
   return fetchRepoInfo(slug, getGitHubToken);
 }
 
-/**
- * Look up a GitHub.com repository. `fullName` is its canonical `owner/repo`
- * (GitHub follows renames and transfers). Returns null when the repo does not
- * exist, is not visible with the available credentials, or the API is unreachable.
- */
+/** Fetch GitHub.com visibility and canonical `owner/repo` (follows renames/transfers); `null` on error or inaccessible repo. */
 export function fetchGitHubRepoInfo(owner: string, repo: string, options?: { fresh?: boolean }) {
   const slug = `${owner}/${repo}`;
   if (!GITHUB_FULL_NAME.test(slug)) return Promise.resolve(null);
@@ -129,8 +113,7 @@ export function fetchGitHubRepoInfo(owner: string, repo: string, options?: { fre
   const evict = () => {
     if (cache.get(key) === promise) cache.delete(key);
   };
-  // Outside a cache scope, only deduplicate in-flight requests. Inside one,
-  // still evict null/unknown results so transient HTTP or network errors can retry.
+  // Deduplicate in-flight calls; evict null results so transient failures can retry.
   void promise.then(
     scopedCache ? (info) => (info === null || info.private === null) && evict() : evict,
     evict
@@ -139,10 +122,7 @@ export function fetchGitHubRepoInfo(owner: string, repo: string, options?: { fre
   return promise;
 }
 
-/**
- * Check if a GitHub repository is private.
- * Returns true if private, false if public, null if unable to determine.
- */
+/** Returns `true` if private, `false` if public, `null` if unknown. */
 export async function isRepoPrivate(
   owner: string,
   repo: string,
@@ -151,10 +131,7 @@ export async function isRepoPrivate(
   return (await fetchGitHubRepoInfo(owner, repo, options))?.private ?? null;
 }
 
-/**
- * Point a GitHub.com source at its canonical `owner/repo`, keeping ref, subpath,
- * and skill filter. Returns `parsed` itself when there is nothing to change.
- */
+/** Rewrite a GitHub.com source to its canonical `owner/repo`, keeping ref/subpath/filter. */
 export function withCanonicalGitHubRepo(
   parsed: ParsedSource,
   fullName: string | null | undefined
@@ -163,13 +140,11 @@ export function withCanonicalGitHubRepo(
   return { ...parsed, url: `https://github.com/${fullName}.git` };
 }
 
-/** The GitHub API lookup for a `github` source, or null for any other source. */
 export function lookupGitHubRepo(parsed: ParsedSource) {
   const ownerRepo = parsed.type === 'github' ? parseOwnerRepo(getOwnerRepo(parsed) ?? '') : null;
   return ownerRepo ? fetchGitHubRepoInfo(ownerRepo.owner, ownerRepo.repo) : Promise.resolve(null);
 }
 
-/** Reject subpaths containing ".." segments that could escape the repository root. */
 export function sanitizeSubpath(subpath: string): string {
   if (subpath.replace(/\\/g, '/').split('/').includes('..')) {
     throw diagnostics.SKILLS_UNSAFE_SUBPATH({ subpath });
@@ -189,7 +164,6 @@ function splitWebUrl(input: string, requireScheme: boolean): WebUrl | null {
   };
 }
 
-/** `input` split into parts when its host is `host` or `www.{host}`, scheme optional. */
 function webUrlOnHost(input: string, host: string): WebUrl | null {
   const url = splitWebUrl(input, false);
   return url && (url.hostname === host || url.hostname === `www.${host}`) ? url : null;
@@ -203,11 +177,7 @@ function treeRefAndSubpath(segments: string[]): { ref: string; subpath?: string 
   };
 }
 
-/**
- * A GitHub web URL (`/owner/repo[.git][/tree/ref[/subpath]]`) on github.com or
- * an Enterprise host. Other pages under the repo (`/blob/...`, `/issues`)
- * resolve to the repo itself.
- */
+/** Parse GitHub web URLs (`/owner/repo[/tree/ref[/subpath]]`); other repo pages resolve to the repo. */
 function parseGitHubWebUrl(
   url: WebUrl,
   type: 'github' | 'git',
@@ -228,11 +198,7 @@ function parseGitHubWebUrl(
   );
 }
 
-/**
- * A GitLab web URL (`/group/sub/repo/-/tree/ref/path`). Subgroups of any depth
- * work because GitLab ends the repo path at `-`. Returns null without `/-/tree/{ref}`,
- * unless `anyPage` is set (gitlab.com).
- */
+/** Parse GitLab web URLs with nested subgroups ending at `-`; requires `/-/tree/{ref}` unless `anyPage` is set. */
 function parseGitLabWebUrl(
   url: WebUrl,
   anyPage: boolean,
@@ -256,10 +222,7 @@ function parseGitLabWebUrl(
   );
 }
 
-/**
- * Match a GitHub or GitLab repo path embedded in a proxy/mirror URL path, e.g.
- * `/github.com/owner/repo` or `/https://github.com/owner/repo/tree/main/skill`.
- */
+/** Match GitHub/GitLab repo paths embedded in a proxy/mirror URL. */
 function matchMirroredRepoPath(
   pathname: string
 ): { base: string; ref?: string; subpath?: string } | null {
@@ -281,10 +244,7 @@ function matchMirroredRepoPath(
   return { base: `${prefix}${repoPath}`, ref, subpath };
 }
 
-/**
- * Parse a proxy or mirror URL that embeds a GitHub/GitLab repo in its path.
- * Keeps the proxy host so the clone goes through it (#2079).
- */
+/** Parse proxy/mirror URL keeping the proxy host for cloning (#2079). */
 function parseMirroredRepoSource(
   input: string,
   fragmentRef?: string,
@@ -304,11 +264,7 @@ function parseMirroredRepoSource(
   return buildParsedSource('git', parsed.toString(), ref, subpath, fragmentSkillFilter);
 }
 
-/**
- * Parse Azure Repos HTTPS URLs (cloud and Server), identified by `/_git/{repo}`.
- * Query `version` supports GB (branch) and GT (tag); GC (commit) is omitted
- * because `git clone --branch` cannot check out a SHA.
- */
+/** Parse Azure Repos `/_git/{repo}` URLs; supports GB (branch) and GT (tag), skips GC (commit SHA). */
 function parseAzureReposSource(
   input: string,
   fragmentRef?: string,
@@ -387,7 +343,7 @@ function parseFragmentRef(input: string): {
 
   const inputWithoutFragment = input.slice(0, hashIndex);
   const fragment = input.slice(hashIndex + 1);
-  // Treat URL fragments as git refs only for git-like sources so generic well-known URLs are unchanged.
+  // Parse `#ref` fragments for git-like sources only.
   if (!fragment || !looksLikeGitSource(inputWithoutFragment)) {
     return { inputWithoutFragment: input };
   }
@@ -404,11 +360,7 @@ function parseFragmentRef(input: string): {
   };
 }
 
-/**
- * `owner/repo@name` selects a skill, except a version tag (`v1.2.3`, `1.2.3`, `v1.2`)
- * or full commit SHA in that position acts as a checkout pin (`owner/repo#ref`).
- * A single number like `v2` is ambiguous and stays a skill name (#2526).
- */
+/** Treat semver tags (`v1.2`, `1.2.3`) or full SHAs after `@` as ref pins; `v2` stays a skill name (#2526). */
 function isVersionPin(value: string): boolean {
   return (
     /^v?\d+(?:\.\d+)+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(value) || isCommitSha(value)
@@ -463,11 +415,7 @@ function hasExistingLocalTarget(input: string, cwd = process.cwd()): boolean {
   });
 }
 
-/**
- * Parse a source string into a structured format.
- * `githubHost` pins `owner/repo` shorthand to a host regardless of GH_HOST,
- * for inputs known to come from github.com (e.g. a public lock entry).
- */
+/** Parse a source string. `githubHost` pins shorthand regardless of `GH_HOST`. */
 export function parseSource(
   input: string,
   options: { githubHost?: string; cwd?: string } = {}
@@ -495,14 +443,12 @@ export function parseSource(
     return parseSource(`${expanded}${fragment}`);
   }
 
-  // Hosted raw files and archive/release assets must be downloaded directly,
-  // not normalized to their parent repository and cloned.
+  // Download hosted raw files and release archives instead of cloning their parent repo.
   if (isHostedArtifactUrl(input)) {
     return { type: 'download', url: input };
   }
 
-  // Explicit GitHub Enterprise URL: use generic git handling because GitHub.com
-  // API/blob fast paths target the public host.
+  // Route GitHub Enterprise URLs to generic `git` (API/blob fast paths target github.com).
   const enterpriseUrl = splitWebUrl(input, true);
   if (enterpriseUrl && enterpriseUrl.host !== 'github.com' && isGitHubHost(enterpriseUrl.host)) {
     const enterprise = parseGitHubWebUrl(enterpriseUrl, 'git', fragmentRef, fragmentSkillFilter);
@@ -523,9 +469,7 @@ export function parseSource(
     );
   }
 
-  // Web URLs are split by hand rather than with `new URL`, which would drop `..`
-  // segments before `sanitizeSubpath` sees them, and query/fragment are ignored
-  // (e.g. GitLab `?ref_type=heads`, #2122).
+  // Split web URLs without `new URL` so `..` reaches `sanitizeSubpath` and query/fragment are ignored (#2122).
   const githubUrl = webUrlOnHost(input, 'github.com');
   const gitlabComUrl = webUrlOnHost(input, 'gitlab.com');
   const gitlabUrl = gitlabComUrl
@@ -538,8 +482,7 @@ export function parseSource(
     parseAzureReposSource(input, fragmentRef, fragmentSkillFilter);
   if (matchedUrl) return matchedUrl;
 
-  // GitHub shorthand (owner/repo, owner/repo/subpath, owner/repo@skill).
-  // Enterprise shorthand uses generic `git` since GitHub.com API optimizations don't apply.
+  // GitHub shorthand (Enterprise falls back to generic `git`).
   const githubHost = options.githubHost ?? getGitHubHost();
   const shorthandType = githubHost === 'github.com' ? 'github' : 'git';
   if (!input.includes(':') && !/^[./]/.test(input)) {
@@ -572,14 +515,12 @@ export function parseSource(
     }
   }
 
-  // Well-known skills: arbitrary HTTP(S) URLs that aren't GitHub/GitLab.
-  // Callers try well-known discovery first, then fall back to direct download.
+  // Arbitrary HTTP(S) URLs: callers try well-known discovery, then direct download.
   if (isWellKnownUrl(input)) {
     return { type: 'well-known', url: input };
   }
 
-  // Bare domain (e.g. "openagreements.org"): route to well-known over HTTPS
-  // unless a matching local entry or "<input>.git" exists in cwd.
+  // Bare domain: route to HTTPS well-known unless a local path or `<input>.git` exists.
   if (isBareDomain(input) && !hasExistingLocalTarget(input, options.cwd)) {
     return { type: 'well-known', url: `https://${input}` };
   }
@@ -587,7 +528,6 @@ export function parseSource(
   return buildParsedSource('git', input, fragmentRef, undefined, fragmentSkillFilter);
 }
 
-/** An HTTP pack can select a skill for `add` with a `#@name` fragment. */
 export function parseAddSource(input: string): ParsedSource {
   const selectorMatch = input.match(/^(https?:\/\/[^#]+)#@(.*)$/s);
   if (selectorMatch) {
