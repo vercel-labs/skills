@@ -1,10 +1,8 @@
 # Creating skills
 
-[Back to the README](../README.md)
+[README](../README.md)
 
-Create a template with `npx skills init my-skill`, then edit its `SKILL.md`.
-
-Skills are directories containing a `SKILL.md` file with YAML frontmatter:
+Run `npx skills init my-skill` to scaffold a skill directory containing a `SKILL.md` file with YAML frontmatter:
 
 ```markdown
 ---
@@ -14,49 +12,41 @@ description: What this skill does and when to use it
 
 # My Skill
 
-Instructions for the agent to follow when this skill is activated.
+Instructions for the agent when this skill activates.
 
 ## When to Use
 
-Describe the scenarios where this skill should be used.
+Scenarios where the agent should load this skill.
 
 ## Steps
 
-1. First, do this
-2. Then, do that
+1. First step
+2. Second step
 ```
+
+## Frontmatter
 
 ### Required Fields
 
-- `name`: Unique identifier (lowercase, hyphens allowed)
-- `description`: Brief explanation of what the skill does
+- `name`: Unique lowercase identifier (hyphens allowed).
+- `description`: What the skill does and when to use it.
 
 ### Optional Fields
 
-- `metadata.internal`: Set to `true` to hide the skill from normal discovery. Internal skills are only visible and
-  installable when `INSTALL_INTERNAL_SKILLS=1` is set. Useful for work-in-progress skills or skills meant only for
-  internal tooling. The strings `"true"` and `"1"` also work, for metadata that must stay string-valued.
+- `metadata.internal`: Set to `true` (or `"true"` / `"1"` for string-valued metadata) to hide work-in-progress or internal skills from default discovery. Set `INSTALL_INTERNAL_SKILLS=1` to show and install them.
 
 ```markdown
 ---
 name: my-internal-skill
-description: An internal skill not shown by default
+description: Internal skill hidden by default
 metadata:
   internal: true
 ---
 ```
 
-### Skill Discovery
+## Skill Discovery
 
-The CLI searches for skills in these locations within a repository. Each
-skill container directory is walked up to three levels deep, covering flat
-layouts (`skills/<name>/SKILL.md`) and catalog layouts with one or two category
-levels (`skills/<category>/<name>/SKILL.md` or
-`skills/<category>/<category>/<name>/SKILL.md`). A `SKILL.md` discovered at a
-shallower level shadows anything nested below it. Use `--full-depth` to also
-discover `SKILL.md` files outside these container directories (e.g. under
-`examples/` or `tests/`). Passing a `skills` directory directly (e.g.
-`npx skills add ./skills`) walks it as a container too.
+`skills` walks each container directory below up to 3 levels deep, covering flat (`skills/<name>/SKILL.md`) and 1- or 2-level catalog layouts (`skills/<category>/<name>/SKILL.md`, `skills/<category>/<category>/<name>/SKILL.md`). A shallower `SKILL.md` shadows nested ones. Pass `--full-depth` to search outside container directories (such as `examples/` or `tests/`). Passing a container path (`npx skills add ./skills`) walks it with the same depth rules. When standard locations yield no skills, `skills` runs a recursive fallback search.
 
 <!-- skill-discovery:start -->
 - Root directory (if it contains `SKILL.md`)
@@ -117,9 +107,9 @@ discover `SKILL.md` files outside these container directories (e.g. under
 - `.adal/skills/`
 <!-- skill-discovery:end -->
 
-### Plugin Manifest Discovery
+## Plugin Manifest Discovery
 
-If `.claude-plugin/marketplace.json` or `.claude-plugin/plugin.json` exists, skills declared in those files are also discovered:
+`skills` reads skills declared in `.claude-plugin/marketplace.json` or `.claude-plugin/plugin.json` for [Claude Code plugin marketplace](https://code.claude.com/docs/en/plugin-marketplaces) compatibility. Manifest paths resolve at their declared depth without the 3-level container cap:
 
 ```json
 // .claude-plugin/marketplace.json
@@ -135,11 +125,9 @@ If `.claude-plugin/marketplace.json` or `.claude-plugin/plugin.json` exists, ski
 }
 ```
 
-This enables compatibility with the [Claude Code plugin marketplace](https://code.claude.com/docs/en/plugin-marketplaces) ecosystem. Skill paths declared in a manifest are searched at their declared depth and are not subject to the bounded depth-3 catalog walk described above.
+## Custom Discovery Paths
 
-### Custom Discovery Paths
-
-If your skills live somewhere else, list those directories in the `paths` field of a `skills.sh.json` file at the repository root:
+List extra container directories in `skills.sh.json` at the repository root:
 
 ```json
 {
@@ -148,6 +136,4 @@ If your skills live somewhere else, list those directories in the `paths` field 
 }
 ```
 
-Each entry is a container directory. Its subdirectories are searched the same way as `skills/`, up to three levels deep. Entries must start with `./` and point to a subdirectory of the repository; any other entries, including the repository root itself, are ignored. The CLI searches these directories along with the standard locations above. If two skills have the same name, only the first one found is kept.
-
-If no skills are found in standard locations, a recursive search is performed.
+Each entry must start with `./` and point to a repository subdirectory (`skills` ignores other entries and the repository root). `skills` walks these directories up to 3 levels deep alongside standard locations. When two skills share a name, the first match wins.

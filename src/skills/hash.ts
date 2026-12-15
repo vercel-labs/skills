@@ -3,42 +3,32 @@ import { readdir, readFile, realpath, stat } from 'fs/promises';
 import { join, relative, sep } from 'path';
 import { findCloneRoot } from '../sources/clone-marker.ts';
 
-/**
- * The content hash recorded as `computedHash` in skills-lock.json (v2).
- * The algorithm is documented in README.md ("Lock file content hash"). Change
- * it only with a lock version bump.
- */
+/** `computedHash` for skills-lock.json (v2), documented in README.md ("Lock file content hash"). Bump lock version on change. */
 
 const EXCLUDE_FILES = new Set(['metadata.json']);
 const EXCLUDE_DIRS = new Set(['.git', '__pycache__', '__pypackages__']);
 
-/** Whether the installer leaves out an entry named `name`. */
 export function isExcluded(name: string, isDirectory: boolean = false): boolean {
   return EXCLUDE_FILES.has(name) || (isDirectory && EXCLUDE_DIRS.has(name));
 }
 
-/** `isExcluded()` for a file path relative to the skill folder. */
 export function isExcludedPath(relativePath: string): boolean {
   const parts = relativePath.split(/[\\/]/).filter(Boolean);
   return parts.some((part, index) => isExcluded(part, index < parts.length - 1));
 }
 
 export interface HashedFile {
-  /** Path relative to the skill folder, `/`-separated. */
   path: string;
   content: Buffer | string;
 }
 
-/** A file is text when it has no NUL byte; text files get CRLF replaced by LF. */
+/** Replace CRLF with LF for text files (files without NUL bytes). */
 function normalizeLineEndings(content: Buffer): Buffer {
   if (content.includes(0) || !content.includes('\r\n')) return content;
   return Buffer.from(content.toString('latin1').replaceAll('\r\n', '\n'), 'latin1');
 }
 
-/**
- * Hash a skill's files: sorted by the UTF-8 bytes of their paths, each framed
- * as `path NUL length NUL content`, with CRLF turned into LF in text files.
- */
+/** SHA-256 over UTF-8 path-sorted files framed as `path NUL len NUL content` (CRLF -> LF in text). */
 export function hashSkillFiles(files: HashedFile[]): string {
   const entries = files.map((file) => ({
     path: Buffer.from(file.path.split('\\').join('/'), 'utf-8'),
@@ -59,17 +49,11 @@ export function hashSkillFiles(files: HashedFile[]): string {
   return hash.digest('hex');
 }
 
-/**
- * Hash the files the installer would write for the skill folder at `skillDir`:
- * excluded names are skipped, symlinks count as the content they point to, and
- * links that are broken, cyclic, leave `linkRoot()`, or enter a `.git` folder are
- * left out.
- */
+/** Hash installable files in `skillDir` (follows safe in-root symlinks; skips excluded, broken, cyclic, `.git`, and escaping links). */
 export async function computeSkillFolderHash(skillDir: string): Promise<string> {
   return hashSkillFiles(await collectSkillFolderFiles(skillDir));
 }
 
-/** Compute the same deterministic hash for one skill entry file. */
 export async function computeSkillFileHash(
   skillDir: string,
   skillFileName = 'SKILL.md'
@@ -78,7 +62,6 @@ export async function computeSkillFileHash(
   return hashSkillFiles([{ path: skillFileName, content }]);
 }
 
-/** The files `computeSkillFolderHash()` hashes for the skill folder at `skillDir`. */
 export async function collectSkillFolderFiles(skillDir: string): Promise<HashedFile[]> {
   const cloneRoot = await findCloneRoot(skillDir);
   const realSkillDir = await realpath(skillDir);
@@ -121,7 +104,6 @@ async function collectFiles(
       }
 
       if (isDirectory) {
-        // Thread `realDir` through non-symlink children to avoid redundant `realpath()` calls.
         await collectFiles(
           fullPath,
           childRealPath ?? join(realDir, entry.name),
@@ -141,12 +123,7 @@ export async function linkRoot(skillDir: string): Promise<string> {
   return (await findCloneRoot(skillDir)) ?? (await realpath(skillDir));
 }
 
-/**
- * Whether `target` (an absolute, symlink-resolved path) is the root itself
- * or lives inside it, outside any `.git` folder. Both arguments must already
- * be realpath-resolved so the prefix comparison is not defeated by `..`
- * segments or intermediate symlinks.
- */
+/** True if realpath-resolved `target` stays inside `root` and outside any `.git` dir. */
 export function isAllowedLinkTarget(root: string, target: string): boolean {
   if (target !== root && !target.startsWith(root + sep)) {
     return false;

@@ -218,11 +218,7 @@ async function fetchJsonWithTimeout<T>(url: string, timeoutMs: number): Promise<
   }
 }
 
-/**
- * Fetch security audit results for skills from the audit API.
- * Enriches flagged skills with provider details; returns null on error or
- * timeout so security checks remain advisory and fail-open.
- */
+/** Fetch advisory security audits from skills.sh; fails open (`null`) on error or timeout. */
 export async function fetchAuditData(
   source: string,
   skillSlugs: string[],
@@ -273,11 +269,7 @@ export async function fetchAuditData(
   return auditData;
 }
 
-/**
- * Find security audit findings for every flagged skill in `sources`.
- * Audits are only requested for repos GitHub confirms are public, once per
- * repo, and a failed request is skipped.
- */
+/** Collect flagged audits once per confirmed-public GitHub repo; skips failed requests. */
 export async function findFlaggedAudits(
   sources: Array<{ parsed: ParsedSource; skills: Skill[] }>
 ): Promise<Map<Skill, FlaggedSkillAudit>> {

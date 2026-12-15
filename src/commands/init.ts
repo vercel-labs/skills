@@ -1,5 +1,5 @@
 import { writeFileSync, existsSync, mkdirSync } from 'fs';
-import { basename, join } from 'path';
+import { basename, join, relative, sep } from 'path';
 import { stringify as stringifyYaml } from 'yaml';
 import { DIM, RESET, TEXT } from '../ui/color.ts';
 import { verifyCliArgs } from './args.ts';
@@ -9,21 +9,19 @@ export function parseInitOptions(args: string[]): { name?: string } {
   return { name: positionals[0] };
 }
 
-/** `skills init [name]`: write a SKILL.md template into the cwd or a new `<name>/` folder. */
 export function runInit(args: string[], parsed = parseInitOptions(args)): void {
   const cwd = process.cwd();
-  const hasName = parsed.name !== undefined;
-  const skillName = parsed.name || basename(cwd);
-  const skillDir = hasName ? join(cwd, skillName) : cwd;
+  const skillDir = parsed.name ? join(cwd, parsed.name) : cwd;
+  const skillName = basename(skillDir);
   const skillFile = join(skillDir, 'SKILL.md');
-  const displayPath = hasName ? `${skillName}/SKILL.md` : 'SKILL.md';
+  const displayPath = relative(cwd, skillFile).split(sep).join('/');
 
   if (existsSync(skillFile)) {
     console.log(`${TEXT}Skill already exists at ${DIM}${displayPath}${RESET}`);
     return;
   }
 
-  if (hasName) {
+  if (parsed.name) {
     mkdirSync(skillDir, { recursive: true });
   }
 

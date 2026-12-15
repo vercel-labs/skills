@@ -11,10 +11,7 @@ export function getSearchApiBase(): string {
   return base.slice(0, end) || DEFAULT_SEARCH_API_BASE;
 }
 
-// The search API requires every query term to match, so one extra word (e.g.
-// "next bundle analyzer") can hide an otherwise relevant skill. When a
-// multi-term query returns few results, retry with each term dropped and
-// append those partial matches after the exact ones.
+// Backfill sparse multi-term queries by dropping one term at a time and appending partial matches.
 const MIN_EXACT_RESULTS = 10;
 const MAX_FALLBACK_TERMS = 6;
 const MAX_MERGED_RESULTS = 25;
@@ -28,7 +25,6 @@ export interface SearchSkill {
 
 export interface RankedSearchResult {
   skills: SearchSkill[];
-  /** Number of leading results that matched every query term. */
   exactCount: number;
 }
 
