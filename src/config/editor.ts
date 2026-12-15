@@ -45,7 +45,6 @@ function parseListInput(rawValues: readonly string[]): string[] {
   return [...new Set(items)];
 }
 
-/** Parse and validate CLI value arguments for `skills config set <key> <value...>`. */
 export function parseConfigSetValue(key: ConfigKeyPath, rawValues: readonly string[]): unknown {
   if (rawValues.length === 0) {
     throw diagnostics.SKILLS_OPTION_REQUIRES_VALUE({ option: key, value: 'a value' });
@@ -249,9 +248,6 @@ function serializeDocument(doc: Document): string {
   return output.endsWith('\n') ? output : `${output}\n`;
 }
 
-/**
- * Set a single config key in `filePath`, preserving existing YAML comments and formatting.
- */
 export async function setConfigValue(
   filePath: string,
   key: string,
@@ -268,8 +264,7 @@ export async function setConfigValue(
   const pathParts = key.split('.');
 
   if (pathParts[0] === 'audit' && pathParts.length === 2) {
-    // If `audit` is currently stored as a scalar boolean (e.g. `audit: false`),
-    // expand it to a map while preserving its enabled state.
+    // Expand boolean `audit` to a map before setting nested keys.
     const existingAudit = doc.get('audit');
     if (typeof existingAudit === 'boolean') {
       doc.set('audit', doc.createNode({ enabled: existingAudit }));
@@ -281,10 +276,6 @@ export async function setConfigValue(
   return parsedValue;
 }
 
-/**
- * Remove a key from `filePath`, preserving comments and pruning empty parent maps.
- * Returns `true` if the key existed and was removed, `false` otherwise.
- */
 export async function unsetConfigValue(
   filePath: string,
   key: string,
@@ -402,7 +393,6 @@ export function buildStarterConfigTemplate(scope: 'local' | 'global'): string {
   ].join('\n');
 }
 
-/** Create a starter YAML config file at `filePath`. */
 export async function initConfigFile(
   filePath: string,
   options: { scope: 'local' | 'global'; force?: boolean }

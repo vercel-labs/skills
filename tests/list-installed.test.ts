@@ -96,7 +96,7 @@ ${skillData.description}
       vi.spyOn(agentsModule, 'detectInstalledAgents').mockResolvedValue([]);
       const created: string[] = [];
       try {
-        for (const agentType of ['claude-code', 'augment'] as const) {
+        for (const agentType of ['claude-code', 'augment', 'codex'] as const) {
           const agent = agentsModule.agents[agentType];
           const base = global ? agent.globalSkillsDir! : join(testDir, agent.skillsDir);
           const dir = join(base, `${agentType}-filter-test`);
@@ -114,10 +114,20 @@ ${skillData.description}
         });
         expect(filtered.map((skill) => skill.name)).toEqual(['claude-code-filter-test']);
         expect(filtered[0]!.agents).toEqual(['claude-code']);
+
+        // Antigravity reads .agents/skills in projects but uses its own directory globally.
+        const shared = await listInstalledSkills({
+          global,
+          cwd: testDir,
+          agentFilter: ['antigravity'],
+        });
+        expect(shared.map((skill) => skill.name)).toEqual(global ? [] : ['codex-filter-test']);
+
         const all = await listInstalledSkills({ global, cwd: testDir });
         expect(all.map((skill) => skill.name).sort()).toEqual([
           'augment-filter-test',
           'claude-code-filter-test',
+          'codex-filter-test',
         ]);
       } finally {
         for (const dir of created) await rm(dir, { recursive: true, force: true });
