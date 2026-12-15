@@ -9,8 +9,8 @@ import {
 } from '../ui/prompts.ts';
 import { pc } from '../ui/color.ts';
 import { realpathSync } from 'fs';
-import { readdir, rm, lstat, realpath } from 'fs/promises';
-import { join, relative, sep } from 'path';
+import { readdir, readlink, rm, lstat, realpath, stat } from 'fs/promises';
+import { dirname, join, relative, resolve, sep } from 'path';
 import {
   agents,
   detectInstalledAgents,
@@ -467,7 +467,7 @@ export async function removeInstalledSkills(
 
       // Keep canonicalPath if another installed agent still uses it (#287).
       const installedAgents = await detectInstalledAgents(cwd);
-      const remainingAgents = installedAgents.filter(
+      const remainingAgents = (Object.keys(agents) as AgentType[]).filter(
         (agent) => supportsScope(agent) && !targetAgents.includes(agent)
       );
       const targetsCanonical = targetAgents.some(
@@ -478,10 +478,30 @@ export async function removeInstalledSkills(
       for (const agentKey of remainingAgents) {
         const agentPath = getInstallPath(skillName, agentKey, scopeOptions);
         // Ignore other universal agents sharing canonicalPath once a targeted agent covers it (#2956).
-        if (targetsCanonical && agentPath === canonicalPath) continue;
-        if (await lstat(agentPath).catch(() => null)) {
-          keptByAgents.push(agents[agentKey].displayName);
+        const detected = installedAgents.includes(agentKey);
+        if (agentPath === canonicalPath && (targetsCanonical || !detected)) continue;
+
+        const stats = await lstat(agentPath).catch(() => null);
+        if (!stats) continue;
+        if (!detected) {
+          // Follow only distinct links that pass through the canonical entry.
+          // Two links to the same external directory do not depend on each other.
+          if (!stats.isSymbolicLink() || !(await stat(agentPath).catch(() => null))?.isDirectory())
+            continue;
+          const canonical = await resolveParentSymlinks(canonicalPath);
+          let current = await resolveParentSymlinks(agentPath);
+          if (current === canonical) continue;
+
+          const seen = new Set<string>();
+          while (current !== canonical && !seen.has(current)) {
+            seen.add(current);
+            const target = await readlink(current).catch(() => null);
+            if (!target) break;
+            current = await resolveParentSymlinks(resolve(dirname(current), target));
+          }
+          if (current !== canonical) continue;
         }
+        keptByAgents.push(agents[agentKey].displayName);
       }
 
       const isStillUsed = keptByAgents.length > 0;

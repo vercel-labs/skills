@@ -3,6 +3,7 @@ import {
   lstatSync,
   mkdirSync,
   readFileSync,
+  readlinkSync,
   renameSync,
   rmSync,
   symlinkSync,
@@ -70,8 +71,8 @@ This is a test skill.
     writeFileSync(join(testDir, 'skills-lock.json'), JSON.stringify({ version: 2, skills }));
   }
 
-  function readProjectLockKeys(): string[] {
-    return Object.keys(JSON.parse(readFileSync(join(testDir, 'skills-lock.json'), 'utf-8')).skills);
+  function readProjectSkills(cwd = testDir) {
+    return JSON.parse(readFileSync(join(cwd, 'skills-lock.json'), 'utf-8')).skills;
   }
 
   function createSymlink(skillName: string, targetDir: string) {
@@ -145,6 +146,78 @@ This is a test skill.
     });
   });
 
+  describe('targeted removal of a shared skill', () => {
+    let project: string;
+    let home: string;
+
+    beforeEach(() => {
+      project = join(testDir, 'project');
+      home = join(testDir, 'home');
+      mkdirSync(project);
+      mkdirSync(home);
+      createTestSkill('alpha', 'Test alpha', testDir);
+    });
+
+    it.each([false, true])('keeps the Claude link readable (detected: %s)', (detected) => {
+      if (detected) mkdirSync(join(home, '.claude'));
+      const env = { HOME: home };
+      const add = runCli(['add', '../alpha', '-a', 'codex', 'claude-code', '-y'], project, env);
+      expect(add.exitCode).toBe(0);
+
+      const canonical = join(project, '.agents/skills/alpha');
+      const link = join(project, '.claude/skills/alpha');
+      const content = readFileSync(join(testDir, 'alpha/SKILL.md'), 'utf8');
+      const entry = readProjectSkills(project).alpha;
+      expect(entry).toBeDefined();
+      function checkInstallation() {
+        expect(lstatSync(link).isSymbolicLink()).toBe(true);
+        if (process.platform !== 'win32')
+          expect(readlinkSync(link)).toBe('../../.agents/skills/alpha');
+        expect(readFileSync(join(link, 'SKILL.md'), 'utf8')).toBe(content);
+        expect(readFileSync(join(canonical, 'SKILL.md'), 'utf8')).toBe(content);
+      }
+      checkInstallation();
+
+      const result = runCli(['remove', 'alpha', '-a', 'codex', '-y'], project, env);
+      expect(result.exitCode).toBe(0);
+      checkInstallation();
+      expect(readProjectSkills(project).alpha).toEqual(entry);
+    });
+
+    it.each(['absent', 'directory', 'unrelated link', 'same external target'])(
+      'cleans up the last use with Claude entry %s',
+      (kind) => {
+        const env = { HOME: home };
+        expect(runCli(['add', '../alpha', '-a', 'codex', '-y'], project, env).exitCode).toBe(0);
+        const canonical = join(project, '.agents/skills/alpha');
+        expect(lstatSync(canonical).isDirectory()).toBe(true);
+        expect(readProjectSkills(project).alpha).toBeDefined();
+
+        const dir = join(project, '.claude/skills');
+        const other = join(dir, 'alpha');
+        if (kind === 'directory') createTestSkill('alpha', 'Independent', dir);
+        if (kind === 'same external target') {
+          renameSync(canonical, join(project, 'backup'));
+          symlinkSync(join(testDir, 'alpha'), canonical, 'junction');
+        }
+        if (kind === 'unrelated link' || kind === 'same external target') {
+          mkdirSync(dir, { recursive: true });
+          symlinkSync(join(testDir, 'alpha'), other, 'junction');
+        }
+        const file = join(other, 'SKILL.md');
+        const before = kind === 'absent' ? undefined : readFileSync(file, 'utf8');
+
+        expect(runCli(['remove', 'alpha', '-a', 'codex', '-y'], project, env).exitCode).toBe(0);
+        expect(lstatSync(canonical, { throwIfNoEntry: false })).toBeUndefined();
+        expect(readProjectSkills(project).alpha).toBeUndefined();
+        if (kind !== 'absent') {
+          expect(lstatSync(other).isSymbolicLink()).toBe(kind !== 'directory');
+          expect(readFileSync(file, 'utf8')).toBe(before);
+        }
+      }
+    );
+  });
+
   describe('agent filtering', () => {
     beforeEach(() => {
       createTestSkill('test-skill');
@@ -214,7 +287,7 @@ This is a test skill.
       expect(lstatSync(claudeLink, { throwIfNoEntry: false })).toBeUndefined();
       expect(existsSync(join(mineDir, 'SKILL.md'))).toBe(true);
       expect(existsSync(join(otherDir, 'SKILL.md'))).toBe(true);
-      expect(readProjectLockKeys()).toEqual([]);
+      expect(Object.keys(readProjectSkills())).toEqual([]);
     });
   });
 
