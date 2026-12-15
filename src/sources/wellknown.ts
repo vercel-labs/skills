@@ -460,7 +460,7 @@ export class WellKnownProvider implements HostProvider {
         if (!isValidSkillEntryV2(entry)) continue;
         const artifactUrl = new URL(entry.url, indexUrl).toString();
         if (!isAllowedArtifactUrl(artifactUrl, indexUrl)) continue;
-        entries.push({ version: '0.2.0', ...entry, artifactUrl, indexEntry: entry });
+        entries.push({ ...entry, version: '0.2.0', artifactUrl, indexEntry: entry });
         v2Entries.push(entry);
       }
       return entries.length > 0
@@ -480,7 +480,7 @@ export class WellKnownProvider implements HostProvider {
     for (const entry of skills) {
       if (!isValidSkillEntryV1(entry)) return null;
       v1Entries.push(entry);
-      entries.push({ version: '0.1.0', ...entry, baseUrl, wellKnownPath, indexEntry: entry });
+      entries.push({ ...entry, version: '0.1.0', baseUrl, wellKnownPath, indexEntry: entry });
     }
     return { index: { skills: v1Entries }, entries };
   }
@@ -515,8 +515,8 @@ export class WellKnownProvider implements HostProvider {
       typeof baseUrlOrEntry === 'string'
         ? legacyEntry
           ? {
-              version: '0.1.0',
               ...legacyEntry,
+              version: '0.1.0',
               baseUrl: baseUrlOrEntry,
               wellKnownPath: legacyWellKnownPath ?? WELL_KNOWN_PATHS[0],
               indexEntry: legacyEntry,
