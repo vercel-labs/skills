@@ -328,7 +328,7 @@ export async function installSkills(
               ...modeOption,
             });
           } else if (installedSkills.some((skill) => 'wellKnown' in skill)) {
-            await recordGlobalWellKnownLock(fetched.parsed.url, installed);
+            await recordGlobalWellKnownLock(fetched.parsed.url, installed, modeOption);
           } else {
             await recordGlobalLock(fetched, installedSkills, {
               ...modeOption,
