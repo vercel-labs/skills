@@ -639,7 +639,12 @@ async function trySparseClone(
       ['-C', tempDir, '--literal-pathspecs', 'ls-tree', '-r', '-z', 'HEAD', '--', ...pathSpecs],
       { ...gitOpts, env: { ...env, GIT_OPTIONAL_LOCKS: '0' } }
     );
-    const hasSymlink = treeOut.split('\0').some((entry) => entry.startsWith('120000 '));
+    const hasSymlink = treeOut.split('\0').some((entry) => {
+      if (!entry.startsWith('120000 ')) return false;
+      // Recursive ancestor pathspecs also list siblings outside the requested subtree.
+      const path = entry.slice(entry.indexOf('\t') + 1);
+      return pathSpecs.includes(path) || path.startsWith(`${subpath}/`);
+    });
 
     if (hasSymlink) {
       await execFileAsync(
@@ -653,8 +658,9 @@ async function trySparseClone(
         [...SAFE_GIT_CONFIG_ARGS, '-C', tempDir, 'sparse-checkout', 'set', '--cone', '--', subpath],
         gitOpts
       );
-      await execFileAsync('git', [...SAFE_GIT_CONFIG_ARGS, '-C', tempDir, 'checkout'], gitOpts);
     }
+    // The clone used --no-checkout, even when sparse checkout was disabled.
+    await execFileAsync('git', [...SAFE_GIT_CONFIG_ARGS, '-C', tempDir, 'checkout'], gitOpts);
     return true;
   } catch {
     await resetTempDir(tempDir);
