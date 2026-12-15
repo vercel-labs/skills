@@ -9,7 +9,6 @@ export function parseInitOptions(args: string[]): { name?: string } {
   return { name: positionals[0] };
 }
 
-/** `skills init [name]`: write a SKILL.md template into the cwd or a new `<name>/` folder. */
 export function runInit(args: string[], parsed = parseInitOptions(args)): void {
   const cwd = process.cwd();
   const hasName = parsed.name !== undefined;

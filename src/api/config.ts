@@ -161,13 +161,7 @@ function normalizeWellKnownOption(
   return { maxIndexSize: bytes };
 }
 
-/**
- * Merge settings for one call. Precedence per key: the call's options, then
- * `options.config`, then defaults (`exclude` unions `config.exclude` and
- * `options.exclude`, preserving order and deduplicating). Config files are
- * never loaded implicitly; callers can load them with `loadConfig()` and pass
- * `options.config`.
- */
+/** Merge per-call options > `options.config` > defaults (`exclude` unions both). Never reads config files on disk. */
 export function resolveConfig(options: BaseOptions & Overrides = {}): ResolvedConfig {
   const config = options.config ?? {};
   const pick = <K extends keyof Overrides>(key: K): Overrides[K] =>
@@ -228,7 +222,7 @@ function isKnownAgent(id: string): id is AgentType {
   return Object.hasOwn(agentConfigs, id);
 }
 
-/** Throw UNKNOWN_AGENT for any id that is not a supported agent. */
+/** Throw `SKILLS_INVALID_AGENTS` for any unsupported agent id. */
 export function assertKnownAgents(
   ids: readonly string[] | undefined
 ): asserts ids is readonly AgentType[] | undefined {
@@ -238,7 +232,6 @@ export function assertKnownAgents(
   }
 }
 
-/** Whether `config.agents` allows targeting `agent`. */
 export function isAgentAllowed(agent: string, config: AgentsConfig): boolean {
   if (config.include && !config.include.includes(agent)) return false;
   return !config.exclude?.includes(agent);

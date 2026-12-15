@@ -106,6 +106,16 @@ async function expectCode(promise: Promise<unknown>, code: DiagnosticCode): Prom
 }
 
 describe('diagnostics', () => {
+  it('explains that a Git repository may be missing or private (#3036)', () => {
+    const error = api.diagnostics.SKILLS_GIT_AUTH_FAILED({
+      url: 'https://github.com/owner/repo.git',
+      sshUrl: 'git@github.com:owner/repo.git',
+      host: 'github.com',
+    });
+    expect(error.message).toContain('Check the repository URL');
+    expect(error.message).toContain('private');
+  });
+
   it('keeps the deprecated isDiagnostic working', () => {
     const error = api.diagnostics.SKILLS_GIT_AUTH_FAILED({ url: 'u', host: 'h' });
     expect(api.isDiagnostic(error, 'SKILLS_GIT_CLONE_TIMEOUT', 'SKILLS_GIT_AUTH_FAILED')).toBe(
@@ -647,6 +657,45 @@ describe('symlinks', () => {
 });
 
 describe('git sources', { timeout: 30000 }, () => {
+  it('keeps the API silent when a GitHub rate limit forces a clone', async () => {
+    const sourceName = 'https://github.com/vercel-labs/agent-skills';
+    const repo = gitRepo(source);
+    const blob = await import('../src/sources/blob.ts');
+    const git = await import('../src/sources/git.ts');
+    const { cloneRepo } = git;
+    vi.spyOn(blob, 'fetchRepoInfo').mockResolvedValue(null);
+    vi.spyOn(blob, 'tryBlobInstall').mockImplementation(async (_, options) => {
+      options?.onFallback?.({ reason: 'rate-limited' });
+      return null;
+    });
+    vi.spyOn(git, 'cloneRepo').mockImplementation(() => cloneRepo(repo.url));
+    vi.stubEnv('GITHUB_TOKEN', undefined);
+    vi.stubEnv('GH_TOKEN', undefined);
+    const stdout = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+    const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+
+    try {
+      const handle = await api.resolveSource(sourceName, { cwd });
+      await handle.dispose();
+      expect(handle.source.commit).toBe(repo.sha);
+
+      const onWarning = vi.fn();
+      const result = await api.installSkills(sourceName, {
+        cwd,
+        agents: ['universal'],
+        skills: ['alpha'],
+        onWarning,
+      });
+      expect(result.installed).toMatchObject([{ skill: 'alpha' }]);
+      expect(onWarning).not.toHaveBeenCalled();
+      expect(stdout).not.toHaveBeenCalled();
+      expect(stderr).not.toHaveBeenCalled();
+    } finally {
+      vi.restoreAllMocks();
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('classifies fetch failures and keeps the original error', async () => {
     const repo = gitRepo(source);
     await expectCode(

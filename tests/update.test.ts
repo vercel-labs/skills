@@ -592,6 +592,30 @@ describe('Update Cleanup Unit Tests', () => {
         expect(out).toContain('skill-b (No skill path recorded)');
         expect(out).not.toContain('All global skills are up to date');
       });
+
+      it.each(
+        (['update', 'check'] as const).flatMap((mode) => [
+          [mode, 'cannot be fetched', () => vi.mocked(git.cloneRepo).mockRejectedValue('offline')],
+          [
+            mode,
+            'cannot be read after cloning',
+            () => vi.mocked(skills.discoverSkills).mockRejectedValue('unreadable'),
+          ],
+        ])
+      )('%s -g exits 1 when the source %s', async (mode, _title, fail) => {
+        vi.mocked(git.cloneRepo).mockResolvedValue('/tmp/repo');
+        fail();
+
+        const out = await output({ 'skill-a': checked }, () => {
+          vi.mocked(blob.fetchRepoTree).mockResolvedValue(null);
+          return runUpdate(['-g', '-y'], mode);
+        });
+
+        expect(out).toContain('Failed to check skills from owner/repo');
+        expect(out).toContain(`Failed to ${mode} 1 skill(s)`);
+        expect(out).not.toContain('All global skills are up to date');
+        expect(process.exitCode).toBe(1);
+      });
     });
   });
 
