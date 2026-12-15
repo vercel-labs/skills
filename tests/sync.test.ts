@@ -651,11 +651,12 @@ describe('sync command', () => {
       declareProject([], [{ source, skills: ['alpha', 'beta'] }]);
       expect(sync().exitCode).toBe(0);
       const file = join(canonical('alpha'), 'SKILL.md');
-      writeFileSync(file, skillMd('alpha') + 'changed');
+      const original = readFileSync(file, 'utf8');
+      writeFileSync(file, original + 'changed');
       rmSync(canonical('beta'), { recursive: true });
 
       expect(sync('--frozen-lockfile').exitCode).toBe(0);
-      expect(readFileSync(file, 'utf8')).toBe(skillMd('alpha'));
+      expect(readFileSync(file, 'utf8')).toBe(original);
       expect(existsSync(join(canonical('beta'), 'SKILL.md'))).toBe(true);
     });
 
