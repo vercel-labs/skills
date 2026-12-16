@@ -8,14 +8,21 @@ import { fileURLToPath } from 'node:url';
 import { format } from 'node:util';
 import { searchMultiselect, type SearchMultiselectOptions } from '../src/ui/search-multiselect.ts';
 import { resolveTerminalFrame, stripAnsi } from './ansi.ts';
-import { storySnapshotKey, type Story, type StoryCapture } from './types.ts';
+import { sceneSnapshotKey, type PreviewScene, type SceneCapture } from './types.ts';
 
 export const DEFAULT_COLUMNS = 100;
 export const DEFAULT_ROWS = 40;
 
-const STORYBOOK_DIR = dirname(fileURLToPath(import.meta.url));
-const REPO_ROOT = resolve(STORYBOOK_DIR, '..');
+const PREVIEW_DIR = dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = resolve(PREVIEW_DIR, '..');
 const CLI_ENTRY = join(REPO_ROOT, 'src', 'cli.ts');
+
+/**
+ * Matches Windows backslash-separated filesystem paths rooted at normalized home/project
+ * prefixes, dot-relative paths, agent dirs, or `node_modules` without touching ANSI escapes.
+ */
+const WINDOWS_PATH_PATTERN =
+  /(?:~\/project|~|\.\.?|\.agents|\.claude|\.cursor|\.windsurf|\.roo|\.kilocode|node_modules)(?:\\[^\s,)'"`\x1b]+)+/g;
 
 export type PromptKeyName =
   'up' | 'down' | 'left' | 'right' | 'space' | 'return' | 'escape' | 'backspace' | 'tab';
@@ -193,7 +200,7 @@ export function captureCli(args: string[], options: { columns?: number } = {}): 
   env.WT_SESSION = '1';
   env.COLUMNS = String(columns);
 
-  const scratch = mkdtempSync(join(tmpdir(), 'skills-storybook-cli-'));
+  const scratch = mkdtempSync(join(tmpdir(), 'skills-cli-preview-'));
   try {
     env.HOME = scratch;
     env.USERPROFILE = scratch;
@@ -391,7 +398,7 @@ export interface IsolatedWorkspace {
 export async function withIsolatedWorkspace<T>(
   fn: (workspace: IsolatedWorkspace) => Promise<T>
 ): Promise<T> {
-  const rootDir = mkdtempSync(join(tmpdir(), 'skills-storybook-ws-'));
+  const rootDir = mkdtempSync(join(tmpdir(), 'skills-cli-preview-ws-'));
   const homeDir = join(rootDir, 'home');
   const projectDir = join(rootDir, 'project');
   mkdirSync(homeDir, { recursive: true });
@@ -425,13 +432,15 @@ export async function withIsolatedWorkspace<T>(
 }
 
 /**
- * Deterministically normalize temp paths and OS separators in captured output.
+ * Deterministically normalize line endings, temp directories, and Windows path separators
+ * so snapshots stay byte-identical across Linux, macOS, and Windows.
  */
-export function normalizePaths(
+export function normalizeOutput(
   output: string,
-  replacements: ReadonlyArray<[from: string, to: string]>
+  replacements: ReadonlyArray<[from: string, to: string]> = []
 ): string {
-  let result = output;
+  let result = output.replace(/\r\n/g, '\n');
+
   // Sort longest paths first so nested paths (e.g. projectDir) replace before parent dirs.
   const sorted = [...replacements].sort((a, b) => b[0].length - a[0].length);
   for (const [from, to] of sorted) {
@@ -442,24 +451,28 @@ export function normalizePaths(
     if (posixFrom !== from) result = result.replaceAll(posixFrom, to);
     if (winFrom !== from) result = result.replaceAll(winFrom, to);
   }
+
+  // Normalize Windows backslash separators inside filesystem paths (`.\.agents\...`, `~/project\...`, etc.).
+  result = result.replace(WINDOWS_PATH_PATTERN, (match) => match.replaceAll('\\', '/'));
+
   return result;
 }
 
-export async function runStory(story: Story): Promise<StoryCapture> {
-  const columns = story.columns ?? DEFAULT_COLUMNS;
-  const raw = await story.render();
-  const ansi = resolveTerminalFrame(raw);
+export async function runScene(scene: PreviewScene): Promise<SceneCapture> {
+  const columns = scene.columns ?? DEFAULT_COLUMNS;
+  const raw = await scene.render();
+  const ansi = normalizeOutput(resolveTerminalFrame(raw));
   const text = stripAnsi(ansi);
   return {
     meta: {
-      id: story.id,
-      group: story.group,
-      title: story.title,
-      description: story.description,
+      id: scene.id,
+      group: scene.group,
+      title: scene.title,
+      description: scene.description,
       columns,
     },
     ansi,
     text,
-    snapshotKey: storySnapshotKey(story.id),
+    snapshotKey: sceneSnapshotKey(scene.id),
   };
 }

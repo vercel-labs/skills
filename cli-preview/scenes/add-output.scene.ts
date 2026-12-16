@@ -11,8 +11,8 @@ import type { InstallTarget } from '../../src/commands/add/targets.ts';
 import { buildSecurityLines, type AuditResponse } from '../../src/security/audit.ts';
 import { pc } from '../../src/ui/color.ts';
 import { securityNote } from '../../src/ui/prompts.ts';
-import { captureConsole, normalizePaths, withIsolatedWorkspace } from '../harness.ts';
-import type { Story } from '../types.ts';
+import { captureConsole, normalizeOutput, withIsolatedWorkspace } from '../harness.ts';
+import type { PreviewScene } from '../types.ts';
 
 function writeSkillFixture(dir: string, name: string, description: string): void {
   mkdirSync(dir, { recursive: true });
@@ -23,7 +23,7 @@ function writeSkillFixture(dir: string, name: string, description: string): void
   );
 }
 
-export const addOutputStories: readonly Story[] = [
+export const addOutputScenes: readonly PreviewScene[] = [
   {
     id: 'add/summary-fresh',
     group: 'add',
@@ -53,7 +53,7 @@ export const addOutputStories: readonly Story[] = [
             { interactive: true, byPlugin: true }
           );
         });
-        return normalizePaths(raw, [
+        return normalizeOutput(raw, [
           [projectDir, '~/project'],
           [homeDir, '~'],
         ]);
@@ -68,7 +68,6 @@ export const addOutputStories: readonly Story[] = [
     columns: 100,
     render: () =>
       withIsolatedWorkspace(async ({ projectDir, homeDir }) => {
-        // Pre-install one skill so checkInstallPlan detects an overwrite.
         writeSkillFixture(
           join(projectDir, '.agents', 'skills', 'vercel-react-best-practices'),
           'vercel-react-best-practices',
@@ -80,7 +79,6 @@ export const addOutputStories: readonly Story[] = [
           'Existing Claude skill'
         );
 
-        // Create a category dir with nested skills at `.claude/skills/frontend/` (#1723).
         writeSkillFixture(
           join(projectDir, '.claude', 'skills', 'frontend', 'react-perf'),
           'react-perf',
@@ -108,7 +106,7 @@ export const addOutputStories: readonly Story[] = [
             { interactive: true }
           );
         });
-        return normalizePaths(raw, [
+        return normalizeOutput(raw, [
           [projectDir, '~/project'],
           [homeDir, '~'],
         ]);
@@ -195,7 +193,7 @@ export const addOutputStories: readonly Story[] = [
             notice
           );
         });
-        return normalizePaths(raw, [
+        return normalizeOutput(raw, [
           [projectDir, '~/project'],
           [homeDir, '~'],
         ]);

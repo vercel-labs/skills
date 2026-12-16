@@ -9,7 +9,7 @@ import {
   type AnsiStyle,
   type StyledLine,
 } from './ansi.ts';
-import type { StoryCapture, StoryMeta } from './types.ts';
+import type { SceneCapture, SceneMeta } from './types.ts';
 
 const require = createRequire(import.meta.url);
 
@@ -114,12 +114,10 @@ function renderCardGroup(
 
   parts.push(`<g transform="translate(${offsetX}, ${offsetY})">`);
 
-  // Outer terminal card background + border
   parts.push(
     `  <rect x="0.5" y="0.5" width="${geo.width - 1}" height="${height - 1}" rx="${CARD_RADIUS}" fill="${TERMINAL_THEME.background}" stroke="${TERMINAL_THEME.border}" stroke-width="1"/>`
   );
 
-  // Titlebar background (rounded top corners via clip path)
   const clipId = `tb-${offsetX}-${offsetY}`;
   parts.push(
     `  <defs><clipPath id="${clipId}"><rect x="1" y="1" width="${geo.width - 2}" height="${TITLEBAR_HEIGHT}" rx="${CARD_RADIUS - 1}"/></clipPath></defs>`
@@ -134,18 +132,15 @@ function renderCardGroup(
     `  <line x1="1" y1="${TITLEBAR_HEIGHT}" x2="${geo.width - 1}" y2="${TITLEBAR_HEIGHT}" stroke="${TERMINAL_THEME.border}" stroke-width="1"/>`
   );
 
-  // macOS traffic-light window controls
   const dotY = TITLEBAR_HEIGHT / 2;
   parts.push(`  <circle cx="20" cy="${dotY}" r="5.5" fill="#ff5f56"/>`);
   parts.push(`  <circle cx="38" cy="${dotY}" r="5.5" fill="#ffbd2e"/>`);
   parts.push(`  <circle cx="56" cy="${dotY}" r="5.5" fill="#27c93f"/>`);
 
-  // Title text
   parts.push(
     `  <text x="76" y="${dotY + 4.5}" font-family="${FONT_STACK}" font-size="12.5" fill="${TERMINAL_THEME.muted}">${escapeXml(options.title)}</text>`
   );
 
-  // Optional right-aligned badge (e.g. Before / After)
   if (options.badge) {
     const badgeW = Math.ceil(stringCellWidth(options.badge.text) * 7.6 + 18);
     const badgeH = 22;
@@ -159,7 +154,6 @@ function renderCardGroup(
     );
   }
 
-  // Terminal lines
   for (let rowIndex = 0; rowIndex < geo.lines.length; rowIndex++) {
     const line = geo.lines[rowIndex]!;
     const rowTop = TITLEBAR_HEIGHT + CARD_PADDING_Y + rowIndex * LINE_HEIGHT;
@@ -231,10 +225,10 @@ function renderSvgToPng(svg: string, scale = 2): Buffer {
 }
 
 /**
- * Render a captured story frame as a crisp macOS-style dark terminal card SVG.
+ * Render a captured scene frame as a crisp macOS-style dark terminal card SVG.
  */
 export function renderTerminalSvg(
-  capture: Pick<StoryCapture, 'ansi' | 'meta'>,
+  capture: Pick<SceneCapture, 'ansi' | 'meta'>,
   options: { padding?: number; badge?: TerminalCardOptions['badge'] } = {}
 ): string {
   const outerPad = options.padding ?? 16;
@@ -258,11 +252,11 @@ export function renderTerminalSvg(
 }
 
 /**
- * Render a captured story frame as a 2x retina PNG using `@resvg/resvg-js` and
+ * Render a captured scene frame as a 2x retina PNG using `@resvg/resvg-js` and
  * bundled DejaVu Sans Mono `.ttf` fonts (`loadSystemFonts: false` for deterministic CI).
  */
 export function renderTerminalPng(
-  capture: Pick<StoryCapture, 'ansi' | 'meta'>,
+  capture: Pick<SceneCapture, 'ansi' | 'meta'>,
   options: { padding?: number; scale?: number; badge?: TerminalCardOptions['badge'] } = {}
 ): Buffer {
   const svg = renderTerminalSvg(capture, options);
@@ -275,7 +269,7 @@ export function renderTerminalPng(
 export function renderComparisonSvg(
   beforeAnsi: string,
   afterAnsi: string,
-  meta: Pick<StoryMeta, 'id' | 'group' | 'title'>
+  meta: Pick<SceneMeta, 'id' | 'group' | 'title'>
 ): string {
   const outerPad = 20;
   const headerHeight = 46;
@@ -324,7 +318,7 @@ export function renderComparisonSvg(
 export function renderComparisonPng(
   beforeAnsi: string,
   afterAnsi: string,
-  meta: Pick<StoryMeta, 'id' | 'group' | 'title'>,
+  meta: Pick<SceneMeta, 'id' | 'group' | 'title'>,
   options: { scale?: number } = {}
 ): Buffer {
   const svg = renderComparisonSvg(beforeAnsi, afterAnsi, meta);
@@ -342,7 +336,7 @@ export interface GalleryEntry {
 }
 
 /**
- * Generate a self-contained dark visual gallery `index.html` for inspecting all rendered stories.
+ * Generate a self-contained dark visual gallery `index.html` for inspecting all rendered scenes.
  */
 export function renderGalleryHtml(entries: readonly GalleryEntry[]): string {
   const groups = new Map<string, GalleryEntry[]>();
@@ -370,7 +364,7 @@ export function renderGalleryHtml(entries: readonly GalleryEntry[]): string {
         <header class="card-header">
           <div>
             <h3>${escapeXml(entry.title)}</h3>
-            <p class="story-id">${escapeXml(entry.id)}</p>
+            <p class="scene-id">${escapeXml(entry.id)}</p>
           </div>
           <div class="links">${links}</div>
         </header>
@@ -394,7 +388,7 @@ export function renderGalleryHtml(entries: readonly GalleryEntry[]): string {
 <head>
   <meta charset="utf-8"/>
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
-  <title>skills CLI Storybook</title>
+  <title>skills CLI Preview</title>
   <style>
     :root {
       color-scheme: dark;
@@ -453,7 +447,7 @@ export function renderGalleryHtml(entries: readonly GalleryEntry[]): string {
       gap: 12px;
     }
     .card h3 { margin: 0; font-size: 15px; }
-    .story-id {
+    .scene-id {
       margin: 2px 0 0;
       font-family: ${FONT_STACK};
       font-size: 12px;
@@ -469,8 +463,8 @@ export function renderGalleryHtml(entries: readonly GalleryEntry[]): string {
 </head>
 <body>
   <header class="top">
-    <h1>skills CLI Storybook</h1>
-    <p>${entries.length} stories</p>
+    <h1>skills CLI Preview</h1>
+    <p>${entries.length} scenes</p>
   </header>
   ${sectionsHtml}
 </body>

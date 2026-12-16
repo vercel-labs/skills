@@ -6,8 +6,8 @@ import { runList } from '../../src/commands/list.ts';
 import { diagnostics, formatError } from '../../src/diagnostics.ts';
 import { computeSkillFolderHash, writeLocalLock } from '../../src/lock/local.ts';
 import { BOLD, DIM, RESET } from '../../src/ui/color.ts';
-import { captureConsole, normalizePaths, withIsolatedWorkspace } from '../harness.ts';
-import type { Story } from '../types.ts';
+import { captureConsole, normalizeOutput, withIsolatedWorkspace } from '../harness.ts';
+import type { PreviewScene } from '../types.ts';
 
 function createSkill(dir: string, name: string, description: string): void {
   mkdirSync(dir, { recursive: true });
@@ -18,7 +18,7 @@ function createSkill(dir: string, name: string, description: string): void {
   );
 }
 
-export const commandOutputStories: readonly Story[] = [
+export const commandOutputScenes: readonly PreviewScene[] = [
   {
     id: 'commands/list-populated',
     group: 'commands',
@@ -28,7 +28,6 @@ export const commandOutputStories: readonly Story[] = [
     columns: 100,
     render: () =>
       withIsolatedWorkspace(async ({ homeDir, projectDir }) => {
-        // Seed deterministic detected agents inside the isolated HOME.
         mkdirSync(join(homeDir, '.codex'), { recursive: true });
         mkdirSync(join(homeDir, '.claude'), { recursive: true });
 
@@ -44,12 +43,16 @@ export const commandOutputStories: readonly Story[] = [
         createSkill(canonicalDesign, 'web-design-guidelines', 'Web UI & accessibility guidelines');
         createSkill(canonicalLocal, 'local-workflow', 'Project-local untracked workflow');
 
-        // Symlink one skill into Claude Code's project skills folder.
         const claudeSkillsDir = join(projectDir, '.claude', 'skills');
         mkdirSync(claudeSkillsDir, { recursive: true });
+        const symlinkTarget =
+          process.platform === 'win32'
+            ? canonicalDesign
+            : '../../.agents/skills/web-design-guidelines';
         symlinkSync(
-          '../../.agents/skills/web-design-guidelines',
-          join(claudeSkillsDir, 'web-design-guidelines')
+          symlinkTarget,
+          join(claudeSkillsDir, 'web-design-guidelines'),
+          process.platform === 'win32' ? 'junction' : 'dir'
         );
 
         const reactHash = await computeSkillFolderHash(canonicalReact);
@@ -82,7 +85,7 @@ export const commandOutputStories: readonly Story[] = [
         const raw = await captureConsole(async () => {
           await runList([], undefined);
         });
-        return normalizePaths(raw, [
+        return normalizeOutput(raw, [
           [projectDir, '~/project'],
           [homeDir, '~'],
         ]);
@@ -99,7 +102,7 @@ export const commandOutputStories: readonly Story[] = [
         const raw = await captureConsole(async () => {
           await runList([], undefined);
         });
-        return normalizePaths(raw, [
+        return normalizeOutput(raw, [
           [projectDir, '~/project'],
           [homeDir, '~'],
         ]);
@@ -147,7 +150,7 @@ export const commandOutputStories: readonly Story[] = [
         const raw = await captureConsole(async () => {
           await runConfig(['list'], projectDir);
         });
-        return normalizePaths(raw, [
+        return normalizeOutput(raw, [
           [projectDir, '~/project'],
           [homeDir, '~'],
         ]);

@@ -1,5 +1,5 @@
 /**
- * Deterministic color and Unicode environment bootstrap for Storybook.
+ * Deterministic color and Unicode environment bootstrap for CLI preview rendering.
  * Must be imported before any `src/` or `@clack/prompts` modules so their
  * import-time color/Unicode detection stays consistent in non-TTY and CI runs.
  */

@@ -40,10 +40,10 @@ const codes = await Promise.all([
   runTsc([
     '--noEmit',
     '-p',
-    'storybook',
+    'cli-preview',
     '--incremental',
     '--tsBuildInfoFile',
-    join(cacheDir, 'tsconfig.storybook.tsbuildinfo'),
+    join(cacheDir, 'tsconfig.cli-preview.tsbuildinfo'),
   ]),
 ]);
 

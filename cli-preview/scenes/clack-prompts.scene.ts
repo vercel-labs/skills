@@ -2,9 +2,9 @@ import '../env.ts';
 import * as clack from '@clack/prompts';
 import { agentDetectedNote } from '../../src/ui/prompts.ts';
 import { captureClackPrompt, captureConsole } from '../harness.ts';
-import type { Story } from '../types.ts';
+import type { PreviewScene } from '../types.ts';
 
-export const clackPromptStories: readonly Story[] = [
+export const clackPromptScenes: readonly PreviewScene[] = [
   {
     id: 'prompt/clack-scope-select',
     group: 'prompt',

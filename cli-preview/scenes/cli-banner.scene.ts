@@ -1,8 +1,8 @@
 import '../env.ts';
 import { captureCli } from '../harness.ts';
-import type { Story } from '../types.ts';
+import type { PreviewScene } from '../types.ts';
 
-export const cliBannerStories: readonly Story[] = [
+export const cliBannerScenes: readonly PreviewScene[] = [
   {
     id: 'cli/banner',
     group: 'cli',

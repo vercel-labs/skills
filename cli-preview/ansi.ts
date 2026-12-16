@@ -81,7 +81,6 @@ export function ansi256ToHex(index: number): string {
 export function charCellWidth(ch: string): number {
   const code = ch.codePointAt(0);
   if (code === undefined || code === 0) return 0;
-  // Combining diacritical marks and variation selectors take 0 cells.
   if ((code >= 0x0300 && code <= 0x036f) || (code >= 0xfe00 && code <= 0xfe0f) || code === 0x200d) {
     return 0;
   }
@@ -145,7 +144,6 @@ export function stripAnsi(input: string): string {
   return stripVTControlCharacters(input);
 }
 
-/** Internal SGR representation preserving original SGR parameters for round-trip serialization. */
 interface RawColor {
   kind: 'ansi16' | 'ansi256' | 'rgb';
   code?: number;
@@ -250,7 +248,6 @@ function hasVisibleBlankStyle(style: RawStyle): boolean {
 
 function applySgrParamString(current: RawStyle, rawParams: string): RawStyle {
   const next: RawStyle = { ...current };
-  // Normalize colon subparameters (`38:5:102`, `38:2::R:G:B`) into a flat token list.
   const tokens = rawParams === '' ? [0] : rawParams.split(';').map((part) => part.trim());
 
   for (let i = 0; i < tokens.length; i++) {
@@ -263,7 +260,6 @@ function applySgrParamString(current: RawStyle, rawParams: string): RawStyle {
         if (head === 38) next.fg = color;
         else next.bg = color;
       } else if ((head === 38 || head === 48) && sub[1] === 2) {
-        // ITU T.416 allows either `38:2:R:G:B` or `38:2:colorspace:R:G:B`.
         const offset = sub.length >= 6 ? 3 : 2;
         const color: RawColor = {
           kind: 'rgb',
@@ -386,14 +382,12 @@ export function resolveTerminalFrame(raw: string): string {
     }
 
     while (line.length < col) line.push(BLANK_CELL);
-    // If overwriting the trailing half of a wide char, blank its leading cell.
     if (line[col]?.width === 0 && col > 0) {
       line[col - 1] = BLANK_CELL;
     }
     line[col] = { char: ch, width, style: { ...style } };
     if (width === 2) {
       line[col + 1] = { char: '', width: 0, style: { ...style } };
-      // If the wide char overwrote the start of another wide char at col + 1, blank col + 2.
       if (line[col + 2]?.width === 0) {
         line[col + 2] = BLANK_CELL;
       }
@@ -407,11 +401,9 @@ export function resolveTerminalFrame(raw: string): string {
   while (i < raw.length) {
     const code = raw.charCodeAt(i);
 
-    // ESC sequences
     if (code === 0x1b) {
       const next = raw[i + 1];
 
-      // CSI: ESC [ ... final
       if (next === '[') {
         let j = i + 2;
         while (j < raw.length) {
@@ -424,7 +416,6 @@ export function resolveTerminalFrame(raw: string): string {
           const cmd = raw[j]!;
           i = j + 1;
 
-          // Ignore DEC private mode toggles such as `\x1b[?25l` / `\x1b[?25h`.
           if (params.startsWith('?')) continue;
 
           if (cmd === 'm') {
@@ -438,29 +429,29 @@ export function resolveTerminalFrame(raw: string): string {
           };
 
           switch (cmd) {
-            case 'A': // CUU - cursor up
+            case 'A':
               row = Math.max(0, row - num(1));
               break;
-            case 'B': // CUD - cursor down
+            case 'B':
               row += num(1);
               ensureRow(row);
               break;
-            case 'C': // CUF - cursor forward
+            case 'C':
               col += num(1);
               break;
-            case 'D': // CUB - cursor back
+            case 'D':
               col = Math.max(0, col - num(1));
               break;
-            case 'E': // CNL - cursor next line
+            case 'E':
               row += num(1);
               col = 0;
               ensureRow(row);
               break;
-            case 'F': // CPL - cursor previous line
+            case 'F':
               row = Math.max(0, row - num(1));
               col = 0;
               break;
-            case 'G': // CHA - cursor horizontal absolute (1-based)
+            case 'G':
               col = Math.max(0, num(1) - 1);
               break;
             case 'H':
@@ -512,7 +503,6 @@ export function resolveTerminalFrame(raw: string): string {
         }
       }
 
-      // OSC: ESC ] ... (BEL | ESC \)
       if (next === ']') {
         let j = i + 2;
         while (j < raw.length) {
@@ -530,13 +520,11 @@ export function resolveTerminalFrame(raw: string): string {
         continue;
       }
 
-      // Other 2-byte ESC sequence
       i += 2;
       continue;
     }
 
     if (code === 0x0d) {
-      // CR
       if (raw.charCodeAt(i + 1) === 0x0a) {
         row += 1;
         col = 0;
@@ -550,7 +538,6 @@ export function resolveTerminalFrame(raw: string): string {
     }
 
     if (code === 0x0a) {
-      // LF
       row += 1;
       col = 0;
       ensureRow(row);
@@ -559,34 +546,29 @@ export function resolveTerminalFrame(raw: string): string {
     }
 
     if (code === 0x08) {
-      // Backspace
       col = Math.max(0, col - 1);
       i += 1;
       continue;
     }
 
     if (code === 0x09) {
-      // Tab -> 2 spaces for deterministic terminal width
       const spaces = 8 - (col % 8);
       for (let s = 0; s < spaces; s++) writeChar(' ');
       i += 1;
       continue;
     }
 
-    // Ignore other ASCII control chars
     if (code < 0x20 || code === 0x7f) {
       i += 1;
       continue;
     }
 
-    // Handle surrogate pairs properly as one Unicode code point
     const cp = raw.codePointAt(i)!;
     const ch = String.fromCodePoint(cp);
     writeChar(ch);
     i += ch.length;
   }
 
-  // Trim trailing visually empty cells on each line while preserving styled spaces (e.g. inverse cursor).
   const serializedRows = rows.map((line) => {
     let end = line.length;
     while (end > 0) {
@@ -619,7 +601,6 @@ export function resolveTerminalFrame(raw: string): string {
     return out;
   });
 
-  // Trim leading/trailing completely empty lines only at the very bottom (preserve leading blank lines if intentional? Trim trailing blank lines).
   while (serializedRows.length > 0 && serializedRows[serializedRows.length - 1] === '') {
     serializedRows.pop();
   }

@@ -1,7 +1,7 @@
 import '../env.ts';
 import type { SearchItem } from '../../src/ui/search-multiselect.ts';
 import { captureSearchMultiselect } from '../harness.ts';
-import type { Story } from '../types.ts';
+import type { PreviewScene } from '../types.ts';
 
 const flatSkillItems: SearchItem<string>[] = [
   {
@@ -83,7 +83,7 @@ const additionalAgentItems: SearchItem<string>[] = [
   { value: 'goose', label: 'Goose', hint: '.goose/skills' },
 ];
 
-export const searchMultiselectStories: readonly Story[] = [
+export const searchMultiselectScenes: readonly PreviewScene[] = [
   {
     id: 'prompt/search-multiselect-flat',
     group: 'prompt',

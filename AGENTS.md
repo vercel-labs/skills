@@ -212,39 +212,39 @@ pnpm format
 # Check formatting
 pnpm format:check
 
-# CLI Storybook (live preview, snapshots, PNG/SVG export, before/after comparison)
-pnpm storybook
-pnpm storybook:check
-pnpm storybook:update
-pnpm storybook:images --out .storybook-out/preview
-pnpm storybook:compare .storybook-out/before .storybook-out/after
+# CLI preview (live render, snapshots, PNG/SVG export, before/after comparison)
+pnpm cli:preview
+pnpm cli:preview:check
+pnpm cli:preview:update
+pnpm cli:preview:images --out .cli-preview-out/preview
+pnpm cli:preview:compare .cli-preview-out/before .cli-preview-out/after
 
 # Validate and sync agent metadata/docs
 pnpm run -C scripts validate-agents.ts
 pnpm run -C scripts sync-agents.ts
 ```
 
-## CLI Storybook & PR Screenshots
+## CLI Preview Snapshots & PR Screenshots
 
-`storybook/` renders real CLI states from `src/` with deterministic ANSI/text snapshots (`storybook/__snapshots__/`) and headless SVG/PNG image export via `@resvg/resvg-js`.
+`cli-preview/` renders real CLI states from `src/` with deterministic ANSI/text snapshots (`cli-preview/__snapshots__/`) and headless SVG/PNG image export via `@resvg/resvg-js`.
 
 When changing CLI output, interactive prompts, banners, help text, or diagnostics:
 
-1. Add or update stories in `storybook/stories/` and run `pnpm storybook:update` to refresh committed snapshots.
+1. Add or update scenes in `cli-preview/scenes/` and run `pnpm cli:preview:update` to refresh committed snapshots.
 2. Generate before/after screenshots to attach to the PR description:
 
 ```bash
 # On main (before)
-pnpm storybook:images --out .storybook-out/before
+pnpm cli:preview:images --out .cli-preview-out/before
 
 # On the PR branch (after)
-pnpm storybook:images --out .storybook-out/after
+pnpm cli:preview:images --out .cli-preview-out/after
 
-# Generate side-by-side Before | After PNG/SVG cards for changed stories
-pnpm storybook:compare .storybook-out/before .storybook-out/after
+# Generate side-by-side Before | After PNG/SVG cards for changed scenes
+pnpm cli:preview:compare .cli-preview-out/before .cli-preview-out/after
 ```
 
-Attach the generated `.storybook-out/compare/*__compare.png` images (or `.storybook-out/after/*.png` for new stories) in the PR description.
+Attach the generated `.cli-preview-out/compare/*__compare.png` images (or `.cli-preview-out/after/*.png` for new scenes) in the PR description.
 
 ## Testing
 
@@ -294,7 +294,7 @@ CI will fail if code is not properly formatted.
 - **Conventional Commits**: Use [Conventional Commits](https://www.conventionalcommits.org/) for commit messages and PR titles (for example, `feat(scope): ...`, `fix(scope): ...`, `refactor(scope): ...`, `docs: ...`, `test: ...`, `chore: ...`).
 - **Atomic commits**: Use atomic commits where each commit represents a single, self-contained logical change.
 - **Minimal, atomic PRs**: Keep each PR focused on atomic features or fixes with the minimal changes possible, avoiding unrelated changes.
-- **Attach before/after CLI screenshots for UI changes**: When a PR changes CLI output, prompts, banners, help text, or diagnostics, update `storybook/stories/` + `pnpm storybook:update` and attach before/after images from `pnpm storybook:compare` in the PR description.
+- **Attach before/after CLI screenshots for UI changes**: When a PR changes CLI output, prompts, banners, help text, or diagnostics, update `cli-preview/scenes/` + `pnpm cli:preview:update` and attach before/after images from `pnpm cli:preview:compare` in the PR description.
 - **Verify and self-review before sending a PR**: Run the relevant checks (build, type-check, formatting, and tests) and self-review the diff before opening a PR.
 
 ## Publishing
