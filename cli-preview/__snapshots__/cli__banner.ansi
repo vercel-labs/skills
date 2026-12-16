@@ -1,0 +1,26 @@
+
+[38;5;250m███████╗██╗  ██╗██╗██╗     ██╗     ███████╗[0m
+[38;5;248m██╔════╝██║ ██╔╝██║██║     ██║     ██╔════╝[0m
+[38;5;245m███████╗█████╔╝ ██║██║     ██║     ███████╗[0m
+[38;5;243m╚════██║██╔═██╗ ██║██║     ██║     ╚════██║[0m
+[38;5;240m███████║██║  ██╗██║███████╗███████╗███████║[0m
+[38;5;238m╚══════╝╚═╝  ╚═╝╚═╝╚══════╝╚══════╝╚══════╝[0m
+
+[38;5;102mThe open agent skills ecosystem[0m
+
+  [38;5;102m$[0m [38;5;145mnpx skills add [0m[38;5;102m<package>[0m        [38;5;102mAdd a new skill[0m
+  [38;5;102m$[0m [38;5;145mnpx skills use [0m[38;5;102m<package>@<skill>[0m [38;5;102mUse a skill without installing[0m
+  [38;5;102m$[0m [38;5;145mnpx skills remove[0m               [38;5;102mRemove installed skills[0m
+  [38;5;102m$[0m [38;5;145mnpx skills list[0m                 [38;5;102mList installed skills[0m
+  [38;5;102m$[0m [38;5;145mnpx skills find [0m[38;5;102m[query][0m         [38;5;102mSearch for skills[0m
+
+  [38;5;102m$[0m [38;5;145mnpx skills update[0m               [38;5;102mUpdate installed skills[0m
+
+  [38;5;102m$[0m [38;5;145mnpx skills install[0m              [38;5;102mRestore from skills-lock.json[0m
+  [38;5;102m$[0m [38;5;145mnpx skills init [0m[38;5;102m[name][0m          [38;5;102mCreate a new skill[0m
+  [38;5;102m$[0m [38;5;145mnpx skills sync[0m                 [38;5;102mSync skills from node_modules[0m
+  [38;5;102m$[0m [38;5;145mnpx skills config[0m               [38;5;102mView and edit YAML configuration[0m
+
+[38;5;102mtry:[0m npx skills add vercel-labs/agent-skills
+
+Discover more skills at [38;5;145mhttps://skills.sh/[0m

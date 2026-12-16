@@ -1,0 +1,26 @@
+│
+◇  Installed 2 skills ────────────────────────────────╮
+│                                                     │
+│  ✓ ./.agents/skills/vercel-react-best-practices     │
+│    universal: Codex, Kilo Code                      │
+│    symlinked: Claude Code                           │
+│    copied: Windsurf                                 │
+│    skipped: Roo Code (project directory not found)  │
+│  ✓ ./.agents/skills/web-design-guidelines           │
+│    universal: Codex, Kilo Code                      │
+│                                                     │
+├─────────────────────────────────────────────────────╯
+│
+▲  Symlinks failed for: Windsurf
+│
+│    Files were copied instead. On Windows, enable Developer Mode for symlink support.
+
+│
+■  Failed to install 1
+│
+│    ✗ web-design-guidelines → Kilo Code: EACCES: permission denied, mkdir .kilocode/skills
+│
+●  2 installed skills have updates available. Run skills update to refresh.
+
+│
+└  Done!  Review skills before use; they run with full agent permissions.

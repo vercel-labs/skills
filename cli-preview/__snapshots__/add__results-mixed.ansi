@@ -1,0 +1,26 @@
+[90m│[0m
+[32m◇[0m  [32mInstalled 2 skills[0m [90m────────────────────────────────╮[0m
+[90m│[0m                                                     [90m│[0m
+[90m│[0m  [32m✓[0m ./.agents/skills/vercel-react-best-practices     [90m│[0m
+[90m│[0m    [32muniversal:[0m Codex, Kilo Code                      [90m│[0m
+[90m│[0m    [2msymlinked:[0m Claude Code                           [90m│[0m
+[90m│[0m    [33mcopied:[0m Windsurf                                 [90m│[0m
+[90m│[0m    [33mskipped:[0m Roo Code [2m(project directory not found)[0m  [90m│[0m
+[90m│[0m  [32m✓[0m ./.agents/skills/web-design-guidelines           [90m│[0m
+[90m│[0m    [32muniversal:[0m Codex, Kilo Code                      [90m│[0m
+[90m│[0m                                                     [90m│[0m
+[90m├─────────────────────────────────────────────────────╯[0m
+[90m│[0m
+[33m▲[0m  [33mSymlinks failed for: Windsurf[0m
+[90m│[0m
+[90m│[0m  [2m  Files were copied instead. On Windows, enable Developer Mode for symlink support.[0m
+
+[90m│[0m
+[31m■[0m  [31mFailed to install 1[0m
+[90m│[0m
+[90m│[0m    [31m✗[0m web-design-guidelines → Kilo Code: [2mEACCES: permission denied, mkdir .kilocode/skills[0m
+[90m│[0m
+[34m●[0m  2 installed skills have updates available. Run [36mskills update[0m to refresh.
+
+[90m│[0m
+[90m└[0m  [32mDone![0m[2m  Review skills before use; they run with full agent permissions.[0m

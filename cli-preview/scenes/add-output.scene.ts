@@ -1,0 +1,279 @@
+import '../env.ts';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import {
+  finishAddInstall,
+  renderInstallSummary,
+  type CategoryConflictMap,
+  type InstallResultRow,
+} from '../../src/commands/add/output.ts';
+import type { InstallTarget } from '../../src/commands/add/targets.ts';
+import { buildSecurityLines, type AuditResponse } from '../../src/security/audit.ts';
+import { pc } from '../../src/ui/color.ts';
+import { securityNote } from '../../src/ui/prompts.ts';
+import { captureConsole, normalizeOutput, withIsolatedWorkspace } from '../harness.ts';
+import type { PreviewScene } from '../types.ts';
+
+function writeSkillFixture(dir: string, name: string, description: string): void {
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(
+    join(dir, 'SKILL.md'),
+    `---\nname: ${name}\ndescription: ${description}\n---\n\n# ${name}\n`,
+    'utf-8'
+  );
+}
+
+export const addOutputScenes: readonly PreviewScene[] = [
+  {
+    id: 'add/summary-fresh',
+    group: 'add',
+    title: 'Install Summary (Fresh Multi-Skill)',
+    description:
+      'Real renderInstallSummary for a fresh multi-skill install across universal and symlinked agents.',
+    columns: 100,
+    render: () =>
+      withIsolatedWorkspace(async ({ projectDir, homeDir }) => {
+        const targets: InstallTarget[] = [
+          { agent: 'codex' },
+          { agent: 'cursor' },
+          { agent: 'claude-code' },
+          { agent: 'windsurf' },
+        ];
+        const raw = await captureConsole(async () => {
+          await renderInstallSummary(
+            [
+              { name: 'vercel-react-best-practices', pluginName: 'vercel-web' },
+              { name: 'web-design-guidelines', pluginName: 'vercel-web' },
+              { name: 'release-notes' },
+            ],
+            targets,
+            'symlink',
+            false,
+            projectDir,
+            { interactive: true, byPlugin: true }
+          );
+        });
+        return normalizeOutput(raw, [
+          [projectDir, '~/project'],
+          [homeDir, '~'],
+        ]);
+      }),
+  },
+  {
+    id: 'add/summary-overwrite-and-conflict',
+    group: 'add',
+    title: 'Install Summary (Overwrite & Category Conflict)',
+    description:
+      'Real renderInstallSummary with overwrite warnings and a #1723 category directory conflict.',
+    columns: 100,
+    render: () =>
+      withIsolatedWorkspace(async ({ projectDir, homeDir }) => {
+        writeSkillFixture(
+          join(projectDir, '.agents', 'skills', 'vercel-react-best-practices'),
+          'vercel-react-best-practices',
+          'Existing React skill'
+        );
+        writeSkillFixture(
+          join(projectDir, '.claude', 'skills', 'vercel-react-best-practices'),
+          'vercel-react-best-practices',
+          'Existing Claude skill'
+        );
+
+        writeSkillFixture(
+          join(projectDir, '.claude', 'skills', 'frontend', 'react-perf'),
+          'react-perf',
+          'Nested React perf skill'
+        );
+        writeSkillFixture(
+          join(projectDir, '.claude', 'skills', 'frontend', 'tailwind-audit'),
+          'tailwind-audit',
+          'Nested Tailwind audit skill'
+        );
+
+        const targets: InstallTarget[] = [
+          { agent: 'codex' },
+          { agent: 'claude-code' },
+          { agent: 'windsurf' },
+        ];
+
+        const raw = await captureConsole(async () => {
+          await renderInstallSummary(
+            [{ name: 'vercel-react-best-practices' }, { name: 'frontend' }],
+            targets,
+            'symlink',
+            false,
+            projectDir,
+            { interactive: true }
+          );
+        });
+        return normalizeOutput(raw, [
+          [projectDir, '~/project'],
+          [homeDir, '~'],
+        ]);
+      }),
+  },
+  {
+    id: 'add/results-mixed',
+    group: 'add',
+    title: 'Install Results (Mixed Outcomes)',
+    description:
+      'Real finishAddInstall showing installed skills, symlink fallback, skipped missing dir, failed target, update notice, and DONE_OUTRO.',
+    columns: 100,
+    render: () =>
+      withIsolatedWorkspace(async ({ projectDir, homeDir }) => {
+        const canonicalReact = join(projectDir, '.agents', 'skills', 'vercel-react-best-practices');
+        const canonicalDesign = join(projectDir, '.agents', 'skills', 'web-design-guidelines');
+
+        const results: InstallResultRow[] = [
+          {
+            skill: 'vercel-react-best-practices',
+            agent: 'Codex',
+            success: true,
+            path: canonicalReact,
+            canonicalPath: canonicalReact,
+            mode: 'symlink',
+          },
+          {
+            skill: 'vercel-react-best-practices',
+            agent: 'Claude Code',
+            success: true,
+            path: join(projectDir, '.claude', 'skills', 'vercel-react-best-practices'),
+            canonicalPath: canonicalReact,
+            mode: 'symlink',
+          },
+          {
+            skill: 'vercel-react-best-practices',
+            agent: 'Windsurf',
+            success: true,
+            path: join(projectDir, '.windsurf', 'skills', 'vercel-react-best-practices'),
+            canonicalPath: canonicalReact,
+            mode: 'symlink',
+            symlinkFailed: true,
+          },
+          {
+            skill: 'vercel-react-best-practices',
+            agent: 'Roo Code',
+            success: true,
+            path: join(projectDir, '.roo', 'skills', 'vercel-react-best-practices'),
+            canonicalPath: canonicalReact,
+            mode: 'symlink',
+            skipped: true,
+            skipReason: 'missing-agent-project-directory',
+          },
+          {
+            skill: 'web-design-guidelines',
+            agent: 'Codex',
+            success: true,
+            path: canonicalDesign,
+            canonicalPath: canonicalDesign,
+            mode: 'symlink',
+          },
+          {
+            skill: 'web-design-guidelines',
+            agent: 'Kilo Code',
+            success: false,
+            path: join(projectDir, '.kilocode', 'skills', 'web-design-guidelines'),
+            mode: 'symlink',
+            error: 'EACCES: permission denied, mkdir .kilocode/skills',
+          },
+        ];
+
+        const conflicts: CategoryConflictMap = new Map();
+        const notice = Promise.resolve(
+          `2 installed skills have updates available. Run ${pc.cyan('skills update')} to refresh.`
+        );
+
+        const raw = await captureConsole(async () => {
+          await finishAddInstall(
+            results,
+            ['codex', 'claude-code', 'windsurf', 'roo', 'kilo'],
+            false,
+            projectDir,
+            conflicts,
+            notice
+          );
+        });
+        return normalizeOutput(raw, [
+          [projectDir, '~/project'],
+          [homeDir, '~'],
+        ]);
+      }),
+  },
+  {
+    id: 'add/security-audit-note',
+    group: 'add',
+    title: 'Security Audit Note',
+    description:
+      'Real buildSecurityLines + securityNote rendering Gen, Socket, and Snyk assessments with clean, medium, and high-risk findings.',
+    columns: 100,
+    render: () =>
+      captureConsole(() => {
+        const auditData: AuditResponse = {
+          'vercel-react-best-practices': {
+            ath: { risk: 'safe', analyzedAt: '2026-04-01T00:00:00Z' },
+            socket: { risk: 'safe', alerts: 0, analyzedAt: '2026-04-01T00:00:00Z' },
+            snyk: { risk: 'safe', analyzedAt: '2026-04-01T00:00:00Z' },
+          },
+          'ci-deploy-helper': {
+            ath: { risk: 'low', analyzedAt: '2026-04-01T00:00:00Z' },
+            socket: {
+              risk: 'medium',
+              alerts: 1,
+              status: 'warn',
+              riskLevel: 'medium',
+              summary: 'Invokes a shell script that reads environment tokens during deployment.',
+              categories: ['shell_execution', 'env_access'],
+              analyzedAt: '2026-04-01T00:00:00Z',
+            },
+            snyk: {
+              risk: 'medium',
+              status: 'warn',
+              riskLevel: 'medium',
+              summary: 'Downloads a remote binary without pinning a SHA-256 checksum.',
+              categories: ['unpinned_download'],
+              analyzedAt: '2026-04-01T00:00:00Z',
+            },
+          },
+          'untrusted-shell-macro': {
+            ath: {
+              risk: 'high',
+              status: 'fail',
+              riskLevel: 'high',
+              summary: 'Instructs the agent to exfiltrate repository secrets via curl.',
+              categories: ['prompt_injection', 'data_exfiltration'],
+              analyzedAt: '2026-04-01T00:00:00Z',
+            },
+            socket: {
+              risk: 'high',
+              alerts: 3,
+              status: 'fail',
+              riskLevel: 'high',
+              summary: 'Contains obfuscated network payload and credential harvesting rules.',
+              categories: ['obfuscated_code', 'network_exfiltration'],
+              analyzedAt: '2026-04-01T00:00:00Z',
+            },
+            snyk: {
+              risk: 'high',
+              status: 'fail',
+              riskLevel: 'high',
+              summary: 'Flagged for malicious shell command injection patterns.',
+              categories: ['command_injection'],
+              analyzedAt: '2026-04-01T00:00:00Z',
+            },
+          },
+        };
+
+        const lines = buildSecurityLines(
+          auditData,
+          [
+            { slug: 'vercel-react-best-practices', displayName: 'vercel-react-best-practices' },
+            { slug: 'ci-deploy-helper', displayName: 'ci-deploy-helper' },
+            { slug: 'untrusted-shell-macro', displayName: 'untrusted-shell-macro' },
+          ],
+          'acme/agent-skills'
+        );
+
+        securityNote(lines.join('\n'), 'Security Risk Assessments');
+      }),
+  },
+];
