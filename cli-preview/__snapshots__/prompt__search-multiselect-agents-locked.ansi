@@ -1,0 +1,17 @@
+[32m◆[0m  [1mWhich agents do you want to install to?[0m
+[2m│[0m
+[2m│[0m  [2m──[0m [1mUniversal (.agents/skills)[0m [2m── always included[0m [2m────────────[0m
+[2m│[0m    [32m•[0m [1mCodex[0m
+[2m│[0m    [32m•[0m [1mCursor[0m
+[2m│[0m    [32m•[0m [1mOpenCode[0m
+[2m│[0m    [2m…and 4 more[0m
+[2m│[0m
+[2m│[0m  [2m──[0m [1mAdditional agents[0m [2m─────────────────────────────[0m
+[2m│[0m  [2mSearch:[0m cl[7m [0m
+[2m│[0m  [2m↑↓ move, space select, ctrl+a select all, enter confirm[0m
+[2m│[0m
+[2m│[0m [36m❯[0m [32m●[0m [4mClaude Code[0m[2m (.claude/skills)[0m
+[2m│[0m   [2m○[0m Cline[2m (.cline/skills)[0m
+[2m│[0m
+[2m│[0m  [32mSelected:[0m Codex, Cursor, OpenCode +1 more
+[2m└[0m

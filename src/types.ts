@@ -34,7 +34,6 @@ export type AgentType =
   | 'grok'
   | 'hermes-agent'
   | 'inference-sh'
-  | 'iflow-cli'
   | 'jazz'
   | 'junie'
   | 'kilo'

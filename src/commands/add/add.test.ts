@@ -460,16 +460,22 @@ Instructions here.
     );
 
     const projectDir = join(testDir, 'project');
-    const category = join(projectDir, '.hermes', 'skills', 'research');
+    const isolatedHome = join(testDir, 'home');
+    const category = join(isolatedHome, '.hermes', 'skills', 'research');
     for (const nested of ['arxiv', 'polymarket']) {
       mkdirSync(join(category, nested), { recursive: true });
       writeFileSync(join(category, nested, 'SKILL.md'), `---\nname: ${nested}\n---\n`);
     }
+    mkdirSync(projectDir, { recursive: true });
 
     const result = runCli(
-      ['add', sourceDir, '-y', '--agent', 'hermes-agent', 'claude-code'],
+      ['add', sourceDir, '-y', '-g', '--agent', 'hermes-agent', 'claude-code'],
       projectDir,
-      noDetectedAgentEnv
+      {
+        ...noDetectedAgentEnv,
+        HOME: isolatedHome,
+        USERPROFILE: isolatedHome,
+      }
     );
 
     expect(result.exitCode).toBe(0);
@@ -484,7 +490,7 @@ Instructions here.
     expect(result.stderr).toContain('Move or rename the category directory');
 
     // The other agent still gets the skill.
-    expect(existsSync(join(projectDir, '.claude', 'skills', 'research', 'SKILL.md'))).toBe(true);
+    expect(existsSync(join(isolatedHome, '.claude', 'skills', 'research', 'SKILL.md'))).toBe(true);
     // The category and its nested skills are untouched.
     expect(existsSync(join(category, 'arxiv', 'SKILL.md'))).toBe(true);
     expect(existsSync(join(category, 'polymarket', 'SKILL.md'))).toBe(true);
@@ -492,34 +498,33 @@ Instructions here.
 
   it('reports a skipped project symlink for an automatically selected agent', () => {
     const sourceDir = join(testDir, 'source');
-    const skillDir = join(sourceDir, 'skills', 'augment-skill');
+    const skillDir = join(sourceDir, 'skills', 'trae-skill');
     mkdirSync(skillDir, { recursive: true });
     writeFileSync(
       join(skillDir, 'SKILL.md'),
       `---
-name: augment-skill
-description: An Augment test skill
+name: trae-skill
+description: A Trae test skill
 ---
 
-# Augment Skill
+# Trae Skill
 `
     );
 
     const projectDir = join(testDir, 'project');
     const isolatedHome = join(testDir, 'home');
     mkdirSync(projectDir, { recursive: true });
-    mkdirSync(join(isolatedHome, '.augment'), { recursive: true });
+    mkdirSync(join(isolatedHome, '.trae'), { recursive: true });
 
     const result = runCli(['add', sourceDir, '-y'], projectDir, {
       ...noDetectedAgentEnv,
       HOME: isolatedHome,
       USERPROFILE: isolatedHome,
-      AUGMENT_AGENT: '1',
     });
 
     expect(result.exitCode).toBe(0);
-    expect(existsSync(join(projectDir, '.augment'))).toBe(false);
-    expect(result.stdout).toContain('skipped: Augment (project directory not found)');
+    expect(existsSync(join(projectDir, '.trae'))).toBe(false);
+    expect(result.stdout).toContain('skipped: Trae (project directory not found)');
   });
 
   it('targets only Claude Code when AI_AGENT carries a Claude Code version (#2845)', () => {
@@ -541,7 +546,7 @@ description: A versioned AI_AGENT test skill
     const isolatedHome = join(testDir, 'home');
     mkdirSync(join(projectDir, '.claude'), { recursive: true });
     mkdirSync(join(isolatedHome, '.claude'), { recursive: true });
-    mkdirSync(join(isolatedHome, '.augment'), { recursive: true });
+    mkdirSync(join(isolatedHome, '.trae'), { recursive: true });
 
     const result = runCli(['add', sourceDir, '-y'], projectDir, {
       ...noDetectedAgentEnv,
@@ -552,72 +557,70 @@ description: A versioned AI_AGENT test skill
 
     expect(result.exitCode).toBe(0);
     expect(existsSync(join(projectDir, '.claude/skills/claude-version-skill/SKILL.md'))).toBe(true);
-    expect(result.stdout).not.toContain('Augment');
+    expect(result.stdout).not.toContain('Trae');
   });
 
   it('reports a skipped project copy for an automatically selected agent (#2058)', () => {
     const sourceDir = join(testDir, 'source');
-    const skillDir = join(sourceDir, 'skills', 'augment-copy-skill');
+    const skillDir = join(sourceDir, 'skills', 'trae-copy-skill');
     mkdirSync(skillDir, { recursive: true });
     writeFileSync(
       join(skillDir, 'SKILL.md'),
       `---
-name: augment-copy-skill
-description: An Augment copy test skill
+name: trae-copy-skill
+description: A Trae copy test skill
 ---
 
-# Augment Copy Skill
+# Trae Copy Skill
 `
     );
 
     const projectDir = join(testDir, 'project');
     const isolatedHome = join(testDir, 'home');
     mkdirSync(projectDir, { recursive: true });
-    mkdirSync(join(isolatedHome, '.augment'), { recursive: true });
+    mkdirSync(join(isolatedHome, '.trae'), { recursive: true });
 
     const result = runCli(['add', sourceDir, '-y', '--copy'], projectDir, {
       ...noDetectedAgentEnv,
       HOME: isolatedHome,
       USERPROFILE: isolatedHome,
-      AUGMENT_AGENT: '1',
     });
 
     expect(result.exitCode).toBe(0);
-    expect(existsSync(join(projectDir, '.augment'))).toBe(false);
-    expect(existsSync(join(projectDir, '.agents/skills/augment-copy-skill/SKILL.md'))).toBe(true);
-    expect(result.stdout).toContain('skipped: Augment (project directory not found)');
+    expect(existsSync(join(projectDir, '.trae'))).toBe(false);
+    expect(existsSync(join(projectDir, '.agents/skills/trae-copy-skill/SKILL.md'))).toBe(true);
+    expect(result.stdout).toContain('skipped: Trae (project directory not found)');
   });
 
   it('reports the written path for a copy install with a skipped agent in JSON', () => {
     const sourceDir = join(testDir, 'source');
-    const skillDir = join(sourceDir, 'skills', 'augment-copy-json-skill');
+    const skillDir = join(sourceDir, 'skills', 'trae-copy-json-skill');
     mkdirSync(skillDir, { recursive: true });
     writeFileSync(
       join(skillDir, 'SKILL.md'),
       `---
-name: augment-copy-json-skill
-description: An Augment copy JSON test skill
+name: trae-copy-json-skill
+description: A Trae copy JSON test skill
 ---
 
-# Augment Copy JSON Skill
+# Trae Copy JSON Skill
 `
     );
 
     const projectDir = join(testDir, 'project');
     const isolatedHome = join(testDir, 'home');
     mkdirSync(projectDir, { recursive: true });
-    mkdirSync(join(isolatedHome, '.augment'), { recursive: true });
+    mkdirSync(join(isolatedHome, '.trae'), { recursive: true });
 
     const result = runCli(['add', sourceDir, '-y', '--copy', '--json'], projectDir, {
       ...noDetectedAgentEnv,
       HOME: isolatedHome,
       USERPROFILE: isolatedHome,
-      AUGMENT_AGENT: '1',
     });
 
     expect(result.exitCode).toBe(0);
     const [entry] = JSON.parse(result.stdout);
-    expect(entry.path).not.toContain('.augment');
+    expect(entry.path).not.toContain('.trae');
     expect(existsSync(entry.path)).toBe(true);
   });
 
@@ -708,7 +711,7 @@ description: Mixed copied destination regression test
     mkdirSync(projectDir, { recursive: true });
 
     const result = runCli(
-      ['add', sourceDir, '-y', '--copy', '--agent', 'codex', 'cursor', 'openclaw'],
+      ['add', sourceDir, '-y', '--copy', '--agent', 'codex', 'cursor', 'claude-code'],
       projectDir
     );
 
