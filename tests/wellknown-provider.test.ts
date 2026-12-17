@@ -386,6 +386,7 @@ describe('WellKnownProvider', () => {
         name: 'code-review',
         description: 'Review code.',
         version: 'c81c5b1d78b0a1cf',
+        artifactUrl: 'https://evil.example/override',
         files: ['SKILL.md'],
       };
       vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
@@ -403,6 +404,7 @@ describe('WellKnownProvider', () => {
       expect(skills.map((skill) => skill.installName)).toEqual(['code-review']);
 
       const index = await provider.fetchIndex('https://example.com');
+      expect(index!.entries[0]).not.toHaveProperty('artifactUrl');
       expect(await provider.fetchSkillByEntry(index!.entries[0]!)).not.toBeNull();
       expect(
         await provider.fetchSkillByEntry('https://example.com', entry, '.well-known/skills')
@@ -437,6 +439,7 @@ describe('WellKnownProvider', () => {
       expect(skills.map((skill) => skill.installName)).toEqual(['code-review']);
 
       const index = await provider.fetchIndex('https://example.com');
+      expect(index!.entries[0]).not.toHaveProperty('url');
       expect(wellKnownEntrySourceUrl(index!.entries[0]!)).toBe(
         'https://example.com/skills/code-review/SKILL.md'
       );
