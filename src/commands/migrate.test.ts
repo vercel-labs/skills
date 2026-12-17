@@ -100,7 +100,7 @@ describe('skills migrate', () => {
     symlinkSync(canonical, join(project, '.kiro', 'skills'), dirLinkType);
 
     const plan = await planLegacyMigration({ global: false, cwd: project, all: true });
-    expect(plan.actions).toEqual([
+    expect(plan.actions).toMatchObject([
       {
         kind: 'unlink-symlink',
         skill: 'alpha',
@@ -108,6 +108,10 @@ describe('skills migrate', () => {
         to: canonicalSkill,
       },
     ]);
+    expect(plan.actions[0]?.sourceIdentity).toEqual({
+      dev: lstatSync(redundantLink).dev,
+      ino: lstatSync(redundantLink).ino,
+    });
     expect(plan.skipped).toEqual(
       expect.arrayContaining([
         { reason: 'external-symlink', skill: 'ext-skill', from: externalLink },
@@ -411,7 +415,7 @@ describe('skills migrate', () => {
 
     // Migrate: only the exact byte-for-byte duplicate is deduped; all modified/extra-file copies stay as conflicts
     const migratePlan = await planLegacyMigration({ global: false, cwd: project });
-    expect(migratePlan.actions).toEqual([
+    expect(migratePlan.actions).toMatchObject([
       {
         kind: 'remove-duplicate',
         skill: 'alpha',
@@ -472,5 +476,87 @@ describe('skills migrate', () => {
       },
     ]);
     expect(existsSync(join(dupSource, 'SKILL.md'))).toBe(true);
+  });
+
+  it('blocks post-plan legacy parent symlink swaps and post-plan content modifications (TOCTOU)', async () => {
+    // 1. Swapping legacy parent dir (`skills/` -> symlink to external dir) between plan and execute
+    for (const kind of ['remove-duplicate', 'move', 'unlink-symlink'] as const) {
+      const subProject = join(root, `toctou-${kind}`);
+      const outside = join(root, `toctou-outside-${kind}`);
+      mkdirSync(subProject, { recursive: true });
+      mkdirSync(outside, { recursive: true });
+
+      const canonical = join(subProject, '.agents', 'skills');
+      const legacyParent = join(subProject, '.windsurf', 'skills');
+      mkdirSync(legacyParent, { recursive: true });
+
+      if (kind === 'remove-duplicate') {
+        const canonicalSkill = writeSkill(canonical, 'victim', '# same\n');
+        writeSkill(legacyParent, 'victim', '# same\n');
+        writeLocalLock(subProject, {
+          victim: { computedHash: await computeSkillFolderHash(canonicalSkill) },
+        });
+      } else if (kind === 'move') {
+        const legacySkill = writeSkill(legacyParent, 'victim', '# v1\n');
+        writeLocalLock(subProject, {
+          victim: { computedHash: await computeSkillFolderHash(legacySkill) },
+        });
+      } else {
+        const canonicalSkill = writeSkill(canonical, 'victim', '# v1\n');
+        symlinkSync(canonicalSkill, join(legacyParent, 'victim'), dirLinkType);
+      }
+
+      const plan = await planLegacyMigration({ global: false, cwd: subProject });
+      expect(plan.actions).toHaveLength(1);
+      expect(plan.actions[0]?.kind).toBe(kind);
+
+      // Attacker swaps `.windsurf/skills` with a symlink to `outside` containing a same-named victim entry
+      rmSync(legacyParent, { recursive: true, force: true });
+      const outsideVictim =
+        kind === 'unlink-symlink'
+          ? (() => {
+              const target = writeSkill(join(root, `toctou-target-${kind}`), 'real', '# keep\n');
+              const link = join(outside, 'victim');
+              symlinkSync(target, link, dirLinkType);
+              return link;
+            })()
+          : writeSkill(outside, 'victim', '# precious outside data\n');
+      symlinkSync(outside, legacyParent, dirLinkType);
+
+      const result = await executeMigrationPlan(plan);
+      expect(result.applied).toEqual([]);
+      expect(result.failed).toHaveLength(1);
+      if (kind === 'unlink-symlink') {
+        expect(lstatSync(outsideVictim).isSymbolicLink()).toBe(true);
+      } else {
+        expect(readFileSync(join(outsideVictim, 'SKILL.md'), 'utf8')).toContain(
+          'precious outside data'
+        );
+      }
+      if (kind === 'move') {
+        expect(existsSync(join(canonical, 'victim'))).toBe(false);
+      }
+    }
+
+    // 2. Modifying legacy duplicate content in place (same inode) between plan and execute
+    const modProject = join(root, 'toctou-modified');
+    mkdirSync(modProject, { recursive: true });
+    const canonicalSkill = writeSkill(join(modProject, '.agents', 'skills'), 'beta', '# same\n');
+    const legacyCopy = writeSkill(join(modProject, '.windsurf', 'skills'), 'beta', '# same\n');
+    writeLocalLock(modProject, {
+      beta: { computedHash: await computeSkillFolderHash(canonicalSkill) },
+    });
+
+    const modPlan = await planLegacyMigration({ global: false, cwd: modProject });
+    expect(modPlan.actions).toHaveLength(1);
+    expect(modPlan.actions[0]?.kind).toBe('remove-duplicate');
+
+    // User edits the legacy copy after planning (same directory inode)
+    writeFileSync(join(legacyCopy, '.notes'), 'do not lose this\n');
+
+    const modResult = await executeMigrationPlan(modPlan);
+    expect(modResult.applied).toEqual([]);
+    expect(modResult.failed).toHaveLength(1);
+    expect(readFileSync(join(legacyCopy, '.notes'), 'utf8')).toBe('do not lose this\n');
   });
 });

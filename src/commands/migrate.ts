@@ -1,13 +1,15 @@
+import { constants as fsConstants } from 'fs';
 import {
   cp,
   lstat,
   mkdir,
+  open,
   readdir,
   readFile,
   readlink,
   realpath,
   rename,
-  rm,
+  rmdir,
   unlink,
 } from 'fs/promises';
 import { homedir } from 'os';
@@ -40,11 +42,18 @@ export type MigrateActionKind = 'move' | 'unlink-symlink' | 'remove-duplicate' |
 export type MigrateSkipReason =
   'external-symlink' | 'category-dir' | 'untracked' | 'conflict' | 'unsafe-destination';
 
+export interface SourceIdentity {
+  dev: number;
+  ino: number;
+}
+
 export interface MigrateAction {
   kind: MigrateActionKind;
   skill: string;
   from: string;
   to: string;
+  sourceIdentity?: SourceIdentity;
+  expectedPreviousHash?: string;
 }
 
 export interface MigrateSkipped {
@@ -63,6 +72,7 @@ export interface MigrationPlan {
   scope: 'global' | 'project';
   boundaryRoot: string;
   canonicalDir: string;
+  mode?: 'migrate' | 'remove';
   actions: MigrateAction[];
   skipped: MigrateSkipped[];
 }
@@ -143,6 +153,9 @@ type DestinationValidation =
   | { ok: true; realBoundary: string; realCanonicalDir: string | null }
   | { ok: false; reason: string };
 
+type AncestorValidation =
+  { ok: true; realBoundary: string; realTarget: string } | { ok: false; reason: string };
+
 /**
  * Validate that every existing segment from `boundaryRoot` to `canonicalDir` is a real
  * non-symlink directory and that the nearest existing ancestor resolves inside `boundaryRoot`.
@@ -191,6 +204,76 @@ export async function validateCanonicalDestination(
     realBoundary,
     realCanonicalDir: nearestExisting === resolvedCanonical ? realAncestor : null,
   };
+}
+
+/**
+ * Validate that every directory segment from `boundaryRoot` down to `targetDir` is a real
+ * non-symlink directory and resolves inside `realpath(boundaryRoot)` (when inside boundary or
+ * when `requireInsideBoundary` is true, as in project scope).
+ */
+export async function validateNoSymlinkAncestors(
+  targetDir: string,
+  boundaryRoot: string,
+  requireInsideBoundary: boolean
+): Promise<AncestorValidation> {
+  const resolvedBoundary = resolve(boundaryRoot);
+  const resolvedTarget = resolve(targetDir);
+
+  const realBoundary = await realpath(resolvedBoundary).catch(() => null);
+  if (!realBoundary) {
+    return { ok: false, reason: 'boundary root does not exist' };
+  }
+
+  const insideBoundary = isPathSafe(resolvedBoundary, resolvedTarget);
+  if (!insideBoundary) {
+    if (requireInsideBoundary) {
+      return { ok: false, reason: `source path is outside boundary root: ${resolvedTarget}` };
+    }
+    // Global env-configured directories (e.g. XDG_CONFIG_HOME / GROK_HOME) may sit outside homedir.
+    // Still verify the target dir and its immediate parent are real non-symlink directories.
+    for (const candidate of [dirname(resolvedTarget), resolvedTarget]) {
+      const stat = await lstat(candidate).catch(() => null);
+      if (!stat || stat.isSymbolicLink() || !stat.isDirectory()) {
+        return {
+          ok: false,
+          reason: `source ancestor is a symlink or non-directory: ${candidate}`,
+        };
+      }
+    }
+    const realTarget = await realpath(resolvedTarget).catch(() => null);
+    if (!realTarget) {
+      return { ok: false, reason: `source directory does not exist: ${resolvedTarget}` };
+    }
+    return { ok: true, realBoundary, realTarget };
+  }
+
+  const rel = relative(resolvedBoundary, resolvedTarget);
+  const segments = rel ? rel.split(sep).filter(Boolean) : [];
+  let current = resolvedBoundary;
+
+  for (const segment of segments) {
+    current = join(current, segment);
+    const stat = await lstat(current).catch(() => null);
+    if (!stat || stat.isSymbolicLink() || !stat.isDirectory()) {
+      return {
+        ok: false,
+        reason: `source ancestor is a symlink or non-directory: ${current}`,
+      };
+    }
+  }
+
+  const realTarget = await realpath(resolvedTarget).catch(() => null);
+  if (!realTarget || !isPathSafe(realBoundary, realTarget)) {
+    return {
+      ok: false,
+      reason: `source path resolves outside boundary root: ${resolvedTarget}`,
+    };
+  }
+  if (requireInsideBoundary && realTarget === realBoundary) {
+    return { ok: false, reason: 'source directory cannot be the boundary root itself' };
+  }
+
+  return { ok: true, realBoundary, realTarget };
 }
 
 /**
@@ -291,13 +374,131 @@ export async function hasOnlyHashableRegularFiles(dir: string): Promise<boolean>
   }
 }
 
-async function moveDirectory(from: string, to: string): Promise<void> {
+async function matchesHashStrict(dirPath: string, expectedHash: string): Promise<boolean> {
+  if (!(await hasOnlyHashableRegularFiles(dirPath))) return false;
+  const hash = await computeSkillFolderHash(dirPath).catch(() => null);
+  return hash !== null && hash === expectedHash;
+}
+
+const POSIX_NOFOLLOW_DIR_FLAGS =
+  typeof fsConstants.O_NOFOLLOW === 'number' && typeof fsConstants.O_DIRECTORY === 'number'
+    ? fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_DIRECTORY
+    : null;
+
+async function verifyNoFollowDirectoryInode(
+  dirPath: string,
+  expected: SourceIdentity
+): Promise<void> {
+  if (POSIX_NOFOLLOW_DIR_FLAGS === null) return;
+  const handle = await open(dirPath, POSIX_NOFOLLOW_DIR_FLAGS);
+  try {
+    const handleStat = await handle.stat();
+    if (handleStat.dev !== expected.dev || handleStat.ino !== expected.ino) {
+      throw new Error(`directory inode changed during removal: ${dirPath}`);
+    }
+  } finally {
+    await handle.close();
+  }
+}
+
+/**
+ * Race-hardened recursive directory removal that never follows symlinks in the directory tree or
+ * its ancestors, verifies directory inodes via `O_NOFOLLOW | O_DIRECTORY` on POSIX, and removes
+ * entries leaf-by-leaf via `unlink` and `rmdir`.
+ */
+export async function removeDirectorySafely(
+  dirPath: string,
+  expectedIdentity: SourceIdentity | undefined,
+  boundaryRoot: string,
+  requireInsideBoundary: boolean
+): Promise<void> {
+  const parentCheck = await validateNoSymlinkAncestors(
+    dirname(dirPath),
+    boundaryRoot,
+    requireInsideBoundary
+  );
+  if (!parentCheck.ok) {
+    throw new Error(parentCheck.reason);
+  }
+
+  const stat = await lstat(dirPath);
+  if (stat.isSymbolicLink() || !stat.isDirectory()) {
+    throw new Error(`refusing to remove non-directory or symlink: ${dirPath}`);
+  }
+  const identity: SourceIdentity = { dev: stat.dev, ino: stat.ino };
+  if (
+    expectedIdentity &&
+    (identity.dev !== expectedIdentity.dev || identity.ino !== expectedIdentity.ino)
+  ) {
+    throw new Error(`directory identity changed before removal: ${dirPath}`);
+  }
+
+  await verifyNoFollowDirectoryInode(dirPath, identity);
+
+  const entries = await readdir(dirPath, { withFileTypes: true });
+  for (const entry of entries) {
+    const childPath = join(dirPath, entry.name);
+    const childStat = await lstat(childPath);
+
+    if (childStat.isDirectory() && !childStat.isSymbolicLink()) {
+      await removeDirectorySafely(
+        childPath,
+        { dev: childStat.dev, ino: childStat.ino },
+        boundaryRoot,
+        requireInsideBoundary
+      );
+    } else {
+      const currentParent = await lstat(dirPath);
+      if (
+        currentParent.isSymbolicLink() ||
+        currentParent.dev !== identity.dev ||
+        currentParent.ino !== identity.ino
+      ) {
+        throw new Error(`directory identity changed during removal: ${dirPath}`);
+      }
+      await unlink(childPath);
+    }
+  }
+
+  const finalParentCheck = await validateNoSymlinkAncestors(
+    dirname(dirPath),
+    boundaryRoot,
+    requireInsideBoundary
+  );
+  if (!finalParentCheck.ok) {
+    throw new Error(finalParentCheck.reason);
+  }
+  const finalStat = await lstat(dirPath);
+  if (
+    finalStat.isSymbolicLink() ||
+    finalStat.dev !== identity.dev ||
+    finalStat.ino !== identity.ino
+  ) {
+    throw new Error(`directory identity changed before rmdir: ${dirPath}`);
+  }
+  await rmdir(dirPath);
+}
+
+async function moveDirectorySafely(
+  from: string,
+  to: string,
+  expectedIdentity: SourceIdentity,
+  boundaryRoot: string,
+  requireInsideBoundary: boolean
+): Promise<void> {
+  const stat = await lstat(from);
+  if (stat.isSymbolicLink() || !stat.isDirectory()) {
+    throw new Error('migration source is no longer a directory');
+  }
+  if (stat.dev !== expectedIdentity.dev || stat.ino !== expectedIdentity.ino) {
+    throw new Error('migration source identity changed before move');
+  }
   try {
     await rename(from, to);
   } catch (error) {
     if ((error as NodeJS.ErrnoException)?.code !== 'EXDEV') throw error;
     await cp(from, to, { recursive: true, verbatimSymlinks: true });
-    await rm(from, { recursive: true, force: true });
+    await removeDirectorySafely(from, expectedIdentity, boundaryRoot, requireInsideBoundary);
   }
 }
 
@@ -325,6 +526,7 @@ export async function planLegacyMigration(
       scope: isGlobal ? 'global' : 'project',
       boundaryRoot,
       canonicalDir,
+      mode,
       actions,
       skipped,
     };
@@ -345,32 +547,14 @@ export async function planLegacyMigration(
     }
   }
 
-  const matchesPreviousLockHash = async (
-    entryPath: string,
-    entryName: string
-  ): Promise<boolean> => {
-    const prevHash = prevHashesByFolder.get(entryName);
-    if (prevHash === undefined) return false;
-    if (!(await hasOnlyHashableRegularFiles(entryPath))) return false;
-    const legacyHash = await computeSkillFolderHash(entryPath).catch(() => null);
-    return legacyHash !== null && legacyHash === prevHash;
-  };
-
   const plannedMoves = new Map<string, string>();
 
   for (const legacyDir of legacyDirs) {
-    const dirStat = await lstat(legacyDir).catch(() => null);
-    // Reject missing paths and symlinked legacy `skills/` directories.
-    if (!dirStat || !dirStat.isDirectory() || dirStat.isSymbolicLink()) continue;
+    const ancestorCheck = await validateNoSymlinkAncestors(legacyDir, boundaryRoot, !isGlobal);
+    if (!ancestorCheck.ok) continue;
 
-    const realLegacyDir = await realpath(legacyDir).catch(() => null);
-    if (!realLegacyDir) continue;
-    // Project scope must stay strictly inside realpath(cwd).
-    if (!isGlobal && (!isPathSafe(realCwd!, realLegacyDir) || realLegacyDir === realCwd)) {
-      continue;
-    }
     // Never treat the canonical directory itself as a legacy source.
-    if (realCanonicalDir && realLegacyDir === realCanonicalDir) continue;
+    if (realCanonicalDir && ancestorCheck.realTarget === realCanonicalDir) continue;
 
     const entries = await readdir(legacyDir, { withFileTypes: true }).catch(() => []);
     entries.sort((a, b) => a.name.localeCompare(b.name));
@@ -384,6 +568,7 @@ export async function planLegacyMigration(
       const entryStat = await lstat(entryPath).catch(() => null);
       if (!entryStat) continue;
 
+      const sourceIdentity: SourceIdentity = { dev: entryStat.dev, ino: entryStat.ino };
       const canonicalTarget = join(canonicalDir, entry.name);
 
       // Case 1: symlink entry. Only unlink when it resolves directly to the canonical target.
@@ -398,6 +583,7 @@ export async function planLegacyMigration(
             skill: entry.name,
             from: entryPath,
             to: canonicalTarget,
+            sourceIdentity,
           });
         } else {
           skipped.push({
@@ -435,19 +621,38 @@ export async function planLegacyMigration(
       }
 
       const canonicalStat = await lstat(canonicalTarget).catch(() => null);
+      const prevHash = prevHashesByFolder.get(entry.name);
 
       if (mode === 'remove') {
-        const safeToRemove =
-          canonicalStat?.isDirectory() && !canonicalStat.isSymbolicLink()
-            ? await directoriesMatchExact(entryPath, canonicalTarget)
-            : !canonicalStat && (await matchesPreviousLockHash(entryPath, entry.name));
-
-        if (safeToRemove) {
+        if (canonicalStat?.isDirectory() && !canonicalStat.isSymbolicLink()) {
+          if (await directoriesMatchExact(entryPath, canonicalTarget)) {
+            actions.push({
+              kind: 'remove-legacy',
+              skill: entry.name,
+              from: entryPath,
+              to: canonicalTarget,
+              sourceIdentity,
+            });
+          } else {
+            skipped.push({
+              reason: 'conflict',
+              skill: entry.name,
+              from: entryPath,
+              to: canonicalTarget,
+            });
+          }
+        } else if (
+          !canonicalStat &&
+          prevHash !== undefined &&
+          (await matchesHashStrict(entryPath, prevHash))
+        ) {
           actions.push({
             kind: 'remove-legacy',
             skill: entry.name,
             from: entryPath,
             to: canonicalTarget,
+            sourceIdentity,
+            expectedPreviousHash: prevHash,
           });
         } else {
           skipped.push({
@@ -469,6 +674,7 @@ export async function planLegacyMigration(
             skill: entry.name,
             from: entryPath,
             to: canonicalTarget,
+            sourceIdentity,
           });
         } else if (await directoriesMatchExact(entryPath, firstSource)) {
           actions.push({
@@ -476,6 +682,7 @@ export async function planLegacyMigration(
             skill: entry.name,
             from: entryPath,
             to: canonicalTarget,
+            sourceIdentity,
           });
         } else {
           skipped.push({
@@ -489,15 +696,22 @@ export async function planLegacyMigration(
       }
 
       if (canonicalStat.isDirectory() && !canonicalStat.isSymbolicLink()) {
-        if (
-          (await directoriesMatchExact(entryPath, canonicalTarget)) ||
-          (await matchesPreviousLockHash(entryPath, entry.name))
-        ) {
+        if (await directoriesMatchExact(entryPath, canonicalTarget)) {
           actions.push({
             kind: 'remove-duplicate',
             skill: entry.name,
             from: entryPath,
             to: canonicalTarget,
+            sourceIdentity,
+          });
+        } else if (prevHash !== undefined && (await matchesHashStrict(entryPath, prevHash))) {
+          actions.push({
+            kind: 'remove-duplicate',
+            skill: entry.name,
+            from: entryPath,
+            to: canonicalTarget,
+            sourceIdentity,
+            expectedPreviousHash: prevHash,
           });
         } else {
           skipped.push({
@@ -522,6 +736,7 @@ export async function planLegacyMigration(
     scope: isGlobal ? 'global' : 'project',
     boundaryRoot,
     canonicalDir,
+    mode,
     actions,
     skipped,
   };
@@ -532,6 +747,7 @@ export async function executeMigrationPlan(plan: MigrationPlan): Promise<Migrati
   const skipped: MigrateSkipped[] = [...plan.skipped];
   const failed: MigrateFailure[] = [];
 
+  const requireInsideBoundary = plan.scope === 'project';
   const destCheck = await validateCanonicalDestination(plan.canonicalDir, plan.boundaryRoot);
   if (!destCheck.ok) {
     for (const action of plan.actions) {
@@ -545,48 +761,118 @@ export async function executeMigrationPlan(plan: MigrationPlan): Promise<Migrati
 
   for (const action of plan.actions) {
     try {
+      if (action.kind === 'unlink-symlink' || action.kind === 'remove-duplicate') {
+        if (failedMoveSkills.has(action.skill)) {
+          skipped.push({
+            reason: 'conflict',
+            skill: action.skill,
+            from: action.from,
+            to: action.to,
+          });
+          continue;
+        }
+      }
+
+      // Revalidate canonical destination and source ancestry before every filesystem mutation.
+      const recheckDest = await validateCanonicalDestination(plan.canonicalDir, plan.boundaryRoot);
+      if (!recheckDest.ok) {
+        throw new Error(recheckDest.reason);
+      }
+
+      const sourceParent = dirname(action.from);
+      const sourceAncestors = await validateNoSymlinkAncestors(
+        sourceParent,
+        plan.boundaryRoot,
+        requireInsideBoundary
+      );
+      if (!sourceAncestors.ok) {
+        throw new Error(sourceAncestors.reason);
+      }
+      if (
+        recheckDest.realCanonicalDir &&
+        sourceAncestors.realTarget === recheckDest.realCanonicalDir
+      ) {
+        throw new Error('migration source parent resolves to the canonical directory');
+      }
+
+      const sourceStat = await lstat(action.from);
+      const currentIdentity: SourceIdentity = { dev: sourceStat.dev, ino: sourceStat.ino };
+      if (
+        action.sourceIdentity &&
+        (currentIdentity.dev !== action.sourceIdentity.dev ||
+          currentIdentity.ino !== action.sourceIdentity.ino)
+      ) {
+        throw new Error('migration source identity changed after planning');
+      }
+
       if (action.kind === 'move') {
+        if (sourceStat.isSymbolicLink() || !sourceStat.isDirectory()) {
+          throw new Error('migration source is no longer a real directory');
+        }
+        const realFrom = await realpath(action.from);
+        if (requireInsideBoundary && !isPathSafe(sourceAncestors.realBoundary, realFrom)) {
+          throw new Error('migration source resolves outside the boundary root');
+        }
+        if (recheckDest.realCanonicalDir && realFrom === recheckDest.realCanonicalDir) {
+          throw new Error('migration source resolves to the canonical directory');
+        }
+
         if (!isPathSafe(plan.canonicalDir, action.to) || action.to === plan.canonicalDir) {
           throw new Error('canonical target escapes canonical skills directory');
-        }
-        const recheck = await validateCanonicalDestination(plan.canonicalDir, plan.boundaryRoot);
-        if (!recheck.ok) {
-          throw new Error(recheck.reason);
         }
         if (!canonicalDirReady) {
           await mkdir(plan.canonicalDir, { recursive: true });
           canonicalDirReady = true;
         }
         const realDestParent = await realpath(dirname(action.to));
-        if (!isPathSafe(recheck.realBoundary, realDestParent)) {
+        if (!isPathSafe(recheckDest.realBoundary, realDestParent)) {
           throw new Error('canonical destination parent resolves outside the boundary root');
         }
         const existingTarget = await lstat(action.to).catch(() => null);
         if (existingTarget) {
           throw new Error('canonical target already exists');
         }
-        await moveDirectory(action.from, action.to);
+        await moveDirectorySafely(
+          action.from,
+          action.to,
+          currentIdentity,
+          plan.boundaryRoot,
+          requireInsideBoundary
+        );
       } else if (action.kind === 'unlink-symlink') {
-        if (failedMoveSkills.has(action.skill)) {
-          skipped.push({
-            reason: 'conflict',
-            skill: action.skill,
-            from: action.from,
-            to: action.to,
-          });
-          continue;
+        if (!sourceStat.isSymbolicLink()) {
+          throw new Error('migration symlink source is no longer a symlink');
+        }
+        if (!isPathSafe(plan.canonicalDir, action.to) || action.to === plan.canonicalDir) {
+          throw new Error('canonical target escapes canonical skills directory');
+        }
+        const realCanonicalDir = await realpath(plan.canonicalDir).catch(() => null);
+        const [realCanonicalTarget, realEntryTarget] = await Promise.all([
+          realpath(action.to).catch(() => null),
+          realpath(action.from).catch(() => null),
+        ]);
+        if (
+          !realCanonicalDir ||
+          !realCanonicalTarget ||
+          !realEntryTarget ||
+          !isPathSafe(realCanonicalDir, realCanonicalTarget) ||
+          realEntryTarget !== realCanonicalTarget
+        ) {
+          throw new Error('symlink no longer points to the canonical skill');
         }
         await unlink(action.from);
       } else if (action.kind === 'remove-duplicate') {
-        if (failedMoveSkills.has(action.skill)) {
-          skipped.push({
-            reason: 'conflict',
-            skill: action.skill,
-            from: action.from,
-            to: action.to,
-          });
-          continue;
+        if (sourceStat.isSymbolicLink() || !sourceStat.isDirectory()) {
+          throw new Error('duplicate source is no longer a real directory');
         }
+        const realFrom = await realpath(action.from);
+        if (requireInsideBoundary && !isPathSafe(sourceAncestors.realBoundary, realFrom)) {
+          throw new Error('duplicate source resolves outside the boundary root');
+        }
+        if (!isPathSafe(plan.canonicalDir, action.to) || action.to === plan.canonicalDir) {
+          throw new Error('canonical target escapes canonical skills directory');
+        }
+
         const targetStat = await lstat(action.to).catch(() => null);
         if (!targetStat || targetStat.isSymbolicLink() || !targetStat.isDirectory()) {
           skipped.push({
@@ -597,10 +883,60 @@ export async function executeMigrationPlan(plan: MigrationPlan): Promise<Migrati
           });
           continue;
         }
-        await rm(action.from, { recursive: true, force: true });
+        const realCanonicalDir = await realpath(plan.canonicalDir);
+        const realTarget = await realpath(action.to);
+        if (!isPathSafe(realCanonicalDir, realTarget)) {
+          throw new Error('canonical target resolves outside the canonical directory');
+        }
+
+        const contentStillMatches =
+          (await directoriesMatchExact(action.from, action.to)) ||
+          (action.expectedPreviousHash !== undefined &&
+            (await matchesHashStrict(action.from, action.expectedPreviousHash)));
+        if (!contentStillMatches) {
+          throw new Error('duplicate source content changed after planning');
+        }
+
+        await removeDirectorySafely(
+          action.from,
+          currentIdentity,
+          plan.boundaryRoot,
+          requireInsideBoundary
+        );
       } else {
-        await rm(action.from, { recursive: true, force: true });
+        // `remove-legacy` (used by `skills remove`).
+        if (sourceStat.isSymbolicLink() || !sourceStat.isDirectory()) {
+          throw new Error('legacy source is no longer a real directory');
+        }
+        const realFrom = await realpath(action.from);
+        if (requireInsideBoundary && !isPathSafe(sourceAncestors.realBoundary, realFrom)) {
+          throw new Error('legacy source resolves outside the boundary root');
+        }
+
+        const targetStat = await lstat(action.to).catch(() => null);
+        let safeToDelete = false;
+        if (targetStat?.isDirectory() && !targetStat.isSymbolicLink()) {
+          const realCanonicalDir = await realpath(plan.canonicalDir).catch(() => null);
+          const realTarget = await realpath(action.to).catch(() => null);
+          if (realCanonicalDir && realTarget && isPathSafe(realCanonicalDir, realTarget)) {
+            safeToDelete = await directoriesMatchExact(action.from, action.to);
+          }
+        } else if (!targetStat && action.expectedPreviousHash !== undefined) {
+          safeToDelete = await matchesHashStrict(action.from, action.expectedPreviousHash);
+        }
+
+        if (!safeToDelete) {
+          throw new Error('legacy source content no longer matches expected skill');
+        }
+
+        await removeDirectorySafely(
+          action.from,
+          currentIdentity,
+          plan.boundaryRoot,
+          requireInsideBoundary
+        );
       }
+
       applied.push(action);
     } catch (error) {
       if (action.kind === 'move') {
@@ -657,6 +993,10 @@ function formatActionLine(action: MigrateAction, cwd: string): string {
   }
 }
 
+function toJsonAction({ kind, skill, from, to }: MigrateAction) {
+  return { kind, skill, from, to };
+}
+
 export async function runMigrate(args: string[], config?: SkillsConfig): Promise<void> {
   const options = parseMigrateOptions(args);
   const cwd = process.cwd();
@@ -680,10 +1020,10 @@ export async function runMigrate(args: string[], config?: SkillsConfig): Promise
           scope: plan.scope,
           dryRun: Boolean(options.dryRun),
           canonicalDir: plan.canonicalDir,
-          actions: plan.actions,
-          applied: result.applied,
+          actions: plan.actions.map(toJsonAction),
+          applied: result.applied.map(toJsonAction),
           skipped: result.skipped,
-          failed: result.failed,
+          failed: result.failed.map((f) => ({ action: toJsonAction(f.action), error: f.error })),
         },
         null,
         2
