@@ -366,14 +366,12 @@ async function runCommand(command: string, restArgs: string[], inAgent: boolean)
         import('./config/cli.ts'),
       ]);
       const parsedFind = parseFindOptions(restArgs);
-      if (parsedFind.errors.length === 0) {
-        await loadCliConfig(restArgs);
-        if (!inAgent) {
-          showLogo();
-          console.log();
-        }
+      const loaded = parsedFind.errors.length === 0 ? await loadCliConfig(restArgs) : undefined;
+      if (loaded && !inAgent) {
+        showLogo();
+        console.log();
       }
-      await runFind(restArgs, parsedFind);
+      await runFind(restArgs, parsedFind, loaded?.config);
       break;
     }
     case 'init': {
