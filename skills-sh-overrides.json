@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "redirects": [],
+  "hidden": [
+    {
+      "skill": "fzavalia/diagrammer/cutaway",
+      "reason": "Renamed to diagrammer",
+      "evidence": [
+        "https://github.com/fzavalia/diagrammer/commit/56b9f5b31bf67bd7b934a8190616d43665ddf80b"
+      ],
+      "verifiedAt": "2026-12-16"
+    }
+  ]
+}
