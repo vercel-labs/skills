@@ -235,6 +235,12 @@ const AGENT_SPECS: Record<AgentType, AgentSpec> = {
     detect: ({ cwd, home }) => isAstrBotInstalled(cwd, home),
     detectProject: (cwd) => isAstrBotProjectInstalled(cwd),
   },
+  autoclaw2: {
+    displayName: 'AutoClaw2',
+    skillsDir: '.agents/skills',
+    globalSkillsDir: '.openclaw-autoclaw/skills',
+    detect: '.openclaw-autoclaw',
+  },
   'autohand-code': {
     displayName: 'Autohand Code CLI',
     skillsDir: '.agents/skills',
@@ -307,6 +313,12 @@ const AGENT_SPECS: Record<AgentType, AgentSpec> = {
     skillsDir: '.codemaker/skills',
     globalSkillsDir: '.codemaker/skills',
     detect: '.codemaker',
+  },
+  comate: {
+    displayName: 'Comate',
+    skillsDir: '.comate/skills',
+    globalSkillsDir: '.comate/skills',
+    detect: '.comate',
   },
   codestudio: {
     displayName: 'Code Studio',
@@ -672,6 +684,12 @@ const AGENT_SPECS: Record<AgentType, AgentSpec> = {
     showInUniversalPrompt: false,
     detect: '.qwen',
   },
+  qwenwork: {
+    displayName: 'QwenWork',
+    skillsDir: '.qwenworkcn/skills',
+    globalSkillsDir: '.qwenworkcn/skills',
+    detect: '.qwenworkcn',
+  },
   replit: {
     displayName: 'Replit',
     skillsDir: '.agents/skills',
@@ -764,6 +782,12 @@ const AGENT_SPECS: Record<AgentType, AgentSpec> = {
     legacyGlobalSkillsDirs: ['.codeium/windsurf/skills'],
     showInUniversalPrompt: false,
     detect: '.codeium/windsurf',
+  },
+  workbuddy: {
+    displayName: 'WorkBuddy',
+    skillsDir: '.workbuddy/skills',
+    globalSkillsDir: '.workbuddy/skills',
+    detect: '.workbuddy',
   },
   zed: {
     displayName: 'Zed',
