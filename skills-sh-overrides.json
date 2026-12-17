@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "redirects": [],
+  "hidden": [
+    {
+      "skill": "dratiux/finalcode/finalcode",
+      "reason": "Repository renamed from dratiux/FinalCode to dratiux/Final. Owner request: hide the old listing from public discovery; do not redirect it. The FinalCode skill continues as dratiux/final/finalcode.",
+      "evidence": [
+        "https://github.com/dratiux/Final",
+        "https://www.skills.sh/dratiux/final/finalcode",
+        "https://www.skills.sh/dratiux/finalcode/finalcode"
+      ],
+      "verifiedAt": "2026-12-17"
+    }
+  ]
+}
