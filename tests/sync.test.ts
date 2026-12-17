@@ -170,13 +170,11 @@ describe('sync command', () => {
 
     it('creates a named agent directory with --copy', () => {
       declareDeps(['my-lib']);
-      writeSkill(join(createPackage('my-lib'), 'skills', 'windsurf-copy'), 'windsurf-copy');
+      writeSkill(join(createPackage('my-lib'), 'skills', 'trae-copy'), 'trae-copy');
 
-      runCli(['sync', '-y', '-a', 'windsurf', '--copy'], testDir);
+      runCli(['sync', '-y', '-a', 'trae', '--copy'], testDir);
 
-      expect(existsSync(join(testDir, '.windsurf', 'skills', 'windsurf-copy', 'SKILL.md'))).toBe(
-        true
-      );
+      expect(existsSync(join(testDir, '.trae', 'skills', 'trae-copy', 'SKILL.md'))).toBe(true);
     });
 
     it('replaces a copy made by an earlier sync with a link', () => {
@@ -362,13 +360,13 @@ describe('sync command', () => {
       expect(readLock().skills['ws-skill'].source).toBe('dep-b');
     });
 
-    it('removes an unmodified copy sync made in skills/<name>', () => {
-      syncThenRemoveDependency('-a', 'openclaw', '--copy');
-      expect(lstatSync(join(testDir, 'skills', 'gone')).isDirectory()).toBe(true);
+    it('removes an unmodified copy sync made in data/skills/<name>', () => {
+      syncThenRemoveDependency('-a', 'astrbot', '--copy');
+      expect(lstatSync(join(testDir, 'data', 'skills', 'gone')).isDirectory()).toBe(true);
 
       sync();
 
-      expect(existsSync(join(testDir, 'skills', 'gone'))).toBe(false);
+      expect(existsSync(join(testDir, 'data', 'skills', 'gone'))).toBe(false);
     });
 
     it('removes an unmodified copy sync made for Eve in agent/skills/<name>', () => {

@@ -62,18 +62,18 @@ describe('selectAgentsInteractive', () => {
     await selectAgentsInteractive({ global: true });
 
     const { items, lockedSection } = promptArgs();
-    for (const agent of ['antigravity', 'antigravity-cli'] as const) {
-      expect(items).toContainEqual({
-        value: agent,
-        label: agents[agent].displayName,
-        hint: agents[agent].globalSkillsDir,
-      });
-      expect(values(lockedSection!.items)).not.toContain(agent);
-    }
+    expect(items).toContainEqual({
+      value: 'antigravity',
+      label: agents.antigravity.displayName,
+      hint: agents.antigravity.globalSkillsDir,
+    });
+    expect(values(lockedSection!.items)).not.toContain('antigravity');
+    expect(values(items)).not.toContain('antigravity-cli');
 
     const lockedUniversal = getUniversalAgents().filter(
       (a) => agents[a].globalSkillsDir && readsCanonicalGlobally(a)
     );
+    expect(lockedUniversal).toContain('antigravity-cli');
     expect(values(lockedSection!.items)).toContain('codex');
     expect(lockedUniversal).toEqual(expect.arrayContaining(values(lockedSection!.items)));
     expect(lockedSection!.hiddenCount).toBe(lockedUniversal.length - lockedSection!.items.length);

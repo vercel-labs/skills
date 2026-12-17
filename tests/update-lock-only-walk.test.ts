@@ -164,8 +164,8 @@ describe('project update reads locked skill paths', () => {
     cpSync(join(project, '.claude', 'skills', 'alpha'), join(outside, 'alpha'), {
       recursive: true,
     });
-    mkdirSync(join(project, '.windsurf'), { recursive: true });
-    symlinkSync(outside, join(project, '.windsurf', 'skills'));
+    mkdirSync(join(project, '.trae'), { recursive: true });
+    symlinkSync(outside, join(project, '.trae', 'skills'));
     rmSync(join(repo, 'skills'), { recursive: true });
     commitRepo('remove alpha');
 

@@ -43,7 +43,7 @@ describe('installer symlink regression', () => {
     await mkdir(projectDir, { recursive: true });
 
     const skillName = 'source-overlap-skill';
-    const skillDir = join(projectDir, 'skills', skillName);
+    const skillDir = join(projectDir, '.claude', 'skills', skillName);
     await mkdir(skillDir, { recursive: true });
     await writeFile(
       join(skillDir, 'SKILL.md'),
@@ -55,7 +55,7 @@ describe('installer symlink regression', () => {
     try {
       const result = await installSkillForAgent(
         { name: skillName, description: 'test', path: skillDir },
-        'openclaw',
+        'claude-code',
         { cwd: projectDir, mode: 'symlink', global: false }
       );
 
@@ -295,14 +295,14 @@ describe('installer symlink regression', () => {
         files: new Map([['SKILL.md', content]]),
       } as unknown as WellKnownSkill;
 
-      const single = await installWellKnownSkillForAgent(wellKnown, 'kiro-cli', {
+      const single = await installWellKnownSkillForAgent(wellKnown, 'trae', {
         cwd: projectDir,
         mode: 'copy',
         global: false,
       });
       expect(single.success).toBe(true);
       expect(single.skipped).toBe(true);
-      await expect(access(join(projectDir, '.kiro'))).rejects.toThrow();
+      await expect(access(join(projectDir, '.trae'))).rejects.toThrow();
 
       const skill = {
         name: wellKnown.installName,
@@ -317,7 +317,7 @@ describe('installer symlink regression', () => {
         {
           global: false,
           cwd: projectDir,
-          targets: [{ agent: 'kiro-cli' }, { agent: 'amp' }],
+          targets: [{ agent: 'trae' }, { agent: 'amp' }],
           mode: 'copy',
         }
       );

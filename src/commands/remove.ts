@@ -19,6 +19,7 @@ import {
 } from '../agents/definitions.ts';
 import { diagnostics, formatError, warn } from '../diagnostics.ts';
 import { verifyCliArgs } from './args.ts';
+import { cleanupLegacySkillDirs } from './migrate.ts';
 import { track, isEnabled as isTelemetryEnabled } from '../utils/telemetry.ts';
 import { getOwnerRepo, isRepoPrivate, parseOwnerRepo } from '../sources/parser.ts';
 import { isGitHubComSource, sanitizeTelemetryUrl } from './add/pipeline.ts';
@@ -484,15 +485,18 @@ export async function removeInstalledSkills(
         }
       }
 
-      const isStillUsed = keptByAgents.length > 0;
-      if (!isStillUsed) {
-        await rm(canonicalPath, { recursive: true, force: true });
-      }
-
       // Keep the lock entry while canonicalPath survives so remaining agents stay updatable (#1718).
       const lockEntry = isGlobal
         ? await getSkillFromLock(skillName)
         : (await readLocalLock(cwd)).skills[skillName];
+
+      const isStillUsed = keptByAgents.length > 0;
+      if (!isStillUsed) {
+        if (targetsCanonical) {
+          await cleanupLegacySkillDirs([skillName], { global: isGlobal, cwd });
+        }
+        await rm(canonicalPath, { recursive: true, force: true });
+      }
       if (options.lockfile !== false && !isStillUsed) {
         if (isGlobal) {
           await removeSkillFromLock(skillName);

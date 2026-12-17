@@ -123,10 +123,12 @@ describe('global update agent selection', () => {
       expect(update.exitCode, output).toBe(0);
       expect(output).toContain('Updated scope-skill');
       expect(output).not.toContain('does not support global skill installation');
-      const notices = output.match(/Skipping [^\r\n]+: no global skills directory/g);
-      expect(notices).toHaveLength(1);
       if (detected === 'eve and codex') {
+        const notices = output.match(/Skipping [^\r\n]+: no global skills directory/g);
+        expect(notices).toHaveLength(1);
         expect(notices?.[0]).toMatch(/\bEve\b/);
+      } else {
+        expect(output).not.toContain('no global skills directory');
       }
       expect(readFileSync(installed, 'utf-8')).toContain('# v2');
       expect(lstatSync(externalGrokSkill).isSymbolicLink()).toBe(false);
