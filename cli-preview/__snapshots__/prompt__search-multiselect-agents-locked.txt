@@ -1,0 +1,17 @@
+◆  Which agents do you want to install to?
+│
+│  ── Universal (.agents/skills) ── always included ────────────
+│    • Codex
+│    • Cursor
+│    • OpenCode
+│    …and 4 more
+│
+│  ── Additional agents ─────────────────────────────
+│  Search: cl 
+│  ↑↓ move, space select, ctrl+a select all, enter confirm
+│
+│ ❯ ● Claude Code (.claude/skills)
+│   ○ Cline (.cline/skills)
+│
+│  Selected: Codex, Cursor, OpenCode +1 more
+└

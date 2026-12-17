@@ -1482,7 +1482,7 @@ async function syncSkills(
       skills,
       prepared,
       agents: targetAgents,
-      via: request.via,
+      resolveVia: () => request.via,
       ...(options.copy && { installMode: 'copy' as const }),
       ...(frozen && { frozenLock: localLock }),
       // Ownership may have changed while waiting for confirmation
