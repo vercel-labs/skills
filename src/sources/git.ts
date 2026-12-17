@@ -779,10 +779,11 @@ export async function getGitTreeHash(repoDir: string, skillPath: string): Promis
     // Include ancestors so a gitlink is visible even if the skill is deeper inside it.
     const prefixes = parts.map((_, index) => parts.slice(0, index + 1).join('/'));
     const entries = await listTreePaths(repoDir, revision, prefixes, ['-d']);
-    const tree = entries?.find((entry) => entry.path === folder && entry.mode === '040000');
+    if (!entries) return null;
+    const tree = entries.find((entry) => entry.path === folder && entry.mode === '040000');
     if (tree) return tree.sha;
 
-    const gitlink = entries?.find(
+    const gitlink = entries.find(
       (entry) =>
         entry.mode === '160000' && (folder === entry.path || folder.startsWith(`${entry.path}/`))
     );

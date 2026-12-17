@@ -154,12 +154,15 @@ describe('global update agent selection', () => {
 });
 
 describe('global GitHub submodule updates', () => {
-  let root: string;
+  let root = '';
 
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.unstubAllEnvs();
-    rmSync(root, { recursive: true, force: true });
+    if (root) {
+      rmSync(root, { recursive: true, force: true });
+      root = '';
+    }
   });
 
   it('updates to the catalog pin rather than the tip of the submodule', async () => {
@@ -261,7 +264,7 @@ describe('global GitHub submodule updates', () => {
     expect(reported).not.toHaveBeenCalled();
 
     pin(v2, 'Pin v2');
-    publish('v3');
+    const v3 = publish('v3');
 
     await updateGlobalSkills({ ...options, reportOutdated: reported });
     expect(reported).toHaveBeenCalledWith('scope-skill');
@@ -278,6 +281,17 @@ describe('global GitHub submodule updates', () => {
       skillFolderHash: git(pack, 'rev-parse', `${v2}:scope-skill`),
     });
     expect(await updateGlobalSkills(options)).toMatchObject({ successCount: 0, failCount: 0 });
+
+    // Exercise submodule-root, unsafe-path, mismatched-pin, and uninitialized-submodule guards.
+    expect(await getGitTreeHash(catalog, `${submodule}/SKILL.md`)).toBe(
+      git(pack, 'rev-parse', `${v2}^{tree}`)
+    );
+    expect(await getGitTreeHash(catalog, '../scope-skill/SKILL.md')).toBeNull();
+    git(join(catalog, submodule), 'fetch', '-q', 'origin', 'main');
+    git(join(catalog, submodule), 'checkout', '-q', v3);
+    expect(await getGitTreeHash(catalog, `${submodule}/scope-skill/SKILL.md`)).toBeNull();
+    rmSync(join(catalog, submodule, '.git'), { recursive: true, force: true });
+    expect(await getGitTreeHash(catalog, `${submodule}/scope-skill/SKILL.md`)).toBeNull();
   });
 
   it('keeps the Git object hash for a symlinked skill folder outside submodules', async () => {
