@@ -184,6 +184,31 @@ This is a test skill.
       expect(readProjectSkills(project).alpha).toEqual(entry);
     });
 
+    it('keeps skills reached through an undetected agent’s linked skills directory', () => {
+      const shared = join(project, '.agents/skills');
+      const dir = join(project, '.claude/skills');
+      mkdirSync(shared, { recursive: true });
+      mkdirSync(join(project, '.claude'));
+      symlinkSync(shared, dir, 'junction');
+      const env = { HOME: home };
+      expect(
+        runCli(['add', '../alpha', '-a', 'codex', 'claude-code', '-y'], project, env).exitCode
+      ).toBe(0);
+      symlinkSync(join(testDir, 'alpha'), join(shared, 'linked'), 'junction');
+      writeProjectLock(['alpha', 'linked'], project);
+      const before = readProjectSkills(project);
+      const content = readFileSync(join(testDir, 'alpha/SKILL.md'), 'utf8');
+      expect(existsSync(join(home, '.claude'))).toBe(false);
+      expect(readFileSync(join(dir, 'alpha/SKILL.md'), 'utf8')).toBe(content);
+
+      expect(
+        runCli(['remove', 'alpha', 'linked', '-a', 'codex', '-y'], project, env).exitCode
+      ).toBe(0);
+      expect(readFileSync(join(dir, 'alpha/SKILL.md'), 'utf8')).toBe(content);
+      expect(readFileSync(join(dir, 'linked/SKILL.md'), 'utf8')).toBe(content);
+      expect(readProjectSkills(project)).toEqual(before);
+    });
+
     describe.skipIf(process.platform === 'win32')('symlink followed by ..', () => {
       it.each([true, false])('keeps the shared entry only when used (used: %s)', (used) => {
         const other = join(testDir, 'other');

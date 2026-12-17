@@ -481,16 +481,15 @@ export async function removeInstalledSkills(
         const detected = installedAgents.includes(agentKey);
         if (agentPath === canonicalPath && (targetsCanonical || !detected)) continue;
 
-        const stats = await lstat(agentPath).catch(() => null);
-        if (!stats) continue;
-        if (!detected) {
-          // Follow only distinct links that pass through the canonical entry.
-          // Two links to the same external directory do not depend on each other.
-          if (!stats.isSymbolicLink() || !(await stat(agentPath).catch(() => null))?.isDirectory())
-            continue;
+        if (detected) {
+          if (!(await lstat(agentPath).catch(() => null))) continue;
+        } else {
+          if (!(await stat(agentPath).catch(() => null))?.isDirectory()) continue;
+          // A linked skills directory can already expose the canonical entry.
+          // Keep the final component unresolved to distinguish independent links
+          // to the same external directory.
           const canonical = await resolveParentSymlinks(canonicalPath);
           let current = await resolveParentSymlinks(agentPath);
-          if (current === canonical) continue;
 
           const seen = new Set<string>();
           while (current !== canonical && !seen.has(current)) {
