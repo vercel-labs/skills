@@ -326,22 +326,22 @@ With `--frozen-lockfile` (default in CI; override with `--no-frozen-lockfile`), 
 
 ## `skills migrate`
 
-Move skills from legacy per-agent directories into `.agents/skills/` (or `~/.agents/skills/` with `-g`) after agents switch to the universal directory:
+Copy missing skills from legacy per-agent directories into `.agents/skills/` (or `~/.agents/skills/` with `-g`) and unlink redundant symlinks after agents switch to the universal directory:
 
 ```bash
 # Preview planned project migration without modifying files
 npx skills migrate --dry-run
 
-# Migrate locked project skills and redundant canonical symlinks
+# Copy missing locked project skills and unlink redundant canonical symlinks
 npx skills migrate -y
 
 # Migrate global legacy skills (including untracked local skills)
 npx skills migrate -g --all -y
 ```
 
-By default, `skills migrate` unlinks redundant symlinks pointing at `.agents/skills/<name>` and moves or deduplicates skills recorded in `skills-lock.json` (or `~/.agents/.skill-lock.json` globally). Untracked real skill directories stay untouched unless `--all` is passed. Directories that remain active for another agent, external or dangling symlinks, category directories with nested skills, and differing canonical copies are skipped without overwriting files.
+By default, `skills migrate` unlinks redundant symlinks pointing at `.agents/skills/<name>` and copies locked skills recorded in `skills-lock.json` (or `~/.agents/.skill-lock.json` globally) when missing from `.agents/skills/`. Original legacy directories are never deleted and can be removed manually once verified. Untracked real skill directories stay untouched unless `--all` is passed. Directories that remain active for another agent, external or dangling symlinks, category directories with nested skills, duplicate copies, and differing canonical copies are skipped without overwriting files.
 
-`skills update` and `skills remove` also clean up redundant canonical symlinks and locked legacy copies for the updated or removed skills automatically.
+`skills update` and `skills remove` also unlink redundant canonical symlinks in legacy agent directories automatically without deleting legacy directories.
 
 | Option | Description |
 | --- | --- |

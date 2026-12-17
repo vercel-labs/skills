@@ -95,7 +95,7 @@ describe('skills migrate', () => {
     const escapedParentSkill = writeSkill(join(escapedParent, 'skills'), 'alpha');
     symlinkSync(escapedParent, join(project, '.junie'), dirLinkType);
 
-    // Symlinked legacy dir pointing directly at `.agents/skills` -> never delete canonical!
+    // Symlinked legacy dir pointing directly at `.agents/skills` -> never touch canonical!
     mkdirSync(join(project, '.kiro'), { recursive: true });
     symlinkSync(canonical, join(project, '.kiro', 'skills'), dirLinkType);
 
@@ -131,42 +131,66 @@ describe('skills migrate', () => {
     expect(existsSync(join(escapedParentSkill, 'SKILL.md'))).toBe(true);
   });
 
-  it('moves locked copies when canonical is missing, dedupes identical copies, and skips conflicts and category dirs', async () => {
+  it('copies missing locked skills while leaving all legacy directories intact (duplicates, conflicts, and category dirs)', async () => {
     const canonical = join(project, '.agents', 'skills');
     const windsurf = join(project, '.windsurf', 'skills');
     const roo = join(project, '.roo', 'skills');
+    const augment = join(project, '.augment', 'skills');
 
     // 1. Locked copy with no canonical target (duplicated identically in two legacy dirs)
-    const moveSrc = writeSkill(windsurf, 'move-me', '# v1\n');
-    const secondCopy = writeSkill(roo, 'move-me', '# v1\n');
+    const copySrc = writeSkill(roo, 'copy-me', '# v1\n');
+    const secondCopy = writeSkill(windsurf, 'copy-me', '# v1\n');
 
-    // 2. Locked copy identical to existing canonical -> dedupe
-    writeSkill(canonical, 'same-skill', '# identical\n');
+    // 2. Locked copy identical to existing canonical -> skipped as `duplicate`, left intact
+    const sameCanonical = writeSkill(canonical, 'same-skill', '# identical\n');
     const sameLegacy = writeSkill(windsurf, 'same-skill', '# identical\n');
 
-    // 3. Locked copy differing from existing canonical -> conflict (untouched)
+    // 3. Locked copy differing from canonical (including extra dotfiles/excluded files) -> skipped as `conflict`, left intact
     const diffCanonical = writeSkill(canonical, 'diff-skill', '# canonical version\n');
     const diffLegacy = writeSkill(windsurf, 'diff-skill', '# edited legacy version\n');
+    const extraFileLegacy = writeSkill(augment, 'same-skill', '# identical\n');
+    writeFileSync(join(extraFileLegacy, '.notes'), 'user notes\n');
 
     // 4. Category dir containing nested skills -> skipped (untouched)
     const categoryDir = join(project, '.hermes', 'skills', 'research');
     writeSkill(categoryDir, 'arxiv');
 
     writeLocalLock(project, {
-      'move-me': { computedHash: await computeSkillFolderHash(moveSrc) },
+      'copy-me': { computedHash: await computeSkillFolderHash(copySrc) },
       'same-skill': { computedHash: await computeSkillFolderHash(sameLegacy) },
       'diff-skill': { computedHash: await computeSkillFolderHash(diffCanonical) },
       research: { computedHash: 'dummy' },
     });
 
     const plan = await planLegacyMigration({ global: false, cwd: project });
-    expect(plan.actions.map((a) => [a.kind, a.skill])).toEqual([
-      ['move', 'move-me'],
-      ['remove-duplicate', 'move-me'],
-      ['remove-duplicate', 'same-skill'],
+    expect(plan.actions).toMatchObject([
+      {
+        kind: 'copy',
+        skill: 'copy-me',
+        from: copySrc,
+        to: join(canonical, 'copy-me'),
+      },
     ]);
     expect(plan.skipped).toEqual(
       expect.arrayContaining([
+        {
+          reason: 'duplicate',
+          skill: 'copy-me',
+          from: secondCopy,
+          to: join(canonical, 'copy-me'),
+        },
+        {
+          reason: 'duplicate',
+          skill: 'same-skill',
+          from: sameLegacy,
+          to: sameCanonical,
+        },
+        {
+          reason: 'conflict',
+          skill: 'same-skill',
+          from: extraFileLegacy,
+          to: sameCanonical,
+        },
         {
           reason: 'conflict',
           skill: 'diff-skill',
@@ -183,18 +207,19 @@ describe('skills migrate', () => {
 
     const result = await executeMigrationPlan(plan);
     expect(result.failed).toEqual([]);
-    expect(existsSync(join(canonical, 'move-me', 'SKILL.md'))).toBe(true);
-    expect(existsSync(moveSrc)).toBe(false);
-    expect(existsSync(secondCopy)).toBe(false);
-    expect(existsSync(sameLegacy)).toBe(false);
-    expect(existsSync(join(canonical, 'same-skill', 'SKILL.md'))).toBe(true);
-    // Conflict & category dir remain intact
+    expect(result.applied).toHaveLength(1);
+    // Copied into canonical AND original legacy directories stay completely intact
+    expect(readFileSync(join(canonical, 'copy-me', 'SKILL.md'), 'utf8')).toContain('# v1');
+    expect(existsSync(join(copySrc, 'SKILL.md'))).toBe(true);
+    expect(existsSync(join(secondCopy, 'SKILL.md'))).toBe(true);
+    expect(existsSync(join(sameLegacy, 'SKILL.md'))).toBe(true);
+    expect(readFileSync(join(extraFileLegacy, '.notes'), 'utf8')).toBe('user notes\n');
     expect(readFileSync(join(diffCanonical, 'SKILL.md'), 'utf8')).toContain('canonical version');
     expect(readFileSync(join(diffLegacy, 'SKILL.md'), 'utf8')).toContain('edited legacy version');
     expect(existsSync(join(categoryDir, 'arxiv', 'SKILL.md'))).toBe(true);
   });
 
-  it('leaves untracked copies untouched by default and migrates them with --all; --dry-run writes nothing', async () => {
+  it('leaves untracked copies untouched by default and copies them with --all; --dry-run writes nothing', async () => {
     const legacy = join(project, '.augment', 'skills');
     const untracked = writeSkill(legacy, 'handwritten', '# mine\n');
 
@@ -205,7 +230,7 @@ describe('skills migrate', () => {
       { reason: 'untracked', skill: 'handwritten', from: untracked },
     ]);
 
-    // --dry-run with --all plans the move without modifying disk
+    // --dry-run with --all plans the copy without modifying disk
     process.chdir(project);
     const logs: string[] = [];
     vi.spyOn(console, 'log').mockImplementation((msg) => logs.push(String(msg)));
@@ -214,16 +239,18 @@ describe('skills migrate', () => {
     const payload = JSON.parse(logs.join('\n'));
     expect(payload.dryRun).toBe(true);
     expect(payload.actions).toHaveLength(1);
+    expect(payload.actions[0].kind).toBe('copy');
     expect(payload.applied).toEqual([]);
     expect(existsSync(join(untracked, 'SKILL.md'))).toBe(true);
     expect(existsSync(join(project, '.agents', 'skills', 'handwritten'))).toBe(false);
 
-    // Applying with --all -y --json moves it
+    // Applying with --all -y --json copies it while keeping the original legacy folder intact
     logs.length = 0;
     await runMigrate(['--all', '-y', '--json']);
     const appliedPayload = JSON.parse(logs.join('\n'));
     expect(appliedPayload.applied).toHaveLength(1);
-    expect(existsSync(untracked)).toBe(false);
+    expect(appliedPayload.applied[0].kind).toBe('copy');
+    expect(existsSync(join(untracked, 'SKILL.md'))).toBe(true);
     expect(existsSync(join(project, '.agents', 'skills', 'handwritten', 'SKILL.md'))).toBe(true);
   });
 
@@ -251,8 +278,8 @@ describe('skills migrate', () => {
     expect(projectLegacy).toContain(resolve(join(project, '.hermes', 'skills')));
   });
 
-  it('cleans up legacy copies and redundant symlinks automatically during remove and update', async () => {
-    // 1. Remove cleans redundant symlink + locked legacy copy while preserving unrelated untracked skill
+  it('unlinks redundant canonical symlinks during remove and update without deleting legacy directories', async () => {
+    // 1. Remove unlinks redundant canonical symlink while leaving legacy directories untouched
     const canonical = join(project, '.agents', 'skills');
     const canonicalAlpha = writeSkill(canonical, 'alpha', '# v1\n');
     const windsurfSkills = join(project, '.windsurf', 'skills');
@@ -274,10 +301,10 @@ describe('skills migrate', () => {
     expect(removed[0]?.success).toBe(true);
     expect(existsSync(canonicalAlpha)).toBe(false);
     expect(lstatSync(legacyLink, { throwIfNoEntry: false })).toBeUndefined();
-    expect(existsSync(legacyCopy)).toBe(false);
+    expect(existsSync(join(legacyCopy, 'SKILL.md'))).toBe(true);
     expect(existsSync(join(unrelated, 'SKILL.md'))).toBe(true);
 
-    // 2. Project update cleans redundant symlink and previous-version locked copy, while keeping locally edited legacy copy
+    // 2. Project update unlinks redundant canonical symlink while leaving all legacy directories untouched
     const repo = join(root, 'repo');
     const repoSkill = writeSkill(join(repo, 'skills'), 'beta', '# v1\n');
     const git = (...args: string[]) =>
@@ -293,15 +320,7 @@ describe('skills migrate', () => {
     const canonicalBeta = writeSkill(canonical, 'beta', '# v1\n');
     const betaLink = join(windsurfSkills, 'beta');
     symlinkSync(canonicalBeta, betaLink, dirLinkType);
-    const betaOldCopy = writeSkill(rooSkills, 'beta', '# v1\n');
-    const betaEditedCopy = writeSkill(
-      join(project, '.augment', 'skills'),
-      'beta',
-      '# local edit\n'
-    );
-    // Same SKILL.md as v1, plus an extra file excluded from computeSkillFolderHash (`metadata.json`)
-    const betaExtraFileCopy = writeSkill(join(project, '.junie', 'skills'), 'beta', '# v1\n');
-    writeFileSync(join(betaExtraFileCopy, 'metadata.json'), '{"note":"keep me"}\n');
+    const betaLegacyCopy = writeSkill(rooSkills, 'beta', '# v1\n');
     writeFileSync(
       join(project, 'skills-lock.json'),
       JSON.stringify({
@@ -329,9 +348,7 @@ describe('skills migrate', () => {
     expect(updated.successCount).toBe(1);
     expect(readFileSync(join(canonicalBeta, 'SKILL.md'), 'utf8')).toContain('# v2');
     expect(lstatSync(betaLink, { throwIfNoEntry: false })).toBeUndefined();
-    expect(existsSync(betaOldCopy)).toBe(false);
-    expect(readFileSync(join(betaEditedCopy, 'SKILL.md'), 'utf8')).toContain('# local edit');
-    expect(readFileSync(join(betaExtraFileCopy, 'metadata.json'), 'utf8')).toContain('keep me');
+    expect(readFileSync(join(betaLegacyCopy, 'SKILL.md'), 'utf8')).toContain('# v1');
 
     // Direct helper no-op check
     expect((await cleanupLegacySkillDirs([], { global: false, cwd: project })).applied).toEqual([]);
@@ -378,7 +395,7 @@ describe('skills migrate', () => {
         canonicalDir: join(subProject, '.agents', 'skills'),
         actions: [
           {
-            kind: 'move',
+            kind: 'copy',
             skill: 'evil',
             from: legacySkill,
             to: join(subProject, '.agents', 'skills', 'evil'),
@@ -394,93 +411,8 @@ describe('skills migrate', () => {
     }
   });
 
-  it('preserves legacy copies with extra/excluded files, user edits on remove, and duplicates when move fails', async () => {
-    const canonical = join(project, '.agents', 'skills');
-    const windsurf = join(project, '.windsurf', 'skills');
-    const roo = join(project, '.roo', 'skills');
-    const augment = join(project, '.augment', 'skills');
-
-    // 1. Canonical and legacy share identical SKILL.md, but legacy has extra dotfile + metadata.json
-    const canonicalAlpha = writeSkill(canonical, 'alpha', '# same\n');
-    const legacyWithDotfile = writeSkill(windsurf, 'alpha', '# same\n');
-    writeFileSync(join(legacyWithDotfile, '.notes'), 'user notes\n');
-    const legacyWithMetadata = writeSkill(roo, 'alpha', '# same\n');
-    writeFileSync(join(legacyWithMetadata, 'metadata.json'), '{"user":true}\n');
-    const legacyEdited = writeSkill(augment, 'alpha', '# user edited\n');
-    const legacyExact = writeSkill(join(project, '.junie', 'skills'), 'alpha', '# same\n');
-
-    writeLocalLock(project, {
-      alpha: { computedHash: await computeSkillFolderHash(canonicalAlpha) },
-    });
-
-    // Migrate: only the exact byte-for-byte duplicate is deduped; all modified/extra-file copies stay as conflicts
-    const migratePlan = await planLegacyMigration({ global: false, cwd: project });
-    expect(migratePlan.actions).toMatchObject([
-      {
-        kind: 'remove-duplicate',
-        skill: 'alpha',
-        from: legacyExact,
-        to: canonicalAlpha,
-      },
-    ]);
-    expect(
-      migratePlan.skipped
-        .filter((s) => s.reason === 'conflict')
-        .map((s) => s.from)
-        .sort()
-    ).toEqual([legacyEdited, legacyWithDotfile, legacyWithMetadata].sort());
-
-    // Remove: removes canonical + exact duplicate, preserves all 3 user-modified/extra-file legacy copies
-    const removed = await removeInstalledSkills(['alpha'], {
-      global: false,
-      cwd: project,
-      targetAgents: ['codex', 'windsurf'],
-    });
-    expect(removed[0]?.success).toBe(true);
-    expect(existsSync(canonicalAlpha)).toBe(false);
-    expect(existsSync(legacyExact)).toBe(false);
-    expect(readFileSync(join(legacyWithDotfile, '.notes'), 'utf8')).toBe('user notes\n');
-    expect(readFileSync(join(legacyWithMetadata, 'metadata.json'), 'utf8')).toBe('{"user":true}\n');
-    expect(readFileSync(join(legacyEdited, 'SKILL.md'), 'utf8')).toContain('# user edited');
-
-    // 2. If a `move` action fails during executeMigrationPlan, subsequent `remove-duplicate` for that skill is NOT deleted
-    const dupSource = writeSkill(roo, 'fail-move', '# v1\n');
-    const result = await executeMigrationPlan({
-      scope: 'project',
-      boundaryRoot: project,
-      canonicalDir: canonical,
-      actions: [
-        {
-          kind: 'move',
-          skill: 'fail-move',
-          from: join(windsurf, 'does-not-exist'),
-          to: join(canonical, 'fail-move'),
-        },
-        {
-          kind: 'remove-duplicate',
-          skill: 'fail-move',
-          from: dupSource,
-          to: join(canonical, 'fail-move'),
-        },
-      ],
-      skipped: [],
-    });
-    expect(result.applied).toEqual([]);
-    expect(result.failed).toHaveLength(1);
-    expect(result.skipped).toEqual([
-      {
-        reason: 'conflict',
-        skill: 'fail-move',
-        from: dupSource,
-        to: join(canonical, 'fail-move'),
-      },
-    ]);
-    expect(existsSync(join(dupSource, 'SKILL.md'))).toBe(true);
-  });
-
-  it('blocks post-plan legacy parent symlink swaps and post-plan content modifications (TOCTOU)', async () => {
-    // 1. Swapping legacy parent dir (`skills/` -> symlink to external dir) between plan and execute
-    for (const kind of ['remove-duplicate', 'move', 'unlink-symlink'] as const) {
+  it('blocks post-plan legacy parent symlink swaps (TOCTOU) for copy and unlink-symlink', async () => {
+    for (const kind of ['copy', 'unlink-symlink'] as const) {
       const subProject = join(root, `toctou-${kind}`);
       const outside = join(root, `toctou-outside-${kind}`);
       mkdirSync(subProject, { recursive: true });
@@ -490,13 +422,7 @@ describe('skills migrate', () => {
       const legacyParent = join(subProject, '.windsurf', 'skills');
       mkdirSync(legacyParent, { recursive: true });
 
-      if (kind === 'remove-duplicate') {
-        const canonicalSkill = writeSkill(canonical, 'victim', '# same\n');
-        writeSkill(legacyParent, 'victim', '# same\n');
-        writeLocalLock(subProject, {
-          victim: { computedHash: await computeSkillFolderHash(canonicalSkill) },
-        });
-      } else if (kind === 'move') {
+      if (kind === 'copy') {
         const legacySkill = writeSkill(legacyParent, 'victim', '# v1\n');
         writeLocalLock(subProject, {
           victim: { computedHash: await computeSkillFolderHash(legacySkill) },
@@ -510,7 +436,7 @@ describe('skills migrate', () => {
       expect(plan.actions).toHaveLength(1);
       expect(plan.actions[0]?.kind).toBe(kind);
 
-      // Attacker swaps `.windsurf/skills` with a symlink to `outside` containing a same-named victim entry
+      // Attacker swaps `.windsurf/skills` with a symlink to `outside` containing a same-named entry
       rmSync(legacyParent, { recursive: true, force: true });
       const outsideVictim =
         kind === 'unlink-symlink'
@@ -532,31 +458,8 @@ describe('skills migrate', () => {
         expect(readFileSync(join(outsideVictim, 'SKILL.md'), 'utf8')).toContain(
           'precious outside data'
         );
-      }
-      if (kind === 'move') {
         expect(existsSync(join(canonical, 'victim'))).toBe(false);
       }
     }
-
-    // 2. Modifying legacy duplicate content in place (same inode) between plan and execute
-    const modProject = join(root, 'toctou-modified');
-    mkdirSync(modProject, { recursive: true });
-    const canonicalSkill = writeSkill(join(modProject, '.agents', 'skills'), 'beta', '# same\n');
-    const legacyCopy = writeSkill(join(modProject, '.windsurf', 'skills'), 'beta', '# same\n');
-    writeLocalLock(modProject, {
-      beta: { computedHash: await computeSkillFolderHash(canonicalSkill) },
-    });
-
-    const modPlan = await planLegacyMigration({ global: false, cwd: modProject });
-    expect(modPlan.actions).toHaveLength(1);
-    expect(modPlan.actions[0]?.kind).toBe('remove-duplicate');
-
-    // User edits the legacy copy after planning (same directory inode)
-    writeFileSync(join(legacyCopy, '.notes'), 'do not lose this\n');
-
-    const modResult = await executeMigrationPlan(modPlan);
-    expect(modResult.applied).toEqual([]);
-    expect(modResult.failed).toHaveLength(1);
-    expect(readFileSync(join(legacyCopy, '.notes'), 'utf8')).toBe('do not lose this\n');
   });
 });

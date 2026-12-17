@@ -100,7 +100,7 @@ import {
 } from '../../sources/wellknown.ts';
 import { diagnostics, formatError, warn, withWarnings } from '../../diagnostics.ts';
 import { removeCommand } from '../remove.ts';
-import { cleanupLegacySkillDirs, hasOnlyHashableRegularFiles } from '../migrate.ts';
+import { cleanupLegacySkillDirs } from '../migrate.ts';
 import { sanitizeMetadata, sanitizeName } from '../../skills/sanitize.ts';
 import { track } from '../../utils/telemetry.ts';
 import {
@@ -1808,12 +1808,6 @@ async function updateScopeSkills(
   const allLocked = await readScopeLock(isGlobal);
   const updatedNames = new Set<string>();
   const counts: UpdateCounts = { successCount: 0, failCount: 0, updatedNames };
-  const previousHashes = new Map<string, string>();
-  if (!isGlobal) {
-    for (const [name, entry] of Object.entries(allLocked as LockMap<LocalSkillLockEntry>)) {
-      if (entry?.computedHash) previousHashes.set(name, entry.computedHash);
-    }
-  }
 
   const selected: Array<LockedItem & { source: string }> = isGlobal
     ? Object.entries(allLocked).flatMap(([name, entry]) =>
@@ -1824,17 +1818,6 @@ async function updateScopeSkills(
           : []
       )
     : getProjectSkillsForUpdate(allLocked as LockMap<LocalSkillLockEntry>, options);
-
-  if (isGlobal && !options.reportOutdated && selected.length > 0) {
-    await Promise.all(
-      selected.map(async ({ name }) => {
-        const canonicalPath = getCanonicalPath(name, { global: true });
-        if (!(await hasOnlyHashableRegularFiles(canonicalPath))) return;
-        const hash = await computeSkillFolderHash(canonicalPath).catch(() => null);
-        if (hash) previousHashes.set(name, hash);
-      })
-    );
-  }
 
   if (isGlobal ? Object.keys(allLocked).length === 0 : selected.length === 0) {
     if (!options.skills && !options.source) {
@@ -2174,12 +2157,7 @@ async function updateScopeSkills(
 
   const cleanupUpdatedLegacy = async () => {
     if (options.reportOutdated || updatedNames.size === 0) return;
-    await cleanupLegacySkillDirs([...updatedNames], {
-      global: isGlobal,
-      cwd,
-      lockedNames: new Set(Object.keys(currentLocks)),
-      previousHashes,
-    });
+    await cleanupLegacySkillDirs([...updatedNames], { global: isGlobal, cwd });
   };
 
   if (!isGlobal) {

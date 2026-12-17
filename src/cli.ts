@@ -152,11 +152,11 @@ ${BOLD}Find Options:${RESET}
 
 ${BOLD}Updates:${RESET}
   update [skills...]   Update skills to latest versions (alias: upgrade)
-  migrate              Move legacy agent skills into .agents/skills
+  migrate              Copy legacy agent skills into .agents/skills
 
 ${BOLD}Migrate Options:${RESET}
   -g, --global           Migrate global skills into ~/.agents/skills
-  --dry-run              Show planned moves and removals without changing files
+  --dry-run              Show planned copies and symlink cleanups without changing files
   -y, --yes              Skip confirmation prompts
   --all                  Include untracked legacy skills alongside locked skills
   --json                 Output results as JSON (machine-readable, no ANSI codes)
