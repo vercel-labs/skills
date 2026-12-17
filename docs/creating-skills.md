@@ -44,6 +44,39 @@ metadata:
 ---
 ```
 
+### Same-source skill dependencies
+
+Use `metadata.dependencies` to install required skills alongside a selected skill:
+
+```yaml
+metadata:
+  dependencies: "video-tools text-overlay"
+```
+
+`npx skills add owner/collection --skill video-workflow` installs that skill and
+its transitive dependencies. This is a CLI extension, not a standard Agent Skills
+field. Names must match exactly, separated by whitespace; an empty string means
+none. Paths, URLs and version constraints are not supported.
+
+The value is a string rather than a YAML list because the
+[Agent Skills specification](https://agentskills.io/specification#metadata-field)
+defines `metadata` as a map from string keys to string values. Spaces separate
+the names, as in the spec's `allowed-tools` field; spec-compliant skill names
+cannot contain spaces. A YAML list is rejected.
+
+Git sources resolve from one checkout at the requested reference, including
+siblings outside a selected subpath. Local sources stay inside the supplied
+directory: pass the collection container with `--skill` to include siblings.
+Explicit dependencies may name internal skills. Invalid declarations, missing or
+ambiguous names, cycles, escaping paths and destination collisions fail before
+writing the request. Unselected declarations and `--list` are not validated.
+
+Git sync resolves dependencies before confirmation and respects protected
+installations; an installed closure remains an offline no-op. Dependencies use
+normal lock entries and existing update/restore commands. Removing a consumer
+does not remove dependencies. npm packages, well-known sources and independent
+downloads reject nonempty requirements. Top-level `depends` is not interpreted.
+
 ## Skill Discovery
 
 `skills` walks each container directory below up to 3 levels deep, covering flat (`skills/<name>/SKILL.md`) and 1- or 2-level catalog layouts (`skills/<category>/<name>/SKILL.md`, `skills/<category>/<category>/<name>/SKILL.md`). A shallower `SKILL.md` shadows nested ones. Pass `--full-depth` to search outside container directories (such as `examples/` or `tests/`). Passing a container path (`npx skills add ./skills`) walks it with the same depth rules. When standard locations yield no skills, `skills` runs a recursive fallback search.

@@ -19,6 +19,7 @@ import {
   withCanonicalGitHubRepo,
 } from '../../sources/parser.ts';
 import { searchMultiselect } from '../../ui/search-multiselect.ts';
+import { rejectUnsupportedDependencies } from '../../skills/dependencies.ts';
 import type { Diagnostic } from 'nostics';
 import { diagnostics, formatError, gitCloneDiagnostics } from '../../diagnostics.ts';
 import {
@@ -374,7 +375,8 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
       spinner
     );
     if (notionDownloads) resolved.downloads = notionDownloads;
-    const { blobResult, skills: discoveredSkills } = resolved;
+    const { skills: discoveredSkills } = resolved;
+    let { blobResult } = resolved;
     const snapshot = blobResult ? snapshotSelection : undefined;
     tempDir = resolved.tempDir ?? tempDir;
 
@@ -499,6 +501,19 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
       });
       if (targets.isCancelled(picked)) await cancelAndExit();
       selectedSkills = picked as Skill[];
+    }
+
+    try {
+      if (directDownload) rejectUnsupportedDependencies(selectedSkills, 'independent downloads');
+      selectedSkills = await pipeline.resolveSelectedDependencies(
+        parsed,
+        resolved,
+        selectedSkills,
+        spinner
+      );
+    } finally {
+      tempDir = resolved.tempDir ?? tempDir;
+      blobResult = resolved.blobResult;
     }
 
     // Run security audit only for confirmed-public GitHub repos, using upstream skill names (never local --rename aliases).
