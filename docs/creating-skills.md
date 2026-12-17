@@ -77,7 +77,6 @@ metadata:
 - `.inferencesh/skills/`
 - `.jazz/skills/`
 - `.junie/skills/`
-- `.iflow/skills/`
 - `.kimchi/skills/`
 - `.kiro/skills/`
 - `.kode/skills/`

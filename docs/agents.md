@@ -40,7 +40,6 @@
 | inference.sh | `inference-sh` | `.inferencesh/skills/` | `~/.inferencesh/skills/` |
 | Jazz | `jazz` | `.jazz/skills/` | `~/.jazz/skills/` |
 | Junie | `junie` | `.junie/skills/` | `~/.junie/skills/` |
-| iFlow CLI | `iflow-cli` | `.iflow/skills/` | `~/.iflow/skills/` |
 | Kilo Code | `kilo` | `.agents/skills/` | `~/.kilo/skills/` |
 | Kimchi | `kimchi` | `.kimchi/skills/` | `~/.config/kimchi/harness/skills/` |
 | Kiro CLI | `kiro-cli` | `.kiro/skills/` | `~/.kiro/skills/` |
@@ -115,7 +114,6 @@ Agent skill docs:
 [Firebender](https://docs.firebender.com/multi-agent/skills),
 [Gemini CLI](https://geminicli.com/docs/cli/skills/),
 [GitHub Copilot](https://docs.github.com/en/copilot/concepts/agents/about-agent-skills),
-[iFlow CLI](https://platform.iflow.cn/en/cli/examples/skill),
 [Kimi Code CLI](https://moonshotai.github.io/kimi-code/en/customization/skills),
 [Kiro CLI](https://kiro.dev/docs/cli/custom-agents/configuration-reference/#skill-resources),
 [Kode](https://github.com/shareAI-lab/kode/blob/main/docs/skills.md),
