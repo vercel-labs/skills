@@ -65,10 +65,11 @@ describe('cloneRepo with Git variables from the caller environment', () => {
       [`${subpath}/SKILL.md`]: 'demo',
       'apps/web/demo': 'content',
     });
-    // Record a symlink without requiring symlink creation privileges on Windows.
+    // Record symlinks without requiring symlink creation privileges on Windows.
     const target = git(source.dir, 'rev-parse', `HEAD:${subpath}/SKILL.md`);
     git(source.dir, 'update-index', '--add', '--cacheinfo', '120000', target, 'apps/web/link');
-    git(source.dir, 'commit', '-qm', 'add sibling symlink');
+    git(source.dir, 'update-index', '--add', '--cacheinfo', '120000', target, 'apps/linked');
+    git(source.dir, 'commit', '-qm', 'add sibling and ancestor symlinks');
 
     const remote = 'https://example.invalid/skills.git';
     git(
@@ -84,11 +85,16 @@ describe('cloneRepo with Git variables from the caller environment', () => {
 
     expect(existsSync(join(dir, subpath, 'SKILL.md'))).toBe(true);
     expect(existsSync(join(dir, 'apps/web/demo'))).toBe(false);
+    expect(git(dir, 'config', '--get', 'core.sparseCheckout')).toBe('true');
 
-    const full = await cloneRepo(remote, undefined, { subpath: 'apps/web' });
-    clones.push(full);
-    expect(existsSync(join(full, 'apps/web/demo'))).toBe(true);
-    expect(existsSync(join(full, subpath, 'SKILL.md'))).toBe(true);
+    for (const fullSubpath of ['apps/web', 'apps/linked/demo']) {
+      const full = await cloneRepo(remote, undefined, { subpath: fullSubpath });
+      clones.push(full);
+      expect(existsSync(join(full, 'apps/web/demo'))).toBe(true);
+      expect(existsSync(join(full, subpath, 'SKILL.md'))).toBe(true);
+      expect(git(full, 'config', '--get', 'core.sparseCheckout')).toBe('false');
+      expect(git(full, 'status', '--porcelain')).toBe('');
+    }
   });
 
   it.each([

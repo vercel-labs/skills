@@ -632,19 +632,32 @@ async function trySparseClone(
   try {
     await execFileAsync('git', cloneArgs, gitOpts);
     // Disable sparse-checkout if `subpath` or its ancestors contain symlinks.
+    const lsTreeOpts = { ...gitOpts, env: { ...env, GIT_OPTIONAL_LOCKS: '0' } };
     const segments = subpath.split('/');
-    const pathSpecs = segments.map((_, index) => segments.slice(0, index + 1).join('/'));
-    const { stdout: treeOut } = await execFileAsync(
-      'git',
-      ['-C', tempDir, '--literal-pathspecs', 'ls-tree', '-r', '-z', 'HEAD', '--', ...pathSpecs],
-      { ...gitOpts, env: { ...env, GIT_OPTIONAL_LOCKS: '0' } }
-    );
-    const hasSymlink = treeOut.split('\0').some((entry) => {
-      if (!entry.startsWith('120000 ')) return false;
-      // Recursive ancestor pathspecs also list siblings outside the requested subtree.
-      const path = entry.slice(entry.indexOf('\t') + 1);
-      return pathSpecs.includes(path) || path.startsWith(`${subpath}/`);
-    });
+    const ancestors = segments
+      .slice(0, -1)
+      .map((_, index) => segments.slice(0, index + 1).join('/'));
+    let hasSymlink = false;
+    if (ancestors.length > 0) {
+      // Check ancestors without `-r` so large sibling subtrees are never walked.
+      const { stdout: ancestorTree } = await execFileAsync(
+        'git',
+        ['-C', tempDir, '--literal-pathspecs', 'ls-tree', '-z', 'HEAD', '--', ...ancestors],
+        lsTreeOpts
+      );
+      hasSymlink = ancestorTree.split('\0').some((entry) => {
+        if (!entry.startsWith('120000 ')) return false;
+        return ancestors.includes(entry.slice(entry.indexOf('\t') + 1));
+      });
+    }
+    if (!hasSymlink) {
+      const { stdout: subpathTree } = await execFileAsync(
+        'git',
+        ['-C', tempDir, '--literal-pathspecs', 'ls-tree', '-r', '-z', 'HEAD', '--', subpath],
+        lsTreeOpts
+      );
+      hasSymlink = subpathTree.split('\0').some((entry) => entry.startsWith('120000 '));
+    }
 
     if (hasSymlink) {
       await execFileAsync(
