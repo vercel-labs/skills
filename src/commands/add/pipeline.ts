@@ -73,7 +73,7 @@ import {
 } from '../../sources/blob.ts';
 import packageJson from '../../../package.json' with { type: 'json' };
 import { downloadNotionUrl, isNotionPackUrl } from '../notion-test.ts';
-import { targetDisplayName, type InstallTarget } from './targets.ts';
+import { buildInstallTargets, targetDisplayName, type InstallTarget } from './targets.ts';
 
 setVersion(packageJson.version);
 
@@ -1007,11 +1007,15 @@ export async function installFetched(
 
 export function projectPlacement(
   agents: AgentType[],
-  mode: InstallMode = 'symlink'
+  mode: InstallMode = 'symlink',
+  subagents?: string[]
 ): InstallPlacement {
   return {
     global: false,
-    targets: agents.map((agent) => ({ agent })),
+    targets: buildInstallTargets(
+      agents,
+      subagents?.length ? subagents.map((s) => s || undefined) : [undefined]
+    ),
     mode,
     createMissingAgentRoot: () => true,
   };
@@ -1023,6 +1027,7 @@ export async function installFromSource(
   options: {
     skills: string[];
     agents: AgentType[];
+    subagents?: string[];
     via?: string;
     select?: (skills: Skill[]) => Promise<Skill[]>;
     frozenLock?: LocalSkillLockFile;
@@ -1047,7 +1052,7 @@ export async function installFromSource(
     return selected;
   };
 
-  const placement = projectPlacement(options.agents, installMode);
+  const placement = projectPlacement(options.agents, installMode, options.subagents);
   const outcome = await installFetched(fetched, { skills: options.skills, placement, select });
   const installedNames = outcome.installed.map(({ skill }) => getSkillDisplayName(skill));
   const result: { installed: string[]; failed: string[]; error?: string } = {
@@ -1064,6 +1069,10 @@ export async function installFromSource(
       });
       if (changes.length > 0) result.error = frozenLockfileError(changes);
     } else {
+      // A restore limited to another agent must not erase the locked subagent targets.
+      if (options.subagents?.length) {
+        for (const item of outcome.installed) item.subagents = options.subagents;
+      }
       await recordProjectLock(fetched, outcome.installed, options.via, { installMode });
     }
   } catch (error) {

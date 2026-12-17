@@ -171,6 +171,13 @@ describe('agent definitions (lazy registry)', () => {
     expect(readsCanonicalGlobally('goose')).toBe(true);
     expect(AGENT_PROJECT_SKILL_DIRS).toContain('.goose/skills');
 
+    expect(agents['qoder-cn'].skillsDir).toBe('.agents/skills');
+    expect(agents['qoder-cn'].globalSkillsDir).toBe(join(home, '.agents', 'skills'));
+    expect(isUniversalAgent('qoder-cn')).toBe(true);
+    expect(readsCanonicalGlobally('qoder-cn')).toBe(true);
+    expect(getVisibleUniversalAgents()).not.toContain('qoder-cn');
+    expect(AGENT_PROJECT_SKILL_DIRS).toContain('.qoder/skills');
+
     expect('kimi-code-cli' in agents).toBe(true);
     expect('kimi-cli' in agents).toBe(false);
     expect(agents['kimi-code-cli'].globalSkillsDir).toBe(join(home, '.agents', 'skills'));

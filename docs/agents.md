@@ -8,7 +8,7 @@
 | Agent | `--agent` | Project Path | Global Path |
 |-------|-----------|--------------|-------------|
 | AiderDesk | `aider-desk` | `.aider-desk/skills/` | `~/.aider-desk/skills/` |
-| Amp, Antigravity CLI, Autohand Code CLI, Augment, Cline, Code Studio, Codex, Command Code, Crush, Cursor, Deep Agents, Devin for Terminal, Dexto, Droid, Firebender, fx, Gemini CLI, GitHub Copilot, Goose, Grok Build, Junie, Kilo Code, Kimchi, Kimi Code CLI, Kiro CLI, Loaf, MCPJam, MiniMax Code, Mistral Vibe, Mux, OpenCode, OpenHands, Pi, Posit Assistant, Qoder, Qwen Code, Reasonix, Rovo Dev, Roo Code, Sarvam Code, Tabnine CLI, Warp, Windsurf, Zed, ZCode, Zencoder, Zenflow, Pochi | `amp`, `antigravity-cli`, `autohand-code`, `augment`, `cline`, `codestudio`, `codex`, `command-code`, `crush`, `cursor`, `deepagents`, `devin`, `dexto`, `droid`, `firebender`, `fx`, `gemini-cli`, `github-copilot`, `goose`, `grok`, `junie`, `kilo`, `kimchi`, `kimi-code-cli`, `kiro-cli`, `loaf`, `mcpjam`, `minimax-code`, `mistral-vibe`, `mux`, `opencode`, `openhands`, `pi`, `posit-assistant`, `qoder`, `qwen-code`, `reasonix`, `rovodev`, `roo`, `sarvam-code`, `tabnine-cli`, `warp`, `windsurf`, `zed`, `zcode`, `zencoder`, `zenflow`, `pochi` | `.agents/skills/` | `~/.agents/skills/` |
+| Amp, Antigravity CLI, Autohand Code CLI, Augment, Cline, Code Studio, Codex, Command Code, Crush, Cursor, Deep Agents, Devin for Terminal, Dexto, Droid, Firebender, fx, Gemini CLI, GitHub Copilot, Goose, Grok Build, Junie, Kilo Code, Kimchi, Kimi Code CLI, Kiro CLI, Loaf, MCPJam, MiniMax Code, Mistral Vibe, Mux, OpenCode, OpenHands, Pi, Posit Assistant, Qoder, Qoder CN, Qwen Code, Reasonix, Rovo Dev, Roo Code, Sarvam Code, Tabnine CLI, Warp, Windsurf, Zed, ZCode, Zencoder, Zenflow, Pochi | `amp`, `antigravity-cli`, `autohand-code`, `augment`, `cline`, `codestudio`, `codex`, `command-code`, `crush`, `cursor`, `deepagents`, `devin`, `dexto`, `droid`, `firebender`, `fx`, `gemini-cli`, `github-copilot`, `goose`, `grok`, `junie`, `kilo`, `kimchi`, `kimi-code-cli`, `kiro-cli`, `loaf`, `mcpjam`, `minimax-code`, `mistral-vibe`, `mux`, `opencode`, `openhands`, `pi`, `posit-assistant`, `qoder`, `qoder-cn`, `qwen-code`, `reasonix`, `rovodev`, `roo`, `sarvam-code`, `tabnine-cli`, `warp`, `windsurf`, `zed`, `zcode`, `zencoder`, `zenflow`, `pochi` | `.agents/skills/` | `~/.agents/skills/` |
 | Antigravity | `antigravity` | `.agents/skills/` | `~/.gemini/config/skills/` |
 | AstrBot | `astrbot` | `data/skills/` | `~/.astrbot/data/skills/` |
 | IBM Bob | `bob` | `.bob/skills/` | `~/.bob/skills/` |
@@ -24,12 +24,10 @@
 | Hermes Agent | `hermes-agent` | `.agents/skills/` | `~/.hermes/skills/` |
 | inference.sh | `inference-sh` | `.inferencesh/skills/` | `~/.inferencesh/skills/` |
 | Jazz | `jazz` | `.jazz/skills/` | `~/.agents/skills/` |
-| iFlow CLI | `iflow-cli` | `.iflow/skills/` | `~/.iflow/skills/` |
 | Kode | `kode` | `.kode/skills/` | `~/.kode/skills/` |
 | Lingma | `lingma` | `.lingma/skills/` | `~/.lingma/skills/` |
 | Moxby | `moxby` | `.moxby/skills/` | `~/.moxby/skills/` |
 | Ona | `ona` | `.agents/skills/` | `~/.ona/skills/` |
-| Qoder CN | `qoder-cn` | `.qoder/skills/` | `~/.qoder-cn/skills/` |
 | Replit, PromptScript | `replit`, `promptscript` | `.agents/skills/` | N/A (project-only) |
 | Terramind | `terramind` | `.terramind/skills/` | `~/.terramind/skills/` |
 | Tinycloud | `tinycloud` | `.tinycloud/skills/` | `~/.tinycloud/skills/` |
@@ -80,7 +78,6 @@ Agent skill docs:
 [Firebender](https://docs.firebender.com/multi-agent/skills),
 [Gemini CLI](https://geminicli.com/docs/cli/skills/),
 [GitHub Copilot](https://docs.github.com/en/copilot/concepts/agents/about-agent-skills),
-[iFlow CLI](https://platform.iflow.cn/en/cli/examples/skill),
 [Kimi Code CLI](https://moonshotai.github.io/kimi-code/en/customization/skills),
 [Kiro CLI](https://kiro.dev/docs/cli/custom-agents/configuration-reference/#skill-resources),
 [Kode](https://github.com/shareAI-lab/kode/blob/main/docs/skills.md),

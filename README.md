@@ -3,7 +3,7 @@
 CLI for the open agent skills ecosystem. Discover reusable agent instructions at [skills.sh](https://skills.sh).
 
 <!-- agent-list:start -->
-Supports **OpenCode**, **Claude Code**, **Codex**, **Cursor**, and [75 more](docs/agents.md).
+Supports **OpenCode**, **Claude Code**, **Codex**, **Cursor**, and [74 more](docs/agents.md).
 <!-- agent-list:end -->
 
 <p>
