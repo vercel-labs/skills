@@ -1378,7 +1378,7 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
     const outcome = await pipeline.installFromSource(fetchedRemoteSources[index]!, {
       skills: toFetch.skills,
       agents: targetAgents,
-      via: request.via,
+      resolveVia: () => request.via,
       ...(frozen && { frozenLock: localLock }),
       select,
     });
