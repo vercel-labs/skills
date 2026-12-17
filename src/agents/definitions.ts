@@ -835,6 +835,13 @@ const AGENT_SPECS: Record<AgentType, AgentSpec> = {
     globalSkillsDir: '.adal/skills',
     detect: '.adal',
   },
+  'min-agent': {
+    displayName: 'min-agent',
+    skillsDir: '.agents/skills',
+    globalSkillsDir: '.min-agent/skills',
+    showInUniversalPrompt: false,
+    detect: '.min-agent',
+  },
   universal: {
     displayName: 'Universal',
     skillsDir: '.agents/skills',

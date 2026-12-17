@@ -35,6 +35,7 @@
 | Trae CN | `trae-cn` | `.trae/skills/` | `~/.trae-cn/skills/` |
 | Neovate | `neovate` | `.neovate/skills/` | `~/.neovate/skills/` |
 | AdaL | `adal` | `.adal/skills/` | `~/.adal/skills/` |
+| min-agent | `min-agent` | `.agents/skills/` | `~/.min-agent/skills/` |
 | Universal | `universal` | `.agents/skills/` | `~/.config/agents/skills/` |
 <!-- supported-agents:end -->
 
