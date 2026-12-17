@@ -9,8 +9,8 @@ import {
 } from '../ui/prompts.ts';
 import { pc } from '../ui/color.ts';
 import { realpathSync } from 'fs';
-import { readdir, rm, lstat, realpath } from 'fs/promises';
-import { join, relative, sep } from 'path';
+import { readdir, readlink, rm, lstat, realpath, stat } from 'fs/promises';
+import { basename, dirname, isAbsolute, join, relative, sep } from 'path';
 import {
   agents,
   detectInstalledAgents,
@@ -409,6 +409,30 @@ async function cleanAgentPath(
   await rm(pathToCleanup, { recursive: true, force: true });
 }
 
+/** True when `agentPath` is a live directory that resolves through the canonical skill entry. */
+async function usesCanonicalEntry(agentPath: string, canonicalPath: string): Promise<boolean> {
+  if (!(await stat(agentPath).catch(() => null))?.isDirectory()) return false;
+
+  // Keep the final component unresolved to distinguish independent links
+  // to the same external directory.
+  const canonical = await resolveParentSymlinks(canonicalPath);
+  let current = await resolveParentSymlinks(agentPath);
+  const seen = new Set<string>();
+
+  while (current !== canonical && !seen.has(current)) {
+    seen.add(current);
+    const target = await readlink(current).catch(() => null);
+    if (!target) return false;
+    // Let the OS follow symlinks before applying "..".
+    const path = isAbsolute(target) ? target : `${dirname(current)}${sep}${target}`;
+    const parent = await realpath(dirname(path)).catch(() => null);
+    if (!parent) return false;
+    current = join(parent, basename(path));
+  }
+
+  return current === canonical;
+}
+
 /** Remove `skills` from `targetAgents`; drop canonical copy and lock entry only if no other installed agent uses them. */
 export async function removeInstalledSkills(
   skills: string[],
@@ -468,7 +492,7 @@ export async function removeInstalledSkills(
 
       // Keep canonicalPath if another installed agent still uses it (#287).
       const installedAgents = await detectInstalledAgents(cwd);
-      const remainingAgents = installedAgents.filter(
+      const remainingAgents = (Object.keys(agents) as AgentType[]).filter(
         (agent) => supportsScope(agent) && !targetAgents.includes(agent)
       );
       const targetsCanonical = targetAgents.some(
@@ -479,10 +503,15 @@ export async function removeInstalledSkills(
       for (const agentKey of remainingAgents) {
         const agentPath = getInstallPath(skillName, agentKey, scopeOptions);
         // Ignore other universal agents sharing canonicalPath once a targeted agent covers it (#2956).
-        if (targetsCanonical && agentPath === canonicalPath) continue;
-        if (await lstat(agentPath).catch(() => null)) {
-          keptByAgents.push(agents[agentKey].displayName);
+        const detected = installedAgents.includes(agentKey);
+        if (agentPath === canonicalPath && (targetsCanonical || !detected)) continue;
+
+        if (detected) {
+          if (!(await lstat(agentPath).catch(() => null))) continue;
+        } else if (!(await usesCanonicalEntry(agentPath, canonicalPath))) {
+          continue;
         }
+        keptByAgents.push(agents[agentKey].displayName);
       }
 
       // Keep the lock entry while canonicalPath survives so remaining agents stay updatable (#1718).
