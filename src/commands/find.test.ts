@@ -1,7 +1,19 @@
+import { PassThrough } from 'node:stream';
 import { stripVTControlCharacters } from 'node:util';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as detectAgent from '../agents/detect.ts';
 import { parseFindOptions, runFind, searchSkills, searchSkillsAPI } from './find.ts';
+
+function mockTerminal() {
+  vi.useFakeTimers();
+  vi.spyOn(detectAgent, 'isRunningInAgent').mockResolvedValue(false);
+  const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode: vi.fn() });
+  vi.spyOn(process, 'stdin', 'get').mockReturnValue(stdin as unknown as typeof process.stdin);
+  const write = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+  const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+  vi.stubEnv('DISABLE_TELEMETRY', '1');
+  return { stdin, write, log };
+}
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -147,3 +159,62 @@ describe('searchSkills', () => {
     expect(output).toContain('owner/repo@next-bundle-optimizer');
   });
 });
+
+async function startPrompt(query: string) {
+  const { stdin, write, log } = mockTerminal();
+  const prompt = runFind([]);
+  await vi.advanceTimersByTimeAsync(0);
+  stdin.write(query);
+
+  async function cancel(name: 'escape' | 'c') {
+    stdin.emit('keypress', '', { name, ctrl: name === 'c' });
+    await prompt;
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('Search cancelled'));
+    expect(stdin.listenerCount('keypress')).toBe(0);
+    stdin.destroy();
+    write.mockClear();
+  }
+  return { cancel, write };
+}
+
+it('cancels the debounce before a search starts', async () => {
+  const fetchMock = vi.fn().mockResolvedValue(Response.json({ skills: [] }));
+  vi.stubGlobal('fetch', fetchMock);
+  const { cancel, write } = await startPrompt('re');
+  expect(write).toHaveBeenCalledWith(expect.stringContaining('Searching…'));
+  await cancel('c');
+  await vi.advanceTimersByTimeAsync(250);
+  expect(fetchMock).not.toHaveBeenCalled();
+  expect(write).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['re', 'failure', 1],
+  ['re act', 'success', 1],
+  ['re act', 'success', 3],
+] as const)(
+  'closes "%s" before late %s after starting %i request(s)',
+  async (query, outcome, count) => {
+    // Ignore abort so the response can still reach the closed prompt.
+    const pending = Promise.withResolvers<void>();
+    const fetchMock = vi.fn<typeof fetch>(async () => {
+      await pending.promise;
+      return Response.json({
+        skills: [{ id: 'owner/repo/react', name: 'react', source: 'owner/repo', installs: 1 }],
+      });
+    });
+    if (count === 3) fetchMock.mockResolvedValueOnce(Response.json({ skills: [] }));
+    vi.stubGlobal('fetch', fetchMock);
+    const { cancel, write } = await startPrompt(query);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(fetchMock).toHaveBeenCalledTimes(count);
+    const signals = fetchMock.mock.calls.map(([, options]) => options?.signal);
+    await cancel('escape');
+    for (const signal of signals) expect.soft(signal?.aborted).toBe(true);
+    if (outcome === 'failure') pending.reject(new Error('search failed'));
+    else pending.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(write).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledTimes(count);
+  }
+);
