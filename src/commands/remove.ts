@@ -408,6 +408,30 @@ async function cleanAgentPath(
   await rm(pathToCleanup, { recursive: true, force: true });
 }
 
+/** True when `agentPath` is a live directory that resolves through the canonical skill entry. */
+async function usesCanonicalEntry(agentPath: string, canonicalPath: string): Promise<boolean> {
+  if (!(await stat(agentPath).catch(() => null))?.isDirectory()) return false;
+
+  // Keep the final component unresolved to distinguish independent links
+  // to the same external directory.
+  const canonical = await resolveParentSymlinks(canonicalPath);
+  let current = await resolveParentSymlinks(agentPath);
+  const seen = new Set<string>();
+
+  while (current !== canonical && !seen.has(current)) {
+    seen.add(current);
+    const target = await readlink(current).catch(() => null);
+    if (!target) return false;
+    // Let the OS follow symlinks before applying "..".
+    const path = isAbsolute(target) ? target : `${dirname(current)}${sep}${target}`;
+    const parent = await realpath(dirname(path)).catch(() => null);
+    if (!parent) return false;
+    current = join(parent, basename(path));
+  }
+
+  return current === canonical;
+}
+
 /** Remove `skills` from `targetAgents`; drop canonical copy and lock entry only if no other installed agent uses them. */
 export async function removeInstalledSkills(
   skills: string[],
@@ -483,27 +507,8 @@ export async function removeInstalledSkills(
 
         if (detected) {
           if (!(await lstat(agentPath).catch(() => null))) continue;
-        } else {
-          if (!(await stat(agentPath).catch(() => null))?.isDirectory()) continue;
-          // A linked skills directory can already expose the canonical entry.
-          // Keep the final component unresolved to distinguish independent links
-          // to the same external directory.
-          const canonical = await resolveParentSymlinks(canonicalPath);
-          let current = await resolveParentSymlinks(agentPath);
-
-          const seen = new Set<string>();
-          while (current !== canonical && !seen.has(current)) {
-            seen.add(current);
-            const target = await readlink(current).catch(() => null);
-            if (!target) break;
-            // Let the OS follow symlinks before applying "..". Keep the last entry
-            // unresolved so we can recognize a canonical link to an external skill.
-            const path = isAbsolute(target) ? target : `${dirname(current)}${sep}${target}`;
-            const parent = await realpath(dirname(path)).catch(() => null);
-            if (!parent) break;
-            current = join(parent, basename(path));
-          }
-          if (current !== canonical) continue;
+        } else if (!(await usesCanonicalEntry(agentPath, canonicalPath))) {
+          continue;
         }
         keptByAgents.push(agents[agentKey].displayName);
       }
