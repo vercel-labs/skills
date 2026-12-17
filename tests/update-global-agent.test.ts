@@ -240,13 +240,14 @@ describe('global GitHub submodule updates', () => {
     expect(result.failed).toEqual([]);
     expect(result.installed).toHaveLength(1);
     const installed = join(home, '.agents', 'skills', 'scope-skill', 'SKILL.md');
+    const readInstalled = () => readFileSync(installed, 'utf8').replace(/\r\n/g, '\n');
     const lock = () => getSkillFromLock('scope-skill');
     const pin = (sha: string, message: string) => {
       git(join(catalog, submodule), 'fetch', '-q', 'origin', 'main');
       git(join(catalog, submodule), 'checkout', '-q', sha);
       commit(catalog, message);
     };
-    expect(readFileSync(installed, 'utf8')).toBe(skillContent('v1'));
+    expect(readInstalled()).toBe(skillContent('v1'));
     expect(await lock()).toMatchObject({
       source: 'example/catalog',
       skillFolderHash: git(pack, 'rev-parse', `${v1}:scope-skill`),
@@ -268,14 +269,14 @@ describe('global GitHub submodule updates', () => {
 
     await updateGlobalSkills({ ...options, reportOutdated: reported });
     expect(reported).toHaveBeenCalledWith('scope-skill');
-    expect(readFileSync(installed, 'utf8')).toBe(skillContent('v1'));
+    expect(readInstalled()).toBe(skillContent('v1'));
 
     const entry = await lock();
     expect(entry).toBeDefined();
     if (!entry) throw new Error('Expected a global lock entry for scope-skill');
     await addSkillToLock('scope-skill', { ...entry, skillFolderHash: '' });
     expect(await updateGlobalSkills(options)).toMatchObject({ successCount: 1, failCount: 0 });
-    expect(readFileSync(installed, 'utf8')).toBe(skillContent('v2'));
+    expect(readInstalled()).toBe(skillContent('v2'));
     expect(await lock()).toMatchObject({
       source: 'example/catalog',
       skillFolderHash: git(pack, 'rev-parse', `${v2}:scope-skill`),
