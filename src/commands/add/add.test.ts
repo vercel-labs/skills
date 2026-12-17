@@ -1450,4 +1450,99 @@ describe('add command --gitignore', () => {
     expect(addRes.exitCode).toBe(0);
     expect(existsSync(join(invProject, '.agents', 'skills', 'beta', 'SKILL.md'))).toBe(true);
   });
+
+  it('warns on stale cross-skill references with --rename and rewrites them with --rewrite-references', () => {
+    const sourceDir = join(testDir, 'multi-skill-source');
+    const teachDir = join(sourceDir, 'skills', 'teach');
+    const planDir = join(sourceDir, 'skills', 'plan');
+    mkdirSync(teachDir, { recursive: true });
+    mkdirSync(planDir, { recursive: true });
+
+    writeFileSync(
+      join(teachDir, 'SKILL.md'),
+      '---\nname: teach\ndescription: Teach skill\n---\n\nTeach body.\n',
+      'utf-8'
+    );
+    writeFileSync(
+      join(planDir, 'SKILL.md'),
+      [
+        '---',
+        'name: plan',
+        'description: Plan skill',
+        '---',
+        '',
+        'See [teach](../teach/SKILL.md) or run /teach.',
+        'Invoke the Skill tool with "teach" or `teach`.',
+        '',
+      ].join('\n'),
+      'utf-8'
+    );
+
+    const projectWarn = join(testDir, 'project-warn');
+    mkdirSync(projectWarn, { recursive: true });
+
+    // Install teach renamed to my-teach first so skills-lock.json records skillName: 'teach'
+    const teachWarnInstall = runCli(
+      ['add', sourceDir, '--skill', 'teach', '--rename', 'my-teach', '-a', 'universal', '-y'],
+      projectWarn
+    );
+    expect(teachWarnInstall.exitCode).toBe(0);
+
+    // Install plan renamed to my-plan without --rewrite-references -> warns about stale references
+    const planWarnInstall = runCli(
+      ['add', sourceDir, '--skill', 'plan', '--rename', 'my-plan', '-a', 'universal', '-y'],
+      projectWarn
+    );
+    expect(planWarnInstall.exitCode).toBe(0);
+    const warnOutput = stripAnsi(planWarnInstall.stdout + planWarnInstall.stderr);
+    expect(warnOutput).toContain('cross-skill reference');
+    expect(warnOutput).toContain('teach -> my-teach');
+    expect(warnOutput).toContain('--rewrite-references');
+
+    const warnedPlanContent = readFileSync(
+      join(projectWarn, '.agents', 'skills', 'my-plan', 'SKILL.md'),
+      'utf-8'
+    );
+    expect(warnedPlanContent).toContain('../teach/SKILL.md');
+    expect(warnedPlanContent).toContain('/teach');
+
+    // Now test with --rewrite-references in a fresh project
+    const projectRewrite = join(testDir, 'project-rewrite');
+    mkdirSync(projectRewrite, { recursive: true });
+
+    const teachRewriteInstall = runCli(
+      ['add', sourceDir, '--skill', 'teach', '--rename', 'my-teach', '-a', 'universal', '-y'],
+      projectRewrite
+    );
+    expect(teachRewriteInstall.exitCode).toBe(0);
+
+    const planRewriteInstall = runCli(
+      [
+        'add',
+        sourceDir,
+        '--skill',
+        'plan',
+        '--rename',
+        'my-plan',
+        '--rewrite-references',
+        '-a',
+        'universal',
+        '-y',
+      ],
+      projectRewrite
+    );
+    expect(planRewriteInstall.exitCode).toBe(0);
+    const rewriteOutput = stripAnsi(planRewriteInstall.stdout + planRewriteInstall.stderr);
+    expect(rewriteOutput).not.toContain('cross-skill reference');
+
+    const rewrittenPlanContent = readFileSync(
+      join(projectRewrite, '.agents', 'skills', 'my-plan', 'SKILL.md'),
+      'utf-8'
+    );
+    expect(rewrittenPlanContent).toContain('../my-teach/SKILL.md');
+    expect(rewrittenPlanContent).toContain('/my-teach');
+    expect(rewrittenPlanContent).toContain('Skill tool with "my-teach"');
+    expect(rewrittenPlanContent).toContain('`my-teach`');
+    expect(rewrittenPlanContent).not.toContain('../teach/SKILL.md');
+  });
 });

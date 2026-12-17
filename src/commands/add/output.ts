@@ -5,6 +5,7 @@ import { formatList, kebabToTitle, shortenPath } from '../../ui/format.ts';
 import { stripTerminalEscapes } from '../../skills/sanitize.ts';
 import { diagnostics, warn } from '../../diagnostics.ts';
 import { getSkillDisplayName } from '../../skills/discovery.ts';
+import type { SkillReferenceMatch } from '../../skills/references.ts';
 import {
   findCategoryDirSkills,
   getCanonicalPath,
@@ -458,6 +459,43 @@ export async function finishAddInstall(
   reportInstallResults(results, targetAgents, isGlobal, cwd);
   warnCategoryConflicts(categoryConflicts);
   await printDone(updateNotice);
+}
+
+export function warnStaleSkillReferences(
+  skillName: string,
+  matches: readonly SkillReferenceMatch[]
+): void {
+  if (matches.length === 0) return;
+
+  const byTarget = new Map<string, { newName?: string; count: number }>();
+  for (const match of matches) {
+    const existing = byTarget.get(match.oldName);
+    if (existing) {
+      existing.count += 1;
+      if (!existing.newName && match.newName) existing.newName = match.newName;
+    } else {
+      byTarget.set(match.oldName, { newName: match.newName, count: 1 });
+    }
+  }
+
+  const hasKnownRename = [...byTarget.values()].some((entry) => Boolean(entry.newName));
+  const refsSummary = [...byTarget.entries()]
+    .map(([oldName, { newName, count }]) => {
+      const safeOld = stripTerminalEscapes(oldName);
+      const target = newName
+        ? `${pc.yellow(safeOld)} -> ${pc.cyan(stripTerminalEscapes(newName))}`
+        : pc.yellow(safeOld);
+      return `${target}${count > 1 ? ` (${count}x)` : ''}`;
+    })
+    .join(', ');
+
+  const lines = [
+    `Skill ${pc.cyan(stripTerminalEscapes(skillName))} contains ${matches.length} cross-skill reference${matches.length === 1 ? '' : 's'} to sibling skill names: ${refsSummary}`,
+  ];
+  if (hasKnownRename) {
+    lines.push(pc.dim(`Re-run with ${pc.cyan('--rewrite-references')} to update known renames.`));
+  }
+  p.log.warn(lines.join('\n'));
 }
 
 export function logGitignoreResult(

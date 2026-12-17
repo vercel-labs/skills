@@ -28,6 +28,11 @@ import {
   shouldInstallInternalSkills,
   splitExcludePatterns,
 } from '../../skills/discovery.ts';
+import {
+  buildSiblingRenameMap,
+  detectCrossSkillReferences,
+  rewriteCrossSkillReferences,
+} from '../../skills/references.ts';
 import { UNIVERSAL_AGENT_ID, agents, getSubagentAgents } from '../../agents/definitions.ts';
 import { isSkillInstalled } from '../../agents/installer.ts';
 import {
@@ -39,8 +44,13 @@ import {
   type AuditResponse,
 } from '../../security/audit.ts';
 import { detectAgent, getAgentType } from '../../agents/detect.ts';
-import { getSkillLockPath, isPromptDismissed, dismissPrompt } from '../../lock/global.ts';
-import { getLocalLockPath } from '../../lock/local.ts';
+import {
+  getSkillLockPath,
+  isPromptDismissed,
+  dismissPrompt,
+  readSkillLock,
+} from '../../lock/global.ts';
+import { getLocalLockPath, readLocalLock } from '../../lock/local.ts';
 import type { Skill, AgentType } from '../../types.ts';
 import { parseCliArgs } from '../args.ts';
 import { isAgentAllowed } from '../../api/config.ts';
@@ -74,6 +84,7 @@ export interface AddOptions {
   subagent?: string[];
   json?: boolean;
   rename?: string;
+  rewriteReferences?: boolean;
   quiet?: boolean;
   bypassAudit?: boolean;
   audit?: boolean;
@@ -674,6 +685,55 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
       await output.applyResultsGitignore(cwd, successful);
     }
 
+    if (successful.length > 0 && selectedSkills.some((skill) => Boolean(skill.renamedFrom))) {
+      let existingLockSkills: Record<string, { skillName?: string }> | undefined;
+      try {
+        existingLockSkills = installGlobally
+          ? (await readSkillLock()).skills
+          : (await readLocalLock(cwd)).skills;
+      } catch {
+        // Best-effort lock read; proceed with current selection's rename metadata.
+      }
+
+      const renameMap = buildSiblingRenameMap(selectedSkills, existingLockSkills);
+      const siblingNames = new Set<string>([
+        ...skills.map(pipeline.sourceSkillName),
+        ...renameMap.keys(),
+      ]);
+
+      for (const skill of selectedSkills) {
+        if (!skill.renamedFrom) continue;
+        const displayName = getSkillDisplayName(skill);
+        const skillSuccesses = successful.filter((result) => result.skill === displayName);
+        if (skillSuccesses.length === 0) continue;
+
+        const installedPath =
+          skillSuccesses.find(
+            (result) =>
+              result.skipReason !== 'missing-agent-project-directory' && result.canonicalPath
+          )?.canonicalPath ??
+          skillSuccesses.find((result) => result.canonicalPath)?.canonicalPath ??
+          skillSuccesses.find((result) => result.skipReason !== 'missing-agent-project-directory')
+            ?.path ??
+          skillSuccesses[0]?.path;
+        if (!installedPath) continue;
+
+        if (options.rewriteReferences && renameMap.size > 0) {
+          await rewriteCrossSkillReferences(installedPath, renameMap, skill.renamedFrom);
+        }
+
+        const matches = await detectCrossSkillReferences(
+          installedPath,
+          siblingNames,
+          renameMap,
+          skill.renamedFrom
+        );
+        if (matches.length > 0 && !jsonMode) {
+          output.warnStaleSkillReferences(displayName, matches);
+        }
+      }
+    }
+
     if (jsonMode) {
       let hasFailure = failed.length > 0 || skipped.some((entry) => !entry.excluded);
       const jsonSource =
@@ -836,6 +896,7 @@ const ADD_OPTIONS = {
   symlink: { type: 'boolean' },
   subagent: { type: 'list', value: 'a subagent name' },
   rename: { type: 'string', value: 'a skill name' },
+  'rewrite-references': { type: 'boolean' },
   'bypass-audit': { type: 'boolean' },
   audit: { type: 'boolean' },
   gitignore: { type: 'boolean' },
@@ -881,6 +942,7 @@ export function parseAddOptions(args: string[]): {
     copy: values.copy,
     symlink: values.symlink,
     subagent: values.subagent,
+    rewriteReferences: values['rewrite-references'],
     bypassAudit: values['bypass-audit'],
     audit,
     gitignore,
