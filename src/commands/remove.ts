@@ -10,7 +10,7 @@ import {
 import { pc } from '../ui/color.ts';
 import { realpathSync } from 'fs';
 import { readdir, readlink, rm, lstat, realpath, stat } from 'fs/promises';
-import { dirname, join, relative, resolve, sep } from 'path';
+import { basename, dirname, isAbsolute, join, relative, sep } from 'path';
 import {
   agents,
   detectInstalledAgents,
@@ -497,7 +497,12 @@ export async function removeInstalledSkills(
             seen.add(current);
             const target = await readlink(current).catch(() => null);
             if (!target) break;
-            current = await resolveParentSymlinks(resolve(dirname(current), target));
+            // Let the OS follow symlinks before applying "..". Keep the last entry
+            // unresolved so we can recognize a canonical link to an external skill.
+            const path = isAbsolute(target) ? target : `${dirname(current)}${sep}${target}`;
+            const parent = await realpath(dirname(path)).catch(() => null);
+            if (!parent) break;
+            current = join(parent, basename(path));
           }
           if (current !== canonical) continue;
         }

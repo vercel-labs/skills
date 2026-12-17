@@ -61,14 +61,14 @@ This is a test skill.
     return agentSkillsDir;
   }
 
-  function writeProjectLock(names: string[]) {
+  function writeProjectLock(names: string[], cwd = testDir) {
     const skills = Object.fromEntries(
       names.map((name) => [
         name,
         { source: `example/${name}`, sourceType: 'github', computedHash: 'somehash' },
       ])
     );
-    writeFileSync(join(testDir, 'skills-lock.json'), JSON.stringify({ version: 2, skills }));
+    writeFileSync(join(cwd, 'skills-lock.json'), JSON.stringify({ version: 2, skills }));
   }
 
   function readProjectSkills(cwd = testDir) {
@@ -182,6 +182,34 @@ This is a test skill.
       expect(result.exitCode).toBe(0);
       checkInstallation();
       expect(readProjectSkills(project).alpha).toEqual(entry);
+    });
+
+    describe.skipIf(process.platform === 'win32')('symlink followed by ..', () => {
+      it.each([true, false])('keeps the shared entry only when used (used: %s)', (used) => {
+        const other = join(testDir, 'other');
+        const canonical = createTestSkill('alpha', 'Shared', join(project, '.agents/skills'));
+        createTestSkill('alpha', 'Independent', join(other, '.agents/skills'));
+        writeProjectLock(['alpha'], project);
+
+        // The OS follows vendor before processing "..", crossing between projects.
+        const child = join(used ? project : other, 'child');
+        mkdirSync(child);
+        symlinkSync(child, join(used ? other : project, 'vendor'));
+        const dir = join(project, '.claude/skills');
+        mkdirSync(dir, { recursive: true });
+        const file = join(dir, 'alpha/SKILL.md');
+        const base = used ? '../../../other' : '../..';
+        symlinkSync(`${base}/vendor/../.agents/skills/alpha`, join(dir, 'alpha'));
+        const before = readFileSync(file, 'utf8');
+        expect(before).toContain(used ? 'Shared' : 'Independent');
+
+        expect(
+          runCli(['remove', 'alpha', '-a', 'codex', '-y'], project, { HOME: home }).exitCode
+        ).toBe(0);
+        expect(existsSync(canonical)).toBe(used);
+        expect(Object.hasOwn(readProjectSkills(project), 'alpha')).toBe(used);
+        expect(readFileSync(file, 'utf8')).toBe(before);
+      });
     });
 
     it.each(['absent', 'directory', 'unrelated link', 'same external target'])(
