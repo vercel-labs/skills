@@ -100,6 +100,7 @@ import {
 } from '../../sources/wellknown.ts';
 import { diagnostics, formatError, warn, withWarnings } from '../../diagnostics.ts';
 import { removeCommand } from '../remove.ts';
+import { cleanupLegacySkillDirs } from '../migrate.ts';
 import { sanitizeMetadata, sanitizeName } from '../../skills/sanitize.ts';
 import { track } from '../../utils/telemetry.ts';
 import {
@@ -129,7 +130,7 @@ type PlacementResolver = (
 ) => Promise<InstallPlacement>;
 type LockedItem<E = AnyLockEntry> = { name: string; entry: E };
 type LegacyProjectSkill = LockedItem<LocalSkillLockEntry> & { source: string };
-type UpdateCounts = { successCount: number; failCount: number };
+type UpdateCounts = { successCount: number; failCount: number; updatedNames?: Set<string> };
 type InstallOutcome = { ok: boolean; failed: string[]; error?: string };
 
 interface UpdateContext {
@@ -514,6 +515,7 @@ function reportInstall(counts: UpdateCounts, name: string, outcome: InstallOutco
   if (outcome.ok && !outcome.error) {
     console.log(`  ${TEXT}✓${RESET} Updated ${safeName}`);
     counts.successCount++;
+    counts.updatedNames?.add(name);
   } else {
     const detail = outcome.error ? `: ${outcome.error}` : '';
     console.log(`  ${DIM}✗ Failed to update ${safeName}${detail}${RESET}`);
@@ -944,10 +946,16 @@ export async function processWellKnownUpdates(
   isGlobal: boolean,
   options: UpdateCheckOptions,
   lockedSkills: LockMap = {}
-): Promise<{ successCount: number; failCount: number; changed: boolean }> {
-  const counts = { successCount: 0, failCount: 0 };
+): Promise<{
+  successCount: number;
+  failCount: number;
+  changed: boolean;
+  updatedNames: Set<string>;
+}> {
+  const updatedNames = new Set<string>();
+  const counts: UpdateCounts = { successCount: 0, failCount: 0, updatedNames };
   let changed = false;
-  if (groups.size === 0) return { ...counts, changed };
+  if (groups.size === 0) return { successCount: 0, failCount: 0, changed, updatedNames };
 
   const entries = [...groups];
   const collectionKey = (url: string) => {
@@ -1054,7 +1062,7 @@ export async function processWellKnownUpdates(
     }
   }
 
-  return { ...counts, changed };
+  return { successCount: counts.successCount, failCount: counts.failCount, changed, updatedNames };
 }
 
 async function processDownloadUpdates(
@@ -1062,10 +1070,16 @@ async function processDownloadUpdates(
   isGlobal: boolean,
   options: UpdateCheckOptions,
   record: RecordDownloadUpdate
-): Promise<{ successCount: number; failCount: number; upToDateCount: number }> {
-  const counts = { successCount: 0, failCount: 0 };
+): Promise<{
+  successCount: number;
+  failCount: number;
+  upToDateCount: number;
+  updatedNames: Set<string>;
+}> {
+  const updatedNames = new Set<string>();
+  const counts: UpdateCounts = { successCount: 0, failCount: 0, updatedNames };
   let upToDateCount = 0;
-  if (items.length === 0) return { ...counts, upToDateCount };
+  if (items.length === 0) return { successCount: 0, failCount: 0, upToDateCount, updatedNames };
 
   const groups = [...groupBy(items, (item) => item.entry.sourceUrl!)];
   const fetched = await fetchSources(
@@ -1126,7 +1140,12 @@ async function processDownloadUpdates(
     }
   }
 
-  return { ...counts, upToDateCount };
+  return {
+    successCount: counts.successCount,
+    failCount: counts.failCount,
+    upToDateCount,
+    updatedNames,
+  };
 }
 
 function trackedSourceNewSkillContext(
@@ -1787,7 +1806,8 @@ async function updateScopeSkills(
   options: UpdateCheckOptions = {}
 ): Promise<{ successCount: number; failCount: number; count: number }> {
   const allLocked = await readScopeLock(isGlobal);
-  const counts: UpdateCounts = { successCount: 0, failCount: 0 };
+  const updatedNames = new Set<string>();
+  const counts: UpdateCounts = { successCount: 0, failCount: 0, updatedNames };
 
   const selected: Array<LockedItem & { source: string }> = isGlobal
     ? Object.entries(allLocked).flatMap(([name, entry]) =>
@@ -1902,6 +1922,8 @@ async function updateScopeSkills(
   );
   counts.successCount += wellKnownResult.successCount + downloadResult.successCount;
   counts.failCount += wellKnownResult.failCount + downloadResult.failCount;
+  for (const name of wellKnownResult.updatedNames) updatedNames.add(name);
+  for (const name of downloadResult.updatedNames) updatedNames.add(name);
 
   const currentLocks: LockMap = isGlobal ? allLocked : (await readLocalLock()).skills;
   const onDisk = await installedSkillNames(isGlobal);
@@ -2133,7 +2155,13 @@ async function updateScopeSkills(
     });
   }
 
+  const cleanupUpdatedLegacy = async () => {
+    if (options.reportOutdated || updatedNames.size === 0) return;
+    await cleanupLegacySkillDirs([...updatedNames], { global: isGlobal, cwd });
+  };
+
   if (!isGlobal) {
+    await cleanupUpdatedLegacy();
     if (upToDateCount > 0) {
       if (printedSourceNotice) console.log();
       const allUpToDate =
@@ -2144,7 +2172,11 @@ async function updateScopeSkills(
       else logDim(`${upToDateCount} project skill(s) already up to date`);
     }
     printLegacyProjectSkills(legacy);
-    return { ...counts, count: selected.length };
+    return {
+      successCount: counts.successCount,
+      failCount: counts.failCount,
+      count: selected.length,
+    };
   }
 
   if (gitItems.length > 0) process.stdout.write(CLEAR_LINE);
@@ -2156,7 +2188,7 @@ async function updateScopeSkills(
 
   if (checkedCount === 0) {
     if (!options.skills && !options.source) logDim('No global skills to check.');
-    return { ...counts, count: 0 };
+    return { successCount: counts.successCount, failCount: counts.failCount, count: 0 };
   }
 
   if (globalUpdates.length === 0) {
@@ -2169,8 +2201,9 @@ async function updateScopeSkills(
     await applyGlobalUpdates(context, globalUpdates);
   }
 
+  await cleanupUpdatedLegacy();
   printSkippedSkills(skipped);
-  return { ...counts, count: checkedCount };
+  return { successCount: counts.successCount, failCount: counts.failCount, count: checkedCount };
 }
 
 export async function updateGlobalSkills(

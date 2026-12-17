@@ -4,14 +4,14 @@
 │  ✓ ./.agents/skills/vercel-react-best-practices     │
 │    universal: Codex, Kilo Code                      │
 │    symlinked: Claude Code                           │
-│    copied: Windsurf                                 │
-│    skipped: Roo Code (project directory not found)  │
+│    copied: Trae                                     │
+│    skipped: Continue (project directory not found)  │
 │  ✓ ./.agents/skills/web-design-guidelines           │
 │    universal: Codex, Kilo Code                      │
 │                                                     │
 ├─────────────────────────────────────────────────────╯
 │
-▲  Symlinks failed for: Windsurf
+▲  Symlinks failed for: Trae
 │
 │    Files were copied instead. On Windows, enable Developer Mode for symlink support.
 

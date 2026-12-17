@@ -3,13 +3,12 @@
 [32m◇[0m  Installation Summary [90m───────────────────────────────────────────────────────────────────╮[0m
 [90m│[0m                                                                                          [90m│[0m
 [90m│[0m  [36m./.agents/skills/vercel-react-best-practices[0m                                            [90m│[0m
-[90m│[0m    [32muniversal:[0m Codex                                                                      [90m│[0m
-[90m│[0m    [2msymlink →[0m Claude Code, Windsurf                                                       [90m│[0m
-[90m│[0m    [33moverwrites:[0m Codex, Claude Code                                                        [90m│[0m
+[90m│[0m    [32muniversal:[0m Codex, Windsurf                                                            [90m│[0m
+[90m│[0m    [2msymlink →[0m Claude Code                                                                 [90m│[0m
+[90m│[0m    [33moverwrites:[0m Codex, Claude Code, Windsurf                                              [90m│[0m
 [90m│[0m                                                                                          [90m│[0m
 [90m│[0m  [36m./.agents/skills/frontend[0m                                                               [90m│[0m
-[90m│[0m    [32muniversal:[0m Codex                                                                      [90m│[0m
-[90m│[0m    [2msymlink →[0m Windsurf                                                                    [90m│[0m
+[90m│[0m    [32muniversal:[0m Codex, Windsurf                                                            [90m│[0m
 [90m│[0m    [31mconflicts with category:[0m Claude Code [2m(frontend/ contains react-perf, tailwind-audit)[0m  [90m│[0m
 [90m│[0m                                                                                          [90m│[0m
 [90m├──────────────────────────────────────────────────────────────────────────────────────────╯[0m

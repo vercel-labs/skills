@@ -143,18 +143,18 @@ export const addOutputScenes: readonly PreviewScene[] = [
           },
           {
             skill: 'vercel-react-best-practices',
-            agent: 'Windsurf',
+            agent: 'Trae',
             success: true,
-            path: join(projectDir, '.windsurf', 'skills', 'vercel-react-best-practices'),
+            path: join(projectDir, '.trae', 'skills', 'vercel-react-best-practices'),
             canonicalPath: canonicalReact,
             mode: 'symlink',
             symlinkFailed: true,
           },
           {
             skill: 'vercel-react-best-practices',
-            agent: 'Roo Code',
+            agent: 'Continue',
             success: true,
-            path: join(projectDir, '.roo', 'skills', 'vercel-react-best-practices'),
+            path: join(projectDir, '.continue', 'skills', 'vercel-react-best-practices'),
             canonicalPath: canonicalReact,
             mode: 'symlink',
             skipped: true,
@@ -186,7 +186,7 @@ export const addOutputScenes: readonly PreviewScene[] = [
         const raw = await captureConsole(async () => {
           await finishAddInstall(
             results,
-            ['codex', 'claude-code', 'windsurf', 'roo', 'kilo'],
+            ['codex', 'claude-code', 'trae', 'continue', 'kilo'],
             false,
             projectDir,
             conflicts,

@@ -18,6 +18,14 @@ Find Options:
 
 Updates:
   update [skills...]   Update skills to latest versions (alias: upgrade)
+  migrate              Copy legacy agent skills into .agents/skills
+
+Migrate Options:
+  -g, --global           Migrate global skills into ~/.agents/skills
+  --dry-run              Show planned copies and symlink cleanups without changing files
+  -y, --yes              Skip confirmation prompts
+  --all                  Include untracked legacy skills alongside locked skills
+  --json                 Output results as JSON (machine-readable, no ANSI codes)
 
 Update Options:
   -g, --global           Update global skills only
@@ -127,6 +135,8 @@ Examples:
   $ skills update
   $ skills update my-skill                         # update a single skill
   $ skills update -g                               # update global skills only
+  $ skills migrate --dry-run                       # preview legacy skill migration
+  $ skills migrate -g -y                           # migrate global legacy skills
   $ skills install                                 # restore from skills-lock.json
   $ skills init my-skill
   $ skills sync                                    # sync from node_modules

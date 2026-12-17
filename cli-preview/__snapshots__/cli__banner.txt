@@ -15,6 +15,7 @@ The open agent skills ecosystem
   $ npx skills find [query]         Search for skills
 
   $ npx skills update               Update installed skills
+  $ npx skills migrate              Migrate legacy agent skills to .agents/skills
 
   $ npx skills install              Restore from skills-lock.json
   $ npx skills init [name]          Create a new skill

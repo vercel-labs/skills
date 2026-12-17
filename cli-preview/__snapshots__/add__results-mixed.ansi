@@ -4,14 +4,14 @@
 [90m│[0m  [32m✓[0m ./.agents/skills/vercel-react-best-practices     [90m│[0m
 [90m│[0m    [32muniversal:[0m Codex, Kilo Code                      [90m│[0m
 [90m│[0m    [2msymlinked:[0m Claude Code                           [90m│[0m
-[90m│[0m    [33mcopied:[0m Windsurf                                 [90m│[0m
-[90m│[0m    [33mskipped:[0m Roo Code [2m(project directory not found)[0m  [90m│[0m
+[90m│[0m    [33mcopied:[0m Trae                                     [90m│[0m
+[90m│[0m    [33mskipped:[0m Continue [2m(project directory not found)[0m  [90m│[0m
 [90m│[0m  [32m✓[0m ./.agents/skills/web-design-guidelines           [90m│[0m
 [90m│[0m    [32muniversal:[0m Codex, Kilo Code                      [90m│[0m
 [90m│[0m                                                     [90m│[0m
 [90m├─────────────────────────────────────────────────────╯[0m
 [90m│[0m
-[33m▲[0m  [33mSymlinks failed for: Windsurf[0m
+[33m▲[0m  [33mSymlinks failed for: Trae[0m
 [90m│[0m
 [90m│[0m  [2m  Files were copied instead. On Windows, enable Developer Mode for symlink support.[0m
 

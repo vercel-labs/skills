@@ -15,6 +15,7 @@
   [38;5;102m$[0m [38;5;145mnpx skills find [0m[38;5;102m[query][0m         [38;5;102mSearch for skills[0m
 
   [38;5;102m$[0m [38;5;145mnpx skills update[0m               [38;5;102mUpdate installed skills[0m
+  [38;5;102m$[0m [38;5;145mnpx skills migrate[0m              [38;5;102mMigrate legacy agent skills to .agents/skills[0m
 
   [38;5;102m$[0m [38;5;145mnpx skills install[0m              [38;5;102mRestore from skills-lock.json[0m
   [38;5;102m$[0m [38;5;145mnpx skills init [0m[38;5;102m[name][0m          [38;5;102mCreate a new skill[0m
