@@ -1,0 +1,136 @@
+{
+  "version": 1,
+  "redirects": [],
+  "hidden": [
+    {
+      "skill": "a1exk-dev/agent-context/code-review",
+      "reason": "Third-party Skill from mattpocock/skills. a1exk-dev/agent-context installs it in .agents/skills/ for its own work and does not publish it.",
+      "evidence": [
+        "https://github.com/a1exk-dev/agent-context/blob/main/skills-lock.json",
+        "https://github.com/a1exk-dev/agent-context/blob/main/.claude-plugin/plugin.json",
+        "https://github.com/vercel-labs/skills/issues/3163"
+      ],
+      "verifiedAt": "2026-12-17"
+    },
+    {
+      "skill": "a1exk-dev/agent-context/codebase-design",
+      "reason": "Third-party Skill from mattpocock/skills. a1exk-dev/agent-context installs it in .agents/skills/ for its own work and does not publish it.",
+      "evidence": [
+        "https://github.com/a1exk-dev/agent-context/blob/main/skills-lock.json",
+        "https://github.com/a1exk-dev/agent-context/blob/main/.claude-plugin/plugin.json",
+        "https://github.com/vercel-labs/skills/issues/3163"
+      ],
+      "verifiedAt": "2026-12-17"
+    },
+    {
+      "skill": "a1exk-dev/agent-context/domain-modeling",
+      "reason": "Third-party Skill from mattpocock/skills. a1exk-dev/agent-context installs it in .agents/skills/ for its own work and does not publish it.",
+      "evidence": [
+        "https://github.com/a1exk-dev/agent-context/blob/main/skills-lock.json",
+        "https://github.com/a1exk-dev/agent-context/blob/main/.claude-plugin/plugin.json",
+        "https://github.com/vercel-labs/skills/issues/3163"
+      ],
+      "verifiedAt": "2026-12-17"
+    },
+    {
+      "skill": "a1exk-dev/agent-context/grilling",
+      "reason": "Third-party Skill from mattpocock/skills. a1exk-dev/agent-context installs it in .agents/skills/ for its own work and does not publish it.",
+      "evidence": [
+        "https://github.com/a1exk-dev/agent-context/blob/main/skills-lock.json",
+        "https://github.com/a1exk-dev/agent-context/blob/main/.claude-plugin/plugin.json",
+        "https://github.com/vercel-labs/skills/issues/3163"
+      ],
+      "verifiedAt": "2026-12-17"
+    },
+    {
+      "skill": "a1exk-dev/agent-context/implement",
+      "reason": "Third-party Skill from mattpocock/skills. a1exk-dev/agent-context installs it in .agents/skills/ for its own work and does not publish it.",
+      "evidence": [
+        "https://github.com/a1exk-dev/agent-context/blob/main/skills-lock.json",
+        "https://github.com/a1exk-dev/agent-context/blob/main/.claude-plugin/plugin.json",
+        "https://github.com/vercel-labs/skills/issues/3163"
+      ],
+      "verifiedAt": "2026-12-17"
+    },
+    {
+      "skill": "a1exk-dev/agent-context/implement-spec",
+      "reason": "Third-party Skill from mattpocock/skills. a1exk-dev/agent-context installs it in .agents/skills/ for its own work and does not publish it.",
+      "evidence": [
+        "https://github.com/a1exk-dev/agent-context/blob/main/skills-lock.json",
+        "https://github.com/a1exk-dev/agent-context/blob/main/.claude-plugin/plugin.json",
+        "https://github.com/vercel-labs/skills/issues/3163"
+      ],
+      "verifiedAt": "2026-12-17"
+    },
+    {
+      "skill": "a1exk-dev/agent-context/pr",
+      "reason": "Third-party Skill from mattpocock/skills. a1exk-dev/agent-context installs it in .agents/skills/ for its own work and does not publish it.",
+      "evidence": [
+        "https://github.com/a1exk-dev/agent-context/blob/main/skills-lock.json",
+        "https://github.com/a1exk-dev/agent-context/blob/main/.claude-plugin/plugin.json",
+        "https://github.com/vercel-labs/skills/issues/3163"
+      ],
+      "verifiedAt": "2026-12-17"
+    },
+    {
+      "skill": "a1exk-dev/agent-context/prototype",
+      "reason": "Third-party Skill from mattpocock/skills. a1exk-dev/agent-context installs it in .agents/skills/ for its own work and does not publish it.",
+      "evidence": [
+        "https://github.com/a1exk-dev/agent-context/blob/main/skills-lock.json",
+        "https://github.com/a1exk-dev/agent-context/blob/main/.claude-plugin/plugin.json",
+        "https://github.com/vercel-labs/skills/issues/3163"
+      ],
+      "verifiedAt": "2026-12-17"
+    },
+    {
+      "skill": "a1exk-dev/agent-context/research",
+      "reason": "Third-party Skill from mattpocock/skills. a1exk-dev/agent-context installs it in .agents/skills/ for its own work and does not publish it.",
+      "evidence": [
+        "https://github.com/a1exk-dev/agent-context/blob/main/skills-lock.json",
+        "https://github.com/a1exk-dev/agent-context/blob/main/.claude-plugin/plugin.json",
+        "https://github.com/vercel-labs/skills/issues/3163"
+      ],
+      "verifiedAt": "2026-12-17"
+    },
+    {
+      "skill": "a1exk-dev/agent-context/tdd",
+      "reason": "Third-party Skill from mattpocock/skills. a1exk-dev/agent-context installs it in .agents/skills/ for its own work and does not publish it.",
+      "evidence": [
+        "https://github.com/a1exk-dev/agent-context/blob/main/skills-lock.json",
+        "https://github.com/a1exk-dev/agent-context/blob/main/.claude-plugin/plugin.json",
+        "https://github.com/vercel-labs/skills/issues/3163"
+      ],
+      "verifiedAt": "2026-12-17"
+    },
+    {
+      "skill": "a1exk-dev/agent-context/to-spec",
+      "reason": "Third-party Skill from mattpocock/skills. a1exk-dev/agent-context installs it in .agents/skills/ for its own work and does not publish it.",
+      "evidence": [
+        "https://github.com/a1exk-dev/agent-context/blob/main/skills-lock.json",
+        "https://github.com/a1exk-dev/agent-context/blob/main/.claude-plugin/plugin.json",
+        "https://github.com/vercel-labs/skills/issues/3163"
+      ],
+      "verifiedAt": "2026-12-17"
+    },
+    {
+      "skill": "a1exk-dev/agent-context/to-tickets",
+      "reason": "Third-party Skill from mattpocock/skills. a1exk-dev/agent-context installs it in .agents/skills/ for its own work and does not publish it.",
+      "evidence": [
+        "https://github.com/a1exk-dev/agent-context/blob/main/skills-lock.json",
+        "https://github.com/a1exk-dev/agent-context/blob/main/.claude-plugin/plugin.json",
+        "https://github.com/vercel-labs/skills/issues/3163"
+      ],
+      "verifiedAt": "2026-12-17"
+    },
+    {
+      "skill": "a1exk-dev/agent-context/wayfinder",
+      "reason": "Third-party Skill from mattpocock/skills. a1exk-dev/agent-context installs it in .agents/skills/ for its own work and does not publish it.",
+      "evidence": [
+        "https://github.com/a1exk-dev/agent-context/blob/main/skills-lock.json",
+        "https://github.com/a1exk-dev/agent-context/blob/main/.claude-plugin/plugin.json",
+        "https://github.com/vercel-labs/skills/issues/3163"
+      ],
+      "verifiedAt": "2026-12-17"
+    }
+  ]
+}
