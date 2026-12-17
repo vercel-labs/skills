@@ -315,6 +315,16 @@ const baseDiagnostics = defineDiagnostics({
         `Cannot load ${sanitizeMetadata(p.path)}: ${sanitizeMetadata(p.reason)}`,
       fix: 'Fix package.json or reinstall the package; previously synced skills are kept until it can be read',
     },
+    SKILLS_PACKAGE_SKILLS_REF_CONFLICT: {
+      why: (p: { source: string }) =>
+        `Cannot sync overlapping skills from "${sanitizeMetadata(p.source)}" at different refs. Use the same ref or select different skills.`,
+    },
+    SKILLS_PACKAGE_DEV_SKILLS_NOT_ARRAY: {
+      why: 'package.json: "devSkills" must be an array',
+    },
+    SKILLS_PACKAGE_DEV_SKILLS_INVALID_ENTRY: {
+      why: (p: { entry: string }) => `package.json: invalid "devSkills" entry ${p.entry}`,
+    },
     SKILLS_PACKAGE_SKILLS_NOT_ARRAY: {
       why: 'package.json: "skills" must be an array',
     },
