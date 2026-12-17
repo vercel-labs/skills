@@ -9,6 +9,7 @@ import { diagnostics, warn } from '../../diagnostics.ts';
 import {
   cloneRepo,
   cleanupTempDir,
+  getGitTreeHash,
   getHeadCommit,
   type SubmodulesPolicy,
 } from '../../sources/git.ts';
@@ -1250,8 +1251,11 @@ export async function recordGlobalLock(
           const hash = getSkillFolderHashFromTree(blobResult.tree, skillPathValue);
           if (hash) skillFolderHash = hash;
         } else if (parsed.type === 'github' && skillPathValue && cachedTree) {
-          const hash = getSkillFolderHashFromTree(cachedTree, skillPathValue);
-          if (hash) skillFolderHash = hash;
+          // The parent GitHub tree contains gitlinks, not the skills inside them.
+          skillFolderHash =
+            getSkillFolderHashFromTree(cachedTree, skillPathValue) ??
+            (tempDir ? await getGitTreeHash(tempDir, skillPathValue) : null) ??
+            '';
         } else if (skillPathValue && tempDir) {
           const skillDir = join(tempDir, dirname(skillPathValue));
           const hash = await computeSkillFolderHash(skillDir);
