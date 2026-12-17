@@ -620,6 +620,26 @@ describe('sync command', () => {
       });
     });
 
+    it.each(['--frozen-lockfile', '--no-frozen-lockfile'])(
+      'restores a missing skill without replacing its cached sibling (%s)',
+      (flag) => {
+        const repo = createSkillsRepo('repo', ['remote-a', 'remote-b']);
+        declareProject([], [repo]);
+        expect(sync().exitCode).toBe(0);
+        const lock = readLock();
+        const kept = join(canonical('remote-a'), 'SKILL.md');
+        writeFileSync(kept, skillMd('remote-a', 'local edit'));
+        rmSync(canonical('remote-b'), { recursive: true });
+
+        const result = sync(flag);
+
+        expect(result.exitCode).toBe(0);
+        expect(existsSync(join(canonical('remote-b'), 'SKILL.md'))).toBe(true);
+        expect(readFileSync(kept, 'utf-8')).toContain('local edit');
+        expect(readLock()).toEqual(lock);
+      }
+    );
+
     it('removes excluded remote skills without refetching the source', () => {
       const repo = createSkillsRepo('repo', ['remote-a', 'remote-b']);
       declarePack([repo]);
