@@ -194,6 +194,7 @@ ${BOLD}Add Options:${RESET}
   --copy                 Copy files instead of symlinking to agent directories
   --symlink              Symlink to agent directories (overrides mode: copy)
   --rename <name>        Install the one selected skill under a new name
+  --rewrite-references   Rewrite stale cross-skill references when using --rename
   --metadata <json>      Attach valid JSON to the install telemetry event
   --subagent <names>     Install to Eve subagents (use 'root' for the root agent)
   --all                  Shorthand for --skill '*' --agent '*' -y
