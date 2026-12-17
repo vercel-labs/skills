@@ -4,17 +4,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as detectAgent from '../agents/detect.ts';
 import { parseFindOptions, runFind, searchSkills, searchSkillsAPI } from './find.ts';
 
-function mockTerminal() {
-  vi.useFakeTimers();
-  vi.spyOn(detectAgent, 'isRunningInAgent').mockResolvedValue(false);
-  const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode: vi.fn() });
-  vi.spyOn(process, 'stdin', 'get').mockReturnValue(stdin as unknown as typeof process.stdin);
-  const write = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
-  const log = vi.spyOn(console, 'log').mockImplementation(() => {});
-  vi.stubEnv('DISABLE_TELEMETRY', '1');
-  return { stdin, write, log };
-}
-
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
@@ -22,8 +11,21 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-function setupPrompt() {
-  const { stdin, write } = mockTerminal();
+interface PromptContext {
+  stdin: PassThrough & { isTTY: boolean; setRawMode: ReturnType<typeof vi.fn> };
+  write: ReturnType<typeof vi.spyOn>;
+  output: () => string;
+  queries: () => (string | null)[];
+}
+
+async function withPrompt(test: (prompt: PromptContext) => Promise<void>) {
+  vi.useFakeTimers();
+  vi.spyOn(detectAgent, 'isRunningInAgent').mockResolvedValue(false);
+  const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode: vi.fn() });
+  vi.spyOn(process, 'stdin', 'get').mockReturnValue(stdin as unknown as typeof process.stdin);
+  const write = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+  vi.spyOn(console, 'log').mockImplementation(() => {});
+  vi.stubEnv('DISABLE_TELEMETRY', '1');
   const fetchMock = vi.fn().mockResolvedValue({
     ok: true,
     json: async () => ({
@@ -38,16 +40,11 @@ function setupPrompt() {
   vi.stubGlobal('fetch', fetchMock);
   const output = () => stripVTControlCharacters(write.mock.calls.map(([text]) => text).join(''));
   const queries = () => fetchMock.mock.calls.map(([url]) => new URL(url).searchParams.get('q'));
-  return { stdin, write, output, queries };
-}
 
-async function withPrompt(test: (prompt: ReturnType<typeof setupPrompt>) => Promise<void>) {
-  const context = setupPrompt();
-  const { stdin } = context;
   const prompt = runFind([]);
   try {
     await vi.advanceTimersByTimeAsync(0);
-    await test(context);
+    await test({ stdin, write, output, queries });
   } finally {
     stdin.emit('keypress', '', { name: 'escape', sequence: '\x1b' });
     await prompt;
@@ -57,26 +54,33 @@ async function withPrompt(test: (prompt: ReturnType<typeof setupPrompt>) => Prom
   expect(stdin.setRawMode).toHaveBeenLastCalledWith(false);
 }
 
-it.each(['中文', 'café', 'react', 'ab😀'])(
-  'displays and searches the same text as find %s',
-  async (query) => {
-    await withPrompt(async ({ stdin, output, queries }) => {
-      await runFind([query]);
-      expect(queries()).toEqual([query]);
+it('accepts printable Unicode input and counts supplementary chars as one code point', async () => {
+  await withPrompt(async ({ stdin, write, output, queries }) => {
+    stdin.write('𠮷');
+    await vi.advanceTimersByTimeAsync(300);
+    expect(output()).toContain('Search skills: 𠮷_');
+    expect(queries()).toEqual([]);
 
-      stdin.write(query);
-      await vi.advanceTimersByTimeAsync(300);
-      expect.soft(output()).toContain(`Search skills: ${query}_`);
-      expect(queries()).toEqual([query, query]);
-    });
-  }
-);
+    write.mockClear();
+    stdin.write('中');
+    await vi.advanceTimersByTimeAsync(300);
+    expect(output()).toContain('Search skills: 𠮷中_');
+    expect(queries()).toEqual(['𠮷中']);
 
-it('removes one Unicode code point and ignores terminal control sequences', async () => {
+    write.mockClear();
+    stdin.write('\x7f\x7f\x1b[200~café\x1b[201~');
+    await vi.advanceTimersByTimeAsync(300);
+    expect(output()).toContain('Search skills: café_');
+    expect(queries()).toEqual(['𠮷中', 'café']);
+  });
+});
+
+it('removes one Unicode code point and ignores control, separator, and surrogate input', async () => {
   await withPrompt(async ({ stdin, write, output, queries }) => {
     stdin.write('ab😀');
     write.mockClear();
-    stdin.write('\x7f\x1b[A\x1b[B\x1b[3~\x0e\x10');
+    stdin.write('\x7f\x1b[A\x1b[B\x1b[3~\x0e\x10\t\n\u009b\u2028\u2029');
+    stdin.emit('keypress', '\uD83D', { sequence: '\uD83D' });
     await vi.advanceTimersByTimeAsync(300);
     expect(output()).toContain('Search skills: ab_');
     expect(queries()).toEqual(['ab']);
