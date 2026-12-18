@@ -33,6 +33,7 @@
 | Tinycloud | `tinycloud` | `.tinycloud/skills/` | `~/.tinycloud/skills/` |
 | Trae | `trae` | `.trae/skills/` | `~/.trae/skills/` |
 | Trae CN | `trae-cn` | `.trae/skills/` | `~/.trae-cn/skills/` |
+| WordPress Studio | `wp-studio` | `.agents/skills/` | `~/.studio/skills/` |
 | Neovate | `neovate` | `.neovate/skills/` | `~/.neovate/skills/` |
 | AdaL | `adal` | `.adal/skills/` | `~/.adal/skills/` |
 | Universal | `universal` | `.agents/skills/` | `~/.config/agents/skills/` |
