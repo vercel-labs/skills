@@ -86,6 +86,7 @@ async function runSearchPrompt(initialQuery = '', owner?: string): Promise<Searc
   // Keep one Unicode code point per element for editing and search thresholds.
   const query = [...initialQuery];
   let loading = false;
+  let queryVersion = 0;
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
   let lastRenderedLines = 0;
 
@@ -126,6 +127,7 @@ async function runSearchPrompt(initialQuery = '', owner?: string): Promise<Searc
   }
 
   function triggerSearch(): void {
+    const version = ++queryVersion;
     if (debounceTimer) {
       clearTimeout(debounceTimer);
       debounceTimer = null;
@@ -149,11 +151,11 @@ async function runSearchPrompt(initialQuery = '', owner?: string): Promise<Searc
       debounceTimer = null;
       try {
         const response = await searchSkills(nextQuery, owner, signal);
-        if (signal.aborted) return;
+        if (signal.aborted || version !== queryVersion) return;
         results = response.skills;
         selectedIndex = 0;
       } catch {
-        if (signal.aborted) return;
+        if (signal.aborted || version !== queryVersion) return;
         results = [];
       }
       loading = false;
