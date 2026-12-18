@@ -93,3 +93,34 @@ describe('terminal sinks', () => {
     expect(sanitizeName('代码 \u0301审查')).toBe('代码-审查');
   });
 });
+
+describe('sanitizeName', () => {
+  it('trims leading, trailing, and all-punctuation dots and hyphens while keeping internal ones', () => {
+    expect(sanitizeName('my-skill')).toBe('my-skill');
+    expect(sanitizeName('..leading')).toBe('leading');
+    expect(sanitizeName('--leading')).toBe('leading');
+    expect(sanitizeName('trailing..')).toBe('trailing');
+    expect(sanitizeName('trailing--')).toBe('trailing');
+    expect(sanitizeName('..a.b..')).toBe('a.b');
+    expect(sanitizeName('-.-a_b-.-')).toBe('a_b');
+    expect(sanitizeName(' .-.a.-.b.-. ')).toBe('a.-.b');
+    expect(sanitizeName('...')).toBe('unnamed-skill');
+    expect(sanitizeName('---')).toBe('unnamed-skill');
+    expect(sanitizeName('.-.--.')).toBe('unnamed-skill');
+    expect(sanitizeName('')).toBe('unnamed-skill');
+  });
+
+  it('handles 100k dot and alternating dot-hyphen runs in linear time', () => {
+    const dotRun = 'a' + '.'.repeat(100_000) + 'b';
+    const alternatingRun = 'a' + '.-'.repeat(50_000) + 'b';
+    const allDots = '.'.repeat(100_000);
+    const allAlternating = '.-'.repeat(50_000);
+
+    const start = performance.now();
+    expect(sanitizeName(dotRun)).toBe('a' + '.'.repeat(254));
+    expect(sanitizeName(alternatingRun)).toBe('a' + '.-'.repeat(127));
+    expect(sanitizeName(allDots)).toBe('unnamed-skill');
+    expect(sanitizeName(allAlternating)).toBe('unnamed-skill');
+    expect(performance.now() - start).toBeLessThan(500);
+  });
+});

@@ -4,8 +4,10 @@ import type { Diagnostic } from 'nostics';
 import { agents as agentConfigs, supportsGlobalInstall } from '../agents/definitions.ts';
 import { sanitizeName } from '../agents/installer.ts';
 import {
+  checkInstallNames,
   collectInstalled,
   installToTargets,
+  lockedSkillNames,
   recordGlobalLock,
   recordGlobalWellKnownLock,
   recordProjectLock,
@@ -16,7 +18,6 @@ import {
 } from '../commands/add/pipeline.ts';
 import { defaultInstallMode, nonInteractiveTargetAgents } from '../commands/add/targets.ts';
 import { diagnostics, withWarnings, type DiagnosticCode } from '../diagnostics.ts';
-import { readLocalLock } from '../lock/local.ts';
 import { filterSkills, getSkillDisplayName, matchSkillExclusions } from '../skills/discovery.ts';
 import { withGitHubRepoInfoCache } from '../sources/parser.ts';
 import type { AgentType, Skill } from '../types.ts';
@@ -95,9 +96,9 @@ export async function installSkills(
   return withWarnings(options.onWarning, () => withGitHubRepoInfoCache(run));
 
   async function run(): Promise<InstallResult> {
-    if (config.scope === 'project' && config.lockfile) {
-      await readLocalLock(config.cwd);
-    }
+    const isGlobal = config.scope === 'global';
+    const locked = config.lockfile ? await lockedSkillNames(isGlobal, config.cwd) : [];
+
     options.signal?.throwIfAborted();
 
     const ownsSourceHandle = typeof source === 'string';
@@ -178,7 +179,9 @@ export async function installSkills(
       }
 
       if (skills.length === 0) {
+        options.signal?.throwIfAborted();
         options.onProgress?.({ type: 'install:start', skills: 0, agents: 0 });
+        options.signal?.throwIfAborted();
         options.onProgress?.({ type: 'install:done', installed: 0, failed: 0 });
         return Object.freeze({
           source: handle.source,
@@ -214,9 +217,10 @@ export async function installSkills(
         }
       }
 
+      checkInstallNames(skills.map(getSkillDisplayName), locked);
+
       const namedAgents = (options.agents ?? config.agents.default) as
         readonly AgentType[] | undefined;
-      const isGlobal = config.scope === 'global';
       const targetCandidates = namedAgents
         ? [...new Set(namedAgents)]
         : await nonInteractiveTargetAgents(config.cwd, { preferProjectExclusive: !isGlobal });
@@ -259,6 +263,7 @@ export async function installSkills(
         skills: skills.length,
         agents: targets.length,
       });
+      options.signal?.throwIfAborted();
 
       const installResults = await installToTargets(fetched.resolved!, skills, {
         global: isGlobal,
@@ -328,7 +333,7 @@ export async function installSkills(
               ...modeOption,
             });
           } else if (installedSkills.some((skill) => 'wellKnown' in skill)) {
-            await recordGlobalWellKnownLock(fetched.parsed.url, installed);
+            await recordGlobalWellKnownLock(fetched.parsed.url, installed, modeOption);
           } else {
             await recordGlobalLock(fetched, installedSkills, {
               ...modeOption,

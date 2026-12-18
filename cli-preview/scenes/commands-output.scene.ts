@@ -1,0 +1,200 @@
+import '../env.ts';
+import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { runConfig } from '../../src/commands/config.ts';
+import { runList } from '../../src/commands/list.ts';
+import { diagnostics, formatError } from '../../src/diagnostics.ts';
+import { computeSkillFolderHash, writeLocalLock } from '../../src/lock/local.ts';
+import { BOLD, DIM, RESET } from '../../src/ui/color.ts';
+import { captureConsole, normalizeOutput, withIsolatedWorkspace } from '../harness.ts';
+import type { PreviewScene } from '../types.ts';
+
+function createSkill(dir: string, name: string, description: string): void {
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(
+    join(dir, 'SKILL.md'),
+    `---\nname: ${name}\ndescription: ${description}\n---\n\n# ${name}\n`,
+    'utf-8'
+  );
+}
+
+export const commandOutputScenes: readonly PreviewScene[] = [
+  {
+    id: 'commands/list-populated',
+    group: 'commands',
+    title: 'skills list (Populated)',
+    description:
+      'Real `skills list` output with universal, symlinked, untracked, and missing locked skills.',
+    columns: 100,
+    render: () =>
+      withIsolatedWorkspace(async ({ homeDir, projectDir }) => {
+        mkdirSync(join(homeDir, '.codex'), { recursive: true });
+        mkdirSync(join(homeDir, '.claude'), { recursive: true });
+
+        const canonicalReact = join(projectDir, '.agents', 'skills', 'vercel-react-best-practices');
+        const canonicalDesign = join(projectDir, '.agents', 'skills', 'web-design-guidelines');
+        const canonicalLocal = join(projectDir, '.agents', 'skills', 'local-workflow');
+
+        createSkill(
+          canonicalReact,
+          'vercel-react-best-practices',
+          'React & Next.js best practices'
+        );
+        createSkill(canonicalDesign, 'web-design-guidelines', 'Web UI & accessibility guidelines');
+        createSkill(canonicalLocal, 'local-workflow', 'Project-local untracked workflow');
+
+        const claudeSkillsDir = join(projectDir, '.claude', 'skills');
+        mkdirSync(claudeSkillsDir, { recursive: true });
+        const symlinkTarget =
+          process.platform === 'win32'
+            ? canonicalDesign
+            : '../../.agents/skills/web-design-guidelines';
+        symlinkSync(
+          symlinkTarget,
+          join(claudeSkillsDir, 'web-design-guidelines'),
+          process.platform === 'win32' ? 'junction' : 'dir'
+        );
+
+        const reactHash = await computeSkillFolderHash(canonicalReact);
+        const designHash = await computeSkillFolderHash(canonicalDesign);
+
+        await writeLocalLock(
+          {
+            version: 2,
+            skills: {
+              'vercel-react-best-practices': {
+                source: 'vercel-labs/agent-skills',
+                sourceType: 'github',
+                computedHash: reactHash,
+              },
+              'web-design-guidelines': {
+                source: 'vercel-labs/agent-skills',
+                sourceType: 'github',
+                computedHash: designHash,
+              },
+              'deleted-upstream-skill': {
+                source: 'acme/team-skills',
+                sourceType: 'github',
+                computedHash: 'a'.repeat(64),
+              },
+            },
+          },
+          projectDir
+        );
+
+        const raw = await captureConsole(async () => {
+          await runList([], undefined);
+        });
+        return normalizeOutput(raw, [
+          [projectDir, '~/project'],
+          [homeDir, '~'],
+        ]);
+      }),
+  },
+  {
+    id: 'commands/list-empty',
+    group: 'commands',
+    title: 'skills list (Empty)',
+    description: 'Real `skills list` empty-state output when no project skills are installed.',
+    columns: 100,
+    render: () =>
+      withIsolatedWorkspace(async ({ homeDir, projectDir }) => {
+        const raw = await captureConsole(async () => {
+          await runList([], undefined);
+        });
+        return normalizeOutput(raw, [
+          [projectDir, '~/project'],
+          [homeDir, '~'],
+        ]);
+      }),
+  },
+  {
+    id: 'commands/config-list',
+    group: 'commands',
+    title: 'skills config list',
+    description:
+      'Real `skills config list` output merging global, local, and default layers with origin badges.',
+    columns: 100,
+    render: () =>
+      withIsolatedWorkspace(async ({ homeDir, projectDir }) => {
+        const globalConfigDir = join(homeDir, '.config', 'skills');
+        mkdirSync(globalConfigDir, { recursive: true });
+        writeFileSync(
+          join(globalConfigDir, 'config.yaml'),
+          [
+            'scope: project',
+            'telemetry: false',
+            'audit:',
+            '  enabled: true',
+            '  exclude:',
+            '    - acme/internal-skills',
+            '',
+          ].join('\n'),
+          'utf-8'
+        );
+
+        writeFileSync(
+          join(projectDir, 'skills.config.yaml'),
+          [
+            'mode: symlink',
+            'gitignore: auto',
+            'agents:',
+            '  default:',
+            '    - claude-code',
+            '    - codex',
+            '',
+          ].join('\n'),
+          'utf-8'
+        );
+
+        const raw = await captureConsole(async () => {
+          await runConfig(['list'], projectDir);
+        });
+        return normalizeOutput(raw, [
+          [projectDir, '~/project'],
+          [homeDir, '~'],
+        ]);
+      }),
+  },
+  {
+    id: 'commands/diagnostics-gallery',
+    group: 'commands',
+    title: 'Diagnostics Gallery',
+    description:
+      'Representative `diagnostics.SKILLS_*` errors and warnings rendered through `formatError()`.',
+    columns: 100,
+    render: () =>
+      captureConsole(() => {
+        const samples = [
+          diagnostics.SKILLS_GIT_AUTH_FAILED({
+            url: 'https://github.com/acme/private-skills.git',
+            sshUrl: 'git@github.com:acme/private-skills.git',
+            host: 'github.com',
+          }),
+          diagnostics.SKILLS_UNKNOWN_OPTION({ option: '--dryrun' }),
+          diagnostics.SKILLS_CATEGORY_DIR_CONFLICT({
+            path: '.claude/skills/frontend',
+            skills: ['react-perf', 'tailwind-audit'],
+          }),
+          diagnostics.SKILLS_AUDIT_FLAGGED({
+            skill: 'untrusted-shell-macro',
+            flagged: ['Gen: high risk', 'Socket: 3 alerts', 'Snyk: high risk'],
+            url: 'https://skills.sh/acme/agent-skills/untrusted-shell-macro',
+          }),
+          diagnostics.SKILLS_INVALID_PACKAGE_JSON({
+            path: 'node_modules/@acme/skills-pack/package.json',
+            reason: 'Expected property name or "}" in JSON at position 42',
+          }),
+        ];
+
+        console.log(
+          `${BOLD}Diagnostics Catalog Preview${RESET} ${DIM}(src/diagnostics.ts)${RESET}`
+        );
+        console.log();
+        samples.forEach((diag, index) => {
+          if (index > 0) console.log();
+          console.log(formatError(diag));
+        });
+      }),
+  },
+];

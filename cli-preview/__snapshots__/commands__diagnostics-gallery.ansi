@@ -1,0 +1,18 @@
+[1mDiagnostics Catalog Preview[0m [38;5;102m(src/diagnostics.ts)[0m
+
+[1;31m[SKILLS_GIT_AUTH_FAILED][0m Could not access https://github.com/acme/private-skills.git.
+  - Check the repository URL. The repository may have been renamed or deleted.
+  - For private repos, ensure you have access
+  - Retry with SSH: npx skills add git@github.com:acme/private-skills.git
+  - Check access with: gh auth status -h github.com or ssh -T git@github.com
+
+[1;31m[SKILLS_UNKNOWN_OPTION][0m Unknown option: --dryrun
+
+[1;31m[SKILLS_CATEGORY_DIR_CONFLICT][0m Refusing to replace .claude/skills/frontend: it is a category directory with nested skills (react-perf, tailwind-audit). Installing would delete them.
+[2m╰▶[0m [2mfix:[0m Move or rename the category directory, then install again.
+
+[1;31m[SKILLS_AUDIT_FLAGGED][0m Security audits on skills.sh flag untrusted-shell-macro: Gen: high risk, Socket: 3 alerts, Snyk: high risk
+[2m╰▶[0m [2mfix:[0m Review the findings before an agent uses it: https://skills.sh/acme/agent-skills/untrusted-shell-macro
+
+[1;31m[SKILLS_INVALID_PACKAGE_JSON][0m Cannot load node_modules/@acme/skills-pack/package.json: Expected property name or "}" in JSON at position 42
+[2m╰▶[0m [2mfix:[0m Fix package.json or reinstall the package; previously synced skills are kept until it can be read

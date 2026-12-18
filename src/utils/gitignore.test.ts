@@ -1,5 +1,13 @@
 import { execFileSync, spawnSync } from 'child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'fs';
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -7,6 +15,7 @@ import {
   GITIGNORE_END_MARKER,
   GITIGNORE_START_MARKER,
   UserGitignoreChecker,
+  addPathsToGitignore,
   compileGitignoreRule,
   updateManagedBlock,
   updateSyncGitignore,
@@ -319,6 +328,69 @@ describe('gitignore utilities', () => {
       });
 
       expect(dryRun.removed).toEqual(['/.agents/skills/secret']);
+    });
+
+    it('refuses to read or write through symlinked or non-regular .gitignore files', async () => {
+      const projectDir = join(testDir, 'project');
+      const externalDir = join(testDir, 'external');
+      mkdirSync(projectDir, { recursive: true });
+      mkdirSync(externalDir, { recursive: true });
+
+      const externalFile = join(externalDir, 'gitconfig');
+      const originalContent = '[user]\n\tname = keep\n';
+      writeFileSync(externalFile, originalContent);
+
+      const gitignorePath = join(projectDir, '.gitignore');
+      symlinkSync(externalFile, gitignorePath);
+
+      const syncRes = await updateSyncGitignore({
+        cwd: projectDir,
+        mode: 'always',
+        frozen: false,
+        dryRun: false,
+        syncedPaths: [{ relPath: '.agents/skills/synced-skill', isDir: false }],
+        activeSkillNames: new Set(['synced-skill']),
+        knownSkillsDirs,
+      });
+      expect(syncRes).toEqual({ status: 'unsafe', added: [], removed: [] });
+      expect(readFileSync(externalFile, 'utf-8')).toBe(originalContent);
+      expect(lstatSync(gitignorePath).isSymbolicLink()).toBe(true);
+
+      // Dangling symlink must neither create the external target nor overwrite the symlink.
+      rmSync(gitignorePath);
+      const danglingTarget = join(externalDir, 'created-via-dangling');
+      symlinkSync(danglingTarget, gitignorePath);
+
+      const addRes = await addPathsToGitignore({
+        cwd: projectDir,
+        paths: [{ relPath: '.agents/skills/added-skill', isDir: false }],
+      });
+      expect(addRes).toEqual({ status: 'unsafe', added: [], removed: [] });
+      expect(existsSync(danglingTarget)).toBe(false);
+      expect(lstatSync(gitignorePath).isSymbolicLink()).toBe(true);
+
+      // Non-regular entry (directory) is skipped cleanly without throwing.
+      rmSync(gitignorePath);
+      mkdirSync(gitignorePath);
+      const dirRes = await updateSyncGitignore({
+        cwd: projectDir,
+        mode: 'always',
+        frozen: false,
+        dryRun: false,
+        syncedPaths: [{ relPath: '.agents/skills/synced-skill', isDir: false }],
+        activeSkillNames: new Set(['synced-skill']),
+        knownSkillsDirs,
+      });
+      expect(dirRes).toEqual({ status: 'unsafe', added: [], removed: [] });
+
+      // Nested symlinked .gitignore is ignored rather than followed by UserGitignoreChecker.
+      const externalIgnore = join(externalDir, 'rules');
+      writeFileSync(externalIgnore, '*\n');
+      mkdirSync(join(projectDir, '.agents', 'skills'), { recursive: true });
+      symlinkSync(externalIgnore, join(projectDir, '.agents', 'skills', '.gitignore'));
+
+      const checker = new UserGitignoreChecker(projectDir, projectDir, null);
+      expect(await checker.isCoveredByUserRules('.agents/skills/foo', false)).toBe(false);
     });
   });
 });

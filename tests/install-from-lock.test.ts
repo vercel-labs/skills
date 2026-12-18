@@ -126,6 +126,32 @@ describe('install', () => {
       writeLock({ alpha: './src-a' });
     });
 
+    it('restores each skill to its locked Eve targets on reinstall and relink', () => {
+      writeSkill(join(testDir, 'src-a', 'beta'), 'beta');
+      writeLock({ alpha: './src-a', beta: './src-a' });
+      const lockPath = join(testDir, 'skills-lock.json');
+      const lock = JSON.parse(readFileSync(lockPath, 'utf-8'));
+      lock.skills.alpha.subagents = ['implementer'];
+      lock.skills.beta.subagents = ['', 'reviewer'];
+      writeFileSync(lockPath, JSON.stringify(lock));
+
+      expect(restore(['--force', '-a', 'claude-code']).exitCode).toBe(0);
+      expect(existsSync(join(testDir, 'agent'))).toBe(false);
+
+      for (const args of [['--force'], ['--frozen-lockfile']]) {
+        rmSync(join(testDir, 'agent'), { recursive: true, force: true });
+        expect(restore(['-a', 'eve', ...args]).exitCode).toBe(0);
+        const has = (path: string) => existsSync(join(testDir, 'agent', path, 'SKILL.md'));
+        expect(has('skills/alpha')).toBe(false);
+        expect(has('subagents/implementer/skills/alpha')).toBe(true);
+        expect(has('skills/beta')).toBe(true);
+        expect(has('subagents/reviewer/skills/beta')).toBe(true);
+        const { skills } = JSON.parse(readFileSync(lockPath, 'utf-8'));
+        expect(skills.alpha.subagents).toEqual(['implementer']);
+        expect(skills.beta.subagents).toEqual(['', 'reviewer']);
+      }
+    });
+
     it('reject an unknown --agent', () => {
       const result = restore(['--agent', 'not-an-agent']);
 

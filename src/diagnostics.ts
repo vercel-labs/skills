@@ -4,7 +4,7 @@ import { ansiFormatter } from 'nostics/formatters/ansi';
 import { sanitizeMetadata } from './skills/sanitize.ts';
 import { pc } from './ui/color.ts';
 
-// An empty fix is omitted from the output.
+// Empty fixes omit the fix line.
 const availableSkills = (names: string[]) =>
   names.length > 0 ? ['Available skills:', ...names.map((name) => `  - ${name}`)].join('\n') : '';
 
@@ -24,10 +24,7 @@ const editDistance = (a: string, b: string) => {
   return prev[b.length]!;
 };
 
-// Agent ids an unknown name most likely stands for: one contains the other once
-// case and separators are ignored (claude -> claude-code, cursor-cli -> cursor),
-// or else a typo of at most two edits (cursr -> cursor).
-// A name that matches more than three ids is too vague to suggest from.
+// Match closest agent ids by normalized substring or edit distance <= 2; skip if > 3 matches.
 const closestAgents = (name: string, valid: string[]) => {
   const key = (id: string) => id.toLowerCase().replace(/[^a-z0-9]/g, '');
   const wanted = key(name);
@@ -42,16 +39,9 @@ const closestAgents = (name: string, valid: string[]) => {
   return matches.length <= 3 ? matches : [];
 };
 
-/**
- * Codes are `SKILLS_<WHAT_WENT_WRONG>` and permanent: never rename or reuse
- * one. Entries are grouped by area: command line, sources and skill selection,
- * download, archive, install, package.json, Notion,
- * `skills use`, internal. Groups that callers match as a whole get their own
- * catalog below, so `catalog.is(error)` checks the group.
- */
+/** Permanent `SKILLS_*` diagnostic codes. Groups matched as a whole get separate catalogs below. */
 const baseDiagnostics = defineDiagnostics({
-  // `why` is the full user-facing message; `fix` only carries guidance that is
-  // printed as its own line.
+  // `why` is the user-facing message; `fix` prints on its own line.
   codes: {
     SKILLS_INVALID_AGENTS: {
       why: (p: { invalid: string[]; valid: string[] }) => `Invalid agents: ${p.invalid.join(', ')}`,
@@ -142,6 +132,11 @@ const baseDiagnostics = defineDiagnostics({
         return `Examples:\n  skills use ${p.source}@${example}\n  skills use ${p.source} --skill ${example}`;
       },
     },
+    SKILLS_INSTALL_NAME_COLLISION: {
+      why: (p: { first: string; second: string; folder: string }) =>
+        `"${sanitizeMetadata(p.first)}" and "${sanitizeMetadata(p.second)}" both install to "${sanitizeMetadata(p.folder)}".`,
+      fix: 'Rename one of the conflicting skills with --rename or the API rename option.',
+    },
     SKILLS_RENAME_MULTIPLE_SKILLS: {
       why: (p: { count: number }) =>
         `--rename installs one skill under a new name, but ${p.count} skills were selected.`,
@@ -213,7 +208,7 @@ const baseDiagnostics = defineDiagnostics({
       fix: 'To let `skills update` fetch it again, serve it from a URL without them.',
     },
 
-    // Never shown: callers treat an unreadable archive as "not an archive".
+    // Internal sentinel: callers treat unreadable archives as non-archives.
     SKILLS_ARCHIVE_INVALID: {
       why: (p: { reason: string }) => p.reason,
     },
@@ -315,9 +310,10 @@ const baseDiagnostics = defineDiagnostics({
       fix: 'Install from the folder that SKILL.md links to, or make SKILL.md a real file in the skill folder',
     },
 
-    SKILLS_INVALID_ROOT_PACKAGE_JSON: {
+    SKILLS_INVALID_PACKAGE_JSON: {
       why: (p: { path: string; reason: string }) =>
         `Cannot load ${sanitizeMetadata(p.path)}: ${sanitizeMetadata(p.reason)}`,
+      fix: 'Fix package.json or reinstall the package; previously synced skills are kept until it can be read',
     },
     SKILLS_PACKAGE_SKILLS_NOT_ARRAY: {
       why: 'package.json: "skills" must be an array',
@@ -421,7 +417,7 @@ const baseDiagnostics = defineDiagnostics({
       fix: (p: { available: string[] }) => availableSkills(p.available),
     },
 
-    // Programmatic API (src/api). Thrown, or carried as `code` by per-skill failures.
+    // Programmatic API (src/api).
     SKILLS_SEARCH_FAILED: {
       why: (p: { detail: string }) => `Could not search for skills: ${p.detail}`,
     },
@@ -511,10 +507,7 @@ export const gitCloneDiagnostics = defineDiagnostics({
   },
 });
 
-/**
- * A readable archive whose contents are refused, as opposed to one that is not
- * an archive at all.
- */
+/** Readable archives whose contents fail validation. */
 export const rejectedArchiveDiagnostics = defineDiagnostics({
   codes: {
     SKILLS_ARCHIVE_UNSAFE_PATH: {
@@ -611,22 +604,18 @@ type UnionToIntersection<U> = (U extends unknown ? (u: U) => void : never) exten
   ? I
   : never;
 
-/** One catalog with the codes of all `catalogs`; its `is()` matches any of them. */
 function mergeCatalogs<const R extends readonly Catalog[]>(
   ...catalogs: R
 ): UnionToIntersection<CodesOf<R[number]>> & {
   is: (error: unknown) => error is GuardOf<R[number]>;
 } {
-  // non-enumerable, like nostics: `Object.keys(diagnostics)` lists only codes
+  // Keep `is` non-enumerable so `Object.keys(diagnostics)` lists codes only.
   return Object.defineProperty(Object.assign({}, ...catalogs), 'is', {
     value: (error: unknown) => catalogs.some((catalog) => catalog.is(error)),
   });
 }
 
-/**
- * Every user-facing error and warning the CLI raises, from all catalogs.
- * `diagnostics.is(error)` matches a diagnostic of any of them.
- */
+/** Merged catalog of all user-facing error and warning diagnostics. */
 export const diagnostics = mergeCatalogs(
   baseDiagnostics,
   gitCloneDiagnostics,
@@ -638,16 +627,12 @@ export type DiagnosticCode = InferDiagnosticCodes<typeof diagnostics>;
 
 const formatDiagnostic = ansiFormatter(pc);
 
-/** Render a caught error for the terminal, with code and fix for diagnostics. */
 export function formatError(error: unknown): string {
   if (error instanceof Diagnostic) return formatDiagnostic(error);
   return error instanceof Error ? error.message : String(error);
 }
 
-/**
- * @deprecated Use `diagnostics.SKILLS_X.is(error)` for one code, or
- * `diagnostics.is(error)` for any code of the catalog.
- */
+/** @deprecated Use `diagnostics.SKILLS_X.is(error)` or `diagnostics.is(error)`. */
 export function isDiagnostic(error: unknown, ...codes: DiagnosticCode[]): error is Diagnostic {
   return diagnostics.is(error) && codes.includes(error.code);
 }
@@ -656,17 +641,14 @@ type WarningHandler = (warning: Diagnostic<unknown>) => void;
 
 const handlers = new AsyncLocalStorage<WarningHandler>();
 
-/**
- * Report a non-fatal problem. Inside withWarnings() it goes to that handler;
- * otherwise (the CLI) it is printed with console.warn.
- */
+/** Emit a warning to the active `withWarnings()` handler, or `console.warn` in the CLI. */
 export function warn(warning: Diagnostic<unknown>): void {
   const handler = handlers.getStore();
   if (handler) handler(warning);
   else console.warn(formatError(warning));
 }
 
-/** Run `fn` with warnings routed to `handler` (or dropped) instead of the console. */
+/** Route `warn()` calls inside `fn` to `handler` (or discard when omitted). */
 export function withWarnings<T>(
   handler: WarningHandler | undefined,
   fn: () => Promise<T>
