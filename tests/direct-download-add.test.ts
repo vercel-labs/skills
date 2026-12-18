@@ -220,6 +220,7 @@ describe('direct download add', () => {
     { selection: 'auto-detection', options: {}, agents: { exclude: ['claude-code'] } },
   ])('respects well-known agent limits with $selection', async ({ options, agents }) => {
     const { installUrl } = mockLegacyPack();
+    vi.stubEnv('CLAUDE_CONFIG_DIR', join(project, '.claude'));
     mkdirSync(join(project, '.claude'));
 
     await runAdd([installUrl], {
