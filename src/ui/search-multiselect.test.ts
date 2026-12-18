@@ -109,6 +109,24 @@ describe('searchMultiselect with groups and search', () => {
     await expect(prompt).resolves.toBe(cancelSymbol);
     write.mockRestore();
   });
+
+  it('accepts a surrogate-pair character and removes it whole with backspace', async () => {
+    const write = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    const prompt = startPrompt();
+
+    // Node readline delivers an astral character (emoji, 𠮷) as one keypress
+    // whose sequence is the full surrogate pair.
+    const emoji = '😀';
+    process.stdin.emit('keypress', emoji, { name: emoji, sequence: emoji });
+    expect(lastFrame(write)).toContain(emoji);
+
+    press('backspace');
+    expect(lastFrame(write)).not.toContain(emoji);
+
+    press('escape');
+    await expect(prompt).resolves.toBe(cancelSymbol);
+    write.mockRestore();
+  });
 });
 
 describe('searchMultiselect keyboard navigation', () => {
