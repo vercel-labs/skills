@@ -342,7 +342,14 @@ export async function handleWellKnownSkills(
     }
   }
 
-  const chosen = await targets.chooseTargetAgents(options, spinner);
+  const chosen = await targets.chooseTargetAgents(
+    { ...options, agentsConfig: options.config?.agents },
+    spinner
+  );
+  if (chosen.agents.length === 0 && !options.subagent?.length) {
+    failAndExit(diagnostics.SKILLS_NO_TARGET_AGENTS());
+  }
+
   const { targetAgents, installTargets, installGlobally } = await targets.finalizeTargetAgents(
     chosen,
     {
