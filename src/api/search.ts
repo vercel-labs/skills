@@ -35,7 +35,7 @@ export async function searchSkills(
         skills.slice(0, limit).map((skill, index) =>
           Object.freeze({
             name: skill.name,
-            source: `${skill.source || skill.slug.split('/').slice(0, -1).join('/')}@${skill.name}`,
+            source: `${skill.source}@${skill.name}`,
             match: index < exactCount ? ('exact' as const) : ('partial' as const),
             ...(typeof skill.installs === 'number' && { installs: skill.installs }),
             ...(skill.slug && { url: `https://skills.sh/${skill.slug}` }),

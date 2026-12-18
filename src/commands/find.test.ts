@@ -2,6 +2,8 @@ import { PassThrough } from 'node:stream';
 import { stripVTControlCharacters } from 'node:util';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as detectAgent from '../agents/detect.ts';
+import * as sourceParser from '../sources/parser.ts';
+import * as addCommand from './add/add.ts';
 import { parseFindOptions, runFind, searchSkills, searchSkillsAPI } from './find.ts';
 
 function mockTerminal() {
@@ -187,6 +189,18 @@ describe('searchSkills', () => {
     ]);
   });
 
+  it('uses the repository portion of the slug when a search result has no source', async () => {
+    stubSearch({ 'webapp-testing': [{ ...skill('webapp-testing'), source: '' }] });
+    vi.stubEnv('DISABLE_TELEMETRY', '1');
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+    await runFind(['webapp-testing']);
+
+    const output = log.mock.calls.map((args) => args.join(' ')).join('\n');
+    expect(output).toContain('owner/repo@webapp-testing');
+    expect(output).not.toContain('owner/repo/webapp-testing@webapp-testing');
+  });
+
   it('labels partial matches in non-interactive output', async () => {
     stubSearch({ 'next bundle': [skill('next-bundle-optimizer')] });
     vi.stubEnv('DISABLE_TELEMETRY', '1');
@@ -198,6 +212,37 @@ describe('searchSkills', () => {
     expect(output).toContain('No skills matched every term');
     expect(output).toContain('owner/repo@next-bundle-optimizer');
   });
+});
+
+it('installs an interactive search result from its repository when source is absent', async () => {
+  const { stdin } = mockTerminal();
+  const add = vi.spyOn(addCommand, 'runAdd').mockResolvedValue(undefined);
+  vi.spyOn(sourceParser, 'isRepoPrivate').mockResolvedValue(false);
+  vi.stubGlobal(
+    'fetch',
+    vi
+      .fn()
+      .mockResolvedValue(
+        Response.json({ skills: [{ id: 'owner/repo/testing', name: 'testing', installs: 1 }] })
+      )
+  );
+
+  const prompt = runFind([]);
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    stdin.write('testing');
+    await vi.advanceTimersByTimeAsync(300);
+    stdin.emit('keypress', '\r', { name: 'return', sequence: '\r' });
+    await prompt;
+    expect(add).toHaveBeenCalledWith(
+      ['owner/repo'],
+      expect.objectContaining({ skill: ['testing'] })
+    );
+  } finally {
+    stdin.emit('keypress', '', { name: 'escape', sequence: '\x1b' });
+    await prompt;
+    stdin.destroy();
+  }
 });
 
 async function startPrompt(query: string) {
