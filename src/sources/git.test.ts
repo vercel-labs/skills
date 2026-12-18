@@ -116,6 +116,63 @@ describe('git clone fallbacks', () => {
     }
   });
 
+  describe('clone timeout', () => {
+    afterEach(() => {
+      vi.resetModules();
+    });
+
+    async function expectCloneTimeout(value: string | undefined, block: number): Promise<void> {
+      vi.stubEnv('SKILLS_CLONE_TIMEOUT_MS', value);
+      vi.resetModules();
+      const { cloneRepo } = await import('./git.ts');
+      simpleGitMock.mockReset().mockReturnValue(createGitClientMock(vi.fn()));
+      execFileMock.mockReset();
+
+      const tempDir = await cloneRepo('https://gitlab.com/acme/skills.git');
+      try {
+        expect
+          .soft(simpleGitMock, JSON.stringify(value))
+          .toHaveBeenCalledWith(expect.objectContaining({ timeout: { block } }));
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    }
+
+    it('ignores invalid SKILLS_CLONE_TIMEOUT_MS', async () => {
+      const invalidValues = [
+        undefined,
+        '',
+        '   ',
+        '0',
+        '-5',
+        'NaN',
+        'Infinity',
+        '50MB',
+        '10m',
+        '12.5',
+        '10abc',
+        '1e3',
+        '0x10',
+        '+10',
+        ' 10 ',
+        '9007199254740992',
+      ];
+      for (const value of invalidValues) {
+        await expectCloneTimeout(value, 300_000);
+      }
+    });
+
+    it('honours valid SKILLS_CLONE_TIMEOUT_MS', async () => {
+      for (const [value, timeout] of [
+        ['600000', 600_000],
+        ['001500', 1500],
+        ['1', 1],
+      ] as const) {
+        await expectCloneTimeout(value, timeout);
+      }
+    });
+  });
+
   it('recognizes the configured GitHub Enterprise host', () => {
     vi.stubEnv('GH_HOST', 'github.example.com');
 
