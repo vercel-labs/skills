@@ -101,13 +101,12 @@ export function resolveSkillsToRemove(
   const matched = new Set<string>();
   for (const name of requested) {
     const hit = identityBySanitized.get(sanitizeName(name));
-    if (hit) {
+    // An exact lock source beats a skill that only matches after sanitizing.
+    const fromSource = hit === name ? [] : lockKeys.filter((key) => sourceByKey[key] === name);
+    if (fromSource.length > 0) {
+      for (const key of fromSource) matched.add(key);
+    } else if (hit) {
       matched.add(hit);
-      continue;
-    }
-    // Fall back to exact lock-source matching when input is not a skill name.
-    for (const key of lockKeys) {
-      if (sourceByKey[key] === name) matched.add(key);
     }
   }
   return Array.from(matched);

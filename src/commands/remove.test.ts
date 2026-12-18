@@ -162,6 +162,44 @@ This is a test skill.
     });
   });
 
+  describe('removing by lock source', () => {
+    function writeSourceLock(sources: Record<string, string>) {
+      const skills = Object.fromEntries(
+        Object.entries(sources).map(([name, source]) => [
+          name,
+          { source, sourceType: 'github', computedHash: 'somehash' },
+        ])
+      );
+      writeFileSync(join(testDir, 'skills-lock.json'), JSON.stringify({ version: 2, skills }));
+    }
+
+    it('removes the skills from that source, not a folder whose name sanitizes to it', () => {
+      createTestSkill('lint');
+      createTestSkill('acme-tools');
+      writeSourceLock({ lint: 'acme/tools', 'acme-tools': 'other/repo' });
+
+      const result = runCli(['remove', 'acme/tools', '-y'], testDir);
+
+      expect(result.exitCode).toBe(0);
+      expect(existsSync(join(skillsDir, 'lint'))).toBe(false);
+      expect(existsSync(join(skillsDir, 'acme-tools', 'SKILL.md'))).toBe(true);
+      expect(readProjectLockKeys()).toEqual(['acme-tools']);
+    });
+
+    it('prefers a skill whose name is exactly the argument', () => {
+      createTestSkill('lint');
+      createTestSkill('tools');
+      writeSourceLock({ lint: 'tools', tools: 'other/repo' });
+
+      const result = runCli(['remove', 'tools', '-y'], testDir);
+
+      expect(result.exitCode).toBe(0);
+      expect(existsSync(join(skillsDir, 'tools'))).toBe(false);
+      expect(existsSync(join(skillsDir, 'lint', 'SKILL.md'))).toBe(true);
+      expect(readProjectLockKeys()).toEqual(['lint']);
+    });
+  });
+
   describe('home directory without -g (#2469)', () => {
     it('refuses to remove a globally tracked skill and points to -g', () => {
       const testHome = join(testDir, 'home');
