@@ -143,9 +143,8 @@ it.each(['r', ''])('cannot select a late result after backspacing to "%s"', asyn
     expect(queries()).toEqual(['re']);
 
     stdin.write(query ? '\x7f' : '\x7f\x7f');
-    expect(output().split('Search skills: ').at(-1)).toContain(
-      `${query}_\n\nStart typing to search (min 2 chars)`
-    );
+    const frame = output().split('Search skills: ').at(-1);
+    expect(frame?.startsWith(`${query}_\n\nStart typing to search (min 2 chars)`)).toBe(true);
     write.mockClear();
     pending.resolve(searchResponse('stale-re'));
     await vi.advanceTimersByTimeAsync(0);
