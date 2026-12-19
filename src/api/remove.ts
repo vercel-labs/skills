@@ -1,5 +1,6 @@
 import { agents as agentConfigs } from '../agents/definitions.ts';
 import {
+  checkOtherScopeNames,
   findGloballyTrackedSkills,
   findUntrackedSkills,
   removeInstalledSkills,
@@ -65,6 +66,8 @@ export function removeSkills(
         warn(diagnostics.SKILLS_REMOVE_UNTRACKED_SKIPPED({ skills: untracked }));
       }
     }
+
+    await checkOtherScopeNames(selected, { global: isGlobal, cwd });
 
     const failed: RemoveFailure[] = [];
     const recordFailure = (skill: string, diag: { code: DiagnosticCode; message: string }) => {
