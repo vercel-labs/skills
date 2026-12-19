@@ -193,11 +193,13 @@ npx skills update -p -y --prune
 | `--prune` | Remove verified, unchanged project skills deleted upstream |
 | `--discover` | Install new skills from tracked Git sources |
 | `--bypass-audit` | Skip skills.sh security audit checks |
+| `--json` | Print results as one JSON array (requires `-y`) |
 | `[skills...]` | Update named skills only |
 
 - `--discover` runs `add` discovery on tracked Git sources at their recorded refs, skipping internal skills, ambiguous names, and existing paths, using the same target selection as `update`. Positional skill names restrict scanning to their tracked sources. It skips direct downloads; well-known sources keep showing their install suggestion.
 - Direct downloads refetch and reinstall on hash mismatch or a missing folder.
 - Public GitHub updates check [skills.sh](https://skills.sh) security audits before reinstalling. Medium-or-higher risk, Socket alerts, or warn/fail results print details and review links and prompt before installing (with `-y` or no TTY, `skills` warns and installs). Skip with `--bypass-audit`, `DO_NOT_TRACK=1`, or `DISABLE_TELEMETRY=1`.
+- `--json` prints one entry per selected skill on stdout and sends progress to stderr: `name`, `scope` (`global` or `project`), `source`, `status` (`updated`, `up_to_date`, `failed`, or `skipped`), and `hash` (the lock hash after the run for `updated` and `up_to_date`, else `null`). `failed` entries add `error`; `skipped` entries add `reason` (such as `Deleted upstream` or `No skill path recorded`). Without `-y` it prints a `failed` entry instead of prompting. The exit code is `1` when any skill fails. `skills check` does not accept `--json`.
 - `--prune` deletes project skills removed upstream when the original Git commit is available and every installed copy matches it byte-for-byte. Modified, unverifiable, and global skills (whose lock has no comparable installed-content hash) stay intact with a reason. `skills check` stays read-only.
 
 ## `skills init`
@@ -230,8 +232,18 @@ npx skills rm my-skill
 | `-y, --yes` | Skip confirmation prompts |
 | `--all` | Shorthand for `--skill '*' --agent '*' -y` |
 | `-q, --quiet` | Suppress informational output |
+| `--json` | Print results as one JSON array (requires skill names or `--all`, and `-y`) |
 
 `--all` and `--skill '*'` remove lock-tracked skills only (`skills-lock.json` for project, global lock with `-g`). They skip untracked folders (such as handwritten skills); remove one by name (`npx skills remove my-skill`).
+
+With `--json`, stdout holds one array and progress goes to stderr. Each entry has `name` and `status`:
+
+- `removed`: adds `source`, `sourceType`, `path`, `scope`, `agents` (where it was installed, as in `skills list --json`), and `keptByAgents` (agents that still use the canonical copy).
+- `not_found`: no installed or locked skill matches the name; adds `error` and `code`.
+- `skipped`: an untracked skill that `--all` leaves in place; adds `reason` and `code`.
+- `failed`: adds `error` and, for diagnostics, `code`. A failure of the whole command (such as missing `-y` or an invalid agent) is one entry with no `name`.
+
+The exit code is `1` when any entry is `not_found` or `failed`.
 
 <a id="skills-sync"></a>
 

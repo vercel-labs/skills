@@ -593,6 +593,69 @@ describe('Update Cleanup Unit Tests', () => {
         expect(out).not.toContain('All global skills are up to date');
       });
 
+      it('prints one JSON entry per selected skill with --json', async () => {
+        const lock: Record<string, skillLock.SkillLockEntry> = {
+          'skill-a': checked,
+          'skill-b': unchecked,
+          'skill-c': { ...checked, skillPath: 'skills/skill-c/SKILL.md' },
+        };
+        vi.mocked(skillLock.addSkillToLock).mockImplementation(async (name, entry) => {
+          lock[name] = entry as skillLock.SkillLockEntry;
+        });
+        vi.mocked(blob.getSkillFolderHashFromTree).mockImplementation((_tree, path) =>
+          path.includes('skill-c') ? 'new' : 'same'
+        );
+
+        // `output` serves this same object as the lock, so the update's writes show in the JSON.
+        const out = await output(lock, () => {
+          vi.mocked(blob.fetchRepoTree).mockResolvedValue({
+            sha: 'rootsha',
+            branch: 'main',
+            tree: ['skill-a', 'skill-c'].map((name) => ({
+              path: `skills/${name}/SKILL.md`,
+              type: 'blob',
+              sha: name,
+            })),
+          });
+          return runUpdate(['-g', '-y', '--json']);
+        });
+
+        // The JSON array is the last thing printed; progress went to stderr.
+        const entries = JSON.parse(out.slice(out.lastIndexOf('\n[') + 1));
+        const base = { scope: 'global', source: 'owner/repo' };
+        expect(entries).toEqual([
+          { ...base, name: 'skill-a', status: 'up_to_date', hash: 'same' },
+          {
+            ...base,
+            name: 'skill-b',
+            source: 'other/repo',
+            status: 'skipped',
+            hash: null,
+            reason: 'No skill path recorded',
+          },
+          { ...base, name: 'skill-c', status: 'updated', hash: 'new' },
+        ]);
+        expect(process.exitCode).toBeUndefined();
+        vi.mocked(skillLock.addSkillToLock).mockReset();
+        vi.mocked(blob.getSkillFolderHashFromTree).mockReset();
+      });
+
+      it('fails in JSON instead of prompting without -y, and keeps --json off check', async () => {
+        const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+
+        await runUpdate(['--json']);
+
+        expect(p.select).not.toHaveBeenCalled();
+        expect(JSON.parse(String(log.mock.calls.at(-1)?.[0]))).toEqual([
+          { status: 'failed', error: 'The --json flag requires --yes to run non-interactively.' },
+        ]);
+        expect(process.exitCode).toBe(1);
+        await expect(runUpdate(['--json', '-y'], 'check')).rejects.toThrow(
+          'Unknown option: --json'
+        );
+      });
+
       it.each(
         (['update', 'check'] as const).flatMap((mode) => [
           [mode, 'cannot be fetched', () => vi.mocked(git.cloneRepo).mockRejectedValue('offline')],

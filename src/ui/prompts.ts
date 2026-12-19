@@ -11,6 +11,22 @@ export function withQuietOutput<T>(fn: () => Promise<T>): Promise<T> {
   return quietMode.run(true, fn);
 }
 
+/** Reserve stdout for one JSON array: route other output to stderr until `emit` prints `results`, also on exit. */
+export function startJsonOutput(results: Array<Record<string, unknown>>): () => void {
+  const originalWrite = process.stdout.write;
+  process.stdout.write = process.stderr.write.bind(process.stderr) as typeof process.stdout.write;
+  let emitted = false;
+  const emit = () => {
+    if (emitted) return;
+    emitted = true;
+    process.removeListener('exit', emit);
+    process.stdout.write = originalWrite;
+    console.log(JSON.stringify(results, null, 2));
+  };
+  process.once('exit', emit);
+  return emit;
+}
+
 export function isQuiet(): boolean {
   return quietMode.getStore() === true;
 }

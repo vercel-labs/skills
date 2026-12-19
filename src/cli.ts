@@ -169,6 +169,7 @@ ${BOLD}Update Options:${RESET}
   --prune                Remove verified project skills deleted upstream
   --discover             Install new skills from tracked Git sources
   --bypass-audit         Skip skills.sh security audit checks
+  --json                 Output update results as JSON (requires -y; not for check)
 
 ${BOLD}Project:${RESET}
   install              Restore skills from skills-lock.json (alias: i)
@@ -222,6 +223,7 @@ ${BOLD}Remove Options:${RESET}
   -s, --skill <skills>   Specify skills to remove (use '*' for all skills)
   -y, --yes              Skip confirmation prompts
   -q, --quiet            Suppress informational output
+  --json                 Output results as JSON (requires skill names or --all, and -y)
   --all                  Remove every installed skill (-y implied). Do not combine with named skills.
   
 ${BOLD}Sync Options:${RESET}
@@ -272,6 +274,7 @@ ${BOLD}Options:${RESET}
   -s, --skill        Specify skills to remove (use '*' for all skills)
   -y, --yes          Skip confirmation prompts
   -q, --quiet        Suppress informational output
+  --json             Output results as JSON (requires skill names or --all, and -y)
   --all              Remove every installed skill (-y implied). Do not combine with named skills.
 
 ${BOLD}Examples:${RESET}

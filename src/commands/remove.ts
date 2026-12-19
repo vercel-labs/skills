@@ -2,6 +2,8 @@ import {
   p,
   isQuiet,
   logInfo,
+  silentSpinner,
+  startJsonOutput,
   withQuietOutput,
   diagnosticDetail,
   confirmationLines,
@@ -10,7 +12,7 @@ import {
 import { pc } from '../ui/color.ts';
 import { realpathSync } from 'fs';
 import { readdir, rm, lstat, realpath } from 'fs/promises';
-import { join, relative, sep } from 'path';
+import { basename, join, relative, sep } from 'path';
 import {
   agents,
   detectInstalledAgents,
@@ -39,6 +41,7 @@ import type { AgentType } from '../types.ts';
 import {
   getInstallPath,
   getCanonicalPath,
+  listInstalledSkills,
   getCanonicalSkillsDir,
   isDirEntryOrSymlinkToDir,
   pathsOverlap,
@@ -53,6 +56,7 @@ export interface RemoveOptions {
   all?: boolean;
   failOnAgentError?: boolean;
   quiet?: boolean;
+  json?: boolean;
   lockfile?: boolean;
   noTelemetry?: boolean;
   noConfig?: boolean;
@@ -78,8 +82,19 @@ interface RemoveInstalledSkillsOptions {
   onWarn?: (message: string) => void;
 }
 
-function failAndExit(error: unknown): never {
+type JsonEntry = Record<string, unknown>;
+
+/** JSON entry for a diagnostic; plain errors carry no `code`. */
+function jsonError(error: unknown): { error: string; code?: string } {
+  return {
+    error: error instanceof Error ? error.message : String(error),
+    ...(diagnostics.is(error) && { code: error.code }),
+  };
+}
+
+function failAndExit(error: unknown, json?: JsonEntry[]): never {
   p.log.error(formatError(error));
+  json?.push({ status: 'failed', ...jsonError(error) });
   process.exit(1);
 }
 
@@ -123,7 +138,26 @@ export async function removeCommand(skillNames: string[], options: RemoveOptions
   if (options.quiet && !isQuiet()) {
     return withQuietOutput(() => removeCommand(skillNames, options));
   }
+  if (!options.json) return runRemove(skillNames, options);
 
+  // JSON mode: stdout carries one JSON array; progress and errors go to stderr.
+  const json: JsonEntry[] = [];
+  const emit = startJsonOutput(json);
+  try {
+    await runRemove(skillNames, options, json);
+  } finally {
+    emit();
+  }
+  if (json.some((entry) => entry.status === 'failed' || entry.status === 'not_found')) {
+    process.exitCode = 1;
+  }
+}
+
+async function runRemove(
+  skillNames: string[],
+  options: RemoveOptions,
+  json?: JsonEntry[]
+): Promise<void> {
   const cancel = (): never => {
     p.cancel('Removal cancelled');
     process.exit(0);
@@ -154,14 +188,22 @@ export async function removeCommand(skillNames: string[], options: RemoveOptions
   // Reject `--skill <name> --all` so scripts cannot mass-delete unintended skills.
   const namedSkills = skillNames.filter((name) => name !== '*');
   if (options.all && namedSkills.length > 0) {
-    failAndExit(diagnostics.SKILLS_REMOVE_ALL_WITH_NAMES({ example: namedSkills[0]! }));
+    failAndExit(diagnostics.SKILLS_REMOVE_ALL_WITH_NAMES({ example: namedSkills[0]! }), json);
+  }
+
+  // --json never prompts: it needs the skills to remove and confirmation up front.
+  if (json && !options.yes) {
+    failAndExit('The --json flag requires --yes (or --all) to run non-interactively.', json);
+  }
+  if (json && !options.all && namedSkills.length === 0) {
+    failAndExit('The --json flag requires skill names or --all.', json);
   }
 
   const isGlobal = options.global ?? cliConfig?.scope === 'global';
   const updateLock = options.lockfile ?? cliConfig?.lockfile ?? true;
   const cwd = process.cwd();
 
-  const spinner = p.spinner();
+  const spinner = json ? silentSpinner : p.spinner();
   spinner.start('Scanning for installed skills…');
   const installedSkills = await scanInstalledSkillNames(isGlobal, cwd, (message) =>
     p.log.warn(message)
@@ -180,6 +222,18 @@ export async function removeCommand(skillNames: string[], options: RemoveOptions
       ? resolveSkillsToRemove(requestedSkills, installedSkills, lockKeys, sourceByKey)
       : [];
 
+  if (json && !options.all) {
+    for (const name of skillNames) {
+      if (resolveSkillsToRemove([name], installedSkills, lockKeys, sourceByKey).length > 0)
+        continue;
+      json.push({
+        name,
+        status: 'not_found',
+        ...jsonError(diagnostics.SKILLS_NO_MATCHING_SKILLS({ requested: [name], available: [] })),
+      });
+    }
+  }
+
   if (
     installedSkills.length === 0 &&
     resolvedRequestedSkills.length === 0 &&
@@ -192,12 +246,15 @@ export async function removeCommand(skillNames: string[], options: RemoveOptions
   if (options.agent && options.agent.length > 0) {
     const invalidAgents = options.agent.filter((agent) => !allAgents.includes(agent as AgentType));
     if (invalidAgents.length > 0) {
-      failAndExit(diagnostics.SKILLS_INVALID_AGENTS({ invalid: invalidAgents, valid: allAgents }));
+      failAndExit(
+        diagnostics.SKILLS_INVALID_AGENTS({ invalid: invalidAgents, valid: allAgents }),
+        json
+      );
     }
     if (agentsConfig) {
       const disallowed = options.agent.filter((agent) => !isAgentAllowed(agent, agentsConfig));
       if (disallowed.length > 0) {
-        failAndExit(diagnostics.SKILLS_AGENT_NOT_ALLOWED({ agents: disallowed }));
+        failAndExit(diagnostics.SKILLS_AGENT_NOT_ALLOWED({ agents: disallowed }), json);
       }
     }
   }
@@ -206,7 +263,16 @@ export async function removeCommand(skillNames: string[], options: RemoveOptions
   if (options.all) {
     const untracked = findUntrackedSkills(installedSkills, lockKeys);
     if (untracked.length > 0) {
-      p.log.warn(formatError(diagnostics.SKILLS_REMOVE_UNTRACKED_SKIPPED({ skills: untracked })));
+      const warning = diagnostics.SKILLS_REMOVE_UNTRACKED_SKIPPED({ skills: untracked });
+      p.log.warn(formatError(warning));
+      for (const name of untracked) {
+        json?.push({
+          name,
+          status: 'skipped',
+          reason: 'Not recorded in the lock file',
+          code: warning.code,
+        });
+      }
     }
   } else if (skillNames.length > 0) {
     if (selectedSkills.length === 0) {
@@ -229,7 +295,7 @@ export async function removeCommand(skillNames: string[], options: RemoveOptions
   if (!isGlobal) {
     const globallyTracked = await findGloballyTrackedSkills(selectedSkills, cwd);
     if (globallyTracked.length > 0) {
-      failAndExit(diagnostics.SKILLS_REMOVE_GLOBALLY_TRACKED({ skills: globallyTracked }));
+      failAndExit(diagnostics.SKILLS_REMOVE_GLOBALLY_TRACKED({ skills: globallyTracked }), json);
     }
   }
 
@@ -249,7 +315,7 @@ export async function removeCommand(skillNames: string[], options: RemoveOptions
     spinner.stop(`Targeting ${targetAgents.length} potential agent(s)`);
   }
   if (targetAgents.length === 0) {
-    failAndExit(diagnostics.SKILLS_NO_TARGET_AGENTS());
+    failAndExit(diagnostics.SKILLS_NO_TARGET_AGENTS(), json);
   }
 
   if (!options.yes) {
@@ -266,6 +332,16 @@ export async function removeCommand(skillNames: string[], options: RemoveOptions
     if (p.isCancel(confirmed) || !confirmed) cancel();
   }
 
+  // Record where each skill is installed before removal, matching `list --json` paths and agents.
+  const installedBefore = json
+    ? new Map(
+        (await listInstalledSkills({ global: isGlobal, cwd })).map((skill) => [
+          sanitizeName(basename(skill.canonicalPath)),
+          skill,
+        ])
+      )
+    : undefined;
+
   spinner.start('Removing skills…');
   const results = await removeInstalledSkills(selectedSkills, {
     global: isGlobal,
@@ -281,6 +357,38 @@ export async function removeCommand(skillNames: string[], options: RemoveOptions
   const failed = results.filter((result) => !result.success);
 
   await trackRemovals(results, targetAgents, isGlobal);
+
+  if (json) {
+    for (const result of results) {
+      if (!result.success) {
+        json.push({
+          name: result.skill,
+          status: 'failed',
+          ...jsonError(
+            diagnostics.SKILLS_REMOVE_FAILED({
+              skill: result.skill,
+              detail: result.error ?? 'unknown error',
+            })
+          ),
+        });
+        continue;
+      }
+      const installed = installedBefore!.get(sanitizeName(result.skill));
+      json.push({
+        name: result.skill,
+        status: 'removed',
+        source: result.source ?? null,
+        sourceType: result.sourceType ?? null,
+        path: installed?.canonicalPath ?? null,
+        scope: isGlobal ? 'global' : 'project',
+        agents: (installed?.agents ?? [])
+          .filter((agent) => targetAgents.includes(agent))
+          .map((agent) => agents[agent].displayName),
+        keptByAgents: result.keptByAgents ?? [],
+      });
+    }
+    return;
+  }
 
   if (successful.length > 0) {
     const kept = successful.filter(
@@ -590,6 +698,7 @@ export function parseRemoveOptions(args: string[]): { skills: string[]; options:
     yes: { type: 'boolean', short: 'y' },
     all: { type: 'boolean' },
     quiet: { type: 'boolean', short: 'q' },
+    json: { type: 'boolean' },
     'no-lockfile': { type: 'boolean' },
     'no-telemetry': { type: 'boolean' },
     'no-config': { type: 'boolean' },
@@ -603,6 +712,7 @@ export function parseRemoveOptions(args: string[]): { skills: string[]; options:
   if (values.yes || values.all) options.yes = true;
   if (values.all) options.all = true;
   if (values.quiet) options.quiet = true;
+  if (values.json) options.json = true;
   if (values['no-lockfile']) options.lockfile = false;
   if (values['no-telemetry']) options.noTelemetry = true;
   if (values['no-config']) options.noConfig = true;

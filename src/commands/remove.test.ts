@@ -143,6 +143,52 @@ This is a test skill.
       expect(existsSync(join(skillsDir, 'skill-one'))).toBe(true);
       expect(existsSync(join(skillsDir, 'skill-two'))).toBe(true);
     });
+
+    it('prints one JSON array of removed and missing skills with --json', () => {
+      writeProjectLock(['skill-one']);
+
+      const result = runCli(['remove', 'skill-one', 'no-such-skill', '--json', '-y'], testDir);
+
+      expect(result.exitCode).toBe(1);
+      const entries = JSON.parse(result.stdout);
+      expect(entries).toEqual([
+        {
+          name: 'no-such-skill',
+          status: 'not_found',
+          error: 'No matching skills found for: no-such-skill',
+          code: 'SKILLS_NO_MATCHING_SKILLS',
+        },
+        expect.objectContaining({
+          name: 'skill-one',
+          status: 'removed',
+          source: 'example/skill-one',
+          sourceType: 'github',
+          path: expect.stringContaining('skill-one'),
+          scope: 'project',
+          agents: expect.arrayContaining(['Claude Code']),
+          keptByAgents: [],
+        }),
+      ]);
+      expect(existsSync(join(skillsDir, 'skill-one'))).toBe(false);
+      expect(readProjectLockKeys()).toEqual([]);
+    });
+
+    it('fails in JSON instead of prompting when --json lacks -y or skill names', () => {
+      for (const args of [['skill-one'], ['-y']]) {
+        const result = runCli(['remove', ...args, '--json'], testDir);
+
+        expect(result.exitCode).toBe(1);
+        expect(JSON.parse(result.stdout)).toEqual([
+          {
+            status: 'failed',
+            error: args.includes('-y')
+              ? 'The --json flag requires skill names or --all.'
+              : 'The --json flag requires --yes (or --all) to run non-interactively.',
+          },
+        ]);
+      }
+      expect(existsSync(join(skillsDir, 'skill-one'))).toBe(true);
+    });
   });
 
   describe('agent filtering', () => {
