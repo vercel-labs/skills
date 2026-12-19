@@ -81,6 +81,7 @@ import {
   type FlaggedSkillAudit,
 } from '../../security/audit.ts';
 import {
+  normalizeSkillPath,
   resolveSkillLocations,
   resolveTreeSkillPath,
   type DiscoveredSkillLocation,
@@ -1557,15 +1558,15 @@ export async function pinProjectSkillCommits(names: string[], cwd: string): Prom
   return pinLocalSkillCommits(groupsOfPins.flat(), cwd);
 }
 
-/** Check GitHub via Trees API, falling back to clone on missing paths (relocation); always clone other hosts. */
+/** Use the Trees API only when it can supply every selected GitHub hash and locked path. */
 async function fetchGlobalSource(
   entry: SkillLockEntry,
   lockedSkillPaths: Array<string | undefined>,
-  discover = false
+  useTreeApi: boolean
 ): Promise<SourceCheckout> {
   let note: string | undefined;
   try {
-    if (entry.sourceType === 'github' && !discover) {
+    if (useTreeApi) {
       const tree = await fetchRepoTree(entry.source, entry.ref, getGitHubToken);
       if (tree) {
         const treePaths = new Set(
@@ -1951,6 +1952,14 @@ async function updateScopeSkills(
       items,
       allLockedForSource,
       cloneSource: isGlobal ? null : buildLocalCloneSource(firstEntry),
+      // GitHub adds without a tree store SHA-256 content hashes, which need the shared clone.
+      useTreeApi:
+        isGlobal &&
+        !options.discover &&
+        firstEntry.sourceType === 'github' &&
+        !items.some(({ entry }) =>
+          /^[0-9a-f]{64}$/i.test((entry as SkillLockEntry).skillFolderHash)
+        ),
     };
   });
 
@@ -1966,11 +1975,6 @@ async function updateScopeSkills(
       ).length;
   printFetching(fetchCount);
 
-  const allGitHubApiChecks =
-    isGlobal &&
-    !options.discover &&
-    groups.every(({ items }) => items[0]!.entry.sourceType === 'github');
-
   const checkouts: SourceCheckout[] = await mapConcurrent(
     groups.map((group, index) => ({ group, index })),
     async ({ group, index }): Promise<SourceCheckout> => {
@@ -1980,7 +1984,7 @@ async function updateScopeSkills(
         return fetchGlobalSource(
           firstEntry as SkillLockEntry,
           allLockedForSource.map((name) => currentLocks[name]?.skillPath),
-          options.discover
+          group.useTreeApi
         );
       }
       if (unchangedProjectGroups.has(index)) return { kind: 'unchanged' };
@@ -1990,10 +1994,30 @@ async function updateScopeSkills(
         ? { kind: 'error', reason: 'fetch-failed' }
         : { kind: 'clone', tempDir, cloneSource };
     },
-    allGitHubApiChecks ? httpConcurrency() : undefined
+    groups.every((group) => group.useTreeApi) ? httpConcurrency() : undefined
   );
 
   const globalUpdates: Array<{ name: string; entry: SkillLockEntry; skillFolderHash: string }> = [];
+
+  async function compareGlobalSkill(
+    name: string,
+    entry: SkillLockEntry,
+    skillPath: string,
+    latestHash: string | null
+  ) {
+    const pathChanged = skillPath !== entry.skillPath;
+    const relocated =
+      pathChanged &&
+      (entry.sourceType !== 'github' ||
+        skillPath.toLowerCase() !== normalizeSkillPath(entry.skillPath!).toLowerCase());
+    const resolved = pathChanged ? { ...entry, skillPath } : entry;
+    if (relocated || (latestHash && (latestHash !== entry.skillFolderHash || !onDisk.has(name)))) {
+      globalUpdates.push({ name, entry: resolved, skillFolderHash: latestHash ?? '' });
+    } else if (latestHash && pathChanged && !options.reportOutdated) {
+      await addSkillToLock(name, resolved);
+    }
+  }
+
   let upToDateCount = downloadResult.upToDateCount;
   let printedSourceNotice = false;
 
@@ -2026,17 +2050,8 @@ async function updateScopeSkills(
       for (const { name, entry } of items as LockedItem<SkillLockEntry>[]) {
         const resolvedPath =
           resolveTreeSkillPath(checkout.treePaths, entry.skillPath!) ?? entry.skillPath!;
-        const casingHealed = resolvedPath !== entry.skillPath;
         const latestHash = getSkillFolderHashFromTree(checkout.tree, resolvedPath);
-        if (latestHash && (latestHash !== entry.skillFolderHash || !onDisk.has(name))) {
-          globalUpdates.push({
-            name,
-            entry: casingHealed ? { ...entry, skillPath: resolvedPath } : entry,
-            skillFolderHash: latestHash,
-          });
-        } else if (latestHash && casingHealed && !options.reportOutdated) {
-          await addSkillToLock(name, { ...entry, skillPath: resolvedPath });
-        }
+        await compareGlobalSkill(name, entry, resolvedPath, latestHash);
       }
       if (!options.discover) {
         const newSkills = findNewGitHubTreeSkills(
@@ -2131,17 +2146,7 @@ async function updateScopeSkills(
         for (const hashed of hashedItems) {
           if (!hashed) continue;
           const { name, entry, skillPath, latestHash } = hashed;
-          const relocated = skillPath !== entry.skillPath;
-          if (
-            relocated ||
-            (latestHash && (latestHash !== entry.skillFolderHash || !onDisk.has(name)))
-          ) {
-            globalUpdates.push({
-              name,
-              entry: { ...entry, skillPath },
-              skillFolderHash: latestHash ?? '',
-            });
-          }
+          await compareGlobalSkill(name, entry, skillPath, latestHash);
         }
       } catch {
         if (isGlobal) {

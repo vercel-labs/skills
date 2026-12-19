@@ -380,6 +380,75 @@ describe('Update Cleanup Unit Tests', () => {
       );
     });
 
+    it('compares mixed GitHub hashes in their locked formats when the Trees API recovers', async () => {
+      const treeHash = 'a'.repeat(40);
+      const contentHash = 'b'.repeat(64);
+      const entry = {
+        source: 'owner/repo',
+        sourceUrl: 'https://github.com/owner/repo.git',
+        sourceType: 'github' as const,
+        installedAt: '',
+        updatedAt: '',
+      };
+      vi.mocked(skillLock.readSkillLock).mockResolvedValue({
+        version: 3,
+        skills: {
+          'skill-a': {
+            ...entry,
+            skillPath: 'skills\\Skill-A\\SKILL.md',
+            skillFolderHash: treeHash,
+          },
+          'skill-b': {
+            ...entry,
+            skillPath: 'skills/skill-b/SKILL.md',
+            skillFolderHash: contentHash,
+          },
+        },
+      });
+      vi.mocked(blob.fetchRepoTree).mockResolvedValue({
+        sha: 'rootsha',
+        branch: 'main',
+        tree: [
+          { path: 'skills/skill-a/SKILL.md', type: 'blob', sha: 'sha1' },
+          { path: 'skills/skill-b/SKILL.md', type: 'blob', sha: 'sha2' },
+        ],
+      });
+      vi.mocked(blob.findSkillMdPaths).mockReturnValue([
+        'skills/skill-a/SKILL.md',
+        'skills/skill-b/SKILL.md',
+      ]);
+      vi.mocked(blob.getSkillFolderHashFromTree).mockReturnValue(treeHash);
+      vi.mocked(git.cloneRepo).mockResolvedValue('/tmp/repo');
+      vi.mocked(skills.discoverSkills).mockResolvedValue(
+        ['skill-a', 'skill-b'].map((name) => ({
+          name,
+          path: join('/tmp/repo/skills', name),
+          description: name,
+          rawContent: '',
+        }))
+      );
+      vi.mocked(git.getGitTreeHash).mockResolvedValue(treeHash);
+      vi.mocked(localLock.computeSkillFolderHash).mockResolvedValue(contentHash);
+
+      const reportOutdated = vi.fn();
+      await updateGlobalSkills({ yes: true, reportOutdated });
+      expect(reportOutdated).not.toHaveBeenCalled();
+      expect(skillLock.addSkillToLock).not.toHaveBeenCalled();
+
+      const changed = 'c'.repeat(64);
+      vi.mocked(localLock.computeSkillFolderHash).mockResolvedValue(changed);
+      const result = await updateGlobalSkills({ yes: true });
+      expect(result).toMatchObject({ successCount: 1, failCount: 0 });
+      expect(skillLock.addSkillToLock).toHaveBeenCalledWith(
+        'skill-a',
+        expect.objectContaining({ skillPath: 'skills/skill-a/SKILL.md', skillFolderHash: treeHash })
+      );
+      expect(skillLock.addSkillToLock).toHaveBeenCalledWith(
+        'skill-b',
+        expect.objectContaining({ skillFolderHash: changed })
+      );
+    });
+
     it('checks a private GitHub update by cloning when authenticated API access is unavailable', async () => {
       vi.mocked(skillLock.readSkillLock).mockResolvedValue({
         version: 3,
