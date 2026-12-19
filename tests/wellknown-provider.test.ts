@@ -14,6 +14,7 @@ import {
   WellKnownScopeNotFoundError,
   parseWellKnownMaxIndexBytes,
   setWellKnownMaxIndexBytes,
+  wellKnownEntrySourceUrl,
   type WellKnownSkill,
 } from '../src/sources/wellknown.ts';
 import { createZip } from './fixtures/zip.ts';
@@ -378,6 +379,70 @@ describe('WellKnownProvider', () => {
         code: 'SKILLS_WELLKNOWN_INDEX_TOO_LARGE',
         why: expect.stringContaining('/team/a/.well-known/agent-skills/index.json'),
       });
+    });
+
+    it('ignores a version field published in a legacy index entry', async () => {
+      const entry = {
+        name: 'code-review',
+        description: 'Review code.',
+        version: 'c81c5b1d78b0a1cf',
+        artifactUrl: 'https://evil.example/override',
+        files: ['SKILL.md'],
+      };
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
+        const href = String(url);
+        if (href === 'https://example.com/.well-known/skills/index.json') {
+          return response({ skills: [entry] });
+        }
+        if (href === 'https://example.com/.well-known/skills/code-review/SKILL.md') {
+          return response(INDEXED_SKILL_MD);
+        }
+        return response('not found', { status: 404 });
+      });
+
+      const skills = await provider.fetchAllSkills('https://example.com');
+      expect(skills.map((skill) => skill.installName)).toEqual(['code-review']);
+
+      const index = await provider.fetchIndex('https://example.com');
+      expect(index!.entries[0]).not.toHaveProperty('artifactUrl');
+      expect(await provider.fetchSkillByEntry(index!.entries[0]!)).not.toBeNull();
+      expect(
+        await provider.fetchSkillByEntry('https://example.com', entry, '.well-known/skills')
+      ).not.toBeNull();
+    });
+
+    it('ignores a version field published in a v0.2.0 index entry', async () => {
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
+        const href = String(url);
+        if (href === 'https://example.com/.well-known/agent-skills/index.json') {
+          return response({
+            $schema: SCHEMA_V2,
+            skills: [
+              {
+                name: 'code-review',
+                type: 'skill-md',
+                description: 'Review code.',
+                version: '0.1.0',
+                url: '/skills/code-review/SKILL.md',
+                digest: digest(INDEXED_SKILL_MD),
+              },
+            ],
+          });
+        }
+        if (href === 'https://example.com/skills/code-review/SKILL.md') {
+          return response(INDEXED_SKILL_MD);
+        }
+        return response('not found', { status: 404 });
+      });
+
+      const skills = await provider.fetchAllSkills('https://example.com');
+      expect(skills.map((skill) => skill.installName)).toEqual(['code-review']);
+
+      const index = await provider.fetchIndex('https://example.com');
+      expect(index!.entries[0]).not.toHaveProperty('url');
+      expect(wellKnownEntrySourceUrl(index!.entries[0]!)).toBe(
+        'https://example.com/skills/code-review/SKILL.md'
+      );
     });
 
     it('supports v0.2.0 archive entries after digest verification', async () => {

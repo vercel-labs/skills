@@ -470,6 +470,12 @@ export function logGitignoreResult(
     );
     return;
   }
+  if (result.status === 'unsafe') {
+    p.log.warn(
+      `Skipped updating ${pc.cyan('.gitignore')}: target is a symlink or not a regular file`
+    );
+    return;
+  }
   if (result.status !== 'created' && result.status !== 'updated') return;
 
   const summaryParts: string[] = [];

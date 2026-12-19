@@ -2,7 +2,7 @@ import { existsSync } from 'fs';
 import * as p from '@clack/prompts';
 import { pc } from '../ui/color.ts';
 import { getLockedSkillState, readLocalLock } from '../lock/local.ts';
-import { fetchSources, installFromSource, renameSkill } from './add/pipeline.ts';
+import { fetchSources, installFromSource, projectPlacement, renameSkill } from './add/pipeline.ts';
 import { verifyCliArgs } from './args.ts';
 import { runSync } from './sync.ts';
 import {
@@ -44,6 +44,7 @@ interface SourceRestoreGroup {
   lockedRef?: { ref?: string };
   copy: boolean;
   download: boolean;
+  subagents?: string[];
   skills: string[];
   installNames: Map<string, string[]>;
 }
@@ -186,7 +187,13 @@ export async function runInstallFromLock(
       continue;
     }
 
-    const groupKey = `${copy ? 'copy' : 'symlink'}:${download ? 'download' : 'source'}:${installSource}\n${pinned ? (entry.ref ?? '') : ''}`;
+    const groupKey = JSON.stringify([
+      copy,
+      download,
+      installSource,
+      pinned && entry.ref,
+      entry.subagents,
+    ]);
     let group = sourceGroups.get(groupKey);
     if (!group) {
       group = {
@@ -194,6 +201,7 @@ export async function runInstallFromLock(
         ...(pinned && { lockedRef: { ref: entry.ref } }),
         copy,
         download,
+        subagents: entry.subagents,
         skills: [],
         installNames: new Map(),
       };
@@ -272,6 +280,8 @@ export async function runInstallFromLock(
       skills: sourceNames,
       ...(hasRenamedSkill && { select: selectRenamedSkills }),
       agents: targetAgents,
+      subagents: group.subagents,
+      resolveVia: (name) => lock.skills[name]?.via,
       ...(group.copy && { installMode: 'copy' as const }),
       ...(frozen && { frozenLock: lock }),
     });
@@ -353,10 +363,12 @@ async function linkInstalledSkills(
   for (const name of skillNames) {
     const path = getCanonicalPath(name, { cwd });
     const mode = lock.skills[name]?.installMode === 'copy' ? 'copy' : 'symlink';
-    for (const agent of targetAgents) {
-      if (existsSync(getInstallPath(name, agent, { cwd }))) continue;
+    const { targets } = projectPlacement(targetAgents, mode, lock.skills[name]?.subagents);
+    for (const { agent, subagent } of targets) {
+      if (existsSync(getInstallPath(name, agent, { cwd, subagent }))) continue;
       const result = await installSkillForAgent({ name, description: '', path }, agent, {
         cwd,
+        subagent,
         mode,
         createMissingAgentRoot: true,
       });
