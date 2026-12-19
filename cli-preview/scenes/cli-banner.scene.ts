@@ -1,0 +1,22 @@
+import '../env.ts';
+import { captureCli } from '../harness.ts';
+import type { PreviewScene } from '../types.ts';
+
+export const cliBannerScenes: readonly PreviewScene[] = [
+  {
+    id: 'cli/banner',
+    group: 'cli',
+    title: 'CLI Banner',
+    description: 'Default `skills` banner with 6-shade 256-color ASCII logo and command overview.',
+    columns: 100,
+    render: () => captureCli([], { columns: 100 }),
+  },
+  {
+    id: 'cli/help',
+    group: 'cli',
+    title: 'CLI Help',
+    description: 'Full `skills --help` reference with command groups, flags, and aligned examples.',
+    columns: 100,
+    render: () => captureCli(['--help'], { columns: 100 }),
+  },
+];

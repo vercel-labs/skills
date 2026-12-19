@@ -1,12 +1,24 @@
+import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installSkills } from '../src/index.ts';
-import { getSkillFromLock } from '../src/lock/global.ts';
+import { updateGlobalSkills } from '../src/commands/update/update.ts';
+import { addSkillToLock, getSkillFromLock } from '../src/lock/global.ts';
+import { getGitTreeHash } from '../src/sources/git.ts';
 import { createTestHomeEnvironment, runCliAsync } from '../src/utils/test-utils.ts';
 
 function skillContent(version: string): string {
@@ -123,10 +135,12 @@ describe('global update agent selection', () => {
       expect(update.exitCode, output).toBe(0);
       expect(output).toContain('Updated scope-skill');
       expect(output).not.toContain('does not support global skill installation');
-      const notices = output.match(/Skipping [^\r\n]+: no global skills directory/g);
-      expect(notices).toHaveLength(1);
       if (detected === 'eve and codex') {
+        const notices = output.match(/Skipping [^\r\n]+: no global skills directory/g);
+        expect(notices).toHaveLength(1);
         expect(notices?.[0]).toMatch(/\bEve\b/);
+      } else {
+        expect(output).not.toContain('no global skills directory');
       }
       expect(readFileSync(installed, 'utf-8')).toContain('# v2');
       expect(lstatSync(externalGrokSkill).isSymbolicLink()).toBe(false);
@@ -139,4 +153,167 @@ describe('global update agent selection', () => {
     },
     30000
   );
+});
+
+describe('global GitHub submodule updates', () => {
+  let root = '';
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    if (root) {
+      rmSync(root, { recursive: true, force: true });
+      root = '';
+    }
+  });
+
+  it('updates to the catalog pin rather than the tip of the submodule', async () => {
+    root = mkdtempSync(join(tmpdir(), 'skills-global-submodule-'));
+    const catalog = join(root, 'catalog');
+    const pack = join(root, 'pack');
+    const project = join(root, 'project');
+    const home = join(root, 'home');
+    const source = 'https://github.com/example/catalog.git';
+    const packSource = 'https://github.com/example/pack.git';
+    const submodule = 'skills/pack';
+    const git = (cwd: string, ...args: string[]) =>
+      execFileSync(
+        'git',
+        ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...args],
+        { cwd, encoding: 'utf8' }
+      ).trim();
+    const commit = (repo: string, message: string) => {
+      git(repo, 'add', '.');
+      git(repo, 'commit', '-qm', message);
+      return git(repo, 'rev-parse', 'HEAD');
+    };
+    const publish = (version: string) => {
+      writeFileSync(join(pack, 'scope-skill', 'SKILL.md'), skillContent(version));
+      return commit(pack, version);
+    };
+
+    for (const dir of [catalog, pack, project, home]) mkdirSync(dir);
+    for (const dir of [catalog, pack]) git(dir, 'init', '-q', '-b', 'main');
+    mkdirSync(join(pack, 'scope-skill'));
+    const v1 = publish('v1');
+    git(catalog, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', pack, submodule);
+    git(catalog, 'config', '-f', '.gitmodules', `submodule.${submodule}.url`, packSource);
+    commit(catalog, 'Pin v1');
+
+    for (const [name, value] of Object.entries({
+      ...createTestHomeEnvironment(home),
+      GIT_CONFIG_COUNT: '3',
+      GIT_CONFIG_KEY_0: `url.${pathToFileURL(catalog).href}.insteadOf`,
+      GIT_CONFIG_VALUE_0: source,
+      GIT_CONFIG_KEY_1: `url.${pathToFileURL(pack).href}.insteadOf`,
+      GIT_CONFIG_VALUE_1: packSource,
+      GIT_CONFIG_KEY_2: 'protocol.file.allow',
+      GIT_CONFIG_VALUE_2: 'always',
+    })) {
+      vi.stubEnv(name, value);
+    }
+    vi.stubGlobal('fetch', async (input: string | URL | Request) => {
+      const url = new URL(String(input));
+      if (url.hostname !== 'api.github.com') throw new Error(`Unexpected HTTP request: ${url}`);
+      if (url.pathname.startsWith('/repos/example/catalog/git/trees/')) {
+        return Response.json({
+          sha: git(catalog, 'rev-parse', 'HEAD'),
+          tree: [
+            {
+              path: submodule,
+              type: 'commit',
+              mode: '160000',
+              sha: git(catalog, 'rev-parse', `HEAD:${submodule}`),
+            },
+          ],
+        });
+      }
+      return Response.json({ full_name: 'example/catalog', private: false });
+    });
+
+    const result = await installSkills(source, {
+      cwd: project,
+      scope: 'global',
+      agents: ['codex'],
+      skills: ['scope-skill'],
+      audit: false,
+      telemetry: false,
+    });
+    expect(result.failed).toEqual([]);
+    expect(result.installed).toHaveLength(1);
+    const installed = join(home, '.agents', 'skills', 'scope-skill', 'SKILL.md');
+    const readInstalled = () => readFileSync(installed, 'utf8').replace(/\r\n/g, '\n');
+    const lock = () => getSkillFromLock('scope-skill');
+    const pin = (sha: string, message: string) => {
+      git(join(catalog, submodule), 'fetch', '-q', 'origin', 'main');
+      git(join(catalog, submodule), 'checkout', '-q', sha);
+      commit(catalog, message);
+    };
+    expect(readInstalled()).toBe(skillContent('v1'));
+    expect(await lock()).toMatchObject({
+      source: 'example/catalog',
+      skillFolderHash: git(pack, 'rev-parse', `${v1}:scope-skill`),
+    });
+
+    const reported = vi.fn();
+    const options = { yes: true, bypassAudit: true, skills: ['scope-skill'] };
+    writeFileSync(join(pack, 'README.md'), '# Pack\n');
+    pin(commit(pack, 'Add pack README'), 'Pin README change');
+    await updateGlobalSkills({ ...options, reportOutdated: reported });
+    expect(reported).not.toHaveBeenCalled();
+
+    const v2 = publish('v2');
+    await updateGlobalSkills({ ...options, reportOutdated: reported });
+    expect(reported).not.toHaveBeenCalled();
+
+    pin(v2, 'Pin v2');
+    const v3 = publish('v3');
+
+    await updateGlobalSkills({ ...options, reportOutdated: reported });
+    expect(reported).toHaveBeenCalledWith('scope-skill');
+    expect(readInstalled()).toBe(skillContent('v1'));
+
+    const entry = await lock();
+    expect(entry).toBeDefined();
+    if (!entry) throw new Error('Expected a global lock entry for scope-skill');
+    await addSkillToLock('scope-skill', { ...entry, skillFolderHash: '' });
+    expect(await updateGlobalSkills(options)).toMatchObject({ successCount: 1, failCount: 0 });
+    expect(readInstalled()).toBe(skillContent('v2'));
+    expect(await lock()).toMatchObject({
+      source: 'example/catalog',
+      skillFolderHash: git(pack, 'rev-parse', `${v2}:scope-skill`),
+    });
+    expect(await updateGlobalSkills(options)).toMatchObject({ successCount: 0, failCount: 0 });
+
+    // Exercise submodule-root, unsafe-path, mismatched-pin, and uninitialized-submodule guards.
+    expect(await getGitTreeHash(catalog, `${submodule}/SKILL.md`)).toBe(
+      git(pack, 'rev-parse', `${v2}^{tree}`)
+    );
+    expect(await getGitTreeHash(catalog, '../scope-skill/SKILL.md')).toBeNull();
+    git(join(catalog, submodule), 'fetch', '-q', 'origin', 'main');
+    git(join(catalog, submodule), 'checkout', '-q', v3);
+    expect(await getGitTreeHash(catalog, `${submodule}/scope-skill/SKILL.md`)).toBeNull();
+    rmSync(join(catalog, submodule, '.git'), { recursive: true, force: true });
+    expect(await getGitTreeHash(catalog, `${submodule}/scope-skill/SKILL.md`)).toBeNull();
+  });
+
+  it('keeps the Git object hash for a symlinked skill folder outside submodules', async () => {
+    root = mkdtempSync(join(tmpdir(), 'skills-global-symlink-'));
+    const git = (...args: string[]) =>
+      execFileSync(
+        'git',
+        ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...args],
+        { cwd: root, encoding: 'utf8' }
+      ).trim();
+    git('init', '-q');
+    mkdirSync(join(root, 'real-skill'));
+    writeFileSync(join(root, 'real-skill', 'SKILL.md'), skillContent('v1'));
+    symlinkSync('real-skill', join(root, 'linked-skill'));
+    git('add', '.');
+    git('commit', '-qm', 'Add skills');
+
+    expect(await getGitTreeHash(root, 'linked-skill/SKILL.md')).toBe(
+      git('rev-parse', 'HEAD:linked-skill')
+    );
+  });
 });

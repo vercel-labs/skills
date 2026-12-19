@@ -160,16 +160,16 @@ describe('installSkills', () => {
   });
 
   it('copies into a missing agent directory when it is the only target (#2058)', async () => {
-    mkdirSync(join(process.env.HOME!, '.augment'), { recursive: true });
+    mkdirSync(join(process.env.HOME!, '.trae'), { recursive: true });
     const result = await api.installSkills(source, {
       cwd,
       skills: ['alpha'],
-      config: { agents: { include: ['augment'] } },
+      config: { agents: { include: ['trae'] } },
     });
 
     expect(result.skipped).toEqual([]);
-    expect(result.installed.map((t) => [t.agent, t.mode])).toEqual([['augment', 'copy']]);
-    expect(existsSync(join(cwd, '.augment/skills/alpha/SKILL.md'))).toBe(true);
+    expect(result.installed.map((t) => [t.agent, t.mode])).toEqual([['trae', 'copy']]);
+    expect(existsSync(join(cwd, '.trae/skills/alpha/SKILL.md'))).toBe(true);
   });
 
   it('reports agents config does not allow and installs into the rest', async () => {
@@ -495,12 +495,12 @@ describe('listSkills and removeSkills', () => {
   );
 
   it('keeps the agent attribution when multiple agents read one copy', async () => {
-    mkdirSync(join(cwd, '.qoder'));
-    await api.installSkills(source, { cwd, skills: ['alpha'], agents: ['qoder'], mode: 'copy' });
+    mkdirSync(join(cwd, '.trae'));
+    await api.installSkills(source, { cwd, skills: ['alpha'], agents: ['trae'], mode: 'copy' });
     const { skills } = await api.listSkills({ cwd, scope: 'project' });
     const alpha = skills.find(({ name }) => name === 'alpha')!;
-    expect(alpha.agents).toEqual(['qoder']);
-    expect(alpha.targets.map(({ agent }) => agent).sort()).toEqual(['qoder', 'qoder-cn']);
+    expect(alpha.agents).toEqual(['trae']);
+    expect(alpha.targets.map(({ agent }) => agent).sort()).toEqual(['trae', 'trae-cn']);
   });
 
   it('reports both targets when the shared skills directory links to a physical agent copy', async () => {
@@ -573,9 +573,9 @@ describe('listSkills and removeSkills', () => {
     expect(warnings).toEqual(['SKILLS_REMOVE_UNTRACKED_SKIPPED']);
   });
 
-  it("keeps a user's skills/<name> folder that is not an installed copy (#1771)", async () => {
+  it("keeps a user's plain agent directory that is not an installed copy (#1771)", async () => {
     await api.installSkills(source, { cwd, skills: ['alpha'], agents: ['claude-code'] });
-    const mine = join(cwd, 'skills/alpha');
+    const mine = join(cwd, 'data/skills/alpha');
     mkdirSync(mine, { recursive: true });
     writeFileSync(join(mine, 'SKILL.md'), '---\nname: alpha\ndescription: mine\n---\n');
     const warnings: string[] = [];

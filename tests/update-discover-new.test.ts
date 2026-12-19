@@ -60,7 +60,7 @@ describe('update discovery for tracked Git sources', () => {
 
   it('keeps an untracked skill in another agent directory', () => {
     expect(cli(['add', url, '--skill', 'alpha', '-a', 'claude-code', '-y']).exitCode).toBe(0);
-    const existing = join(project, '.windsurf', 'skills', 'beta');
+    const existing = join(project, '.trae', 'skills', 'beta');
     mkdirSync(existing, { recursive: true });
     writeFileSync(join(existing, 'SKILL.md'), 'my own skill');
     skill('beta');

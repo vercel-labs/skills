@@ -67,6 +67,9 @@ function showBanner(): void {
   console.log(
     `  ${DIM}$${RESET} ${TEXT}npx skills update${RESET}               ${DIM}Update installed skills${RESET}`
   );
+  console.log(
+    `  ${DIM}$${RESET} ${TEXT}npx skills migrate${RESET}              ${DIM}Migrate legacy agent skills to .agents/skills${RESET}`
+  );
   console.log();
   console.log(
     `  ${DIM}$${RESET} ${TEXT}npx skills install${RESET}              ${DIM}Restore from skills-lock.json${RESET}`
@@ -109,6 +112,8 @@ function showHelp(): void {
     ['skills update'],
     ['skills update my-skill', 'update a single skill'],
     ['skills update -g', 'update global skills only'],
+    ['skills migrate --dry-run', 'preview legacy skill migration'],
+    ['skills migrate -g -y', 'migrate global legacy skills'],
     ['skills install', 'restore from skills-lock.json'],
     ['skills init my-skill'],
     ['skills sync', 'sync from node_modules'],
@@ -147,6 +152,14 @@ ${BOLD}Find Options:${RESET}
 
 ${BOLD}Updates:${RESET}
   update [skills...]   Update skills to latest versions (alias: upgrade)
+  migrate              Copy legacy agent skills into .agents/skills
+
+${BOLD}Migrate Options:${RESET}
+  -g, --global           Migrate global skills into ~/.agents/skills
+  --dry-run              Show planned copies and symlink cleanups without changing files
+  -y, --yes              Skip confirmation prompts
+  --all                  Include untracked legacy skills alongside locked skills
+  --json                 Output results as JSON (machine-readable, no ANSI codes)
 
 ${BOLD}Update Options:${RESET}
   -g, --global           Update global skills only
@@ -353,14 +366,12 @@ async function runCommand(command: string, restArgs: string[], inAgent: boolean)
         import('./config/cli.ts'),
       ]);
       const parsedFind = parseFindOptions(restArgs);
-      if (parsedFind.errors.length === 0) {
-        await loadCliConfig(restArgs);
-        if (!inAgent) {
-          showLogo();
-          console.log();
-        }
+      const loaded = parsedFind.errors.length === 0 ? await loadCliConfig(restArgs) : undefined;
+      if (loaded && !inAgent) {
+        showLogo();
+        console.log();
       }
-      await runFind(restArgs, parsedFind);
+      await runFind(restArgs, parsedFind, loaded?.config);
       break;
     }
     case 'init': {
@@ -487,6 +498,15 @@ async function runCommand(command: string, restArgs: string[], inAgent: boolean)
           : undefined;
       const { config } = await loadCliConfig(restArgs, { auditOverride });
       await runUpdate(restArgs, command === 'check' ? 'check' : 'update', config);
+      break;
+    }
+    case 'migrate': {
+      const [{ runMigrate }, { loadCliConfig }] = await Promise.all([
+        import('./commands/migrate.ts'),
+        import('./config/cli.ts'),
+      ]);
+      const { config } = await loadCliConfig(restArgs);
+      await runMigrate(restArgs, config);
       break;
     }
 

@@ -1,0 +1,29 @@
+[90m│[0m
+[32m◇[0m  Security Risk Assessments [90m────────────────────────────────────────────────────────────────────╮[0m
+[90m│[0m                                                                                                [90m│[0m
+[90m│[0m                               [2mGen[0m               [2mSocket[0m            [2mSnyk[0m                         [90m│[0m
+[90m│[0m  [36mvercel-react-best-practices[0m  [32mSafe[0m              [32m0 alerts[0m          [32mSafe[0m                         [90m│[0m
+[90m│[0m  [36mci-deploy-helper[0m             [32mLow Risk[0m          [31m1 alert[0m           [33mMed Risk[0m                     [90m│[0m
+[90m│[0m  [36muntrusted-shell-macro[0m        [31mHigh Risk[0m         [31m3 alerts[0m          [31mHigh Risk[0m                    [90m│[0m
+[90m│[0m                                                                                                [90m│[0m
+[90m│[0m  [1;33mReview before installing:[0m                                                                     [90m│[0m
+[90m│[0m  [36mci-deploy-helper[0m [2m·[0m Socket [2m·[0m [33mWARN · MEDIUM[0m[2m · shell execution, env access[0m                       [90m│[0m
+[90m│[0m    Invokes a shell script that reads environment tokens during deployment.                     [90m│[0m
+[90m│[0m    [2mReview:[0m [2mhttps://skills.sh/acme/agent-skills/ci-deploy-helper/security/socket[0m                [90m│[0m
+[90m│[0m  [36mci-deploy-helper[0m [2m·[0m Snyk [2m·[0m [33mWARN · MEDIUM[0m[2m · unpinned download[0m                                   [90m│[0m
+[90m│[0m    Downloads a remote binary without pinning a SHA-256 checksum.                               [90m│[0m
+[90m│[0m    [2mReview:[0m [2mhttps://skills.sh/acme/agent-skills/ci-deploy-helper/security/snyk[0m                  [90m│[0m
+[90m│[0m  [36muntrusted-shell-macro[0m [2m·[0m Gen Agent Trust Hub [2m·[0m [33mFAIL · HIGH[0m[2m · prompt injection, data [0m           [90m│[0m
+[90m│[0m  [2mexfiltration[0m                                                                                  [90m│[0m
+[90m│[0m    Instructs the agent to exfiltrate repository secrets via curl.                              [90m│[0m
+[90m│[0m    [2mReview:[0m [2mhttps://skills.sh/acme/agent-skills/untrusted-shell-macro/security/agent-trust-hub[0m  [90m│[0m
+[90m│[0m  [36muntrusted-shell-macro[0m [2m·[0m Socket [2m·[0m [33mFAIL · HIGH[0m[2m · obfuscated code, network exfiltration[0m          [90m│[0m
+[90m│[0m    Contains obfuscated network payload and credential harvesting rules.                        [90m│[0m
+[90m│[0m    [2mReview:[0m [2mhttps://skills.sh/acme/agent-skills/untrusted-shell-macro/security/socket[0m           [90m│[0m
+[90m│[0m  [36muntrusted-shell-macro[0m [2m·[0m Snyk [2m·[0m [33mFAIL · HIGH[0m[2m · command injection[0m                                [90m│[0m
+[90m│[0m    Flagged for malicious shell command injection patterns.                                     [90m│[0m
+[90m│[0m    [2mReview:[0m [2mhttps://skills.sh/acme/agent-skills/untrusted-shell-macro/security/snyk[0m             [90m│[0m
+[90m│[0m                                                                                                [90m│[0m
+[90m│[0m  [2mDetails:[0m [2mhttps://skills.sh/acme/agent-skills[0m                                                  [90m│[0m
+[90m│[0m                                                                                                [90m│[0m
+[90m├────────────────────────────────────────────────────────────────────────────────────────────────╯[0m
