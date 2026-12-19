@@ -7,9 +7,11 @@ import {
   addSkillToLock,
   dismissPrompt,
   getGitHubToken,
+  getLastSelectedScope,
   getSkillLockPath,
   readSkillLock,
   saveSelectedAgents,
+  saveSelectedScope,
 } from './global.ts';
 
 describe('getGitHubToken', () => {
@@ -105,6 +107,25 @@ describe('global skill lock', () => {
 
     expect(await readFile(lockPath, 'utf-8')).toBe(content);
     expect(warnSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('remembers the last selected install scope', async () => {
+    expect(await getLastSelectedScope()).toBeUndefined();
+
+    await saveSelectedScope('global');
+    expect(await getLastSelectedScope()).toBe('global');
+
+    await saveSelectedScope('project');
+    expect(await getLastSelectedScope()).toBe('project');
+  });
+
+  it('ignores an invalid remembered install scope', async () => {
+    await writeFile(
+      lockPath,
+      JSON.stringify({ version: 3, skills: {}, lastSelectedScope: 'sideways' })
+    );
+
+    expect(await getLastSelectedScope()).toBeUndefined();
   });
 
   it('keeps every entry when skills are added concurrently', async () => {
