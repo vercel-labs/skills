@@ -699,16 +699,9 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
   const installPathFor = (name: string, agent: AgentType) => getInstallPath(name, agent, { cwd });
 
   const agentResult = await detectAgent();
-  if (agentResult.isAgent) {
-    options.yes = true;
-    const detectedType = !options.agent?.length ? getAgentType(agentResult.agent.name) : null;
-    if (detectedType) {
-      options.agent = [...new Set([detectedType, ...getUniversalAgents()])];
-    }
-  }
-
   console.log();
   if (agentResult.isAgent) {
+    options.yes = true;
     agentDetectedNote(agentResult.agent.name, 'installing');
   } else {
     p.intro(pc.bgCyan(pc.black(' skills sync ')));
@@ -895,11 +888,20 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
   const agentsConfig = options.config?.agents;
   const filterAllowed = <T extends string>(list: T[]): T[] =>
     agentsConfig ? list.filter((agent) => isAgentAllowed(agent, agentsConfig)) : list;
+  const detectedType =
+    agentResult.isAgent && !options.agent?.length ? getAgentType(agentResult.agent.name) : null;
   const requestedAgents =
     options.agent ?? (agentsConfig?.default?.length ? [...agentsConfig.default] : undefined);
 
   if (!hasCandidates) {
     targetAgents = [];
+  } else if (detectedType) {
+    targetAgents = filterAllowed([...new Set([detectedType, ...universalAgents])]);
+    if (targetAgents.length === 0) {
+      p.log.error(formatError(diagnostics.SKILLS_NO_TARGET_AGENTS()));
+      process.exitCode = 1;
+      return;
+    }
   } else if (requestedAgents?.includes('*')) {
     targetAgents = filterAllowed(Object.keys(agents) as AgentType[]);
     p.log.info(`Installing to all ${targetAgents.length} agents`);

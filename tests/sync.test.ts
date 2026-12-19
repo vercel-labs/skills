@@ -70,6 +70,71 @@ describe('sync command', () => {
     }
   });
 
+  describe('configured agents', () => {
+    const codex = { AI_AGENT: 'codex' };
+    const codexOnly = 'include: [codex]';
+
+    function sync(agents: string, flags: string[], env?: Record<string, string>) {
+      declareDeps(['lib']);
+      writeSkill(join(createPackage('lib'), 'skills', 'demo'), 'demo');
+      writeFileSync(join(testDir, 'skills.config.yaml'), `agents: {${agents}}\n`);
+
+      const result = runCli(['sync', ...flags], testDir, env);
+      expect(result.stdout).toContain('demo from lib');
+      expect(result.stdout.includes('Agent detected')).toBe(!!env?.AI_AGENT);
+      return result;
+    }
+
+    it.each([
+      { name: 'the allowed host', agents: codexOnly, flags: [], env: codex },
+      {
+        name: 'an explicit allowed agent',
+        agents: codexOnly,
+        flags: ['-y', '-a', 'codex'],
+        env: codex,
+      },
+      { name: 'no host', agents: codexOnly, flags: ['-y'], env: undefined },
+      { name: 'an excluded universal agent', agents: 'exclude: [cursor]', flags: [], env: codex },
+    ])('syncs with $name', ({ agents, flags, env }) => {
+      const result = sync(agents, flags, env);
+
+      expect(result.exitCode, result.stdout).toBe(0);
+      expect(readFileSync(join(testDir, '.agents', 'skills', 'demo', 'SKILL.md'), 'utf-8')).toBe(
+        skillMd('demo')
+      );
+      const lock = JSON.parse(readFileSync(join(testDir, 'skills-lock.json'), 'utf-8'));
+      expect(lock.skills.demo).toMatchObject({
+        source: 'lib',
+        sourceType: 'node_modules',
+        version: '1.0.0',
+        skillPath: 'skills/demo/SKILL.md',
+      });
+    });
+
+    it.each([
+      {
+        name: 'rejects an explicit disallowed agent',
+        agents: codexOnly,
+        flags: ['-y', '-a', 'claude-code'],
+        code: 'SKILLS_AGENT_NOT_ALLOWED',
+      },
+      {
+        name: 'does not fall back to defaults when all host candidates are filtered out',
+        agents: 'include: [claude-code], default: [claude-code]',
+        flags: [],
+        code: 'SKILLS_NO_TARGET_AGENTS',
+      },
+    ])('$name', ({ agents, flags, code }) => {
+      const result = sync(agents, flags, codex);
+
+      expect(result.exitCode).toBe(1);
+      expect(result.stdout).toContain(code);
+      for (const path of ['.agents', '.claude', 'skills-lock.json']) {
+        expect(existsSync(join(testDir, path))).toBe(false);
+      }
+    });
+  });
+
   describe('root package.json', () => {
     it('does nothing on a first sync without a package.json', () => {
       writeSkill(createPackage('orphan-pkg'), 'orphan-skill');
