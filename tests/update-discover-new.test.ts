@@ -76,6 +76,25 @@ describe('update discovery for tracked Git sources', () => {
     );
   });
 
+  it('restores and discovers for an allowed installed agent when the host is excluded', () => {
+    mkdirSync(join(home, '.claude'));
+    writeFileSync(join(project, 'skills.config.yaml'), 'agents:\n  include: [claude-code]\n');
+    const env = { HOME: home, AI_AGENT: 'codex' };
+    const added = runCli(['add', url, '-y'], project, env);
+    expect(added.exitCode, added.stderr).toBe(0);
+    rmSync(join(project, '.claude/skills/alpha'), { recursive: true });
+    skill('beta');
+    commit('beta');
+
+    const result = runCli(['update', '-p', '-y', '--discover'], project, env);
+    expect(result.exitCode, result.stdout + result.stderr).toBe(0);
+    expect(Object.keys(projectLock()).sort()).toEqual(['alpha', 'beta']);
+    for (const name of ['alpha', 'beta']) {
+      expect(existsSync(join(project, '.claude/skills', name, 'SKILL.md'))).toBe(true);
+      expect(existsSync(join(project, '.agents/skills', name))).toBe(false);
+    }
+  });
+
   it('keeps an untracked skill in another agent directory', () => {
     expect(cli(['add', url, '--skill', 'alpha', '-a', 'claude-code', '-y']).exitCode).toBe(0);
     const existing = join(project, '.trae', 'skills', 'beta');

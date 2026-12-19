@@ -429,6 +429,7 @@ function existingCopies(
 /** Refresh installed skills in place (canonical dir or existing copies); place missing skills like `add -y`. */
 function placementResolver(global: boolean, agentsConfig?: AgentsConfig): PlacementResolver {
   let agentsPromise: Promise<AgentType[]> | undefined;
+  const isAllowed = (agent: AgentType) => !agentsConfig || isAgentAllowed(agent, agentsConfig);
   const subagentAgents = getSubagentAgents();
   const ownCanonicalAgents = getOwnCanonicalAgents();
   return async (name, subagents, installMode) => {
@@ -488,16 +489,16 @@ function placementResolver(global: boolean, agentsConfig?: AgentsConfig): Placem
 
     agentsPromise ??= nonInteractiveTargetAgents(undefined, {
       preferProjectExclusive: !global,
+      isAllowed,
     }).then((detected) => skipAgentsWithoutGlobalDir(detected, { global }));
     let targetAgents = await agentsPromise;
     if (hasSubagents) {
-      const missingSubagentAgents = subagentAgents.filter((a) => !targetAgents.includes(a));
+      const missingSubagentAgents = subagentAgents.filter(
+        (a) => isAllowed(a) && !targetAgents.includes(a)
+      );
       if (missingSubagentAgents.length > 0) {
         targetAgents = [...targetAgents, ...missingSubagentAgents];
       }
-    }
-    if (agentsConfig) {
-      targetAgents = targetAgents.filter((agent) => isAgentAllowed(agent, agentsConfig));
     }
     const rawTargets = toTargets(targetAgents);
     const mode = installMode ?? defaultInstallMode(rawTargets, global);
