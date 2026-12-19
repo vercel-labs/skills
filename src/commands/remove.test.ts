@@ -211,6 +211,39 @@ This is a test skill.
       expect(existsSync(skillDir)).toBe(true);
       expect(readFileSync(lockPath, 'utf-8')).toBe(lock);
     });
+
+    it.each([
+      ['project', '~', ['Code Review']],
+      ['global', '~', ['code-review', '-g']],
+      ['global', 'another folder', ['code-review', '-g']],
+    ])('keeps a %s skill whose folder the other lock shares, run from %s', (_scope, from, args) => {
+      const testHome = join(testDir, 'home');
+      const env = { HOME: testHome, USERPROFILE: testHome, XDG_STATE_HOME: '' };
+      for (const [name, scope] of [
+        ['Code Review', []],
+        ['code-review', ['-g']],
+      ] as const) {
+        const source = createTestSkill(name, 'A skill', join(testHome, 'sources'));
+        const add = runCli(
+          ['add', source, '-a', 'claude-code', '--copy', '-y', ...scope],
+          testHome,
+          env
+        );
+        expect(add.exitCode).toBe(0);
+      }
+      const files = [
+        '.claude/skills/code-review/SKILL.md',
+        'skills-lock.json',
+        '.agents/.skill-lock.json',
+      ].map((file) => join(testHome, file));
+      const before = files.map((file) => readFileSync(file, 'utf8'));
+
+      const result = runCli(['remove', ...args, '-y'], from === '~' ? testHome : testDir, env);
+
+      expect(result.exitCode).toBe(1);
+      expect(result.stdout + result.stderr).toContain('SKILLS_INSTALL_NAME_COLLISION');
+      expect(files.map((file) => readFileSync(file, 'utf8'))).toEqual(before);
+    });
   });
 
   // #604 / #2560 TASK04: `--all` only removes lock-tracked skills, in project scope too.

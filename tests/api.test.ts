@@ -640,6 +640,30 @@ describe('skill paths and duplicate names', () => {
     await handle.dispose();
   });
 
+  it('keeps a skill whose folder the other scope also locks when cwd is home', async () => {
+    const home = process.env.HOME!;
+    const agents = ['universal'];
+    writeSkill(join(source, 'skills'), 'Code Review');
+    await api.installSkills(source, { cwd: home, agents, skills: ['Code Review'] });
+    await api.installSkills(source, {
+      cwd: home,
+      scope: 'global',
+      agents,
+      skills: ['beta'],
+      rename: { beta: 'code-review' },
+    });
+
+    await expectCode(
+      api.removeSkills(['Code Review'], { cwd: home }),
+      'SKILLS_INSTALL_NAME_COLLISION'
+    );
+    await expectCode(
+      api.removeSkills(['code-review'], { cwd, scope: 'global' }),
+      'SKILLS_INSTALL_NAME_COLLISION'
+    );
+    expect(existsSync(join(home, '.agents/skills/code-review/SKILL.md'))).toBe(true);
+  });
+
   it('rejects colliding skill names against tracked skills and isolates lockfile: false', async () => {
     writeSkill(join(source, 'skills'), 'Code Review');
     const agents = ['universal'];
