@@ -108,8 +108,10 @@ async function runSearchPrompt(initialQuery = '', owner?: string): Promise<Searc
     } else if (results.length === 0) {
       lines.push(`${DIM}${loading ? 'Searching…' : 'No skills found'}${RESET}`);
     } else {
-      for (const [index, skill] of results.slice(0, 8).entries()) {
-        const isSelected = index === selectedIndex;
+      const maxRows = 8;
+      const start = Math.max(0, selectedIndex - maxRows + 1);
+      for (const [index, skill] of results.slice(start, start + maxRows).entries()) {
+        const isSelected = start + index === selectedIndex;
         const arrow = isSelected ? `${BOLD}>${RESET}` : ' ';
         const name = `${isSelected ? BOLD : TEXT}${skill.name}${RESET}`;
         const source = skill.source ? ` ${DIM}${skill.source}${RESET}` : '';
