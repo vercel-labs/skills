@@ -1,4 +1,5 @@
 import '../env.ts';
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { runConfig } from '../../src/commands/config.ts';
@@ -19,6 +20,17 @@ function createSkill(dir: string, name: string, description: string): void {
 }
 
 export const commandOutputScenes: readonly PreviewScene[] = [
+  {
+    id: 'commands/find-ninth-result',
+    group: 'commands',
+    title: 'skills find (Ninth Result)',
+    description: 'Press Down eight times in ten search results to scroll the ninth into view.',
+    render: () =>
+      execFileSync(process.execPath, [join(import.meta.dirname, 'find-prompt.ts')], {
+        encoding: 'utf-8',
+        env: { DISABLE_TELEMETRY: '1' },
+      }),
+  },
   {
     id: 'commands/list-populated',
     group: 'commands',
