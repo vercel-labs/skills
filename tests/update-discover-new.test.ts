@@ -2,6 +2,7 @@ import { execFileSync } from 'child_process';
 import {
   cpSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -57,6 +58,23 @@ describe('update discovery for tracked Git sources', () => {
     url = pathToFileURL(repo).href;
   });
   afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+  it('limits newly discovered skills to configured agents', () => {
+    writeFileSync(join(project, 'skills.config.yaml'), 'agents:\n  include: [codex]\n');
+    expect(cli(['add', url, '-a', 'codex', '-y']).exitCode).toBe(0);
+    skill('beta');
+    commit('beta');
+
+    const result = cli(['update', '-p', '-y', '--discover']);
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(projectLock().beta).toBeDefined();
+    expect(readFileSync(join(project, '.agents/skills/beta/SKILL.md'), 'utf8')).toContain(
+      'name: beta'
+    );
+    expect(() => lstatSync(join(project, '.claude', 'skills', 'beta'))).toThrow(
+      expect.objectContaining({ code: 'ENOENT' })
+    );
+  });
 
   it('keeps an untracked skill in another agent directory', () => {
     expect(cli(['add', url, '--skill', 'alpha', '-a', 'claude-code', '-y']).exitCode).toBe(0);
