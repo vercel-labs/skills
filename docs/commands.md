@@ -73,6 +73,8 @@ For GitHub tree lookups, `skills` tries anonymous API calls, then `GITHUB_TOKEN`
 | `--gitignore` | Add project-scoped skill paths to `.gitignore` (skips already-ignored folders) |
 | `--no-gitignore` | Leave `.gitignore` untouched (overrides `gitignore: always` in config) |
 
+The interactive scope prompt preselects the scope you chose last time. Set a permanent default with `skills config set -g scope global`.
+
 `--exclude` accepts comma-separated values and repeats. Escape a literal comma with `--exclude 'draft-one\,two'`. Both `--skill` and `--exclude` use Node glob syntax; match a comma inside an alternative with an extglob such as `'draft-@(one,two|three)'` (matching `draft-one,two` and `draft-three`). Persistent exclusions live under `exclude` in `skills.config.yaml` or `~/.config/skills/config.yaml`. CLI `--exclude` unions with configured `exclude` (local config overrides global per key). Pass `--no-config` to ignore config exclusions for one run.
 
 ### Examples

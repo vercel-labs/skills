@@ -16,7 +16,12 @@ import {
   supportsGlobalInstall,
 } from '../../agents/definitions.ts';
 import { detectAgent, getAgentType } from '../../agents/detect.ts';
-import { getLastSelectedAgents, saveSelectedAgents } from '../../lock/global.ts';
+import {
+  getLastSelectedAgents,
+  getLastSelectedScope,
+  saveSelectedAgents,
+  saveSelectedScope,
+} from '../../lock/global.ts';
 import { stripTerminalEscapes } from '../../skills/sanitize.ts';
 import { isAgentAllowed } from '../../api/config.ts';
 import type { AgentsConfig } from '../../api/types.ts';
@@ -301,19 +306,33 @@ type SelectPromptOptions<T> = Parameters<typeof p.select<T>>[0]['options'];
 async function selectPromptOption<T>(
   message: string,
   choices: Array<[T, string, string]>,
-  onCancel?: CancelHandler
+  onCancel?: CancelHandler,
+  initialValue?: T
 ): Promise<T> {
   const options = choices.map(([value, label, hint]) => ({
     value,
     label,
     hint,
   })) as SelectPromptOptions<T>;
-  const selected = await p.select<T>({ message, options });
+  const selected = await p.select<T>({
+    message,
+    options,
+    ...(initialValue !== undefined && { initialValue }),
+  });
   return p.isCancel(selected) ? cancelWith(onCancel) : selected;
 }
 
-export const promptForInstallScope = (onCancel?: CancelHandler): Promise<boolean> =>
-  selectPromptOption('Installation scope', SCOPE_OPTIONS, onCancel);
+export async function promptForInstallScope(onCancel?: CancelHandler): Promise<boolean> {
+  const remembered = await ignoreFailure(getLastSelectedScope);
+  const scope = await selectPromptOption(
+    'Installation scope',
+    SCOPE_OPTIONS,
+    onCancel,
+    remembered === undefined ? undefined : remembered === 'global'
+  );
+  await ignoreFailure(() => saveSelectedScope(scope ? 'global' : 'project'));
+  return scope;
+}
 
 export const promptForInstallMode = (onCancel?: CancelHandler): Promise<InstallMode> =>
   selectPromptOption('Installation method', INSTALL_MODE_OPTIONS, onCancel);
