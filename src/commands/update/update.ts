@@ -1948,18 +1948,17 @@ async function updateScopeSkills(
     const allLockedForSource = Object.entries(currentLocks)
       .filter(([, entry]) => sourceKeyOf(entry) === sourceKeyOf(firstEntry))
       .map(([name]) => name);
+    const checkGitHub = isGlobal && !options.discover && firstEntry.sourceType === 'github';
+    // GitHub adds without a tree store SHA-256 content hashes, which need the shared clone.
+    const cloneForContentHash =
+      checkGitHub &&
+      items.some(({ entry }) => /^[0-9a-f]{64}$/i.test((entry as SkillLockEntry).skillFolderHash));
     return {
       items,
       allLockedForSource,
       cloneSource: isGlobal ? null : buildLocalCloneSource(firstEntry),
-      // GitHub adds without a tree store SHA-256 content hashes, which need the shared clone.
-      useTreeApi:
-        isGlobal &&
-        !options.discover &&
-        firstEntry.sourceType === 'github' &&
-        !items.some(({ entry }) =>
-          /^[0-9a-f]{64}$/i.test((entry as SkillLockEntry).skillFolderHash)
-        ),
+      useTreeApi: checkGitHub && !cloneForContentHash,
+      cloneForContentHash,
     };
   });
 
@@ -2021,7 +2020,7 @@ async function updateScopeSkills(
   let upToDateCount = downloadResult.upToDateCount;
   let printedSourceNotice = false;
 
-  for (const [index, { items, allLockedForSource }] of groups.entries()) {
+  for (const [index, { items, allLockedForSource, cloneForContentHash }] of groups.entries()) {
     const checkout = checkouts[index]!;
     if (checkout.kind === 'unchanged') {
       upToDateCount += items.length;
@@ -2136,9 +2135,18 @@ async function updateScopeSkills(
             const usesGitTreeHash =
               isGitHubSource &&
               (!entry.skillFolderHash || COMMIT_SHA_RE.test(entry.skillFolderHash));
-            const latestHash = usesGitTreeHash
+            let latestHash = usesGitTreeHash
               ? await getGitTreeHash(tempDir, skillPath)
               : await computeSkillFolderHash(join(tempDir, dirname(skillPath)));
+            // Mixed groups can have a root skill locked to the Trees API's commit SHA.
+            if (
+              cloneForContentHash &&
+              usesGitTreeHash &&
+              skillPath.toLowerCase() === 'skill.md' &&
+              latestHash !== entry.skillFolderHash
+            ) {
+              latestHash = (await getHeadCommit(tempDir)) ?? latestHash;
+            }
             return { name, entry, skillPath, latestHash };
           })
         );
