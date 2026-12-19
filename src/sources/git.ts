@@ -722,8 +722,9 @@ async function cloneIntoTempDir(
     );
     await initializeSubmodules(tempDir, url, options?.submodules);
     return tempDir;
-  } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : String(error);
+  } catch (cloneError) {
+    let error = cloneError;
+    let errorMessage = error instanceof Error ? error.message : String(error);
 
     // Retry with bare-SHA fetch when `--branch` rejects a 40-char commit SHA.
     if (refCanBeSha && isMissingRefError(errorMessage)) {
@@ -732,8 +733,10 @@ async function cloneIntoTempDir(
         await cloneAtSha(url, ref!, tempDir);
         await initializeSubmodules(tempDir, url, options?.submodules);
         return tempDir;
-      } catch {
-        // Fall through to standard error handling below.
+      } catch (shaError) {
+        // The missing-ref error is expected for a SHA; report why the fetch itself failed.
+        error = shaError;
+        errorMessage = shaError instanceof Error ? shaError.message : String(shaError);
       }
     }
 
