@@ -24,7 +24,7 @@ import type { AgentType, Skill } from '../types.ts';
 import { addPathsToGitignore, collectInstalledPathsForGitignore } from '../utils/gitignore.ts';
 import { flushTelemetry, setVersion } from '../utils/telemetry.ts';
 import { assertKnownAgents, isAgentAllowed, resolveConfig } from './config.ts';
-import { getFetchedSource, openSource } from './resolve.ts';
+import { acquireFetchedSource, openSource } from './resolve.ts';
 import type {
   InstallFailure,
   InstalledSkillTarget,
@@ -106,8 +106,11 @@ export async function installSkills(
       ? await openSource(source, config, requestedSkills ?? [], options)
       : source;
 
+    let releaseFetched: (() => Promise<void>) | undefined;
     try {
-      const fetched = getFetchedSource(handle);
+      const acquired = acquireFetchedSource(handle);
+      releaseFetched = acquired.release;
+      const { fetched } = acquired;
       const availableSkills = fetched.resolved!.skills;
       const requestedNames =
         requestedSkills ?? (fetched.parsed.skillFilter ? [fetched.parsed.skillFilter] : undefined);
@@ -376,6 +379,7 @@ export async function installSkills(
 
       return result;
     } finally {
+      await releaseFetched?.();
       if (ownsSourceHandle) await handle.dispose();
     }
   }
