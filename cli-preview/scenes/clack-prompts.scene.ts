@@ -1,6 +1,8 @@
 import '../env.ts';
 import * as clack from '@clack/prompts';
-import { agentDetectedNote } from '../../src/ui/prompts.ts';
+import { diagnostics } from '../../src/diagnostics.ts';
+import { reportFlaggedAudit, type FlaggedSkillAudit } from '../../src/security/audit.ts';
+import { agentDetectedNote, p, withClackWarnings } from '../../src/ui/prompts.ts';
 import { captureClackPrompt, captureConsole } from '../harness.ts';
 import type { PreviewScene } from '../types.ts';
 
@@ -90,5 +92,59 @@ export const clackPromptScenes: readonly PreviewScene[] = [
       captureConsole(() => {
         agentDetectedNote('Claude Code', 'installing');
       }),
+  },
+  {
+    id: 'prompt/clack-audit-flagged',
+    group: 'prompt',
+    title: 'Clack Audit Flagged Confirmation',
+    description:
+      'Real `reportFlaggedAudit` inside `withClackWarnings` followed by `@clack/prompts` confirmation in a `skills update` flow.',
+    columns: 100,
+    render: async () => {
+      const url = 'https://skills.sh/vercel-labs/agent-browser/agent-browser';
+      const flaggedAudit: FlaggedSkillAudit = {
+        skill: {
+          name: 'agent-browser',
+          description: 'Browser automation skill',
+          path: '/skills/agent-browser',
+        },
+        source: 'vercel-labs/agent-browser',
+        slug: 'agent-browser',
+        url,
+        findings: [
+          {
+            providerKey: 'snyk',
+            provider: 'Snyk',
+            shortSummary: 'Snyk: medium risk',
+            label: 'WARN · MEDIUM',
+            status: 'warn',
+            severity: 'medium',
+            summary: 'Risk: MEDIUM · 2 issues',
+            categories: [],
+            reviewUrl: `${url}/security/snyk`,
+          },
+        ],
+        diagnostic: diagnostics.SKILLS_AUDIT_FLAGGED({
+          skill: 'agent-browser',
+          flagged: ['Snyk: medium risk'],
+          url,
+        }),
+      };
+
+      const prefix = await captureConsole(() => {
+        p.log.step('Downloaded 2 sources', { spacing: 0 });
+        withClackWarnings(() => reportFlaggedAudit(flaggedAudit));
+      });
+      const prompt = await captureClackPrompt(({ input, output, signal }) =>
+        clack.confirm({
+          message: 'Install the update for agent-browser anyway?',
+          initialValue: false,
+          input,
+          output,
+          signal,
+        })
+      );
+      return `${prefix}${prompt}`;
+    },
   },
 ];
