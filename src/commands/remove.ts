@@ -1,8 +1,10 @@
 import {
   p,
   isQuiet,
+  isInClackFlow,
   logInfo,
   withQuietOutput,
+  withClackWarnings,
   diagnosticDetail,
   confirmationLines,
   agentDetectedNote,
@@ -122,6 +124,9 @@ export function findUntrackedSkills(folderNames: string[], lockKeys: string[]): 
 export async function removeCommand(skillNames: string[], options: RemoveOptions): Promise<void> {
   if (options.quiet && !isQuiet()) {
     return withQuietOutput(() => removeCommand(skillNames, options));
+  }
+  if (!isInClackFlow()) {
+    return withClackWarnings(() => removeCommand(skillNames, options));
   }
 
   const cancel = (): never => {

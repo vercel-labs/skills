@@ -118,6 +118,7 @@ import {
 import type { AgentType, ParsedSource, Skill } from '../../types.ts';
 import type { SkillsConfig } from '../../api/types.ts';
 import { BOLD, CLEAR_LINE, DIM, RESET, TEXT } from '../../ui/color.ts';
+import { isInClackFlow, withClackWarnings } from '../../ui/prompts.ts';
 import { pruneSkipReason, type PruneLockEntry } from './prune.ts';
 
 type AnyLockEntry = SkillLockEntry | LocalSkillLockEntry;
@@ -1805,6 +1806,7 @@ async function updateScopeSkills(
   isGlobal: boolean,
   options: UpdateCheckOptions = {}
 ): Promise<{ successCount: number; failCount: number; count: number }> {
+  if (!isInClackFlow()) return withClackWarnings(() => updateScopeSkills(isGlobal, options));
   const allLocked = await readScopeLock(isGlobal);
   const updatedNames = new Set<string>();
   const counts: UpdateCounts = { successCount: 0, failCount: 0, updatedNames };
@@ -2270,6 +2272,7 @@ export async function runUpdate(
   mode: 'update' | 'check' = 'update',
   config?: SkillsConfig
 ): Promise<void> {
+  if (!isInClackFlow()) return withClackWarnings(() => runUpdate(args, mode, config));
   const options = parseUpdateOptions(args);
   if (config) options.config = config;
 

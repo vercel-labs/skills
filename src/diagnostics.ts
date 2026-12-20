@@ -649,9 +649,6 @@ export function warn(warning: Diagnostic<unknown>): void {
 }
 
 /** Route `warn()` calls inside `fn` to `handler` (or discard when omitted). */
-export function withWarnings<T>(
-  handler: WarningHandler | undefined,
-  fn: () => Promise<T>
-): Promise<T> {
+export function withWarnings<T>(handler: WarningHandler | undefined, fn: () => T): T {
   return handlers.run(handler ?? (() => {}), fn);
 }
