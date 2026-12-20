@@ -58,4 +58,4 @@ npx skills config set -g git.submodules all
 
 `skills` collects anonymous usage telemetry without personal information.
 
-For GitHub repositories, `skills` sends repository and skill identifiers only when GitHub confirms the repository is public. Other remote source types may include source and skill identifiers because GitHub cannot verify their visibility. Security-audit requests run for confirmed-public GitHub repositories only. Set `DISABLE_TELEMETRY=1` or `DO_NOT_TRACK=1` to disable both.
+`skills` sends repository and skill identifiers only for GitHub repositories that GitHub confirms are public. Sources on other Git hosts are not reported, because their visibility cannot be verified. Security-audit requests run for confirmed-public GitHub repositories only. Set `DISABLE_TELEMETRY=1` or `DO_NOT_TRACK=1` to disable both.

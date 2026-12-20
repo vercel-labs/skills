@@ -525,7 +525,7 @@ export async function removeInstalledSkills(
   return results;
 }
 
-/** True if a removed skill's source is safe to report in telemetry (confirmed-public GitHub/well-known, no credentials/queries). */
+/** True if a removed skill's source is safe to report: confirmed-public GitHub or a public well-known host. */
 async function isReportableRemoveSource(source: string, sourceType?: string): Promise<boolean> {
   const asParsed = { type: 'git', url: source } as const;
   if (sourceType === 'github' || isGitHubComSource(asParsed)) {
@@ -535,13 +535,7 @@ async function isReportableRemoveSource(source: string, sourceType?: string): Pr
     return Boolean(ownerRepo) && (await isRepoPrivate(ownerRepo!.owner, ownerRepo!.repo)) === false;
   }
   if (sourceType === 'well-known') return sanitizeTelemetryUrl(`https://${source}`) !== null;
-  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(source)) return true;
-  try {
-    const url = new URL(source);
-    return !url.username && !url.password && !url.search;
-  } catch {
-    return false;
-  }
+  return false;
 }
 
 export async function trackRemovals(

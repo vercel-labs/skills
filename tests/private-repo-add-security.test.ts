@@ -116,7 +116,7 @@ describe('private repository installs', () => {
     await rm(base, { recursive: true, force: true });
   });
 
-  it('installs from another Git host and preserves opted-in non-GitHub telemetry', async () => {
+  it('installs from another Git host without sending telemetry or calling the GitHub API', async () => {
     delete process.env.DISABLE_TELEMETRY;
     const source = 'git@gitlab.com:company/platform/private-skills.git';
 
@@ -133,7 +133,10 @@ describe('private repository installs', () => {
     ).resolves.toContain('private-skill');
 
     const requestedUrls = vi.mocked(globalThis.fetch).mock.calls.map(([input]) => String(input));
-    expect(requestedUrls.some((url) => url.startsWith('https://www.skills.sh/tele/t?'))).toBe(true);
+    expect(requestedUrls.some((url) => url.startsWith('https://www.skills.sh/tele/t?'))).toBe(
+      false
+    );
+    expect(requestedUrls.some((url) => url.startsWith('https://api.github.com/'))).toBe(false);
     expect(requestedUrls.some((url) => url.startsWith('https://www.skills.sh/tele/audit?'))).toBe(
       false
     );

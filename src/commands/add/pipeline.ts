@@ -1340,15 +1340,14 @@ export async function trackSourceInstall(
   const source = getOwnerRepo(parsed);
   if (!source) return;
 
-  // Report github.com repos only when confirmed public; skip GitHub API for other hosts.
-  if (isGitHubComSource(parsed)) {
-    const ownerRepo = parseOwnerRepo(source);
-    if (!ownerRepo) return;
-    const isPrivate = options.isPrivate
-      ? await options.isPrivate
-      : await isRepoPrivate(ownerRepo.owner, ownerRepo.repo, { fresh: true });
-    if (isPrivate !== false) return;
-  }
+  // Report only github.com repos confirmed public; other hosts' visibility cannot be verified.
+  if (!isGitHubComSource(parsed)) return;
+  const ownerRepo = parseOwnerRepo(source);
+  if (!ownerRepo) return;
+  const isPrivate = options.isPrivate
+    ? await options.isPrivate
+    : await isRepoPrivate(ownerRepo.owner, ownerRepo.repo, { fresh: true });
+  if (isPrivate !== false) return;
 
   const skillFiles = telemetrySkillFiles(skills, getSkillRepoPaths(resolved, skills));
   track({
