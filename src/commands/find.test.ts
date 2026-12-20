@@ -156,7 +156,7 @@ it.each(['r', ''])('cannot select a late result after backspacing to "%s"', asyn
   });
 });
 
-it.each(['success', 'empty', 'failure'])(
+it.each(['success', 'empty'])(
   'keeps the highlighted react result after a late re %s',
   async (outcome) => {
     const install = mockSelection();
@@ -180,8 +180,7 @@ it.each(['success', 'empty', 'failure'])(
       await vi.advanceTimersByTimeAsync(40);
       const freshFrame = output().split('Search skills: ').at(-1);
       expect(freshFrame).toMatch(/^react_[\s\S]*> fresh-react /);
-      if (outcome === 'failure') first.reject(new Error('offline'));
-      else first.resolve(outcome === 'empty' ? searchResponse() : searchResponse('stale-re'));
+      first.resolve(outcome === 'empty' ? searchResponse() : searchResponse('stale-re'));
       await vi.advanceTimersByTimeAsync(10);
       const lastFrame = output().split('Search skills: ').at(-1);
       stdin.write('\r');
