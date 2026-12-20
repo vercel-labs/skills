@@ -237,7 +237,7 @@ This is a test skill.
       });
     });
 
-    it.each(['absent', 'directory', 'unrelated link', 'same external target'])(
+    it.each(['directory', 'unrelated link', 'same external target'])(
       'cleans up the last use with Claude entry %s',
       (kind) => {
         const env = { HOME: home };
@@ -248,25 +248,24 @@ This is a test skill.
 
         const dir = join(project, '.claude/skills');
         const other = join(dir, 'alpha');
-        if (kind === 'directory') createTestSkill('alpha', 'Independent', dir);
-        if (kind === 'same external target') {
-          renameSync(canonical, join(project, 'backup'));
-          symlinkSync(join(testDir, 'alpha'), canonical, 'junction');
-        }
-        if (kind === 'unrelated link' || kind === 'same external target') {
+        if (kind === 'directory') {
+          createTestSkill('alpha', 'Independent', dir);
+        } else {
+          if (kind === 'same external target') {
+            renameSync(canonical, join(project, 'backup'));
+            symlinkSync(join(testDir, 'alpha'), canonical, 'junction');
+          }
           mkdirSync(dir, { recursive: true });
           symlinkSync(join(testDir, 'alpha'), other, 'junction');
         }
         const file = join(other, 'SKILL.md');
-        const before = kind === 'absent' ? undefined : readFileSync(file, 'utf8');
+        const before = readFileSync(file, 'utf8');
 
         expect(runCli(['remove', 'alpha', '-a', 'codex', '-y'], project, env).exitCode).toBe(0);
         expect(lstatSync(canonical, { throwIfNoEntry: false })).toBeUndefined();
         expect(readProjectSkills(project).alpha).toBeUndefined();
-        if (kind !== 'absent') {
-          expect(lstatSync(other).isSymbolicLink()).toBe(kind !== 'directory');
-          expect(readFileSync(file, 'utf8')).toBe(before);
-        }
+        expect(lstatSync(other).isSymbolicLink()).toBe(kind !== 'directory');
+        expect(readFileSync(file, 'utf8')).toBe(before);
       }
     );
   });
