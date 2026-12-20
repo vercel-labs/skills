@@ -1056,6 +1056,13 @@ export async function processWellKnownUpdates(
             installMode: item.installMode,
           });
         } else {
+          // A restore to other agents must keep the project's locked subagent targets.
+          if (
+            item.subagents?.length &&
+            !placement.targets.some(({ agent }) => agents[agent].subagents)
+          ) {
+            for (const installed of outcome.installed) installed.subagents = item.subagents;
+          }
           await recordProjectLock(source, outcome.installed, undefined, {
             installMode: item.installMode,
           });
