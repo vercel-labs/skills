@@ -34,10 +34,14 @@ import {
   buildJsonSecurity,
   buildSecurityLines,
   fetchAuditData,
+  hasCriticalAudits,
   hasFlaggedAudits,
   isAuditEnabled,
+  skillAuditUrl,
+  sourceAuditBaseUrl,
   type AuditResponse,
 } from '../../security/audit.ts';
+import { sanitizeMetadata } from '../../skills/sanitize.ts';
 import { detectAgent, getAgentType } from '../../agents/detect.ts';
 import { getSkillLockPath, isPromptDismissed, dismissPrompt } from '../../lock/global.ts';
 import { getLocalLockPath } from '../../lock/local.ts';
@@ -60,6 +64,8 @@ export interface AddOptions {
   global?: boolean;
   agent?: string[];
   yes?: boolean;
+  /** Internal override for callers passing implicit `yes: true` (e.g. `promptForFindSkills`). */
+  explicitYes?: boolean;
   skill?: string[];
   exclude?: string[];
   metadata?: string;
@@ -107,9 +113,11 @@ function selectAddSkills(
   };
 }
 
-export async function runAdd(args: string[], options: AddOptions = {}): Promise<void> {
-  if (options.quiet && !isQuiet()) return withQuietOutput(() => runAdd(args, options));
+export async function runAdd(args: string[], inputOptions: AddOptions = {}): Promise<void> {
+  if (inputOptions.quiet && !isQuiet()) return withQuietOutput(() => runAdd(args, inputOptions));
 
+  const options: AddOptions = { ...inputOptions };
+  const explicitYes = options.explicitYes ?? options.yes === true;
   const source = args[0];
   const jsonMode = options.json === true;
   let shownNonInteractiveTip = false;
@@ -569,9 +577,10 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
       { interactive: !options.yes, byPlugin: true }
     );
 
-    // Audit failures never block installation.
+    // Audit fetch failures fail open; critical findings block non-interactive runs without explicit -y.
     let auditData: AuditResponse | null = null;
     let hasFlaggedRisk = false;
+    let criticalSkills: Skill[] = [];
     try {
       auditData = await auditPromise;
       if (canFetchAudit && (await repoInfoPromise)?.private === null) {
@@ -579,6 +588,9 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
       }
       if (auditData && auditRepo) {
         hasFlaggedRisk = hasFlaggedAudits(auditData, auditSlugs);
+        criticalSkills = selectedSkills.filter((skill) =>
+          hasCriticalAudits(auditData, [pipeline.sourceSkillName(skill)])
+        );
         const securityLines = buildSecurityLines(
           auditData,
           selectedSkills.map((skill) => ({
@@ -593,6 +605,20 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
       }
     } catch {
       // Silently skip — security info is advisory only
+    }
+
+    const canPrompt = !options.yes && Boolean(process.stdin.isTTY);
+    if (criticalSkills.length > 0 && auditRepo && !canPrompt && !explicitYes) {
+      const url =
+        criticalSkills.length === 1
+          ? skillAuditUrl(auditRepo, pipeline.sourceSkillName(criticalSkills[0]!))
+          : sourceAuditBaseUrl(auditRepo);
+      await failAndExit(
+        diagnostics.SKILLS_AUDIT_BLOCKED({
+          skills: criticalSkills.map((skill) => sanitizeMetadata(getSkillDisplayName(skill))),
+          url,
+        })
+      );
     }
 
     await targets.confirmProceed(options.yes, onCancel, hasFlaggedRisk ? false : undefined);
@@ -802,6 +828,8 @@ export async function promptForFindSkills(
         skill: ['find-skills'],
         global: true,
         yes: true,
+        explicitYes: false,
+        bypassAudit: options?.bypassAudit,
         agent: agentsForFindSkills,
       });
     } catch {
