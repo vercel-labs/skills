@@ -92,6 +92,21 @@ describe('local-lock', () => {
           await writeFile(mutexPath, 'other-holder:token', 'utf-8');
         });
         expect(await readFile(mutexPath, 'utf-8')).toBe('other-holder:token');
+        await rm(mutexPath);
+
+        // Stale non-file lock/recover paths (e.g. a directory committed in a repo) must not hang.
+        const recoverDir = `${mutexPath}.recover`;
+        await mkdir(recoverDir);
+        await utimes(recoverDir, old, old);
+        const started = Date.now();
+        await withFileLock(targetPath, busy, async () => {});
+        expect(Date.now() - started).toBeLessThan(1_000);
+        expect(await readdir(dir)).toEqual(['skills-lock.json.lock.recover']);
+        await rm(recoverDir, { recursive: true });
+
+        await mkdir(mutexPath);
+        await utimes(mutexPath, old, old);
+        await expect(withFileLock(targetPath, busy, async () => {})).rejects.toThrow('busy');
       } finally {
         await rm(dir, { recursive: true, force: true });
       }

@@ -2,7 +2,7 @@
 import { randomBytes } from 'crypto';
 import type { Stats } from 'fs';
 import { constants } from 'fs';
-import { access, open, readFile, realpath, rename, stat, unlink, writeFile } from 'fs/promises';
+import { access, lstat, open, readFile, realpath, rename, unlink, writeFile } from 'fs/promises';
 import { resolve } from 'path';
 
 export interface LockFileShape {
@@ -122,6 +122,8 @@ function isLockContentionError(error: unknown): boolean {
   return pendingDelete || isNodeErrorCode(error, 'EEXIST');
 }
 
+type RecoverLockOutcome = 'acquired' | 'unavailable' | 'busy';
+
 /**
  * Serialize stale-lock recovery and ownership-checked release via a companion
  * `<mutexPath>.recover` file so two waiters never race to touch `mutexPath`
@@ -131,7 +133,7 @@ async function withRecoverLock(
   recoverPath: string,
   wait: boolean,
   fn: () => Promise<void>
-): Promise<boolean> {
+): Promise<RecoverLockOutcome> {
   const deadline = Date.now() + RECOVER_WAIT_TIMEOUT_MS;
   while (true) {
     try {
@@ -139,20 +141,25 @@ async function withRecoverLock(
       await handle.close().catch(() => {});
       break;
     } catch (error) {
-      if (!isLockContentionError(error)) return false;
-      const recoverStat = await stat(recoverPath).catch(() => null);
+      if (!isLockContentionError(error)) return 'unavailable';
+      const recoverStat = await lstat(recoverPath).catch(() => null);
+      if (recoverStat && !recoverStat.isFile()) return 'unavailable';
+      if (Date.now() >= deadline) return 'busy';
       if (recoverStat && Date.now() - recoverStat.mtimeMs > STALE_LOCK_MS) {
-        await unlink(recoverPath).catch(() => {});
-        continue;
+        const removed = await unlink(recoverPath).then(
+          () => true,
+          () => false
+        );
+        if (removed && Date.now() < deadline) continue;
       }
-      if (!wait || Date.now() >= deadline) return false;
+      if (!wait || Date.now() >= deadline) return 'busy';
       await sleep(5 + Math.floor(Math.random() * 10));
     }
   }
 
   try {
     await fn();
-    return true;
+    return 'acquired';
   } finally {
     await unlink(recoverPath).catch(() => {});
   }
@@ -163,18 +170,23 @@ async function breakStaleLock(
   mutexPath: string,
   recoverPath: string,
   staleStat: Stats
-): Promise<void> {
+): Promise<boolean> {
+  let removed = false;
   await withRecoverLock(recoverPath, false, async () => {
-    const currentStat = await stat(mutexPath).catch(() => null);
+    const currentStat = await lstat(mutexPath).catch(() => null);
     if (
-      currentStat &&
+      currentStat?.isFile() &&
       Date.now() - currentStat.mtimeMs > STALE_LOCK_MS &&
       currentStat.mtimeMs === staleStat.mtimeMs &&
       currentStat.ino === staleStat.ino
     ) {
-      await unlink(mutexPath).catch(() => {});
+      removed = await unlink(mutexPath).then(
+        () => true,
+        () => false
+      );
     }
   });
+  return removed;
 }
 
 /** Cross-process file mutex via exclusive `<path>.lock` (not reentrant). */
@@ -203,10 +215,16 @@ export async function withFileLock<T>(
     } catch (error) {
       if (!isLockContentionError(error)) throw error;
 
-      const lockStat = await stat(mutexPath).catch(() => null);
+      const lockStat = await lstat(mutexPath).catch(() => null);
+      if (lockStat && !lockStat.isFile()) {
+        throw busy({ path: mutexPath, cause: error });
+      }
+      if (Date.now() >= deadline) {
+        throw busy({ path: mutexPath, cause: error });
+      }
       if (lockStat && Date.now() - lockStat.mtimeMs > STALE_LOCK_MS) {
-        await breakStaleLock(mutexPath, recoverPath, lockStat);
-        continue;
+        const removed = await breakStaleLock(mutexPath, recoverPath, lockStat);
+        if (removed && Date.now() < deadline) continue;
       }
       if (Date.now() >= deadline) {
         throw busy({ path: mutexPath, cause: error });
@@ -215,14 +233,21 @@ export async function withFileLock<T>(
     }
   }
 
+  const releaseOwnedMutex = async () => {
+    const current = await readFile(mutexPath, 'utf-8').catch(() => null);
+    if (current === token) {
+      await unlink(mutexPath).catch(() => {});
+    }
+  };
+
   try {
     return await fn();
   } finally {
-    await withRecoverLock(recoverPath, true, async () => {
-      const current = await readFile(mutexPath, 'utf-8').catch(() => null);
-      if (current === token) {
-        await unlink(mutexPath).catch(() => {});
-      }
-    });
+    const outcome = await withRecoverLock(recoverPath, true, releaseOwnedMutex);
+    // If `<mutexPath>.recover` cannot be created (e.g. a directory occupies that path),
+    // no stale-breaker can run either; still clean up our own mutex token directly.
+    if (outcome === 'unavailable') {
+      await releaseOwnedMutex();
+    }
   }
 }
