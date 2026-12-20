@@ -2,17 +2,7 @@
 import { randomBytes } from 'crypto';
 import type { Stats } from 'fs';
 import { constants } from 'fs';
-import {
-  access,
-  link,
-  open,
-  readFile,
-  realpath,
-  rename,
-  stat,
-  unlink,
-  writeFile,
-} from 'fs/promises';
+import { access, open, readFile, realpath, rename, stat, unlink, writeFile } from 'fs/promises';
 import { resolve } from 'path';
 
 export interface LockFileShape {
@@ -124,20 +114,67 @@ export async function writeFileAtomic(path: string, content: string): Promise<vo
 // STALE_LOCK_MS must stay below LOCK_ACQUIRE_TIMEOUT_MS so waiters can recover crashed locks.
 const LOCK_ACQUIRE_TIMEOUT_MS = 10_000;
 const STALE_LOCK_MS = 5_000;
+const RECOVER_WAIT_TIMEOUT_MS = 2_000;
 
-/** Claim stale mutex via unique rename; restore it if a new live holder took the lock first. */
-async function breakStaleLock(mutexPath: string, staleStat: Stats): Promise<void> {
-  const claimedPath = `${mutexPath}.${process.pid}.${randomSuffix()}.stale`;
+function isLockContentionError(error: unknown): boolean {
+  // Windows reports EPERM/EBUSY instead of EEXIST while a previous holder deletes the file.
+  const pendingDelete = process.platform === 'win32' && isNodeErrorCode(error, 'EPERM', 'EBUSY');
+  return pendingDelete || isNodeErrorCode(error, 'EEXIST');
+}
+
+/**
+ * Serialize stale-lock recovery and ownership-checked release via a companion
+ * `<mutexPath>.recover` file so two waiters never race to touch `mutexPath`
+ * and a slow holder never unlinks a replacement lock.
+ */
+async function withRecoverLock(
+  recoverPath: string,
+  wait: boolean,
+  fn: () => Promise<void>
+): Promise<boolean> {
+  const deadline = Date.now() + RECOVER_WAIT_TIMEOUT_MS;
+  while (true) {
+    try {
+      const handle = await open(recoverPath, 'wx');
+      await handle.close().catch(() => {});
+      break;
+    } catch (error) {
+      if (!isLockContentionError(error)) return false;
+      const recoverStat = await stat(recoverPath).catch(() => null);
+      if (recoverStat && Date.now() - recoverStat.mtimeMs > STALE_LOCK_MS) {
+        await unlink(recoverPath).catch(() => {});
+        continue;
+      }
+      if (!wait || Date.now() >= deadline) return false;
+      await sleep(5 + Math.floor(Math.random() * 10));
+    }
+  }
+
   try {
-    await rename(mutexPath, claimedPath);
-  } catch {
-    return;
+    await fn();
+    return true;
+  } finally {
+    await unlink(recoverPath).catch(() => {});
   }
-  const movedStat = await stat(claimedPath).catch(() => null);
-  if (movedStat && movedStat.mtimeMs !== staleStat.mtimeMs) {
-    await link(claimedPath, mutexPath).catch(() => {});
-  }
-  await unlink(claimedPath).catch(() => {});
+}
+
+/** Remove a stale mutex while holding `<mutexPath>.recover`, re-checking after acquisition. */
+async function breakStaleLock(
+  mutexPath: string,
+  recoverPath: string,
+  staleStat: Stats
+): Promise<void> {
+  await withRecoverLock(recoverPath, false, async () => {
+    const currentStat = await stat(mutexPath).catch(() => null);
+    if (
+      currentStat &&
+      Date.now() - currentStat.mtimeMs > STALE_LOCK_MS &&
+      currentStat.mtimeMs === staleStat.mtimeMs &&
+      currentStat.ino === staleStat.ino
+    ) {
+      await unlink(mutexPath).catch(() => {});
+    }
+  });
 }
 
 /** Cross-process file mutex via exclusive `<path>.lock` (not reentrant). */
@@ -147,22 +184,28 @@ export async function withFileLock<T>(
   fn: () => Promise<T>
 ): Promise<T> {
   const mutexPath = `${resolve(path)}.lock`;
+  const recoverPath = `${mutexPath}.recover`;
   const deadline = Date.now() + LOCK_ACQUIRE_TIMEOUT_MS;
+  const token = `${process.pid}:${randomSuffix()}`;
 
   while (true) {
     try {
       const handle = await open(mutexPath, 'wx');
+      try {
+        await handle.writeFile(token, 'utf-8');
+      } catch (writeError) {
+        await handle.close().catch(() => {});
+        await unlink(mutexPath).catch(() => {});
+        throw writeError;
+      }
       await handle.close().catch(() => {});
       break;
     } catch (error) {
-      // Windows reports EPERM/EBUSY instead of EEXIST while a previous holder deletes the mutex.
-      const pendingDelete =
-        process.platform === 'win32' && isNodeErrorCode(error, 'EPERM', 'EBUSY');
-      if (!pendingDelete && !isNodeErrorCode(error, 'EEXIST')) throw error;
+      if (!isLockContentionError(error)) throw error;
 
       const lockStat = await stat(mutexPath).catch(() => null);
       if (lockStat && Date.now() - lockStat.mtimeMs > STALE_LOCK_MS) {
-        await breakStaleLock(mutexPath, lockStat);
+        await breakStaleLock(mutexPath, recoverPath, lockStat);
         continue;
       }
       if (Date.now() >= deadline) {
@@ -175,6 +218,11 @@ export async function withFileLock<T>(
   try {
     return await fn();
   } finally {
-    await unlink(mutexPath).catch(() => {});
+    await withRecoverLock(recoverPath, true, async () => {
+      const current = await readFile(mutexPath, 'utf-8').catch(() => null);
+      if (current === token) {
+        await unlink(mutexPath).catch(() => {});
+      }
+    });
   }
 }

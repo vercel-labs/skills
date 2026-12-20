@@ -83,13 +83,10 @@ export async function readLocalLockForPinning(cwd?: string): Promise<LocalSkillL
   return lock;
 }
 
-/** Read local lock, migrating v1 -> v2 offline (leaves `computedHash` empty if disk fails v1 verification). */
-export async function readLocalLock(
-  cwd?: string,
-  { persistMigration = false }: { persistMigration?: boolean } = {}
-): Promise<LocalSkillLockFile> {
-  const lockDir = cwd || process.cwd();
-  const lockPath = getLocalLockPath(lockDir);
+async function readAndMigrateLocalLockUnlocked(
+  lockDir: string,
+  lockPath: string
+): Promise<{ lock: LocalSkillLockFile; migrated: boolean }> {
   const parsed = await readRawLocalLock(lockPath);
 
   if (parsed.version !== CURRENT_VERSION && parsed.version !== 1) {
@@ -123,10 +120,31 @@ export async function readLocalLock(
       })
     );
     parsed.version = CURRENT_VERSION;
-    if (persistMigration) await writeLocalLock(parsed, lockDir);
+    return { lock: parsed, migrated: true };
   }
 
-  return parsed;
+  return { lock: parsed, migrated: false };
+}
+
+/** Read local lock, migrating v1 -> v2 offline (leaves `computedHash` empty if disk fails v1 verification). */
+export async function readLocalLock(
+  cwd?: string,
+  { persistMigration = false }: { persistMigration?: boolean } = {}
+): Promise<LocalSkillLockFile> {
+  const lockDir = cwd || process.cwd();
+  const lockPath = getLocalLockPath(lockDir);
+  if (persistMigration) {
+    const raw = await readRawLocalLock(lockPath);
+    if (raw.version === 1) {
+      return withLocalLock(lockDir, async (dir, path) => {
+        const { lock, migrated } = await readAndMigrateLocalLockUnlocked(dir, path);
+        if (migrated) await writeLocalLockUnlocked(lock, dir, path);
+        return lock;
+      });
+    }
+  }
+  const { lock } = await readAndMigrateLocalLockUnlocked(lockDir, lockPath);
+  return lock;
 }
 
 async function hasSkillMdEntry(dir: string): Promise<boolean> {
