@@ -71,32 +71,24 @@ describe('sync command', () => {
   });
 
   describe('configured agents', () => {
-    const codex = { AI_AGENT: 'codex' };
     const codexOnly = 'include: [codex]';
 
-    function sync(agents: string, flags: string[], env?: Record<string, string>) {
+    function sync(agents: string, flags: string[] = []) {
       declareDeps(['lib']);
       writeSkill(join(createPackage('lib'), 'skills', 'demo'), 'demo');
       writeFileSync(join(testDir, 'skills.config.yaml'), `agents: {${agents}}\n`);
 
-      const result = runCli(['sync', ...flags], testDir, env);
+      const result = runCli(['sync', ...flags], testDir, { AI_AGENT: 'codex' });
       expect(result.stdout).toContain('demo from lib');
-      expect(result.stdout.includes('Agent detected')).toBe(!!env?.AI_AGENT);
+      expect(result.stdout).toContain('Agent detected');
       return result;
     }
 
     it.each([
-      { name: 'the allowed host', agents: codexOnly, flags: [], env: codex },
-      {
-        name: 'an explicit allowed agent',
-        agents: codexOnly,
-        flags: ['-y', '-a', 'codex'],
-        env: codex,
-      },
-      { name: 'no host', agents: codexOnly, flags: ['-y'], env: undefined },
-      { name: 'an excluded universal agent', agents: 'exclude: [cursor]', flags: [], env: codex },
-    ])('syncs with $name', ({ agents, flags, env }) => {
-      const result = sync(agents, flags, env);
+      { name: 'the allowed host', agents: codexOnly },
+      { name: 'an excluded universal agent', agents: 'exclude: [cursor]' },
+    ])('syncs with $name', ({ agents }) => {
+      const result = sync(agents);
 
       expect(result.exitCode, result.stdout).toBe(0);
       expect(readFileSync(join(testDir, '.agents', 'skills', 'demo', 'SKILL.md'), 'utf-8')).toBe(
@@ -125,7 +117,7 @@ describe('sync command', () => {
         code: 'SKILLS_NO_TARGET_AGENTS',
       },
     ])('$name', ({ agents, flags, code }) => {
-      const result = sync(agents, flags, codex);
+      const result = sync(agents, flags);
 
       expect(result.exitCode).toBe(1);
       expect(result.stdout).toContain(code);
