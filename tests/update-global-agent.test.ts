@@ -212,8 +212,8 @@ describe('global GitHub updates', () => {
     vi.stubGlobal('fetch', async () =>
       available ? Response.json({ sha, tree }) : new Response(null, { status: 503 })
     );
-    const lockRoot = (skillFolderHash: string) =>
-      addSkillToLock('scope-skill', { ...source, skillPath: 'SKILL.md', skillFolderHash });
+    const lockRoot = (skillFolderHash: string, commit?: string) =>
+      addSkillToLock('scope-skill', { ...source, skillPath: 'SKILL.md', skillFolderHash, commit });
     const check = async (discover = false, checkedCount = 1) => {
       const reportOutdated = vi.fn();
       const result = await updateGlobalSkills({ discover, reportOutdated });
@@ -224,7 +224,8 @@ describe('global GitHub updates', () => {
     await check();
     available = true;
     await check(true);
-    await lockRoot(git(catalog, 'rev-parse', 'HEAD^{tree}'));
+    const rootTree = git(catalog, 'rev-parse', 'HEAD^{tree}');
+    await lockRoot(rootTree);
     // Verifying the root must preserve Trees API casing repair for sibling locks.
     await addSkillToLock('logs-support', {
       ...source,
@@ -235,6 +236,14 @@ describe('global GitHub updates', () => {
     const options = { yes: true, bypassAudit: true };
     expect(await updateGlobalSkills(options)).toMatchObject({ successCount: 0, failCount: 0 });
     expect((await getSkillFromLock('logs-support'))?.skillPath).toBe('logs-support/SKILL.md');
+
+    // Discovery records both the root tree and its commit. A matching API commit needs no Git.
+    await lockRoot(rootTree, sha);
+    vi.stubEnv('GIT_CONFIG_KEY_0', `url.${pathToFileURL(join(root, 'offline')).href}.insteadOf`);
+    await check(false, 2);
+    expect(await updateGlobalSkills(options)).toMatchObject({ successCount: 0, failCount: 0 });
+    vi.stubEnv('GIT_CONFIG_KEY_0', `url.${pathToFileURL(catalog).href}.insteadOf`);
+    expect((await getSkillFromLock('scope-skill'))?.skillFolderHash).toBe(rootTree);
 
     available = false;
     writeFileSync(join(catalog, 'SKILL.md'), skillContent('v2'));

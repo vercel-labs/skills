@@ -1555,6 +1555,14 @@ export async function pinProjectSkillCommits(names: string[], cwd: string): Prom
   return pinLocalSkillCommits(groupsOfPins.flat(), cwd);
 }
 
+function isRootTreeLock(entry: SkillLockEntry): boolean {
+  return (
+    entry.skillPath?.toLowerCase() === 'skill.md' &&
+    COMMIT_SHA_RE.test(entry.skillFolderHash) &&
+    entry.skillFolderHash !== entry.commit
+  );
+}
+
 /** Check GitHub via Trees API, cloning for relocation or ambiguous root hashes. */
 async function fetchGlobalSource(
   selected: LockedItem<SkillLockEntry>[],
@@ -1580,9 +1588,8 @@ async function fetchGlobalSource(
           // Only verify ambiguous root hashes. Keep other skills on the Trees path.
           const needsRootTree = selected.some(
             ({ entry }) =>
-              entry.skillPath?.toLowerCase() === 'skill.md' &&
-              COMMIT_SHA_RE.test(entry.skillFolderHash) &&
-              entry.skillFolderHash !== entry.commit &&
+              isRootTreeLock(entry) &&
+              entry.commit !== tree.sha &&
               entry.skillFolderHash !== tree.sha
           );
           if (!needsRootTree) return { kind: 'tree', tree, treePaths };
@@ -2042,9 +2049,9 @@ async function updateScopeSkills(
           resolveTreeSkillPath(checkout.treePaths, entry.skillPath!) ?? entry.skillPath!;
         const casingHealed = resolvedPath !== entry.skillPath;
         const latestHash =
-          resolvedPath.toLowerCase() === 'skill.md' &&
-          checkout.rootTreeHash === entry.skillFolderHash
-            ? checkout.rootTreeHash
+          isRootTreeLock(entry) &&
+          (entry.commit === checkout.tree.sha || checkout.rootTreeHash === entry.skillFolderHash)
+            ? entry.skillFolderHash
             : getSkillFolderHashFromTree(checkout.tree, resolvedPath);
         if (latestHash && (latestHash !== entry.skillFolderHash || !onDisk.has(name))) {
           globalUpdates.push({
