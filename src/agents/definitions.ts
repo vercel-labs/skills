@@ -698,7 +698,8 @@ const AGENT_SPECS: Record<AgentType, AgentSpec> = {
     legacySkillsDirs: ['.rovodev/skills'],
     legacyGlobalSkillsDirs: ['.rovodev/skills'],
     showInUniversalPrompt: false,
-    detect: '.rovodev',
+    // Rovo CLI (`rovo`) uses ~/.rovo; ~/.rovodev is from the older `acli rovodev`.
+    detect: ({ home }) => existsSync(join(home, '.rovo')) || existsSync(join(home, '.rovodev')),
   },
   roo: {
     displayName: 'Roo Code',

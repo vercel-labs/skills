@@ -320,7 +320,7 @@ describe('agent definitions (lazy registry)', () => {
     expect(isPositAssistantInstalled(fakeHome, () => false)).toBe(false);
   });
 
-  it('detects Sarvam Code and Grok Build from env-configured home directories', async () => {
+  it('detects Sarvam Code, Grok Build, and Rovo Dev from their home directories', async () => {
     const { agents } = await import('./definitions.ts');
     const temp = mkdtempSync(join(tmpdir(), 'skills-agent-homes-'));
     try {
@@ -339,6 +339,17 @@ describe('agent definitions (lazy registry)', () => {
       await expect(agents.grok.detectInstalled()).resolves.toBe(true);
       vi.stubEnv('GROK_HOME', join(temp, 'missing-grok'));
       await expect(agents.grok.detectInstalled()).resolves.toBe(false);
+
+      const home = join(temp, 'home');
+      mkdirSync(home);
+      vi.stubEnv('HOME', home);
+      vi.stubEnv('USERPROFILE', home);
+      await expect(agents.rovodev.detectInstalled()).resolves.toBe(false);
+      mkdirSync(join(home, '.rovo'));
+      await expect(agents.rovodev.detectInstalled()).resolves.toBe(true);
+      rmSync(join(home, '.rovo'), { recursive: true });
+      mkdirSync(join(home, '.rovodev'));
+      await expect(agents.rovodev.detectInstalled()).resolves.toBe(true);
     } finally {
       rmSync(temp, { recursive: true, force: true });
     }
