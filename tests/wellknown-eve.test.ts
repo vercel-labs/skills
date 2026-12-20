@@ -120,18 +120,35 @@ describe('well-known Eve subagents', () => {
     expect(existsSync(location('research'))).toBe(false);
   });
 
-  it('keeps locked subagents when an update restores only to an allowed agent', async () => {
+  it('keeps locked subagents across a restricted restore and the next update', async () => {
     await install({ subagent: ['research'] });
     await rm(dirname(location('research')), { recursive: true });
+
+    for (const version of ['v2', 'v3']) {
+      remoteContent = content + version;
+      await updateProjectSkills({ yes: true, config: { agents: { include: ['codex'] } } });
+
+      expect(await readFile(join(project, '.agents/skills/remote-eve/SKILL.md'), 'utf8')).toBe(
+        remoteContent
+      );
+      expect(existsSync(location('research'))).toBe(false);
+      expect((await readLocalLock(project)).skills['remote-eve']?.subagents).toEqual(['research']);
+    }
+  });
+
+  it('refreshes only existing subagents alongside a shared install when Eve is excluded', async () => {
+    await install({ agent: ['codex', 'eve'], copy: false, subagent: ['research', 'writing'] });
+    await rm(dirname(location('writing')), { recursive: true });
     remoteContent += 'v2\n';
 
-    await updateProjectSkills({ yes: true, config: { agents: { include: ['codex'] } } });
+    await updateProjectSkills({ yes: true, config: { agents: { exclude: ['eve'] } } });
 
-    expect(await readFile(join(project, '.agents/skills/remote-eve/SKILL.md'), 'utf8')).toBe(
-      remoteContent
-    );
-    expect(existsSync(location('research'))).toBe(false);
-    expect((await readLocalLock(project)).skills['remote-eve']?.subagents).toEqual(['research']);
+    expect(await readFile(location('research'), 'utf8')).toBe(remoteContent);
+    expect(existsSync(location('writing'))).toBe(false);
+    expect((await readLocalLock(project)).skills['remote-eve']?.subagents).toEqual([
+      'research',
+      'writing',
+    ]);
   });
 
   it('records only Eve targets that installed successfully', async () => {

@@ -462,6 +462,14 @@ function placementResolver(global: boolean, agentsConfig?: AgentsConfig): Placem
     };
 
     if (name !== undefined) {
+      // Locked subagents can be missing even when a sibling copy is being refreshed.
+      const refreshTargets = (targets: InstallTarget[]) =>
+        targets.filter(
+          ({ agent, subagent }) =>
+            !createMissingAgentRoot(agent) ||
+            isAllowed(agent) ||
+            (projectRoot && hasOwnCanonicalSkill(name, agent, subagent, projectRoot))
+        );
       if (installMode !== 'copy' && hasCanonicalInstall(name, global, projectRoot)) {
         const extraOwnAgents =
           projectRoot !== undefined
@@ -475,13 +483,18 @@ function placementResolver(global: boolean, agentsConfig?: AgentsConfig): Placem
           toTargets([UNIVERSAL_AGENT_ID, ...extraOwnAgents]),
           'symlink'
         );
-        return { global, targets, mode: 'symlink', createMissingAgentRoot };
+        return {
+          global,
+          targets: refreshTargets(targets),
+          mode: 'symlink',
+          createMissingAgentRoot,
+        };
       }
       // Refresh copy-mode installs in place.
       const subagentTargets = hasSubagents
         ? filterProjectTargets(toTargets(subagentAgents), 'copy')
         : undefined;
-      const targets = existingCopies(name, global, subagentTargets, projectRoot);
+      const targets = refreshTargets(existingCopies(name, global, subagentTargets, projectRoot));
       if (targets.length > 0) {
         return { global, targets, mode: 'copy', createMissingAgentRoot };
       }
@@ -1056,11 +1069,8 @@ export async function processWellKnownUpdates(
             installMode: item.installMode,
           });
         } else {
-          // A restore to other agents must keep the project's locked subagent targets.
-          if (
-            item.subagents?.length &&
-            !placement.targets.some(({ agent }) => agents[agent].subagents)
-          ) {
+          // A restricted update can refresh only a subset of the locked subagents.
+          if (item.subagents?.length) {
             for (const installed of outcome.installed) installed.subagents = item.subagents;
           }
           await recordProjectLock(source, outcome.installed, undefined, {
