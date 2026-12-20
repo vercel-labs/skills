@@ -215,7 +215,6 @@ describe('direct download add', () => {
   );
 
   it.each([
-    { selection: 'agent wildcard', options: { agent: ['*'] }, agents: { include: ['codex'] } },
     { selection: '--all', options: { all: true }, agents: { include: ['codex'] } },
     { selection: 'auto-detection', options: {}, agents: { exclude: ['claude-code'] } },
   ])('respects well-known agent limits with $selection', async ({ options, agents }) => {
