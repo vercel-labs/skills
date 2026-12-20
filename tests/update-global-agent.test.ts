@@ -18,7 +18,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installSkills } from '../src/index.ts';
 import { updateGlobalSkills } from '../src/commands/update/update.ts';
 import { addSkillToLock, getSkillFromLock } from '../src/lock/global.ts';
-import { getGitTreeHash } from '../src/sources/git.ts';
+import { computeSkillFolderHash } from '../src/skills/hash.ts';
+import * as gitSource from '../src/sources/git.ts';
 import { createTestHomeEnvironment, runCliAsync } from '../src/utils/test-utils.ts';
 
 function skillContent(version: string): string {
@@ -155,16 +156,69 @@ describe('global update agent selection', () => {
   );
 });
 
-describe('global GitHub submodule updates', () => {
+describe('global GitHub updates', () => {
   let root = '';
 
   afterEach(() => {
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
     vi.unstubAllEnvs();
     if (root) {
       rmSync(root, { recursive: true, force: true });
       root = '';
     }
+  });
+
+  async function lockContentHash(content: string) {
+    root = mkdtempSync(join(tmpdir(), 'skills-global-hash-'));
+    const home = join(root, 'home');
+    for (const [key, value] of Object.entries(createTestHomeEnvironment(home))) {
+      vi.stubEnv(key, value);
+    }
+    const catalog = join(root, 'catalog');
+    const folder = 'skills/scope-skill';
+    const installed = join(home, '.agents', folder);
+    mkdirSync(installed, { recursive: true });
+    writeFileSync(join(installed, 'SKILL.md'), content);
+    await addSkillToLock('scope-skill', {
+      source: 'example/catalog',
+      sourceUrl: 'https://github.com/example/catalog.git',
+      sourceType: 'github',
+      skillPath: `${folder}/SKILL.md`,
+      skillFolderHash: await computeSkillFolderHash(installed),
+    });
+    vi.spyOn(gitSource, 'cloneRepo').mockResolvedValue(catalog);
+    mkdirSync(join(catalog, folder), { recursive: true });
+    const file = join(catalog, folder, 'SKILL.md');
+    writeFileSync(file, content);
+    return { catalog, file };
+  }
+
+  it.skipIf(process.platform === 'win32')(
+    'keeps the locked folder when the root aliases its SKILL.md',
+    async () => {
+      const { catalog, file } = await lockContentHash(skillContent('v1'));
+      symlinkSync(file, join(catalog, 'SKILL.md'));
+
+      const reportOutdated = vi.fn();
+      const result = await updateGlobalSkills({ yes: true, reportOutdated });
+      expect(result).toMatchObject({ checkedCount: 1, failCount: 0 });
+      expect(reportOutdated).not.toHaveBeenCalled();
+    }
+  );
+
+  it('reports changes to explicitly installed internal skills', async () => {
+    vi.stubEnv('INSTALL_INTERNAL_SKILLS', '0');
+    const content = skillContent('v1').replace(
+      'description:',
+      'metadata:\n  internal: true\ndescription:'
+    );
+    const { file } = await lockContentHash(content);
+    writeFileSync(file, content.replace('v1', 'v2'));
+
+    const reportOutdated = vi.fn();
+    await updateGlobalSkills({ yes: true, reportOutdated });
+    expect(reportOutdated).toHaveBeenCalledWith('scope-skill');
   });
 
   it('updates to the catalog pin rather than the tip of the submodule', async () => {
@@ -286,15 +340,15 @@ describe('global GitHub submodule updates', () => {
     expect(await updateGlobalSkills(options)).toMatchObject({ successCount: 0, failCount: 0 });
 
     // Exercise submodule-root, unsafe-path, mismatched-pin, and uninitialized-submodule guards.
-    expect(await getGitTreeHash(catalog, `${submodule}/SKILL.md`)).toBe(
+    expect(await gitSource.getGitTreeHash(catalog, `${submodule}/SKILL.md`)).toBe(
       git(pack, 'rev-parse', `${v2}^{tree}`)
     );
-    expect(await getGitTreeHash(catalog, '../scope-skill/SKILL.md')).toBeNull();
+    expect(await gitSource.getGitTreeHash(catalog, '../scope-skill/SKILL.md')).toBeNull();
     git(join(catalog, submodule), 'fetch', '-q', 'origin', 'main');
     git(join(catalog, submodule), 'checkout', '-q', v3);
-    expect(await getGitTreeHash(catalog, `${submodule}/scope-skill/SKILL.md`)).toBeNull();
+    expect(await gitSource.getGitTreeHash(catalog, `${submodule}/scope-skill/SKILL.md`)).toBeNull();
     rmSync(join(catalog, submodule, '.git'), { recursive: true, force: true });
-    expect(await getGitTreeHash(catalog, `${submodule}/scope-skill/SKILL.md`)).toBeNull();
+    expect(await gitSource.getGitTreeHash(catalog, `${submodule}/scope-skill/SKILL.md`)).toBeNull();
   });
 
   it('keeps the Git object hash for a symlinked skill folder outside submodules', async () => {
@@ -312,7 +366,7 @@ describe('global GitHub submodule updates', () => {
     git('add', '.');
     git('commit', '-qm', 'Add skills');
 
-    expect(await getGitTreeHash(root, 'linked-skill/SKILL.md')).toBe(
+    expect(await gitSource.getGitTreeHash(root, 'linked-skill/SKILL.md')).toBe(
       git('rev-parse', 'HEAD:linked-skill')
     );
   });

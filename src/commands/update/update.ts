@@ -175,6 +175,10 @@ type RecordDownloadUpdate = (
 const COMMIT_SHA_RE = /^[0-9a-f]{40}$/i;
 const MAX_NEW_SKILL_NAMES = 5;
 
+function hasContentHash(entry: AnyLockEntry): boolean {
+  return 'skillFolderHash' in entry && /^[0-9a-f]{64}$/i.test(entry.skillFolderHash);
+}
+
 function logDim(message: string): void {
   console.log(`${DIM}${message}${RESET}`);
 }
@@ -1420,7 +1424,8 @@ async function handleNewGitSkills(
 /** Discover clone skills plus locked folders deeper than the default walk so current skills are not misread as relocated. */
 async function discoverCloneSkills(
   tempDir: string,
-  lockedPaths: Array<string | undefined>
+  lockedPaths: Array<string | undefined>,
+  checkLockedPaths: boolean
 ): Promise<{ skills: Skill[]; locations: DiscoveredSkillLocation[] }> {
   const skills = await discoverSkills(tempDir, undefined, {
     fullDepth: true,
@@ -1432,7 +1437,29 @@ async function discoverCloneSkills(
   const contained = skills.filter((skill) =>
     isSkillWithin(realRoot, skill.path, skill.skillMdFile)
   );
-  return { skills: contained, locations: cloneSkillLocations(tempDir, contained) };
+  const locations = cloneSkillLocations(tempDir, contained);
+  if (checkLockedPaths) {
+    // Discovery hides internal skills and deduplicates symlinks. An explicit lock can name either.
+    const found = new Set(locations.map(({ skillPath }) => skillPath));
+    for (const path of lockedPaths) {
+      if (!path) continue;
+      const skillPath = normalizeSkillPath(path);
+      if (found.has(skillPath) || basename(skillPath).toLowerCase() !== 'skill.md') continue;
+      const file = join(tempDir, skillPath);
+      if (
+        !isSubpathSafe(tempDir, skillPath) ||
+        !isSkillWithin(realRoot, dirname(file), basename(file))
+      )
+        continue;
+      const skill = await parseSkillMd(file, { includeInternal: true });
+      if (skill) {
+        contained.push(skill);
+        locations.push({ name: skill.name, skillPath });
+        found.add(skillPath);
+      }
+    }
+  }
+  return { skills: contained, locations };
 }
 
 async function findRestorableProjectSkill(
@@ -1945,20 +1972,18 @@ async function updateScopeSkills(
 
   const groups = [...groupBy(gitItems, (item) => sourceKeyOf(item.entry)).values()].map((items) => {
     const firstEntry = items[0]!.entry;
-    const allLockedForSource = Object.entries(currentLocks)
-      .filter(([, entry]) => sourceKeyOf(entry) === sourceKeyOf(firstEntry))
-      .map(([name]) => name);
+    const sourceLocks = Object.entries(currentLocks).filter(
+      ([, entry]) => sourceKeyOf(entry) === sourceKeyOf(firstEntry)
+    );
     const checkGitHub = isGlobal && !options.discover && firstEntry.sourceType === 'github';
-    // GitHub adds without a tree store SHA-256 content hashes, which need the shared clone.
-    const cloneForContentHash =
-      checkGitHub &&
-      items.some(({ entry }) => /^[0-9a-f]{64}$/i.test((entry as SkillLockEntry).skillFolderHash));
     return {
       items,
-      allLockedForSource,
+      allLockedForSource: sourceLocks.map(([name]) => name),
       cloneSource: isGlobal ? null : buildLocalCloneSource(firstEntry),
-      useTreeApi: checkGitHub && !cloneForContentHash,
-      cloneForContentHash,
+      // GitHub adds without a tree store SHA-256 content hashes, which need the shared clone.
+      useTreeApi: checkGitHub && !items.some(({ entry }) => hasContentHash(entry)),
+      // A named check can fall back to the same clone even if it selects only the root.
+      hasContentLocks: checkGitHub && sourceLocks.some(([, entry]) => hasContentHash(entry)),
     };
   });
 
@@ -2020,7 +2045,7 @@ async function updateScopeSkills(
   let upToDateCount = downloadResult.upToDateCount;
   let printedSourceNotice = false;
 
-  for (const [index, { items, allLockedForSource, cloneForContentHash }] of groups.entries()) {
+  for (const [index, { items, allLockedForSource, hasContentLocks }] of groups.entries()) {
     const checkout = checkouts[index]!;
     if (checkout.kind === 'unchanged') {
       upToDateCount += items.length;
@@ -2079,7 +2104,8 @@ async function updateScopeSkills(
           ? { skills: locked, locations: cloneSkillLocations(tempDir, locked) }
           : await discoverCloneSkills(
               tempDir,
-              allLockedForSource.map((name) => currentLocks[name]?.skillPath)
+              allLockedForSource.map((name) => currentLocks[name]?.skillPath),
+              hasContentLocks
             );
 
         const resolution = await checkAndPromptForDeletions(
@@ -2140,7 +2166,7 @@ async function updateScopeSkills(
               : await computeSkillFolderHash(join(tempDir, dirname(skillPath)));
             // Mixed groups can have a root skill locked to the Trees API's commit SHA.
             if (
-              cloneForContentHash &&
+              hasContentLocks &&
               usesGitTreeHash &&
               skillPath.toLowerCase() === 'skill.md' &&
               latestHash !== entry.skillFolderHash

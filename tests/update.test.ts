@@ -454,6 +454,15 @@ describe('Update Cleanup Unit Tests', () => {
         'skill-b',
         expect.objectContaining({ skillFolderHash: changed })
       );
+
+      // A named check falls back to Git when the API goes down again.
+      const lock = await skillLock.readSkillLock();
+      lock.skills.root!.skillFolderHash = nextCommit;
+      vi.mocked(blob.fetchRepoTree).mockResolvedValueOnce(null);
+      vi.mocked(git.getHeadCommit).mockResolvedValueOnce(nextCommit);
+      const named = await updateGlobalSkills({ yes: true, skills: ['root'], reportOutdated });
+      expect(named).toMatchObject({ checkedCount: 1, failCount: 0 });
+      expect(reportOutdated).not.toHaveBeenCalled();
     });
 
     it('checks a private GitHub update by cloning when authenticated API access is unavailable', async () => {
