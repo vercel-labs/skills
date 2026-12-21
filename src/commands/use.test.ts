@@ -3,6 +3,7 @@ import { EventEmitter } from 'events';
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
+import { pathToFileURL } from 'url';
 import * as tar from 'tar';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runCli } from '../utils/test-utils.ts';
@@ -55,6 +56,21 @@ describe('use command', () => {
       expect(multiple.errors.map((e) => e.message)).toEqual([
         'skills use --agent accepts exactly one agent.',
       ]);
+    });
+
+    it('normalizes valid 40-char --sha and rejects invalid or duplicate values', () => {
+      const sha = '0123456789ABCDEF0123456789abcdef01234567';
+      const ok = parseUseOptions(['owner/repo@demo', '--sha', sha]);
+      expect(ok.errors).toEqual([]);
+      expect(ok.options.sha).toBe(sha.toLowerCase());
+
+      const bad = parseUseOptions(['owner/repo@demo', '--sha', 'deadbeef']);
+      expect(bad.errors.map((e) => e.message)).toEqual([
+        '--sha must be a full 40-character hexadecimal commit SHA',
+      ]);
+
+      const dup = parseUseOptions(['owner/repo@demo', '--sha', sha, '--sha', sha]);
+      expect(dup.errors.map((e) => e.message)).toEqual(['Only one --sha value can be provided']);
     });
   });
 
@@ -273,6 +289,52 @@ describe('use command', () => {
       expect(result.exitCode).toBe(0);
       expect(result.stderr).toBe('');
       expect(result.stdout).toContain('Local dotted repo instructions.');
+    });
+
+    it('loads the pinned commit SHA with --sha and rejects non-git sources', () => {
+      const repoDir = join(testDir, 'sha-use-repo');
+      const gitConfig = join(testDir, 'sha-use.gitconfig');
+      const fakeRemote = 'https://git.example.com/acme/sha-use.git';
+      const gitEnv: NodeJS.ProcessEnv = {
+        ...process.env,
+        GIT_CONFIG_GLOBAL: gitConfig,
+        GIT_CONFIG_NOSYSTEM: '1',
+        GIT_AUTHOR_NAME: 'skills-test',
+        GIT_AUTHOR_EMAIL: 'skills-test@example.com',
+        GIT_COMMITTER_NAME: 'skills-test',
+        GIT_COMMITTER_EMAIL: 'skills-test@example.com',
+      };
+      writeFileSync(
+        gitConfig,
+        `[url "${pathToFileURL(repoDir).href}"]\n  insteadOf = ${fakeRemote}\n`
+      );
+      mkdirSync(repoDir, { recursive: true });
+      execFileSync('git', ['-C', repoDir, 'init', '-q'], { env: gitEnv });
+      writeSkill(join(repoDir, 'skills', 'demo'), 'demo', 'Commit v1 instructions.');
+      execFileSync('git', ['-C', repoDir, 'add', '.'], { env: gitEnv });
+      execFileSync('git', ['-C', repoDir, 'commit', '-q', '-m', 'v1'], { env: gitEnv });
+      const commit1 = execFileSync('git', ['-C', repoDir, 'rev-parse', 'HEAD'], {
+        encoding: 'utf8',
+        env: gitEnv,
+      }).trim();
+
+      writeSkill(join(repoDir, 'skills', 'demo'), 'demo', 'Commit v2 instructions.');
+      execFileSync('git', ['-C', repoDir, 'add', '.'], { env: gitEnv });
+      execFileSync('git', ['-C', repoDir, 'commit', '-q', '-m', 'v2'], { env: gitEnv });
+
+      const env = {
+        GIT_CONFIG_GLOBAL: gitConfig,
+        GIT_CONFIG_NOSYSTEM: '1',
+        DISABLE_TELEMETRY: '1',
+      };
+      const result = runCli(['use', fakeRemote, '--skill', 'demo', '--sha', commit1], testDir, env);
+      expect(result.exitCode).toBe(0);
+      expect(result.stdout).toContain('Commit v1 instructions.');
+      expect(result.stdout).not.toContain('Commit v2 instructions.');
+
+      const nonGit = runCli(['use', repoDir, '--skill', 'demo', '--sha', commit1], testDir, env);
+      expect(nonGit.exitCode).toBe(1);
+      expect(`${nonGit.stdout}${nonGit.stderr}`).toContain('used only with git sources');
     });
   });
 });

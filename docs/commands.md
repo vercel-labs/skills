@@ -20,6 +20,7 @@ npx skills add vercel-labs/agent-skills
 
 # Pin a tag or full commit SHA (skill names use the same @ form)
 npx skills add owner/repo@v1.2.3 --skill my-skill
+npx skills add owner/repo@my-skill --sha 0123456789abcdef0123456789abcdef01234567
 
 # Full GitHub URL or direct skill path
 npx skills add https://github.com/vercel-labs/agent-skills
@@ -65,6 +66,7 @@ For GitHub tree lookups, `skills` tries anonymous API calls, then `GITHUB_TOKEN`
 | `-l, --list` | List available skills without installing |
 | `--copy` | Copy files instead of symlinking to agent directories |
 | `--rename <name>` | Install the one selected skill under a new name (see [Renaming a skill](#renaming-a-skill)) |
+| `--sha <sha>` | Pin a full 40-character commit SHA (git sources only; verified against `HEAD`, never falls back to default branch) |
 | `-y, --yes` | Skip confirmation prompts |
 | `--all` | Install all skills to all agents without prompts |
 | `-q, --quiet` | Suppress informational output |
@@ -136,6 +138,7 @@ Generate a prompt for one skill, or launch a supported coding agent with it:
 ```bash
 npx skills use vercel-labs/agent-skills@web-design-guidelines | claude
 npx skills use vercel-labs/agent-skills --skill web-design-guidelines --agent claude-code
+npx skills use vercel-labs/agent-skills@web-design-guidelines --sha 0123456789abcdef0123456789abcdef01234567
 ```
 
 `skills use` resolves sources like `skills add`, writes the skill files to a temporary directory, and prints the prompt to stdout unless you pass `--agent` (which starts that agent with the prompt).

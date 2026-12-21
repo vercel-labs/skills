@@ -85,6 +85,7 @@ export interface AddOptions {
   subagent?: string[];
   json?: boolean;
   rename?: string;
+  sha?: string;
   quiet?: boolean;
   bypassAudit?: boolean;
   audit?: boolean;
@@ -272,8 +273,22 @@ export async function runAdd(args: string[], inputOptions: AddOptions = {}): Pro
     let notionLabel: string | null = null;
     let notionDownloads: pipeline.DownloadRoot[] | undefined;
 
+    if (options.sha !== undefined) {
+      const shaError = pipeline.validateShaOption(options.sha);
+      if (shaError) await failAndExit(shaError);
+      options.sha = options.sha.toLowerCase();
+    }
+
     const notionPageId = parseNotionSkillUrl(source);
     if (isNotionSource(source) || notionPageId) {
+      if (options.sha !== undefined) {
+        await failAndExit(
+          diagnostics.SKILLS_INVALID_OPTION_VALUE({
+            option: '--sha',
+            expected: 'used only with git sources',
+          })
+        );
+      }
       const prepared = notionPageId
         ? await prepareNotionSkillSource(notionPageId)
         : await prepareNotionPackSource(options);
@@ -292,6 +307,14 @@ export async function runAdd(args: string[], inputOptions: AddOptions = {}): Pro
     const spinner = jsonMode ? silentSpinner : p.spinner();
     spinner.start('Parsing source…');
     let parsed = parseAddSource(effectiveSource);
+    if (options.sha !== undefined) {
+      try {
+        parsed = pipeline.applyExactSha(parsed, options.sha);
+      } catch (shaError) {
+        spinner.stop(pc.red('Invalid --sha option'));
+        await failAndExit(shaError);
+      }
+    }
     let directDownload = parsed.type === 'download' || notionLabel !== null;
 
     const baseSource = parsed.type === 'local' ? parsed.localPath! : parsed.url;
@@ -351,6 +374,7 @@ export async function runAdd(args: string[], inputOptions: AddOptions = {}): Pro
       {
         includeInternal,
         fullDepth: options.fullDepth,
+        exactSha: options.sha !== undefined,
         requestedSkills: options.skill,
         cliSkillPatterns: true,
         reportRateLimit: true,
@@ -866,6 +890,7 @@ const ADD_OPTIONS = {
   symlink: { type: 'boolean' },
   subagent: { type: 'list', value: 'a subagent name' },
   rename: { type: 'string', value: 'a skill name' },
+  sha: { type: 'string', value: 'a 40-character commit SHA', single: true },
   'bypass-audit': { type: 'boolean' },
   audit: { type: 'boolean' },
   gitignore: { type: 'boolean' },
@@ -932,6 +957,12 @@ export function parseAddOptions(args: string[]): {
     const error = pipeline.validateRename(rename);
     if (error) errors.push(error);
     else options.rename = rename;
+  }
+
+  if (values.sha !== undefined) {
+    const error = pipeline.validateShaOption(values.sha);
+    if (error) errors.push(error);
+    else options.sha = values.sha.toLowerCase();
   }
 
   const metadata = values.metadata?.at(-1);

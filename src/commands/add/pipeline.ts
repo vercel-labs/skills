@@ -12,6 +12,7 @@ import {
   fetchSubmodules,
   getGitTreeHash,
   getHeadCommit,
+  isCommitSha,
   listCloneLinks,
   listMappedSubmodulePaths,
   type SubmodulesPolicy,
@@ -297,6 +298,7 @@ export async function resolveSkills(
     selectBlobSkills?: (candidates: Skill[]) => Skill[];
     includeDuplicateNames?: boolean;
     submodules?: SubmodulesPolicy;
+    exactSha?: boolean;
     sharedClone?: () => Promise<string>;
     /** Locked SKILL.md paths to read directly instead of walking the repository. */
     skillPaths?: string[];
@@ -426,10 +428,11 @@ export async function resolveSkills(
     if (spinnerAlreadyStarted) spinner.message('Cloning repository…');
     else spinner.start('Cloning repository…');
     const cloneOptions =
-      parsed.subpath || options.submodules
+      parsed.subpath || options.submodules || options.exactSha
         ? {
             ...(parsed.subpath && { subpath: parsed.subpath }),
             ...(options.submodules && { submodules: options.submodules }),
+            ...(options.exactSha && { exactSha: true }),
           }
         : undefined;
     tempDir = options.sharedClone
@@ -458,7 +461,12 @@ export async function resolveSkills(
       downloads = [{ url: parsed.url, rootDir: downloaded.rootDir }];
       spinner.stop(`Downloaded ${downloaded.kind === 'skill-md' ? 'SKILL.md file' : 'archive'}`);
       skills = await discover(downloaded.rootDir, 'Discovering skills...');
-    } else if (parsed.type === 'github' && !options.fullDepth && !options.skillPaths) {
+    } else if (
+      parsed.type === 'github' &&
+      !options.fullDepth &&
+      !options.skillPaths &&
+      !options.exactSha
+    ) {
       // Try blob fast path for eligible GitHub repos/owners (skip with --full-depth).
       let attemptedBlobInstall = false;
       const ownerRepo = getOwnerRepo(parsed);
@@ -560,6 +568,35 @@ export function sourceSkillName(skill: Skill): string {
 
 export function lockedSourceName(skill: Skill): { skillName?: string } {
   return skill.renamedFrom ? { skillName: skill.renamedFrom } : {};
+}
+
+/** Validate `--sha` as a full 40-character hexadecimal commit SHA. */
+export function validateShaOption(sha: string, option = '--sha'): Diagnostic | null {
+  if (isCommitSha(sha)) return null;
+  return diagnostics.SKILLS_INVALID_OPTION_VALUE({
+    option,
+    expected: 'a full 40-character hexadecimal commit SHA',
+  });
+}
+
+/** Pin a parsed git source to an exact 40-char commit SHA, rejecting non-git sources and conflicting refs. */
+export function applyExactSha(parsed: ParsedSource, sha: string, option = '--sha'): ParsedSource {
+  const invalid = validateShaOption(sha, option);
+  if (invalid) throw invalid;
+  if (parsed.type !== 'github' && parsed.type !== 'gitlab' && parsed.type !== 'git') {
+    throw diagnostics.SKILLS_INVALID_OPTION_VALUE({
+      option,
+      expected: 'used only with git sources',
+    });
+  }
+  const normalized = sha.toLowerCase();
+  if (parsed.ref && parsed.ref.toLowerCase() !== normalized) {
+    throw diagnostics.SKILLS_INVALID_OPTION_VALUE({
+      option,
+      expected: `not combined with a different ref in the source (${parsed.ref})`,
+    });
+  }
+  return { ...parsed, ref: normalized };
 }
 
 /** Validate `--rename` as a safe folder name (lowercase, digits, `.`, `_`, `-`). */

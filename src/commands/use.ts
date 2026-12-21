@@ -19,10 +19,12 @@ import { downloadSource } from '../sources/download.ts';
 import { confirmFlaggedSkill, findFlaggedAudits } from '../security/audit.ts';
 import type { SkillsConfig } from '../api/types.ts';
 import { wellKnownProvider, type WellKnownFileContent } from '../sources/wellknown.ts';
+import { applyExactSha, validateShaOption } from './add/pipeline.ts';
 
 export interface UseOptions {
   skill?: string;
   agent?: string[];
+  sha?: string;
   fullDepth?: boolean;
   bypassAudit?: boolean;
   audit?: boolean;
@@ -90,6 +92,7 @@ const USE_OPTIONS = {
   'no-config': { type: 'boolean' },
   skill: { type: 'string', short: 's', value: 'a skill name', single: true },
   agent: { type: 'list', short: 'a', value: 'an agent name' },
+  sha: { type: 'string', value: 'a 40-character commit SHA', single: true },
 } as const;
 
 const defaultSpawn: AgentSpawn = (command, args) =>
@@ -110,6 +113,7 @@ Generate a prompt for using one skill without installing it.
 Options:
   -s, --skill <skill>   Select the skill to use
   -a, --agent <agent>   Start one supported agent interactively (${getUseSupportedAgents().join(', ')})
+  --sha <sha>           Pin a full 40-character commit SHA (git sources only)
   --full-depth          Search nested directories like skills add --full-depth
   --bypass-audit        Skip skills.sh security audit checks
   -h, --help            Show this help message
@@ -133,6 +137,12 @@ export function parseUseOptions(args: string[]): ParseUseOptionsResult {
     skill: values.skill,
     agent: values.agent,
   };
+
+  if (values.sha !== undefined) {
+    const error = validateShaOption(values.sha);
+    if (error) errors.push(error);
+    else options.sha = values.sha.toLowerCase();
+  }
 
   if (options.agent && options.agent.length > 0) {
     const validAgents = Object.keys(agents);
@@ -246,7 +256,11 @@ async function resolveUseSkill(
   registerTempDir: (dir: string) => void,
   useAgent?: AgentType
 ): Promise<UseSkill | null> {
-  const parsed = parseAddSource(source);
+  const exactSha = options.sha !== undefined;
+  let parsed = parseAddSource(source);
+  if (options.sha !== undefined) {
+    parsed = applyExactSha(parsed, options.sha);
+  }
   const { skillFilter, type, url, localPath, subpath, ref } = parsed;
 
   if (skillFilter && options.skill && skillFilter.toLowerCase() !== options.skill.toLowerCase()) {
@@ -321,7 +335,7 @@ async function resolveUseSkill(
     }
     skills = await discover(localPath!, subpath);
   } else {
-    const ownerRepo = type === 'github' && !fullDepth ? getOwnerRepo(parsed) : null;
+    const ownerRepo = type === 'github' && !fullDepth && !exactSha ? getOwnerRepo(parsed) : null;
     const owner = ownerRepo?.split('/')[0]?.toLowerCase();
     if (ownerRepo && owner && BLOB_ALLOWED_OWNERS.includes(owner)) {
       blobResult = await tryBlobInstall(ownerRepo, {
@@ -336,7 +350,9 @@ async function resolveUseSkill(
     if (blobResult) {
       skills = blobResult.skills;
     } else {
-      const clonedDir = await cloneRepo(url, ref);
+      const clonedDir = exactSha
+        ? await cloneRepo(url, ref, { exactSha: true })
+        : await cloneRepo(url, ref);
       registerTempDir(clonedDir);
       await fetchSubmodules(clonedDir);
       skills = await discover(clonedDir, subpath);

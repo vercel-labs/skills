@@ -818,10 +818,26 @@ async function cloneOrFetchSha(
   }
 }
 
+async function cloneExactSha(
+  url: string,
+  sha: string,
+  tempDir: string,
+  extraEnv?: NodeJS.ProcessEnv
+): Promise<void> {
+  await cloneAtSha(url, sha, tempDir, extraEnv);
+  const checkedOut = await getHeadCommit(tempDir);
+  if (!checkedOut || checkedOut.toLowerCase() !== sha.toLowerCase()) {
+    throw diagnostics.SKILLS_GIT_CLONE_FAILED({
+      url,
+      detail: `Expected commit ${sha.toLowerCase()}, checked out ${checkedOut ?? 'unknown'}`,
+    });
+  }
+}
+
 export async function cloneRepo(
   url: string,
   ref?: string,
-  options?: { subpath?: string; submodules?: SubmodulesPolicy }
+  options?: { subpath?: string; submodules?: SubmodulesPolicy; exactSha?: boolean }
 ): Promise<string> {
   const tempDir = await cloneIntoTempDir(url, ref, options);
   await markClone(tempDir);
@@ -831,7 +847,7 @@ export async function cloneRepo(
 async function cloneIntoTempDir(
   url: string,
   ref?: string,
-  options?: { subpath?: string; submodules?: SubmodulesPolicy }
+  options?: { subpath?: string; submodules?: SubmodulesPolicy; exactSha?: boolean }
 ): Promise<string> {
   if (/^ext::/i.test(url)) {
     throw diagnostics.SKILLS_UNSUPPORTED_GIT_TRANSPORT({ transport: 'ext' });
@@ -840,23 +856,32 @@ async function cloneIntoTempDir(
   assertSafeGitArg(url, 'URL', url);
   if (ref !== undefined) assertSafeGitArg(ref, 'ref', url);
 
+  const exactSha = options?.exactSha === true;
+  if (exactSha && (!ref || !isCommitSha(ref))) {
+    throw diagnostics.SKILLS_GIT_CLONE_FAILED({ url, detail: 'Refusing unsafe git ref' });
+  }
+
   const tempDir = await mkdtemp(join(tmpdir(), 'skills-'));
   const tokenAuth = resolveTokenAuth(url);
-  const sparseSubpath = normalizeSparseSubpath(options?.subpath);
+  const sparseSubpath = exactSha ? null : normalizeSparseSubpath(options?.subpath);
   if (sparseSubpath && (await trySparseClone(url, tempDir, sparseSubpath, ref, tokenAuth?.env))) {
     recordCloneContext(tempDir, url, options?.submodules, tokenAuth?.env);
     return tempDir;
   }
 
   const cloneOptions = ref ? ['--depth', '1', '--branch', ref, '--'] : ['--depth', '1', '--'];
-  const refCanBeSha = !!ref && isCommitSha(ref);
+  const refCanBeSha = !exactSha && !!ref && isCommitSha(ref);
   const repo = parseGitHubRepoUrl(url);
 
   try {
-    await createGitClient({
-      ...tokenAuth?.env,
-      GIT_ALLOW_PROTOCOL: TOP_LEVEL_GIT_PROTOCOLS,
-    }).clone(url, tempDir, cloneOptions);
+    if (exactSha) {
+      await cloneExactSha(url, ref!, tempDir, tokenAuth?.env);
+    } else {
+      await createGitClient({
+        ...tokenAuth?.env,
+        GIT_ALLOW_PROTOCOL: TOP_LEVEL_GIT_PROTOCOLS,
+      }).clone(url, tempDir, cloneOptions);
+    }
     recordCloneContext(tempDir, url, options?.submodules, tokenAuth?.env);
     return tempDir;
   } catch (cloneError) {
@@ -892,9 +917,13 @@ async function cloneIntoTempDir(
     if (isAuthError && tokenAuth) {
       try {
         await resetTempDir(tempDir);
-        await cloneOrFetchSha(url, ref, tempDir, cloneOptions, refCanBeSha, {
-          GIT_ALLOW_PROTOCOL: TOP_LEVEL_GIT_PROTOCOLS,
-        });
+        if (exactSha) {
+          await cloneExactSha(url, ref!, tempDir);
+        } else {
+          await cloneOrFetchSha(url, ref, tempDir, cloneOptions, refCanBeSha, {
+            GIT_ALLOW_PROTOCOL: TOP_LEVEL_GIT_PROTOCOLS,
+          });
+        }
         recordCloneContext(tempDir, url, options?.submodules);
         return tempDir;
       } catch {
@@ -903,20 +932,26 @@ async function cloneIntoTempDir(
     }
 
     if (isAuthError && repo && isGitHubHttpsCloneUrl(url)) {
-      try {
-        await resetTempDir(tempDir);
-        if (await tryGhClone(repo, tempDir, ref)) {
-          recordCloneContext(tempDir, url, options?.submodules);
-          return tempDir;
+      if (!exactSha) {
+        try {
+          await resetTempDir(tempDir);
+          if (await tryGhClone(repo, tempDir, ref)) {
+            recordCloneContext(tempDir, url, options?.submodules);
+            return tempDir;
+          }
+        } catch {
+          // Fall through to SSH retry.
         }
-      } catch {
-        // Fall through to SSH retry.
       }
 
       try {
         await resetTempDir(tempDir);
         const sshEnv = nonInteractiveSshEnv();
-        await cloneOrFetchSha(repo.sshUrl, ref, tempDir, cloneOptions, refCanBeSha, sshEnv);
+        if (exactSha) {
+          await cloneExactSha(repo.sshUrl, ref!, tempDir, sshEnv);
+        } else {
+          await cloneOrFetchSha(repo.sshUrl, ref, tempDir, cloneOptions, refCanBeSha, sshEnv);
+        }
         recordCloneContext(tempDir, repo.sshUrl, options?.submodules, sshEnv);
         return tempDir;
       } catch {

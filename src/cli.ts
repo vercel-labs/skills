@@ -195,6 +195,7 @@ ${BOLD}Add Options:${RESET}
   --copy                 Copy files instead of symlinking to agent directories
   --symlink              Symlink to agent directories (overrides mode: copy)
   --rename <name>        Install the one selected skill under a new name
+  --sha <sha>            Pin a full 40-character commit SHA (git sources only)
   --metadata <json>      Attach valid JSON to the install telemetry event
   --subagent <names>     Install to Eve subagents (use 'root' for the root agent)
   --all                  Shorthand for --skill '*' --agent '*' -y
@@ -214,6 +215,7 @@ ${BOLD}Add Options:${RESET}
 ${BOLD}Use Options:${RESET}
   -s, --skill <skill>    Specify the skill to use
   -a, --agent <agent>    Start one supported agent interactively
+  --sha <sha>            Pin a full 40-character commit SHA (git sources only)
   --full-depth           Search all subdirectories even when a root SKILL.md exists
   --bypass-audit         Skip skills.sh security audit checks
 

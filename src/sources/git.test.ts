@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { devNull, tmpdir } from 'os';
 import { join, resolve } from 'path';
 import { pathToFileURL } from 'url';
@@ -1453,6 +1453,69 @@ describe('git clone fallbacks', () => {
         { encoding: 'utf8', env: gitEnv }
       ).trim();
       expect(remoteUrl).toBe(fakeRemote);
+    });
+
+    it('fetches exact commit SHA and rejects a spoofed 40-char branch when exactSha is true', async () => {
+      const { execFile: realExecFile, execFileSync } =
+        await vi.importActual<typeof import('child_process')>('child_process');
+      const { simpleGit: realSimpleGit } =
+        await vi.importActual<typeof import('simple-git')>('simple-git');
+      execFileMock.mockImplementation((...args: Parameters<typeof realExecFile>) =>
+        realExecFile(...args)
+      );
+      simpleGitMock.mockImplementation((...args: Parameters<typeof realSimpleGit>) =>
+        realSimpleGit(...args)
+      );
+
+      await expect(
+        cloneRepo('https://github.com/acme/demo.git', 'deadbeef', { exactSha: true })
+      ).rejects.toThrow(/Refusing unsafe git ref/);
+
+      const fixtureRoot = mkdtempSync(join(tmpdir(), 'skills-exact-sha-real-'));
+      createdDirs.push(fixtureRoot);
+      const sourceDir = join(fixtureRoot, 'repo');
+      mkdirSync(sourceDir);
+      const gitEnv: NodeJS.ProcessEnv = {
+        ...process.env,
+        GIT_CONFIG_GLOBAL: join(fixtureRoot, 'global.gitconfig'),
+        GIT_CONFIG_NOSYSTEM: '1',
+        GIT_AUTHOR_NAME: 'skills-test',
+        GIT_AUTHOR_EMAIL: 'skills-test@example.com',
+        GIT_COMMITTER_NAME: 'skills-test',
+        GIT_COMMITTER_EMAIL: 'skills-test@example.com',
+      };
+      const fakeRemote = 'https://github.com/acme/sha-pin.git';
+      writeFileSync(
+        join(fixtureRoot, 'global.gitconfig'),
+        `[url "${pathToFileURL(sourceDir).href}"]\n  insteadOf = ${fakeRemote}\n`
+      );
+      execFileSync('git', ['-C', sourceDir, 'init', '-q'], { env: gitEnv });
+      writeFileSync(join(sourceDir, 'SKILL.md'), '---\nname: demo\ndescription: v1\n---\n# v1\n');
+      execFileSync('git', ['-C', sourceDir, 'add', 'SKILL.md'], { env: gitEnv });
+      execFileSync('git', ['-C', sourceDir, 'commit', '-q', '-m', 'v1'], { env: gitEnv });
+      const commit1 = execFileSync('git', ['-C', sourceDir, 'rev-parse', 'HEAD'], {
+        encoding: 'utf8',
+        env: gitEnv,
+      }).trim();
+
+      writeFileSync(join(sourceDir, 'SKILL.md'), '---\nname: demo\ndescription: v2\n---\n# v2\n');
+      execFileSync('git', ['-C', sourceDir, 'add', 'SKILL.md'], { env: gitEnv });
+      execFileSync('git', ['-C', sourceDir, 'commit', '-q', '-m', 'v2'], { env: gitEnv });
+      // Spoof branches named after commit1 and a fake 40-char SHA, both pointing to commit2.
+      const fakeSha = 'f'.repeat(40);
+      execFileSync('git', ['-C', sourceDir, 'branch', commit1, 'HEAD'], { env: gitEnv });
+      execFileSync('git', ['-C', sourceDir, 'branch', fakeSha, 'HEAD'], { env: gitEnv });
+
+      vi.stubEnv('GIT_CONFIG_GLOBAL', join(fixtureRoot, 'global.gitconfig'));
+      vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1');
+
+      const cloneDir = await cloneRepo(fakeRemote, commit1, { exactSha: true });
+      createdDirs.push(cloneDir);
+      expect(readFileSync(join(cloneDir, 'SKILL.md'), 'utf8')).toContain('# v1');
+
+      await expect(cloneRepo(fakeRemote, fakeSha, { exactSha: true })).rejects.toThrow(
+        new RegExp(`(not our ref|Expected commit) ${fakeSha}`)
+      );
     });
   });
 

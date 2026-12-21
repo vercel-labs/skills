@@ -2,6 +2,7 @@ import { execFileSync } from 'child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join, resolve } from 'path';
+import { pathToFileURL } from 'url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { agents } from '../../agents/definitions.ts';
 import { isInternalSkill, matchSkillExclusions } from '../../skills/discovery.ts';
@@ -1157,6 +1158,102 @@ describe('parseAddOptions', () => {
 
     expect(result.options.metadata).toBeUndefined();
     expect(result.errors.map((e) => e.message)).toEqual(['--metadata must be valid JSON']);
+  });
+
+  it('normalizes valid 40-char --sha and rejects invalid or duplicate values', () => {
+    const sha = '0123456789ABCDEF0123456789abcdef01234567';
+    const ok = parseAddOptions(['owner/repo@my-skill', '--sha', sha]);
+    expect(ok.errors).toEqual([]);
+    expect(ok.options.sha).toBe(sha.toLowerCase());
+
+    for (const bad of ['abc1234', 'main', 'z'.repeat(40)]) {
+      const res = parseAddOptions(['owner/repo', '--sha', bad]);
+      expect(res.options.sha).toBeUndefined();
+      expect(res.errors.map((e) => e.message)).toEqual([
+        '--sha must be a full 40-character hexadecimal commit SHA',
+      ]);
+    }
+
+    const dup = parseAddOptions(['owner/repo', '--sha', sha, '--sha', sha]);
+    expect(dup.errors.map((e) => e.message)).toEqual(['Only one --sha value can be provided']);
+  });
+});
+
+describe('add command --sha', () => {
+  it('installs the exact pinned commit SHA and rejects non-git or conflicting ref sources', () => {
+    const testDir = join(tmpdir(), `skills-add-sha-test-${Date.now()}`);
+    const repoDir = join(testDir, 'repo');
+    const projectDir = join(testDir, 'project');
+    const gitConfig = join(testDir, 'global.gitconfig');
+    mkdirSync(join(repoDir, 'skills', 'demo'), { recursive: true });
+    mkdirSync(projectDir, { recursive: true });
+
+    try {
+      const fakeRemote = 'https://git.example.com/acme/sha-add.git';
+      const gitEnv: NodeJS.ProcessEnv = {
+        ...process.env,
+        GIT_CONFIG_GLOBAL: gitConfig,
+        GIT_CONFIG_NOSYSTEM: '1',
+        GIT_AUTHOR_NAME: 'skills-test',
+        GIT_AUTHOR_EMAIL: 'skills-test@example.com',
+        GIT_COMMITTER_NAME: 'skills-test',
+        GIT_COMMITTER_EMAIL: 'skills-test@example.com',
+      };
+      writeFileSync(
+        gitConfig,
+        `[url "${pathToFileURL(repoDir).href}"]\n  insteadOf = ${fakeRemote}\n`
+      );
+      execFileSync('git', ['-C', repoDir, 'init', '-q'], { env: gitEnv });
+      writeFileSync(
+        join(repoDir, 'skills', 'demo', 'SKILL.md'),
+        '---\nname: demo\ndescription: v1\n---\n# v1\n'
+      );
+      execFileSync('git', ['-C', repoDir, 'add', '.'], { env: gitEnv });
+      execFileSync('git', ['-C', repoDir, 'commit', '-q', '-m', 'v1'], { env: gitEnv });
+      const commit1 = execFileSync('git', ['-C', repoDir, 'rev-parse', 'HEAD'], {
+        encoding: 'utf8',
+        env: gitEnv,
+      }).trim();
+
+      writeFileSync(
+        join(repoDir, 'skills', 'demo', 'SKILL.md'),
+        '---\nname: demo\ndescription: v2\n---\n# v2\n'
+      );
+      execFileSync('git', ['-C', repoDir, 'add', '.'], { env: gitEnv });
+      execFileSync('git', ['-C', repoDir, 'commit', '-q', '-m', 'v2'], { env: gitEnv });
+
+      const env = {
+        GIT_CONFIG_GLOBAL: gitConfig,
+        GIT_CONFIG_NOSYSTEM: '1',
+        DISABLE_TELEMETRY: '1',
+      };
+      const installed = runCli(
+        ['add', fakeRemote, '--skill', 'demo', '--sha', commit1, '-a', 'universal', '-y'],
+        projectDir,
+        env
+      );
+      expect(installed.exitCode).toBe(0);
+      expect(
+        readFileSync(join(projectDir, '.agents', 'skills', 'demo', 'SKILL.md'), 'utf8')
+      ).toContain('# v1');
+      const lock = JSON.parse(readFileSync(join(projectDir, 'skills-lock.json'), 'utf8'));
+      expect(lock.skills.demo.commit).toBe(commit1);
+      expect(lock.skills.demo.ref).toBe(commit1);
+
+      const nonGit = runCli(['add', repoDir, '--sha', commit1, '-y'], projectDir, env);
+      expect(nonGit.exitCode).toBe(1);
+      expect(`${nonGit.stdout}${nonGit.stderr}`).toContain('used only with git sources');
+
+      const conflict = runCli(
+        ['add', `${fakeRemote}#main`, '--sha', commit1, '-y'],
+        projectDir,
+        env
+      );
+      expect(conflict.exitCode).toBe(1);
+      expect(`${conflict.stdout}${conflict.stderr}`).toContain('not combined with a different ref');
+    } finally {
+      rmSync(testDir, { recursive: true, force: true });
+    }
   });
 });
 
