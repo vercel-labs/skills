@@ -648,20 +648,50 @@ describe('Update Cleanup Unit Tests', () => {
         vi.mocked(blob.getSkillFolderHashFromTree).mockReset();
       });
 
-      it('fails in JSON instead of prompting without -y, and keeps --json off check', async () => {
+      it('reports failed skills and non-interactive errors in JSON, and keeps --json off check', async () => {
         const log = vi.spyOn(console, 'log').mockImplementation(() => {});
-        vi.spyOn(console, 'error').mockImplementation(() => {});
+        const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+        try {
+          await runUpdate(['--json']);
 
-        await runUpdate(['--json']);
+          expect(p.select).not.toHaveBeenCalled();
+          expect(JSON.parse(String(log.mock.calls.at(-1)?.[0]))).toEqual([
+            {
+              status: 'failed',
+              error: 'The --json flag requires --yes to run non-interactively.',
+            },
+          ]);
+          expect(process.exitCode).toBe(1);
 
-        expect(p.select).not.toHaveBeenCalled();
-        expect(JSON.parse(String(log.mock.calls.at(-1)?.[0]))).toEqual([
-          { status: 'failed', error: 'The --json flag requires --yes to run non-interactively.' },
-        ]);
-        expect(process.exitCode).toBe(1);
-        await expect(runUpdate(['--json', '-y'], 'check')).rejects.toThrow(
-          'Unknown option: --json'
-        );
+          process.exitCode = undefined;
+          vi.mocked(skillLock.readSkillLock).mockResolvedValue({
+            version: 3,
+            skills: { 'skill-a': checked },
+          });
+          vi.mocked(blob.fetchRepoTree).mockResolvedValue(null);
+          vi.mocked(git.cloneRepo).mockRejectedValue('offline');
+
+          await runUpdate(['-g', '-y', '--json']);
+
+          expect(JSON.parse(String(log.mock.calls.at(-1)?.[0]))).toEqual([
+            {
+              name: 'skill-a',
+              scope: 'global',
+              source: 'owner/repo',
+              status: 'failed',
+              hash: null,
+              error: 'Failed to check skills from owner/repo',
+            },
+          ]);
+          expect(process.exitCode).toBe(1);
+
+          await expect(runUpdate(['--json', '-y'], 'check')).rejects.toThrow(
+            'Unknown option: --json'
+          );
+        } finally {
+          log.mockRestore();
+          err.mockRestore();
+        }
       });
 
       it.each(

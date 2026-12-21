@@ -215,6 +215,16 @@ async function runRemove(
     failAndExit(diagnostics.SKILLS_REMOVE_ALL_WITH_NAMES({ example: namedSkills[0]! }), json);
   }
 
+  if (json && options.quiet) {
+    failAndExit(
+      diagnostics.SKILLS_INVALID_OPTION_VALUE({
+        option: '--quiet',
+        expected: 'used without --json',
+      }),
+      json
+    );
+  }
+
   // --json never prompts: it needs the skills to remove and confirmation up front.
   if (json && !options.yes) {
     failAndExit('The --json flag requires --yes (or --all) to run non-interactively.', json);

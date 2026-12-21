@@ -7,6 +7,7 @@ import {
   logInfo,
   errorOutro,
   silentSpinner,
+  startJsonOutput,
   diagnosticDetail,
   securityNote,
   agentDetectedNote,
@@ -120,28 +121,7 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
 
   // JSON mode: reserve stdout for one JSON array; route progress/errors to stderr.
   const jsonResults: Array<Record<string, unknown>> = [];
-  const originalStdoutWrite = process.stdout.write;
-  let stdoutSuppressed = false;
-  let jsonEmitted = false;
-
-  if (jsonMode) {
-    process.stdout.write = process.stderr.write.bind(process.stderr) as typeof process.stdout.write;
-    stdoutSuppressed = true;
-  }
-
-  const restoreStdout = () => {
-    if (stdoutSuppressed) {
-      process.stdout.write = originalStdoutWrite;
-      stdoutSuppressed = false;
-    }
-  };
-
-  const emitJson = () => {
-    if (!jsonMode || jsonEmitted) return;
-    jsonEmitted = true;
-    restoreStdout();
-    console.log(JSON.stringify(jsonResults, null, 2));
-  };
+  const emitJson = jsonMode ? startJsonOutput(jsonResults) : () => {};
 
   /** Emit one JSON array and exit in json mode (typed as `never` for TS control-flow narrowing). */
   const exitJson: (code: number, errorText?: string) => never = (code, errorText) => {
@@ -154,9 +134,6 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
     }
     process.exit(code);
   };
-
-  // Safety net so nested exit paths still emit one JSON array.
-  if (jsonMode) process.once('exit', emitJson);
 
   const failAndExit = async (error: unknown, useOutro = false): Promise<never> => {
     if (useOutro) errorOutro(pc.red(formatError(error)));
@@ -754,8 +731,7 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
     const fallbackMessage = error instanceof Error ? error.message : 'Unknown error occurred';
     exitJson(1, isCloneError ? `Failed to clone repository\n${error.message}` : fallbackMessage);
   } finally {
-    if (jsonMode) process.removeListener('exit', emitJson);
-    restoreStdout();
+    emitJson();
     await pipeline.cleanup(tempDir);
   }
 }

@@ -145,7 +145,7 @@ This is a test skill.
       expect(existsSync(join(skillsDir, 'skill-two'))).toBe(true);
     });
 
-    it('prints one JSON array of removed and missing skills with --json', () => {
+    it('prints one JSON array of removed, missing, and skipped skills with --json', () => {
       writeProjectLock(['skill-one']);
 
       const result = runCli(['remove', 'skill-one', 'no-such-skill', '--json', '-y'], testDir);
@@ -172,21 +172,59 @@ This is a test skill.
       ]);
       expect(existsSync(join(skillsDir, 'skill-one'))).toBe(false);
       expect(readProjectLockKeys()).toEqual([]);
+
+      const allResult = runCli(['remove', '--all', '--json'], testDir);
+      expect(allResult.exitCode).toBe(0);
+      expect(JSON.parse(allResult.stdout)).toEqual([
+        {
+          name: 'skill-three',
+          status: 'skipped',
+          reason: 'Not recorded in the lock file',
+          code: 'SKILLS_REMOVE_UNTRACKED_SKIPPED',
+        },
+        {
+          name: 'skill-two',
+          status: 'skipped',
+          reason: 'Not recorded in the lock file',
+          code: 'SKILLS_REMOVE_UNTRACKED_SKIPPED',
+        },
+      ]);
+      expect(existsSync(join(skillsDir, 'skill-two'))).toBe(true);
+      expect(existsSync(join(skillsDir, 'skill-three'))).toBe(true);
     });
 
-    it('fails in JSON instead of prompting when --json lacks -y or skill names', () => {
-      for (const args of [['skill-one'], ['-y']]) {
+    it('fails in JSON for missing -y, missing skill names, or --quiet with --json', () => {
+      for (const [args, expected] of [
+        [
+          ['skill-one'],
+          {
+            status: 'failed',
+            error: 'The --json flag requires --yes (or --all) to run non-interactively.',
+          },
+        ],
+        [
+          ['-y'],
+          {
+            status: 'failed',
+            error: 'The --json flag requires skill names or --all.',
+          },
+        ],
+        [
+          ['skill-one', '-q'],
+          {
+            status: 'failed',
+            error: '--quiet must be used without --json',
+            code: 'SKILLS_INVALID_OPTION_VALUE',
+          },
+        ],
+      ] as const) {
         const result = runCli(['remove', ...args, '--json'], testDir);
 
         expect(result.exitCode).toBe(1);
-        expect(JSON.parse(result.stdout)).toEqual([
-          {
-            status: 'failed',
-            error: args.includes('-y')
-              ? 'The --json flag requires skill names or --all.'
-              : 'The --json flag requires --yes (or --all) to run non-interactively.',
-          },
-        ]);
+        expect(JSON.parse(result.stdout)).toEqual([expected]);
+        if ('code' in expected) {
+          expect(result.stderr).toContain(expected.code);
+        }
       }
       expect(existsSync(join(skillsDir, 'skill-one'))).toBe(true);
     });
