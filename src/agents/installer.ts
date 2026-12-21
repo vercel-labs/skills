@@ -662,7 +662,7 @@ export function getCanonicalPath(
 type SkillFile = readonly [path: string, content: string | Uint8Array];
 
 /** Write in-memory skill files into `targetDir`, skipping escaping paths. */
-async function writeSkillFiles(
+export async function writeSkillFiles(
   targetDir: string,
   files: Iterable<SkillFile>,
   agentType: AgentType,
