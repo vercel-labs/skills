@@ -8,7 +8,7 @@ import { getSkillsShSearchDirs } from '../sources/skills-sh.ts';
 import type { Skill } from '../types.ts';
 import { DEFAULT_SKILL_CONTAINER_DEPTH } from '../utils/constants.ts';
 import { parseFrontmatterAsync } from './frontmatter-fast.ts';
-import { appendPluginName, getPluginGroupings, getPluginSkillPaths } from './plugin-manifest.ts';
+import { getPluginGroupings, getPluginSkillPaths } from './plugin-manifest.ts';
 import { sanitizeMetadata, stripTerminalEscapes } from './sanitize.ts';
 
 // Skipped in skill containers; omits `build`/`dist` since they can be category names (`skills/build/<skill>`).
@@ -402,6 +402,7 @@ export async function discoverSkills(
   const skills: Skill[] = [];
   // Kept skill per name; a later skill with the same name only adds its plugin groups.
   const keptByName = new Map<string, Skill>();
+  const keptPluginNames = new Map<Skill, Set<string>>();
   const parsedSkillPaths = new Set<string>();
   const readDirEntries = createDirEntriesReader();
 
@@ -461,8 +462,28 @@ export async function discoverSkills(
 
   const lockedSkillNames = new Set(lockedNamesList.map(normalizeSkillName));
 
+  const addPluginNames = (target: Skill, sourcePath: string): void => {
+    const extra = pluginGroupings.get(resolve(sourcePath));
+    if (!extra?.length) return;
+    let names = keptPluginNames.get(target);
+    if (!names) {
+      names = new Set<string>();
+      keptPluginNames.set(target, names);
+    }
+    for (const pluginName of extra) {
+      names.add(pluginName);
+    }
+  };
+
+  const finalizeSkills = (): Skill[] => {
+    for (const [skill, names] of keptPluginNames) {
+      skill.pluginNames = [...names];
+    }
+    return skills;
+  };
+
   const addSkill = (skill: Skill): void => {
-    assignPluginNames(skill, pluginGroupings);
+    addPluginNames(skill, skill.path);
     skills.push(skill);
     keptByName.set(skill.name, skill);
   };
@@ -472,9 +493,7 @@ export async function discoverSkills(
     if (options?.includeDuplicateNames) return false;
     const kept = keptByName.get(skill.name);
     if (!kept) return false;
-    for (const pluginName of pluginGroupings.get(resolve(skill.path)) ?? []) {
-      appendPluginName((kept.pluginNames ??= []), pluginName);
-    }
+    addPluginNames(kept, skill.path);
     return true;
   };
 
@@ -488,7 +507,7 @@ export async function discoverSkills(
     if (skill && !isInstalledProjectSkill(skill)) {
       addSkill(skill);
       if (!options?.fullDepth) {
-        return skills;
+        return finalizeSkills();
       }
     }
   }
@@ -588,7 +607,7 @@ export async function discoverSkills(
     }
   }
 
-  return skills;
+  return finalizeSkills();
 }
 
 /**

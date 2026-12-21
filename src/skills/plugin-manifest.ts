@@ -87,14 +87,9 @@ export async function getPluginSkillPaths(basePath: string): Promise<string[]> {
   return searchDirs;
 }
 
-/** Add a plugin name to a skill's group list unless it is already there. */
-export function appendPluginName(names: string[], pluginName: string): void {
-  if (!names.includes(pluginName)) names.push(pluginName);
-}
-
 /** Map skill directory paths to the names of every plugin listing them, in manifest order. */
 export async function getPluginGroupings(basePath: string): Promise<Map<string, string[]>> {
-  const groupings = new Map<string, string[]>();
+  const groupingSets = new Map<string, Set<string>>();
   await forEachLocalPlugin(basePath, (pluginBase, plugin) => {
     if (typeof plugin.name !== 'string' || !plugin.name || !plugin.skills?.length) return;
     // Store terminal-safe plugin names once a valid local skill path exists.
@@ -108,11 +103,18 @@ export async function getPluginGroupings(basePath: string): Promise<Map<string, 
           if (!name) return;
         }
         const key = resolve(skillDir);
-        const names = groupings.get(key) ?? [];
-        appendPluginName(names, name);
-        groupings.set(key, names);
+        let names = groupingSets.get(key);
+        if (!names) {
+          names = new Set<string>();
+          groupingSets.set(key, names);
+        }
+        names.add(name);
       }
     }
   });
+  const groupings = new Map<string, string[]>();
+  for (const [key, names] of groupingSets) {
+    groupings.set(key, [...names]);
+  }
   return groupings;
 }
