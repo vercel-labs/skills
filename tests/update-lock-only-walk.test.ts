@@ -275,6 +275,7 @@ describe('project update reads locked skill paths', () => {
     const skillPath = 'skills/alpha/SKILL.md';
     const installed = join(project, '.agents', skillPath);
     const v1 = '---\nname: alpha\ndescription: alpha\nmetadata: {internal: true}\n---\nv1\n';
+    writeFileSync(join(repo, '.gitattributes'), `${skillPath} text eol=lf\n`);
     writeFileSync(join(repo, skillPath), v1);
     commitRepo('make alpha internal');
     expect(runCli(['add', repoUrl, '-s', 'alpha', '-a', 'universal', '-y'], project).exitCode).toBe(
