@@ -107,6 +107,36 @@ describe('global skill lock', () => {
     expect(warnSpy).toHaveBeenCalledTimes(2);
   });
 
+  it('rejects a lock whose skills field is an array instead of dropping new entries', async () => {
+    const content = JSON.stringify({ version: 3, skills: [] });
+    await writeFile(lockPath, content);
+
+    await expect(addSkillToLock('gamma', entry)).rejects.toMatchObject({
+      code: 'SKILLS_INVALID_GLOBAL_LOCK',
+    });
+    expect(await readFile(lockPath, 'utf-8')).toBe(content);
+  });
+
+  it('rejects a lock with a null entry instead of crashing', async () => {
+    await writeFile(lockPath, JSON.stringify({ version: 2, skills: { alpha: null } }));
+
+    await expect(readSkillLock()).rejects.toMatchObject({
+      code: 'SKILLS_INVALID_GLOBAL_LOCK',
+      message: expect.stringContaining('skill entry "alpha" is not an object'),
+    });
+  });
+
+  it('keeps control characters from the lock out of the error message', async () => {
+    await writeFile(
+      lockPath,
+      JSON.stringify({ version: 3, skills: { 'alpha\nnext line\u001b[31m': null } })
+    );
+
+    const error = await readSkillLock().catch((caught: unknown) => caught);
+    expect(error).toMatchObject({ code: 'SKILLS_INVALID_GLOBAL_LOCK' });
+    expect((error as Error).message).toContain('skill entry "alpha next line" is not an object');
+  });
+
   it('keeps every entry when skills are added concurrently', async () => {
     const names = Array.from({ length: 8 }, (_, i) => `skill-${i}`);
 

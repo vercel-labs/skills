@@ -1,6 +1,7 @@
 import { existsSync } from 'fs';
 import * as p from '@clack/prompts';
 import { pc } from '../ui/color.ts';
+import { isInClackFlow, withClackWarnings } from '../ui/prompts.ts';
 import { getLockedSkillState, readLocalLock } from '../lock/local.ts';
 import { fetchSources, installFromSource, projectPlacement, renameSkill } from './add/pipeline.ts';
 import { verifyCliArgs } from './args.ts';
@@ -116,6 +117,9 @@ export async function runInstallFromLock(
   config?: SkillsConfig,
   parsedOptions?: InstallFromLockOptions
 ): Promise<void> {
+  if (!isInClackFlow()) {
+    return withClackWarnings(() => runInstallFromLock(args, config, parsedOptions));
+  }
   const cwd = process.cwd();
   const installOptions = parsedOptions ?? parseInstallOptions(args).options;
   const frozen = installOptions.frozenLockfile ?? isCI();
@@ -272,7 +276,7 @@ export async function runInstallFromLock(
     const selectRenamedSkills = async (found: Skill[]) =>
       found.flatMap((skill) =>
         (group.installNames.get(skill.name.toLowerCase()) ?? [skill.name]).map((name) =>
-          name.toLowerCase() === skill.name.toLowerCase() ? skill : renameSkill(skill, name)
+          renameSkill(skill, name)
         )
       );
 

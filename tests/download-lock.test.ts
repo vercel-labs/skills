@@ -149,14 +149,18 @@ describe('direct downloads in the lock', () => {
     const signed = `${SKILL_URL}?x-amz-signature=secret`;
     served.set(signed, skillMd('alpha'));
     const warnings: string[] = [];
-    vi.spyOn(console, 'warn').mockImplementation((...args) => void warnings.push(args.join(' ')));
+    vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
+      warnings.push(String(chunk));
+      return true;
+    });
 
     await add(signed);
 
+    const warningText = warnings.join('');
     expect(installed('alpha')).toContain('# alpha');
     expect(existsSync(join(project, 'skills-lock.json'))).toBe(false);
-    expect(warnings.join('\n')).toContain('Not recording alpha in the lock file');
-    expect(warnings.join('\n')).not.toContain('x-amz-signature');
+    expect(warningText).toContain('Not recording alpha in the lock file');
+    expect(warningText).not.toContain('x-amz-signature');
   });
 
   it('locks a global download by its folder hash', async () => {

@@ -255,6 +255,16 @@ const baseDiagnostics = defineDiagnostics({
         url: p.url,
       }),
     },
+    SKILLS_AUDIT_BLOCKED: {
+      why: (p: { skills: string[]; url: string }) =>
+        `Blocked due to critical security audit findings on skills.sh: ${p.skills.map(sanitizeMetadata).join(', ')}`,
+      fix: (p: { url: string }) =>
+        `Review the findings at ${p.url}. Re-run with --bypass-audit (or --yes on add/update) to proceed anyway.`,
+      data: (p: { skills: string[]; url: string }) => ({
+        skills: p.skills,
+        url: p.url,
+      }),
+    },
     SKILLS_AUDIT_SKIPPED: {
       why: (p: { source: string }) =>
         `Skipped security assessments for ${p.source}: GitHub did not confirm it is public, often because of a rate limit`,
@@ -592,6 +602,10 @@ export const configDiagnostics = defineDiagnostics({
       why: (p: { path: string }) => `Config file already exists: ${p.path}`,
       fix: 'Edit it with `skills config edit` or pass `--force` to overwrite.',
     },
+    SKILLS_CONFIG_LOCK_BUSY: {
+      why: (p: { path: string }) =>
+        `Timed out waiting for ${p.path}: another skills process is updating the config file. If none is running, delete the file, then retry.`,
+    },
   },
 });
 
@@ -649,9 +663,6 @@ export function warn(warning: Diagnostic<unknown>): void {
 }
 
 /** Route `warn()` calls inside `fn` to `handler` (or discard when omitted). */
-export function withWarnings<T>(
-  handler: WarningHandler | undefined,
-  fn: () => Promise<T>
-): Promise<T> {
+export function withWarnings<T>(handler: WarningHandler | undefined, fn: () => T): T {
   return handlers.run(handler ?? (() => {}), fn);
 }

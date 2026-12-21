@@ -774,6 +774,36 @@ describe('git sources', { timeout: 30000 }, () => {
     }
   });
 
+  it('defers tempDir cleanup when handle.dispose() is called during an in-flight install', async () => {
+    const repo = gitRepo(source);
+    const handle = await api.resolveSource(repo.url, { cwd });
+    let disposePromise: Promise<void> | undefined;
+    let secondInstallPromise: Promise<unknown> | undefined;
+
+    const result = await api.installSkills(handle, {
+      cwd,
+      agents: ['universal'],
+      skills: ['alpha'],
+      onProgress(event) {
+        if (event.type === 'install:start') {
+          disposePromise = handle.dispose();
+          secondInstallPromise = api
+            .installSkills(handle, { cwd, agents: ['universal'], skills: ['alpha'] })
+            .then(
+              () => undefined,
+              (err) => err
+            );
+        }
+      },
+    });
+
+    await disposePromise;
+    const secondInstallError = await secondInstallPromise;
+    expect(result.failed).toEqual([]);
+    expect(result.installed).toMatchObject([{ skill: 'alpha' }]);
+    expect(api.diagnostics.SKILLS_SOURCE_DISPOSED.is(secondInstallError)).toBe(true);
+  });
+
   it('classifies fetch failures and keeps the original error', async () => {
     const repo = gitRepo(source);
     await expectCode(
