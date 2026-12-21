@@ -605,7 +605,7 @@ export async function searchMultiselect<T>(
       }
 
       if (key.name === 'down' || (key.ctrl && key.name === 'n')) {
-        cursor = Math.min(entries.length + cursorOffset - 1, cursor + 1);
+        cursor = Math.max(0, Math.min(entries.length + cursorOffset - 1, cursor + 1));
         render();
         return;
       }

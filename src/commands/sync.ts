@@ -1,6 +1,6 @@
 import * as p from '@clack/prompts';
 import { pc } from '../ui/color.ts';
-import { agentDetectedNote } from '../ui/prompts.ts';
+import { agentDetectedNote, isInClackFlow, withClackWarnings } from '../ui/prompts.ts';
 import { existsSync } from 'fs';
 import { isDeepStrictEqual } from 'node:util';
 import { glob, lstat, readdir, readFile, readlink, realpath, rm } from 'fs/promises';
@@ -694,6 +694,7 @@ function failOnFrozenLock(changes: string[]): boolean {
 }
 
 export async function runSync(_args: string[], options: SyncOptions = {}): Promise<void> {
+  if (!isInClackFlow()) return withClackWarnings(() => runSync(_args, options));
   const cwd = process.cwd();
   const canonicalPathFor = (name: string) => getCanonicalPath(name, { cwd });
   const installPathFor = (name: string, agent: AgentType) => getInstallPath(name, agent, { cwd });

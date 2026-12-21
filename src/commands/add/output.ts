@@ -1,4 +1,11 @@
-import { p, isQuiet, logInfo, diagnosticDetail, confirmationNote } from '../../ui/prompts.ts';
+import {
+  p,
+  isQuiet,
+  isInClackFlow,
+  logInfo,
+  diagnosticDetail,
+  confirmationNote,
+} from '../../ui/prompts.ts';
 import { pc } from '../../ui/color.ts';
 import { basename } from 'path';
 import { formatList, kebabToTitle, shortenPath } from '../../ui/format.ts';
@@ -125,7 +132,7 @@ export function categoryConflictLine(targetName: string, conflict: CategoryConfl
 export function warnCategoryConflicts(conflictsBySkill: CategoryConflictMap): void {
   const allConflicts = [...conflictsBySkill.values()].flatMap((map) => [...map.values()]);
   if (allConflicts.length === 0) return;
-  logInfo();
+  if (!isInClackFlow()) logInfo();
   const uniqueByPath = new Map(allConflicts.map((conflict) => [conflict.path, conflict]));
   for (const conflict of uniqueByPath.values()) {
     warn(diagnostics.SKILLS_CATEGORY_DIR_CONFLICT(conflict));

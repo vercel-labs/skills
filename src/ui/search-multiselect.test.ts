@@ -109,6 +109,22 @@ describe('searchMultiselect with groups and search', () => {
     await expect(prompt).resolves.toBe(cancelSymbol);
     write.mockRestore();
   });
+
+  it('clamps cursor at 0 when pressing down on an empty filter result', async () => {
+    const write = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    const prompt = startPrompt({ selectAll: false });
+
+    typeText('zzzz');
+    press('down');
+    press('down');
+    // Clearing the filter keeps the cursor at row 0 (Engineering group) rather than -1.
+    for (let i = 0; i < 4; i++) press('backspace');
+    press('space');
+    press('return');
+
+    await expect(prompt).resolves.toEqual(['ask-matt', 'tdd']);
+    write.mockRestore();
+  });
 });
 
 describe('searchMultiselect keyboard navigation', () => {

@@ -599,5 +599,21 @@ describe('config system', () => {
         expect(getWellKnownMaxIndexBytes()).toBe(DEFAULT_MAX_INDEX_BYTES);
       }
     });
+
+    it('preserves every key across concurrent setConfigValue calls', async () => {
+      const localPath = getLocalConfigPath(cwd);
+      await Promise.all([
+        setConfigValue(localPath, 'mode', ['copy'], { scope: 'local' }),
+        setConfigValue(localPath, 'lockfile', ['false'], { scope: 'local' }),
+        setConfigValue(localPath, 'fullDepth', ['true'], { scope: 'local' }),
+        setConfigValue(localPath, 'duplicates', ['error'], { scope: 'local' }),
+      ]);
+
+      const loaded = await loadConfigLayers({ cwd, processEnv: env, onWarning: () => {} });
+      expect(loaded.config.mode).toBe('copy');
+      expect(loaded.config.lockfile).toBe(false);
+      expect(loaded.config.fullDepth).toBe(true);
+      expect(loaded.config.duplicates).toBe('error');
+    });
   });
 });

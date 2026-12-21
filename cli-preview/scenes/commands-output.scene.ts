@@ -3,9 +3,10 @@ import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { runConfig } from '../../src/commands/config.ts';
 import { runList } from '../../src/commands/list.ts';
-import { diagnostics, formatError } from '../../src/diagnostics.ts';
+import { diagnostics, formatError, warn } from '../../src/diagnostics.ts';
 import { computeSkillFolderHash, writeLocalLock } from '../../src/lock/local.ts';
-import { BOLD, DIM, RESET } from '../../src/ui/color.ts';
+import { BOLD, DIM, pc, RESET } from '../../src/ui/color.ts';
+import { errorOutro, p, withClackWarnings } from '../../src/ui/prompts.ts';
 import { captureConsole, normalizeOutput, withIsolatedWorkspace } from '../harness.ts';
 import type { PreviewScene } from '../types.ts';
 
@@ -195,6 +196,52 @@ export const commandOutputScenes: readonly PreviewScene[] = [
           if (index > 0) console.log();
           console.log(formatError(diag));
         });
+      }),
+  },
+  {
+    id: 'commands/diagnostics-clack-flow',
+    group: 'commands',
+    title: 'Diagnostics in Clack Flow',
+    description:
+      'Real `withClackWarnings`, `p.log.error`, and multiline `errorOutro` keeping `╰▶ fix:` lines aligned inside Clack’s `│` gutter.',
+    columns: 100,
+    render: () =>
+      captureConsole(() => {
+        p.intro(pc.bgCyan(pc.black(' skills ')));
+        p.log.step('Source: vercel-labs/agent-skills');
+        withClackWarnings(() => {
+          warn(
+            diagnostics.SKILLS_CATEGORY_DIR_CONFLICT({
+              path: '.claude/skills/frontend',
+              skills: ['react-perf', 'tailwind-audit'],
+            })
+          );
+          warn(
+            diagnostics.SKILLS_DOWNLOAD_NOT_LOCKED({
+              url: 'https://downloads.example.com/skills/alpha.md',
+              skills: ['alpha'],
+            })
+          );
+        });
+        p.log.error(
+          formatError(
+            diagnostics.SKILLS_GIT_AUTH_FAILED({
+              url: 'https://github.com/acme/private-skills.git',
+              sshUrl: 'git@github.com:acme/private-skills.git',
+              host: 'github.com',
+            })
+          )
+        );
+        errorOutro(
+          pc.red(
+            formatError(
+              diagnostics.SKILLS_INVALID_AGENTS({
+                invalid: ['claud'],
+                valid: ['claude-code', 'codex', 'cursor'],
+              })
+            )
+          )
+        );
       }),
   },
 ];

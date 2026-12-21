@@ -1,10 +1,12 @@
 import {
   p,
   isQuiet,
+  isInClackFlow,
   logInfo,
   silentSpinner,
   startJsonOutput,
   withQuietOutput,
+  withClackWarnings,
   diagnosticDetail,
   confirmationLines,
   agentDetectedNote,
@@ -105,6 +107,17 @@ export function resolveSkillsToRemove(
   lockKeys: string[] = [],
   sourceByKey: Record<string, string | undefined> = {}
 ): string[] {
+  const lockKeySet = new Set(lockKeys);
+  const folderNameSet = new Set(folderNames);
+  const keysBySource = new Map<string, string[]>();
+  for (const key of lockKeys) {
+    const source = sourceByKey[key];
+    if (!source) continue;
+    const list = keysBySource.get(source);
+    if (list) list.push(key);
+    else keysBySource.set(source, [key]);
+  }
+
   const identityBySanitized = new Map<string, string>();
   for (const folder of folderNames) {
     identityBySanitized.set(sanitizeName(folder), folder);
@@ -115,14 +128,22 @@ export function resolveSkillsToRemove(
 
   const matched = new Set<string>();
   for (const name of requested) {
+    if (lockKeySet.has(name)) {
+      matched.add(name);
+      continue;
+    }
+    // Prefer exact lock-source matching before sanitized fallback so sources like "acme/tools"
+    // do not collide with unrelated skills named "acme-tools".
+    if (!folderNameSet.has(name)) {
+      const sourceMatches = keysBySource.get(name);
+      if (sourceMatches) {
+        for (const key of sourceMatches) matched.add(key);
+        continue;
+      }
+    }
     const hit = identityBySanitized.get(sanitizeName(name));
     if (hit) {
       matched.add(hit);
-      continue;
-    }
-    // Fall back to exact lock-source matching when input is not a skill name.
-    for (const key of lockKeys) {
-      if (sourceByKey[key] === name) matched.add(key);
     }
   }
   return Array.from(matched);
@@ -137,6 +158,9 @@ export function findUntrackedSkills(folderNames: string[], lockKeys: string[]): 
 export async function removeCommand(skillNames: string[], options: RemoveOptions): Promise<void> {
   if (options.quiet && !isQuiet()) {
     return withQuietOutput(() => removeCommand(skillNames, options));
+  }
+  if (!isInClackFlow()) {
+    return withClackWarnings(() => removeCommand(skillNames, options));
   }
   if (!options.json) return runRemove(skillNames, options);
 
