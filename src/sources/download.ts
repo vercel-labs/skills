@@ -37,8 +37,9 @@ function resolveLimit(envName: string, optionValue: number | undefined, fallback
     typeof optionValue === 'number' && Number.isInteger(optionValue) && optionValue > 0
       ? optionValue
       : fallback;
-  const envValue = Number.parseInt(process.env[envName] ?? '', 10);
-  return Number.isFinite(envValue) && envValue > 0 ? envValue : defaultValue;
+  const raw = process.env[envName];
+  const parsed = raw !== undefined && /^[0-9]+$/.test(raw) ? Number(raw) : NaN;
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : defaultValue;
 }
 
 function isPathSafe(basePath: string, targetPath: string): boolean {

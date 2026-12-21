@@ -1,0 +1,4 @@
+Install with npx skills add <owner/repo@skill>
+
+acme/team-skills@testing 1.2K installs
+└ https://skills.sh/acme/team-skills/testing

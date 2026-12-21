@@ -142,7 +142,7 @@ export async function openSource(
       description: skill.description,
       ...(skillRelPath !== undefined && { path: skillRelPath }),
       ...(duplicates && { duplicates: Object.freeze(duplicates) }),
-      ...(skill.pluginName && { pluginName: skill.pluginName }),
+      ...(skill.pluginNames?.[0] && { pluginName: skill.pluginNames[0] }),
       ...(skill.metadata && { metadata: Object.freeze({ ...skill.metadata }) }),
     });
   });

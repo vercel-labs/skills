@@ -621,7 +621,7 @@ export async function installToTargets(
         agent: targetDisplayName(target),
         agentType: target.agent,
         ...(target.subagent !== undefined && { subagent: target.subagent }),
-        pluginName: skill.pluginName,
+        pluginName: skill.pluginNames?.[0],
         ...result,
       };
     };
@@ -1289,7 +1289,7 @@ export async function recordGlobalLock(
               ...fields,
               ...lockedSourceName(skill),
               skillFolderHash: await sourceSkillHash(skill),
-              pluginName: skill.pluginName,
+              pluginName: skill.pluginNames?.[0],
               ...installMode,
             },
           };
@@ -1356,7 +1356,7 @@ export async function recordGlobalLock(
             skillPath: skillPathValue,
             ...lockedSourceName(skill),
             skillFolderHash,
-            pluginName: skill.pluginName,
+            pluginName: skill.pluginNames?.[0],
             ...installMode,
           },
         };

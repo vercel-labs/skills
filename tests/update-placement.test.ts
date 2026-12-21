@@ -58,6 +58,25 @@ describe('update placement', () => {
     rmSync(root, { recursive: true, force: true });
   });
 
+  it.each([
+    { rule: 'exclude: [claude-code]', flags: [] },
+    { rule: 'include: [codex]', flags: ['--copy'] },
+  ])('respects $rule when restoring a missing skill', ({ rule, flags }) => {
+    writeFileSync(join(project, 'skills.config.yaml'), `agents:\n  ${rule}\n`);
+    const added = runCli(['add', pathToFileURL(repo).href, '-a', 'codex', '-y', ...flags], project);
+    expect(added.exitCode, added.stderr).toBe(0);
+    rmSync(join(project, '.agents', 'skills', 'alpha'), { recursive: true });
+
+    const updated = runCli(['update', '-p', '-y'], project);
+    expect(updated.exitCode, updated.stderr).toBe(0);
+    expect(skillMd('.agents/skills/alpha')).toContain('v1');
+    const lock = JSON.parse(readFileSync(join(project, 'skills-lock.json'), 'utf8'));
+    expect(lock.skills.alpha).toBeDefined();
+    expect(() => lstatSync(join(project, '.claude', 'skills', 'alpha'))).toThrow(
+      expect.objectContaining({ code: 'ENOENT' })
+    );
+  });
+
   it('refreshes a root-only Eve install alongside Universal without adding other agents', () => {
     mkdirSync(join(project, 'agent'), { recursive: true });
     writeFileSync(join(project, 'package.json'), JSON.stringify({ dependencies: { eve: '1' } }));

@@ -110,9 +110,8 @@ function selectLockedSkills(
   const ambiguous = [...locations.ambiguousSkills];
   const relocated: SkillResolution['relocated'] = [];
 
-  const asLockedName = (skill: Skill, lockKey: string, entry: LocalSkillLockEntry): Skill =>
-    entry.skillName !== undefined ? renameSkill(skill, lockKey) : skill;
-
+  // Bind every selected skill to its lock key so upstream frontmatter cannot
+  // retarget another installed skill (and case-only renames stay preserved).
   for (const [lockKey, skillPath] of locations.resolvedPaths) {
     const entry = entries[lockKey]!;
     const skill = pathToSkill.get(normalizeSkillPath(skillPath));
@@ -120,7 +119,7 @@ function selectLockedSkills(
       missing.push(lockKey);
       continue;
     }
-    selected.push(asLockedName(skill, lockKey, entry));
+    selected.push(renameSkill(skill, lockKey));
     if (entry.skillPath && normalizeSkillPath(entry.skillPath) !== normalizeSkillPath(skillPath)) {
       relocated.push({ name: lockKey, from: entry.skillPath, to: skillPath });
     }
@@ -136,7 +135,7 @@ function selectLockedSkills(
     } else if (matches.length > 1) {
       ambiguous.push(lockKey);
     } else {
-      selected.push(asLockedName(matches[0]!, lockKey, entry));
+      selected.push(renameSkill(matches[0]!, lockKey));
     }
   }
 

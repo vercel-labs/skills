@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { parseSource } from '../../sources/parser.ts';
 import {
   buildGitHubCompareUrl,
   buildLocalUpdateSource,
@@ -30,6 +31,14 @@ describe('update-source', () => {
     expect(matchesUpdateSource(entry, 'https://gitlab.com/group/team/repo/-/tree/other')).toBe(
       false
     );
+  });
+
+  it('preserves a locked ref containing @ without adding a skill filter', () => {
+    const ref = 'release/team@v2';
+    const source = buildUpdateInstallSource({ source: 'owner/repo', sourceType: 'github', ref });
+    const parsed = parseSource(source!);
+    expect(parsed.ref).toBe(ref);
+    expect(parsed.skillFilter).toBeUndefined();
   });
 
   describe('buildLocalUpdateSource', () => {

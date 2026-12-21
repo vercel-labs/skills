@@ -15,6 +15,26 @@ import {
 } from '../src/lock/local.ts';
 
 describe('local-lock', () => {
+  describe('readLocalLock', () => {
+    it.each([
+      ['an array of skills', { version: 2, skills: [] }],
+      ['a null entry', { version: 2, skills: { alpha: null } }],
+      ['an array entry', { version: 1, skills: { alpha: [] } }],
+      ['a string entry', { version: 2, skills: { alpha: 'text' } }],
+      ['a boolean entry', { version: 2, skills: { alpha: false } }],
+    ])('rejects a lock with %s', async (_, lock) => {
+      const dir = await mkdtemp(join(tmpdir(), 'lock-invalid-test-'));
+      try {
+        await writeFile(join(dir, 'skills-lock.json'), JSON.stringify(lock));
+        await expect(readLocalLock(dir)).rejects.toMatchObject({
+          code: 'SKILLS_INVALID_LOCAL_LOCK',
+        });
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
+  });
+
   describe('addSkillToLocalLock', () => {
     it('retains all entries when addSkillToLocalLock runs concurrently', async () => {
       const dir = await mkdtemp(join(tmpdir(), 'lock-test-'));

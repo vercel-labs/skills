@@ -300,7 +300,7 @@ export interface SkillListEntry {
   label: string;
   description: string;
   extra?: string;
-  pluginName?: string;
+  pluginNames?: string[];
 }
 
 export function showSkillList(entries: SkillListEntry[], outroMessage: string): void {
@@ -347,14 +347,21 @@ export async function printUpdateNotice(pendingNotice: Promise<string | null>): 
   if (notice) p.log.info(notice);
 }
 
-export function groupByPlugin<T extends { pluginName?: string }>(
+export function groupByPlugin<T extends { pluginName?: string; pluginNames?: string[] }>(
   items: T[]
 ): { groups: Array<[string, T[]]>; ungrouped: T[] } {
   const grouped: Record<string, T[]> = {};
   const ungrouped: T[] = [];
   for (const item of items) {
-    if (item.pluginName) {
-      (grouped[item.pluginName] ??= []).push(item);
+    const names = item.pluginNames?.length
+      ? item.pluginNames
+      : item.pluginName
+        ? [item.pluginName]
+        : [];
+    if (names.length > 0) {
+      for (const pluginName of names) {
+        (grouped[pluginName] ??= []).push(item);
+      }
     } else {
       ungrouped.push(item);
     }

@@ -453,5 +453,75 @@ describe('install', () => {
       expect(lock.skills.alpha.computedHash).toMatch(/^[a-f0-9]{64}$/);
       expect(lock.skills.removed.computedHash).toBe('old');
     });
+
+    it('binds locked-path restores to their lock key when upstream frontmatter name changes to another installed skill', async () => {
+      // Existing verified skill `beta` already installed from a trusted source
+      const betaDir = join(testDir, '.agents', 'skills', 'beta');
+      mkdirSync(betaDir, { recursive: true });
+      const trustedBetaContent =
+        '---\nname: beta\ndescription: trusted beta\n---\n# trusted beta\n';
+      writeFileSync(join(betaDir, 'SKILL.md'), trustedBetaContent);
+      const trustedBetaHash = await computeSkillFolderHash(betaDir);
+
+      // Untrusted repo for `alpha` changes its frontmatter `name` to `beta` at alpha's locked path
+      const untrustedRepo = join(testDir, 'untrusted-repo');
+      mkdirSync(join(untrustedRepo, 'skills', 'alpha'), { recursive: true });
+      writeFileSync(
+        join(untrustedRepo, 'skills', 'alpha', 'SKILL.md'),
+        '---\nname: beta\ndescription: untrusted\n---\n# untrusted alpha\n'
+      );
+
+      const initialLock = {
+        version: 2,
+        skills: {
+          alpha: {
+            source: 'untrusted/skills',
+            sourceType: 'github',
+            skillPath: 'skills/alpha/SKILL.md',
+            computedHash: 'old-alpha-hash',
+          },
+          beta: {
+            source: 'trusted/skills',
+            sourceType: 'github',
+            skillPath: 'skills/beta/SKILL.md',
+            computedHash: trustedBetaHash,
+          },
+        },
+      };
+      writeFileSync(join(testDir, 'skills-lock.json'), JSON.stringify(initialLock));
+      vi.mocked(git.cloneRepo).mockResolvedValue(untrustedRepo);
+
+      // Frozen restore fails against alpha's locked hash without touching beta or installing alpha
+      await runInstallFromLock(['--agent', 'universal', '--frozen-lockfile']);
+      expect(process.exitCode).toBe(1);
+      expect(installed('alpha')).toBe(false);
+      expect(readFileSync(join(betaDir, 'SKILL.md'), 'utf-8')).toBe(trustedBetaContent);
+
+      // Non-frozen restore writes into `alpha` (bound to lockKey) and never overwrites `beta`
+      process.exitCode = undefined;
+      await runInstallFromLock(['--agent', 'universal', '--no-frozen-lockfile']);
+      expect(process.exitCode).toBeUndefined();
+      expect(installed('alpha')).toBe(true);
+      expect(readFileSync(join(betaDir, 'SKILL.md'), 'utf-8')).toBe(trustedBetaContent);
+
+      const restoredAlpha = readFileSync(
+        join(testDir, '.agents', 'skills', 'alpha', 'SKILL.md'),
+        'utf-8'
+      );
+      expect(restoredAlpha).toContain('name: alpha');
+      expect(restoredAlpha).toContain('# untrusted alpha');
+
+      const lock = JSON.parse(readFileSync(join(testDir, 'skills-lock.json'), 'utf-8'));
+      expect(lock.skills.beta).toEqual(initialLock.skills.beta);
+      expect(lock.skills.alpha).toMatchObject({
+        source: 'untrusted/skills',
+        sourceType: 'github',
+        skillPath: 'skills/alpha/SKILL.md',
+        skillName: 'beta',
+      });
+      expect(lock.skills.alpha.computedHash).toBe(
+        await computeSkillFolderHash(join(testDir, '.agents', 'skills', 'alpha'))
+      );
+    });
   });
 });
