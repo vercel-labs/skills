@@ -653,13 +653,21 @@ export async function searchMultiselect<T>(
       }
 
       if (key.name === 'backspace') {
-        query = query.slice(0, -1);
+        // Remove a whole code point: an astral character takes two UTF-16
+        // units, and slicing a single pair in half corrupts the query.
+        query = [...query].slice(0, -1).join('');
         cursor = 0;
         render();
         return;
       }
 
-      if (searchable && key.sequence && !key.ctrl && !key.meta && key.sequence.length === 1) {
+      if (
+        searchable &&
+        key.sequence &&
+        !key.ctrl &&
+        !key.meta &&
+        !/[\p{Cc}\p{Cs}\p{Zl}\p{Zp}]/u.test(key.sequence)
+      ) {
         query += key.sequence;
         cursor = 0;
         render();
