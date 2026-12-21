@@ -80,6 +80,7 @@ import {
   findFlaggedAudits,
   type FlaggedSkillAudit,
 } from '../../security/audit.ts';
+import { isRunningInAgent } from '../../agents/detect.ts';
 import {
   resolveSkillLocations,
   resolveTreeSkillPath,
@@ -538,16 +539,18 @@ async function installFetchedSkill(
   });
 }
 
-/** Prompt on flagged security audits in interactive runs; install with warning under `--yes`. */
+/** Prompt on flagged security audits in interactive runs; block critical without explicit `--yes`. */
 async function approveFlagged(
   skills: Skill[],
   flagged: Map<Skill, FlaggedSkillAudit>,
   options: UpdateCheckOptions
 ): Promise<boolean> {
-  const prompt = !options.yes && Boolean(process.stdin.isTTY);
+  const explicitYes = options.yes === true;
+  const prompt = !explicitYes && Boolean(process.stdin.isTTY) && !(await isRunningInAgent());
   for (const skill of skills) {
     const allowed = await confirmFlaggedSkill(flagged.get(skill), {
       prompt,
+      explicitYes,
       message: (name) => `Install the update for ${name} anyway?`,
       onDecline: (name) => console.log(`  ${DIM}Skipped ${name}${RESET}`),
     });
@@ -1741,19 +1744,27 @@ async function applyGlobalUpdates(
     options
   );
 
-  for (const [index, { name, entry, skillFolderHash }] of installable.entries()) {
-    const source = fetched[index]!;
-    if (!(await approveFlagged(toInstall[index]!, flagged, options))) {
+  let index = 0;
+  try {
+    for (; index < installable.length; index++) {
+      const { name, entry, skillFolderHash } = installable[index]!;
+      const source = fetched[index]!;
+      if (await approveFlagged(toInstall[index]!, flagged, options)) {
+        const placement = await placementFor(name, undefined, entry.installMode);
+        const outcome = await installFetchedSkill(source, name, entry.skillName, placement);
+        if (outcome.installed.length > 0) {
+          await addSkillToLock(name, {
+            ...entry,
+            skillFolderHash,
+            commit: source.resolved?.commit,
+          });
+        }
+        reportInstall(counts, name, { ok: outcome.installed.length > 0, ...outcome });
+      }
       await releaseSource(source);
-      continue;
     }
-    const placement = await placementFor(name, undefined, entry.installMode);
-    const outcome = await installFetchedSkill(source, name, entry.skillName, placement);
-    await releaseSource(source);
-    if (outcome.installed.length > 0) {
-      await addSkillToLock(name, { ...entry, skillFolderHash, commit: source.resolved?.commit });
-    }
-    reportInstall(counts, name, { ok: outcome.installed.length > 0, ...outcome });
+  } finally {
+    await Promise.all(fetched.slice(index).map((source) => releaseSource(source)));
   }
 }
 
@@ -2145,7 +2156,8 @@ async function updateScopeSkills(
             });
           }
         }
-      } catch {
+      } catch (error) {
+        if (diagnostics.SKILLS_AUDIT_BLOCKED.is(error)) throw error;
         if (isGlobal) {
           console.log(`  ${DIM}✗ Failed to check skills from ${source}${RESET}`);
           counts.failCount += items.length;

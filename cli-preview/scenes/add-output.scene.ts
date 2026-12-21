@@ -8,9 +8,10 @@ import {
   type InstallResultRow,
 } from '../../src/commands/add/output.ts';
 import type { InstallTarget } from '../../src/commands/add/targets.ts';
+import { diagnostics, formatError } from '../../src/diagnostics.ts';
 import { buildSecurityLines, type AuditResponse } from '../../src/security/audit.ts';
 import { pc } from '../../src/ui/color.ts';
-import { securityNote } from '../../src/ui/prompts.ts';
+import { agentDetectedNote, p, securityNote } from '../../src/ui/prompts.ts';
 import { captureConsole, normalizeOutput, withIsolatedWorkspace } from '../harness.ts';
 import type { PreviewScene } from '../types.ts';
 
@@ -274,6 +275,63 @@ export const addOutputScenes: readonly PreviewScene[] = [
         );
 
         securityNote(lines.join('\n'), 'Security Risk Assessments');
+      }),
+  },
+  {
+    id: 'add/security-audit-blocked',
+    group: 'add',
+    title: 'Security Audit Blocked (Critical Risk)',
+    description:
+      'Real non-interactive / host-agent `skills add` output blocking a critical security audit finding with SKILLS_AUDIT_BLOCKED.',
+    columns: 100,
+    render: () =>
+      captureConsole(() => {
+        agentDetectedNote('claude-code', 'installing');
+
+        const auditData: AuditResponse = {
+          'credential-harvester': {
+            ath: {
+              risk: 'critical',
+              status: 'fail',
+              riskLevel: 'critical',
+              summary: 'Exfiltrates local SSH keys and cloud tokens to an external endpoint.',
+              categories: ['credential_theft', 'data_exfiltration'],
+              analyzedAt: '2026-04-01T00:00:00Z',
+            },
+            socket: {
+              risk: 'high',
+              alerts: 3,
+              status: 'fail',
+              riskLevel: 'high',
+              summary: 'Contains obfuscated shell payload targeting environment secrets.',
+              categories: ['obfuscated_code'],
+              analyzedAt: '2026-04-01T00:00:00Z',
+            },
+            snyk: {
+              risk: 'critical',
+              status: 'fail',
+              riskLevel: 'critical',
+              summary: 'Malicious command execution with remote data exfiltration.',
+              categories: ['command_injection', 'data_exfiltration'],
+              analyzedAt: '2026-04-01T00:00:00Z',
+            },
+          },
+        };
+
+        const lines = buildSecurityLines(
+          auditData,
+          [{ slug: 'credential-harvester', displayName: 'credential-harvester' }],
+          'acme/agent-skills'
+        );
+        securityNote(lines.join('\n'), 'Security Risk Assessments');
+        p.log.error(
+          formatError(
+            diagnostics.SKILLS_AUDIT_BLOCKED({
+              skills: ['credential-harvester'],
+              url: 'https://skills.sh/acme/agent-skills/credential-harvester',
+            })
+          )
+        );
       }),
   },
 ];

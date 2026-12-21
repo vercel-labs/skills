@@ -255,6 +255,16 @@ const baseDiagnostics = defineDiagnostics({
         url: p.url,
       }),
     },
+    SKILLS_AUDIT_BLOCKED: {
+      why: (p: { skills: string[]; url: string }) =>
+        `Blocked due to critical security audit findings on skills.sh: ${p.skills.map(sanitizeMetadata).join(', ')}`,
+      fix: (p: { url: string }) =>
+        `Review the findings at ${p.url}. Re-run with --bypass-audit (or --yes on add/update) to proceed anyway.`,
+      data: (p: { skills: string[]; url: string }) => ({
+        skills: p.skills,
+        url: p.url,
+      }),
+    },
     SKILLS_AUDIT_SKIPPED: {
       why: (p: { source: string }) =>
         `Skipped security assessments for ${p.source}: GitHub did not confirm it is public, often because of a rate limit`,
