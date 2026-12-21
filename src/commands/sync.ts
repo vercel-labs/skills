@@ -1,6 +1,6 @@
 import * as p from '@clack/prompts';
 import { pc } from '../ui/color.ts';
-import { agentDetectedNote } from '../ui/prompts.ts';
+import { agentDetectedNote, isInClackFlow, withClackWarnings } from '../ui/prompts.ts';
 import { existsSync } from 'fs';
 import { isDeepStrictEqual } from 'node:util';
 import { glob, lstat, readdir, readFile, readlink, realpath, rm } from 'fs/promises';
@@ -719,21 +719,15 @@ function failOnFrozenLock(changes: string[]): boolean {
 }
 
 export async function runSync(_args: string[], options: SyncOptions = {}): Promise<void> {
+  if (!isInClackFlow()) return withClackWarnings(() => runSync(_args, options));
   const cwd = process.cwd();
   const canonicalPathFor = (name: string) => getCanonicalPath(name, { cwd });
   const installPathFor = (name: string, agent: AgentType) => getInstallPath(name, agent, { cwd });
 
   const agentResult = await detectAgent();
-  if (agentResult.isAgent) {
-    options.yes = true;
-    const detectedType = !options.agent?.length ? getAgentType(agentResult.agent.name) : null;
-    if (detectedType) {
-      options.agent = [...new Set([detectedType, ...getUniversalAgents()])];
-    }
-  }
-
   console.log();
   if (agentResult.isAgent) {
+    options.yes = true;
     agentDetectedNote(agentResult.agent.name, 'installing');
   } else {
     p.intro(pc.bgCyan(pc.black(' skills sync ')));
@@ -885,20 +879,33 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
     !request.skills.length &&
     refsBySource.get(pipeline.getProjectLockSource(request.parsed))!.size > 1;
 
-  const isRemoteAlreadyInstalled = (request: FieldRemoteRequest): boolean => {
+  const isCached = (name: string) => existsSync(join(canonicalPathFor(name), 'SKILL.md'));
+
+  /** Skills a partly cached request still needs, or undefined when none of it is cached. */
+  const missingSkills = (request: FieldRemoteRequest): string[] | undefined => {
     const matching = Object.entries(localLock.skills).filter(
-      ([name, entry]) => isFromRequest(entry, request) && existsSync(canonicalPathFor(name))
+      ([name, entry]) =>
+        requestsLockedSkill(request, name, entry) && remoteAllowsSkill(request, name, options)
     );
-    const installedNames = matching.map(([name, entry]) => sanitizeName(entry.skillName ?? name));
-    return request.skills.length === 0
-      ? installedNames.length > 0
-      : request.skills.every((name) => installedNames.includes(sanitizeName(name)));
+    const byCache = Map.groupBy(matching, ([name]) => isCached(name));
+    const installed = byCache.get(true);
+    if (!installed) return undefined;
+
+    return request.skills.length
+      ? request.skills.filter(
+          (selector) =>
+            !installed.some(([name, entry]) => selectsLockedSkill(selector, name, entry))
+        )
+      : (byCache.get(false) ?? []).map(([name, entry]) => entry.skillName ?? name);
   };
 
-  const enabledRemote = options.remote === false ? [] : filteredRemote;
-  const cachedRequests = new Set(enabledRemote.filter(isRemoteAlreadyInstalled));
-  const remoteRequests = enabledRemote.filter(
-    (request) => !cachedRequests.has(request) || needsFullSelection(request)
+  const remoteRequests = (options.remote === false ? [] : filteredRemote).flatMap(
+    (request): Array<{ request: FieldRemoteRequest; missing?: string[] }> => {
+      const missing = missingSkills(request);
+      if (!missing || needsFullSelection(request)) return [{ request, missing }];
+      // A whole-repo declaration can be partially cached. Fetch just the missing skills.
+      return missing.length ? [{ request: { ...request, skills: missing } }] : [];
+    }
   );
 
   const selectedRefs = new Map<string, string | undefined>();
@@ -911,21 +918,17 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
     selectedRefs.set(key, request.parsed.ref);
   };
 
-  const installedRemoteNames = new Set<string>();
   const cachedRemoteSkills: Array<{ skill: Skill; source: string }> = [];
   if (options.remote !== false) {
     const shippedNames = new Set(discoveredSkills.map((skill) => sanitizeName(skill.name)));
     for (const [name, entry] of Object.entries(localLock.skills)) {
       const cachedRequest = filteredRemote.find(
         (request) =>
-          (!frozen || cachedRequests.has(request)) &&
-          requestsLockedSkill(request, name, entry) &&
-          remoteAllowsSkill(request, name, options)
+          requestsLockedSkill(request, name, entry) && remoteAllowsSkill(request, name, options)
       );
-      if (!cachedRequest || !existsSync(canonicalPathFor(name))) continue;
+      if (!cachedRequest || !isCached(name)) continue;
       checkRef(cachedRequest, entry.skillName ?? name);
       if (shippedNames.has(sanitizeName(name))) continue;
-      if (!frozen) installedRemoteNames.add(sanitizeName(name));
       const skill = await parseSkillMd(join(canonicalPathFor(name), 'SKILL.md'));
       if (skill) cachedRemoteSkills.push({ skill, source: entry.source });
     }
@@ -949,11 +952,20 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
   const agentsConfig = options.config?.agents;
   const filterAllowed = <T extends string>(list: T[]): T[] =>
     agentsConfig ? list.filter((agent) => isAgentAllowed(agent, agentsConfig)) : list;
+  const detectedType =
+    agentResult.isAgent && !options.agent?.length ? getAgentType(agentResult.agent.name) : null;
   const requestedAgents =
     options.agent ?? (agentsConfig?.default?.length ? [...agentsConfig.default] : undefined);
 
   if (!hasCandidates) {
     targetAgents = [];
+  } else if (detectedType) {
+    targetAgents = filterAllowed([...new Set([detectedType, ...universalAgents])]);
+    if (targetAgents.length === 0) {
+      p.log.error(formatError(diagnostics.SKILLS_NO_TARGET_AGENTS()));
+      process.exitCode = 1;
+      return;
+    }
   } else if (requestedAgents?.includes('*')) {
     targetAgents = filterAllowed(Object.keys(agents) as AgentType[]);
     p.log.info(`Installing to all ${targetAgents.length} agents`);
@@ -1083,7 +1095,7 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
       `  ${pc.dim(arrow)}`
     );
   }
-  for (const request of remoteRequests) {
+  for (const { request } of remoteRequests) {
     summaryLines.push(
       `${pc.cyan(pipeline.getProjectLockSource(request.parsed))} ${pc.dim(`← ${request.via} (remote)`)}`
     );
@@ -1147,9 +1159,11 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
     }
   }
 
-  const remoteFetches = remoteRequests.flatMap((request) => {
+  const remoteFetches = remoteRequests.flatMap(({ request, missing }) => {
     const lockEntries = frozen
-      ? Object.entries(localLock.skills).filter(([, entry]) => isFromRequest(entry, request))
+      ? Object.entries(localLock.skills).filter(([name, entry]) =>
+          requestsLockedSkill(request, name, entry)
+        )
       : [];
     const allLocked =
       lockEntries.length > 0 &&
@@ -1163,7 +1177,13 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
           skills: entries.map(([name, entry]) => entry.skillName ?? name),
         }))
       : [request];
-    return toFetchList.map((toFetch) => ({ request, toFetch }));
+    return toFetchList.map((toFetch) => {
+      const skills =
+        missing && toFetch.skills.length
+          ? toFetch.skills.filter((name) => missing.includes(name))
+          : (missing ?? toFetch.skills);
+      return { request, toFetch, skills, cached: missing !== undefined && !skills.length };
+    });
   });
 
   const fetchedRemoteSources = await pipeline.fetchSources(
@@ -1432,8 +1452,8 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
   const claimedSkillNames = new Set(discoveredSkills.map((skill) => sanitizeName(skill.name)));
   const remoteInstalledNames: string[] = [];
 
-  for (const [index, { request, toFetch }] of remoteFetches.entries()) {
-    if (cachedRequests.has(request)) {
+  for (const [index, { request, skills, cached }] of remoteFetches.entries()) {
+    if (cached) {
       await pipeline.releaseSource(fetchedRemoteSources[index]!);
       continue;
     }
@@ -1452,7 +1472,6 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
         );
         const skill = renamedMatch ? pipeline.renameSkill(found, renamedMatch[0]) : found;
         const sanitizedName = sanitizeName(skill.name);
-        if (installedRemoteNames.has(sanitizedName)) continue;
         const blocked = await blockedReason(
           sanitizedName,
           targetAgents,
@@ -1477,7 +1496,7 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
     };
 
     const outcome = await pipeline.installFromSource(fetchedRemoteSources[index]!, {
-      skills: toFetch.skills,
+      skills,
       agents: targetAgents,
       resolveVia: () => request.via,
       ...(frozen && { frozenLock: localLock }),

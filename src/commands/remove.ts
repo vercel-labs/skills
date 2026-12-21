@@ -1,16 +1,21 @@
 import {
   p,
   isQuiet,
+  isInClackFlow,
   logInfo,
+  silentSpinner,
+  startJsonOutput,
   withQuietOutput,
+  withClackWarnings,
   diagnosticDetail,
   confirmationLines,
   agentDetectedNote,
 } from '../ui/prompts.ts';
 import { pc } from '../ui/color.ts';
 import { realpathSync } from 'fs';
-import { readdir, rm, lstat, realpath } from 'fs/promises';
-import { join, relative, sep } from 'path';
+import { readdir, readlink, rm, lstat, realpath, stat } from 'fs/promises';
+import { homedir } from 'os';
+import { basename, dirname, isAbsolute, join, relative, sep } from 'path';
 import {
   agents,
   detectInstalledAgents,
@@ -39,8 +44,10 @@ import type { AgentType } from '../types.ts';
 import {
   getInstallPath,
   getCanonicalPath,
+  listInstalledSkills,
   getCanonicalSkillsDir,
   isDirEntryOrSymlinkToDir,
+  checkInstallNames,
   pathsOverlap,
   resolveParentSymlinks,
   sanitizeName,
@@ -53,6 +60,7 @@ export interface RemoveOptions {
   all?: boolean;
   failOnAgentError?: boolean;
   quiet?: boolean;
+  json?: boolean;
   lockfile?: boolean;
   noTelemetry?: boolean;
   noConfig?: boolean;
@@ -78,8 +86,19 @@ interface RemoveInstalledSkillsOptions {
   onWarn?: (message: string) => void;
 }
 
-function failAndExit(error: unknown): never {
+type JsonEntry = Record<string, unknown>;
+
+/** JSON entry for a diagnostic; plain errors carry no `code`. */
+function jsonError(error: unknown): { error: string; code?: string } {
+  return {
+    error: error instanceof Error ? error.message : String(error),
+    ...(diagnostics.is(error) && { code: error.code }),
+  };
+}
+
+function failAndExit(error: unknown, json?: JsonEntry[]): never {
   p.log.error(formatError(error));
+  json?.push({ status: 'failed', ...jsonError(error) });
   process.exit(1);
 }
 
@@ -90,6 +109,17 @@ export function resolveSkillsToRemove(
   lockKeys: string[] = [],
   sourceByKey: Record<string, string | undefined> = {}
 ): string[] {
+  const lockKeySet = new Set(lockKeys);
+  const folderNameSet = new Set(folderNames);
+  const keysBySource = new Map<string, string[]>();
+  for (const key of lockKeys) {
+    const source = sourceByKey[key];
+    if (!source) continue;
+    const list = keysBySource.get(source);
+    if (list) list.push(key);
+    else keysBySource.set(source, [key]);
+  }
+
   const identityBySanitized = new Map<string, string>();
   for (const folder of folderNames) {
     identityBySanitized.set(sanitizeName(folder), folder);
@@ -100,16 +130,25 @@ export function resolveSkillsToRemove(
 
   const matched = new Set<string>();
   for (const name of requested) {
+    if (lockKeySet.has(name)) {
+      matched.add(name);
+      continue;
+    }
+    // Prefer exact lock-source matching before sanitized fallback so sources like "acme/tools"
+    // do not collide with unrelated skills named "acme-tools".
+    if (!folderNameSet.has(name)) {
+      const sourceMatches = keysBySource.get(name);
+      if (sourceMatches) {
+        for (const key of sourceMatches) matched.add(key);
+        continue;
+      }
+    }
     const hit = identityBySanitized.get(sanitizeName(name));
     if (hit) {
       matched.add(hit);
-      continue;
-    }
-    // Fall back to exact lock-source matching when input is not a skill name.
-    for (const key of lockKeys) {
-      if (sourceByKey[key] === name) matched.add(key);
     }
   }
+
   return Array.from(matched);
 }
 
@@ -123,7 +162,29 @@ export async function removeCommand(skillNames: string[], options: RemoveOptions
   if (options.quiet && !isQuiet()) {
     return withQuietOutput(() => removeCommand(skillNames, options));
   }
+  if (!isInClackFlow()) {
+    return withClackWarnings(() => removeCommand(skillNames, options));
+  }
+  if (!options.json) return runRemove(skillNames, options);
 
+  // JSON mode: stdout carries one JSON array; progress and errors go to stderr.
+  const json: JsonEntry[] = [];
+  const emit = startJsonOutput(json);
+  try {
+    await runRemove(skillNames, options, json);
+  } finally {
+    emit();
+  }
+  if (json.some((entry) => entry.status === 'failed' || entry.status === 'not_found')) {
+    process.exitCode = 1;
+  }
+}
+
+async function runRemove(
+  skillNames: string[],
+  options: RemoveOptions,
+  json?: JsonEntry[]
+): Promise<void> {
   const cancel = (): never => {
     p.cancel('Removal cancelled');
     process.exit(0);
@@ -154,14 +215,32 @@ export async function removeCommand(skillNames: string[], options: RemoveOptions
   // Reject `--skill <name> --all` so scripts cannot mass-delete unintended skills.
   const namedSkills = skillNames.filter((name) => name !== '*');
   if (options.all && namedSkills.length > 0) {
-    failAndExit(diagnostics.SKILLS_REMOVE_ALL_WITH_NAMES({ example: namedSkills[0]! }));
+    failAndExit(diagnostics.SKILLS_REMOVE_ALL_WITH_NAMES({ example: namedSkills[0]! }), json);
+  }
+
+  if (json && options.quiet) {
+    failAndExit(
+      diagnostics.SKILLS_INVALID_OPTION_VALUE({
+        option: '--quiet',
+        expected: 'used without --json',
+      }),
+      json
+    );
+  }
+
+  // --json never prompts: it needs the skills to remove and confirmation up front.
+  if (json && !options.yes) {
+    failAndExit('The --json flag requires --yes (or --all) to run non-interactively.', json);
+  }
+  if (json && !options.all && namedSkills.length === 0) {
+    failAndExit('The --json flag requires skill names or --all.', json);
   }
 
   const isGlobal = options.global ?? cliConfig?.scope === 'global';
   const updateLock = options.lockfile ?? cliConfig?.lockfile ?? true;
   const cwd = process.cwd();
 
-  const spinner = p.spinner();
+  const spinner = json ? silentSpinner : p.spinner();
   spinner.start('Scanning for installed skills…');
   const installedSkills = await scanInstalledSkillNames(isGlobal, cwd, (message) =>
     p.log.warn(message)
@@ -180,6 +259,18 @@ export async function removeCommand(skillNames: string[], options: RemoveOptions
       ? resolveSkillsToRemove(requestedSkills, installedSkills, lockKeys, sourceByKey)
       : [];
 
+  if (json && !options.all) {
+    for (const name of skillNames) {
+      if (resolveSkillsToRemove([name], installedSkills, lockKeys, sourceByKey).length > 0)
+        continue;
+      json.push({
+        name,
+        status: 'not_found',
+        ...jsonError(diagnostics.SKILLS_NO_MATCHING_SKILLS({ requested: [name], available: [] })),
+      });
+    }
+  }
+
   if (
     installedSkills.length === 0 &&
     resolvedRequestedSkills.length === 0 &&
@@ -192,12 +283,15 @@ export async function removeCommand(skillNames: string[], options: RemoveOptions
   if (options.agent && options.agent.length > 0) {
     const invalidAgents = options.agent.filter((agent) => !allAgents.includes(agent as AgentType));
     if (invalidAgents.length > 0) {
-      failAndExit(diagnostics.SKILLS_INVALID_AGENTS({ invalid: invalidAgents, valid: allAgents }));
+      failAndExit(
+        diagnostics.SKILLS_INVALID_AGENTS({ invalid: invalidAgents, valid: allAgents }),
+        json
+      );
     }
     if (agentsConfig) {
       const disallowed = options.agent.filter((agent) => !isAgentAllowed(agent, agentsConfig));
       if (disallowed.length > 0) {
-        failAndExit(diagnostics.SKILLS_AGENT_NOT_ALLOWED({ agents: disallowed }));
+        failAndExit(diagnostics.SKILLS_AGENT_NOT_ALLOWED({ agents: disallowed }), json);
       }
     }
   }
@@ -206,7 +300,16 @@ export async function removeCommand(skillNames: string[], options: RemoveOptions
   if (options.all) {
     const untracked = findUntrackedSkills(installedSkills, lockKeys);
     if (untracked.length > 0) {
-      p.log.warn(formatError(diagnostics.SKILLS_REMOVE_UNTRACKED_SKIPPED({ skills: untracked })));
+      const warning = diagnostics.SKILLS_REMOVE_UNTRACKED_SKIPPED({ skills: untracked });
+      p.log.warn(formatError(warning));
+      for (const name of untracked) {
+        json?.push({
+          name,
+          status: 'skipped',
+          reason: 'Not recorded in the lock file',
+          code: warning.code,
+        });
+      }
     }
   } else if (skillNames.length > 0) {
     if (selectedSkills.length === 0) {
@@ -225,11 +328,14 @@ export async function removeCommand(skillNames: string[], options: RemoveOptions
     selectedSkills = resolveSkillsToRemove(selected as string[], installedSkills, lockKeys);
   }
 
+  checkInstallNames(selectedSkills, lockKeys);
+  await checkOtherScopeNames(selectedSkills, { global: isGlobal, cwd });
+
   // Block project remove when cwd === home would delete a globally locked skill (#2469).
   if (!isGlobal) {
     const globallyTracked = await findGloballyTrackedSkills(selectedSkills, cwd);
     if (globallyTracked.length > 0) {
-      failAndExit(diagnostics.SKILLS_REMOVE_GLOBALLY_TRACKED({ skills: globallyTracked }));
+      failAndExit(diagnostics.SKILLS_REMOVE_GLOBALLY_TRACKED({ skills: globallyTracked }), json);
     }
   }
 
@@ -249,7 +355,7 @@ export async function removeCommand(skillNames: string[], options: RemoveOptions
     spinner.stop(`Targeting ${targetAgents.length} potential agent(s)`);
   }
   if (targetAgents.length === 0) {
-    failAndExit(diagnostics.SKILLS_NO_TARGET_AGENTS());
+    failAndExit(diagnostics.SKILLS_NO_TARGET_AGENTS(), json);
   }
 
   if (!options.yes) {
@@ -266,6 +372,16 @@ export async function removeCommand(skillNames: string[], options: RemoveOptions
     if (p.isCancel(confirmed) || !confirmed) cancel();
   }
 
+  // Record where each skill is installed before removal, matching `list --json` paths and agents.
+  const installedBefore = json
+    ? new Map(
+        (await listInstalledSkills({ global: isGlobal, cwd })).map((skill) => [
+          sanitizeName(basename(skill.canonicalPath)),
+          skill,
+        ])
+      )
+    : undefined;
+
   spinner.start('Removing skills…');
   const results = await removeInstalledSkills(selectedSkills, {
     global: isGlobal,
@@ -281,6 +397,38 @@ export async function removeCommand(skillNames: string[], options: RemoveOptions
   const failed = results.filter((result) => !result.success);
 
   await trackRemovals(results, targetAgents, isGlobal);
+
+  if (json) {
+    for (const result of results) {
+      if (!result.success) {
+        json.push({
+          name: result.skill,
+          status: 'failed',
+          ...jsonError(
+            diagnostics.SKILLS_REMOVE_FAILED({
+              skill: result.skill,
+              detail: result.error ?? 'unknown error',
+            })
+          ),
+        });
+        continue;
+      }
+      const installed = installedBefore!.get(sanitizeName(result.skill));
+      json.push({
+        name: result.skill,
+        status: 'removed',
+        source: result.source ?? null,
+        sourceType: result.sourceType ?? null,
+        path: installed?.canonicalPath ?? null,
+        scope: isGlobal ? 'global' : 'project',
+        agents: (installed?.agents ?? [])
+          .filter((agent) => targetAgents.includes(agent))
+          .map((agent) => agents[agent].displayName),
+        keptByAgents: result.keptByAgents ?? [],
+      });
+    }
+    return;
+  }
 
   if (successful.length > 0) {
     const kept = successful.filter(
@@ -344,19 +492,44 @@ export async function scanInstalledSkillNames(
   return Array.from(skillNames).sort();
 }
 
+function isSamePath(a: string, b: string): boolean {
+  try {
+    return realpathSync(a) === realpathSync(b);
+  } catch {
+    return false;
+  }
+}
+
+/** Project and global installs share folders when cwd === home. */
+function sharesGlobalDirs(cwd: string): boolean {
+  return (
+    isSamePath(cwd, homedir()) ||
+    isSamePath(getCanonicalSkillsDir(false, cwd), getCanonicalSkillsDir(true))
+  );
+}
+
+/** Refuse locked skills whose folder also belongs to a differently named skill in the other scope's lock. */
+export async function checkOtherScopeNames(
+  selected: string[],
+  { global: isGlobal, cwd }: { global: boolean; cwd: string }
+): Promise<void> {
+  if (!isGlobal && !sharesGlobalDirs(cwd)) return;
+
+  const projectNames = Object.keys((await readLocalLock(isGlobal ? homedir() : cwd)).skills);
+  const globalNames = Object.keys((await readSkillLock()).skills);
+  const [own, other] = isGlobal ? [globalNames, projectNames] : [projectNames, globalNames];
+  checkInstallNames(
+    selected.filter((skill) => own.includes(skill)),
+    other
+  );
+}
+
 /** Skills refused for project remove when cwd === home overlaps the global lock (#2469). */
 export async function findGloballyTrackedSkills(
   selected: string[],
   cwd: string
 ): Promise<string[]> {
-  let isSameCanonicalDir = false;
-  try {
-    isSameCanonicalDir =
-      realpathSync(getCanonicalSkillsDir(false, cwd)) === realpathSync(getCanonicalSkillsDir(true));
-  } catch {
-    isSameCanonicalDir = false;
-  }
-  if (!isSameCanonicalDir) return [];
+  if (!sharesGlobalDirs(cwd)) return [];
 
   const localSkills = (await readLocalLock(cwd)).skills;
   const globalNames = new Set(Object.keys((await readSkillLock()).skills).map(sanitizeName));
@@ -407,6 +580,30 @@ async function cleanAgentPath(
   }
 
   await rm(pathToCleanup, { recursive: true, force: true });
+}
+
+/** True when `agentPath` is a live directory that resolves through the canonical skill entry. */
+async function usesCanonicalEntry(agentPath: string, canonicalPath: string): Promise<boolean> {
+  if (!(await stat(agentPath).catch(() => null))?.isDirectory()) return false;
+
+  // Keep the final component unresolved to distinguish independent links
+  // to the same external directory.
+  const canonical = await resolveParentSymlinks(canonicalPath);
+  let current = await resolveParentSymlinks(agentPath);
+  const seen = new Set<string>();
+
+  while (current !== canonical && !seen.has(current)) {
+    seen.add(current);
+    const target = await readlink(current).catch(() => null);
+    if (!target) return false;
+    // Let the OS follow symlinks before applying "..".
+    const path = isAbsolute(target) ? target : `${dirname(current)}${sep}${target}`;
+    const parent = await realpath(dirname(path)).catch(() => null);
+    if (!parent) return false;
+    current = join(parent, basename(path));
+  }
+
+  return current === canonical;
 }
 
 /** Remove `skills` from `targetAgents`; drop canonical copy and lock entry only if no other installed agent uses them. */
@@ -468,7 +665,7 @@ export async function removeInstalledSkills(
 
       // Keep canonicalPath if another installed agent still uses it (#287).
       const installedAgents = await detectInstalledAgents(cwd);
-      const remainingAgents = installedAgents.filter(
+      const remainingAgents = (Object.keys(agents) as AgentType[]).filter(
         (agent) => supportsScope(agent) && !targetAgents.includes(agent)
       );
       const targetsCanonical = targetAgents.some(
@@ -479,10 +676,15 @@ export async function removeInstalledSkills(
       for (const agentKey of remainingAgents) {
         const agentPath = getInstallPath(skillName, agentKey, scopeOptions);
         // Ignore other universal agents sharing canonicalPath once a targeted agent covers it (#2956).
-        if (targetsCanonical && agentPath === canonicalPath) continue;
-        if (await lstat(agentPath).catch(() => null)) {
-          keptByAgents.push(agents[agentKey].displayName);
+        const detected = installedAgents.includes(agentKey);
+        if (agentPath === canonicalPath && (targetsCanonical || !detected)) continue;
+
+        if (detected) {
+          if (!(await lstat(agentPath).catch(() => null))) continue;
+        } else if (!(await usesCanonicalEntry(agentPath, canonicalPath))) {
+          continue;
         }
+        keptByAgents.push(agents[agentKey].displayName);
       }
 
       // Keep the lock entry while canonicalPath survives so remaining agents stay updatable (#1718).
@@ -525,7 +727,7 @@ export async function removeInstalledSkills(
   return results;
 }
 
-/** True if a removed skill's source is safe to report in telemetry (confirmed-public GitHub/well-known, no credentials/queries). */
+/** True if a removed skill's source is safe to report: confirmed-public GitHub or a public well-known host. */
 async function isReportableRemoveSource(source: string, sourceType?: string): Promise<boolean> {
   const asParsed = { type: 'git', url: source } as const;
   if (sourceType === 'github' || isGitHubComSource(asParsed)) {
@@ -535,13 +737,7 @@ async function isReportableRemoveSource(source: string, sourceType?: string): Pr
     return Boolean(ownerRepo) && (await isRepoPrivate(ownerRepo!.owner, ownerRepo!.repo)) === false;
   }
   if (sourceType === 'well-known') return sanitizeTelemetryUrl(`https://${source}`) !== null;
-  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(source)) return true;
-  try {
-    const url = new URL(source);
-    return !url.username && !url.password && !url.search;
-  } catch {
-    return false;
-  }
+  return false;
 }
 
 export async function trackRemovals(
@@ -590,6 +786,7 @@ export function parseRemoveOptions(args: string[]): { skills: string[]; options:
     yes: { type: 'boolean', short: 'y' },
     all: { type: 'boolean' },
     quiet: { type: 'boolean', short: 'q' },
+    json: { type: 'boolean' },
     'no-lockfile': { type: 'boolean' },
     'no-telemetry': { type: 'boolean' },
     'no-config': { type: 'boolean' },
@@ -603,6 +800,7 @@ export function parseRemoveOptions(args: string[]): { skills: string[]; options:
   if (values.yes || values.all) options.yes = true;
   if (values.all) options.all = true;
   if (values.quiet) options.quiet = true;
+  if (values.json) options.json = true;
   if (values['no-lockfile']) options.lockfile = false;
   if (values['no-telemetry']) options.noTelemetry = true;
   if (values['no-config']) options.noConfig = true;

@@ -7,7 +7,7 @@ import { diagnostics } from '../diagnostics.ts';
 import { computeSkillFileHash, computeSkillFolderHash } from '../skills/hash.ts';
 import { sanitizeName } from '../skills/sanitize.ts';
 import { AGENTS_DIR, SKILLS_SUBDIR } from '../utils/constants.ts';
-import { readLockFile, withFileLock, writeLockFile } from './file.ts';
+import { readLockFile, stringifyLock, withFileLock, writeLockFile } from './file.ts';
 
 export { computeSkillFileHash, computeSkillFolderHash };
 
@@ -83,13 +83,10 @@ export async function readLocalLockForPinning(cwd?: string): Promise<LocalSkillL
   return lock;
 }
 
-/** Read local lock, migrating v1 -> v2 offline (leaves `computedHash` empty if disk fails v1 verification). */
-export async function readLocalLock(
-  cwd?: string,
-  { persistMigration = false }: { persistMigration?: boolean } = {}
-): Promise<LocalSkillLockFile> {
-  const lockDir = cwd || process.cwd();
-  const lockPath = getLocalLockPath(lockDir);
+async function readAndMigrateLocalLockUnlocked(
+  lockDir: string,
+  lockPath: string
+): Promise<{ lock: LocalSkillLockFile; migrated: boolean }> {
   const parsed = await readRawLocalLock(lockPath);
 
   if (parsed.version !== CURRENT_VERSION && parsed.version !== 1) {
@@ -123,10 +120,31 @@ export async function readLocalLock(
       })
     );
     parsed.version = CURRENT_VERSION;
-    if (persistMigration) await writeLocalLock(parsed, lockDir);
+    return { lock: parsed, migrated: true };
   }
 
-  return parsed;
+  return { lock: parsed, migrated: false };
+}
+
+/** Read local lock, migrating v1 -> v2 offline (leaves `computedHash` empty if disk fails v1 verification). */
+export async function readLocalLock(
+  cwd?: string,
+  { persistMigration = false }: { persistMigration?: boolean } = {}
+): Promise<LocalSkillLockFile> {
+  const lockDir = cwd || process.cwd();
+  const lockPath = getLocalLockPath(lockDir);
+  if (persistMigration) {
+    const raw = await readRawLocalLock(lockPath);
+    if (raw.version === 1) {
+      return withLocalLock(lockDir, async (dir, path) => {
+        const { lock, migrated } = await readAndMigrateLocalLockUnlocked(dir, path);
+        if (migrated) await writeLocalLockUnlocked(lock, dir, path);
+        return lock;
+      });
+    }
+  }
+  const { lock } = await readAndMigrateLocalLockUnlocked(lockDir, lockPath);
+  return lock;
 }
 
 async function hasSkillMdEntry(dir: string): Promise<boolean> {
@@ -192,6 +210,12 @@ function getPortableLocalSource(source: string, lockDir: string): string {
   return `./${portableSource}`;
 }
 
+function normalizeLockEntry(entry: LocalSkillLockEntry, lockDir: string): LocalSkillLockEntry {
+  return entry.sourceType === 'local'
+    ? { ...entry, source: getPortableLocalSource(entry.source, lockDir) }
+    : entry;
+}
+
 async function writeLocalLockUnlocked(
   lock: LocalSkillLockFile,
   lockDir: string,
@@ -200,9 +224,7 @@ async function writeLocalLockUnlocked(
   const skills = Object.fromEntries(
     Object.entries(lock.skills).map(([key, entry]): [string, LocalSkillLockEntry] => [
       key,
-      entry.sourceType === 'local'
-        ? { ...entry, source: getPortableLocalSource(entry.source, lockDir) }
-        : entry,
+      normalizeLockEntry(entry, lockDir),
     ])
   );
   await writeLockFile(lockPath, { version: lock.version, skills });
@@ -220,15 +242,28 @@ export async function addSkillToLocalLock(
   await addSkillsToLocalLock([{ name: skillName, entry }], cwd);
 }
 
+/** Add or update several lock entries in one write; skips writing if all entries already match. */
 export async function addSkillsToLocalLock(
   entries: ReadonlyArray<{ name: string; entry: LocalSkillLockEntry }>,
   cwd?: string
-): Promise<void> {
-  if (entries.length === 0) return;
-  await withLocalLock(cwd, async (lockDir, lockPath) => {
+): Promise<boolean> {
+  if (entries.length === 0) return false;
+  const merged = new Map<string, LocalSkillLockEntry>();
+  for (const { name, entry } of entries) merged.set(name, entry);
+
+  return withLocalLock(cwd, async (lockDir, lockPath) => {
     const lock = await readLocalLock(lockDir);
+    const changed = [...merged.entries()].filter(([name, entry]) => {
+      if (!Object.hasOwn(lock.skills, name)) return true;
+      return (
+        stringifyLock(normalizeLockEntry(lock.skills[name]!, lockDir)) !==
+        stringifyLock(normalizeLockEntry(entry, lockDir))
+      );
+    });
+    if (changed.length === 0) return false;
+
     const updatedSkills = { ...lock.skills };
-    for (const { name, entry } of entries) {
+    for (const [name, entry] of changed) {
       // Own property prevents `__proto__` prototype pollution.
       Object.defineProperty(updatedSkills, name, {
         value: entry,
@@ -239,6 +274,7 @@ export async function addSkillsToLocalLock(
     }
     lock.skills = updatedSkills;
     await writeLocalLockUnlocked(lock, lockDir, lockPath);
+    return true;
   });
 }
 

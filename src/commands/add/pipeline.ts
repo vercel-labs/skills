@@ -1,24 +1,32 @@
 import { p, isQuiet, silentSpinner, diagnosticDetail } from '../../ui/prompts.ts';
 import { pc } from '../../ui/color.ts';
-import { readFile } from 'fs/promises';
-import { sep, join, dirname, basename, relative, isAbsolute } from 'path';
+import { lstat, readFile, readlink, realpath } from 'fs/promises';
+import { sep, join, dirname, basename, relative, resolve, isAbsolute } from 'path';
 import { getOwnerRepo, parseOwnerRepo, isRepoPrivate } from '../../sources/parser.ts';
 import { stripTerminalEscapes } from '../../skills/sanitize.ts';
 import type { Diagnostic } from 'nostics';
-import { diagnostics, warn } from '../../diagnostics.ts';
+import { diagnostics, warn, withWarnings } from '../../diagnostics.ts';
 import {
   cloneRepo,
   cleanupTempDir,
+  fetchSubmodules,
   getGitTreeHash,
   getHeadCommit,
+  listCloneLinks,
+  listMappedSubmodulePaths,
   type SubmodulesPolicy,
 } from '../../sources/git.ts';
 import {
   discoverSkills,
+  discoverSkillsAtPaths,
   getSkillDisplayName,
   filterSkills,
   filterSkillsForAdd,
+  getSkillSearchDirs,
   isSkillGlob,
+  isSubpathSafe,
+  type DiscoverSkillsOptions,
+  type SkillSearchDir,
 } from '../../skills/discovery.ts';
 import { agents } from '../../agents/definitions.ts';
 import {
@@ -198,6 +206,15 @@ function redactUrl(rawUrl: string): string {
   return parsed ? `${parsed.origin}${parsed.pathname}` : rawUrl;
 }
 
+function findDownloadRoot(roots: DownloadRoot[], skill: Skill): DownloadRoot | undefined {
+  return roots
+    .filter((root) => {
+      const rel = relative(root.rootDir, skill.path);
+      return !rel.startsWith('..') && !isAbsolute(rel);
+    })
+    .sort((a, b) => b.rootDir.length - a.rootDir.length)[0];
+}
+
 /** Build lock fields per downloaded skill, warning once per non-lockable URL. */
 export function downloadLockFields<T extends Skill>(
   roots: DownloadRoot[],
@@ -206,15 +223,8 @@ export function downloadLockFields<T extends Skill>(
   const fields = new Map<T, DownloadLockFields>();
   const unlockableByUrl = new Map<string, string[]>();
 
-  const isInsideRoot = (root: DownloadRoot, skillPath: string): boolean => {
-    const rel = relative(root.rootDir, skillPath);
-    return !rel.startsWith('..') && !isAbsolute(rel);
-  };
-
   for (const skill of skills) {
-    const matchingRoot = roots
-      .filter((root) => isInsideRoot(root, skill.path))
-      .sort((a, b) => b.rootDir.length - a.rootDir.length)[0];
+    const matchingRoot = findDownloadRoot(roots, skill);
     if (!matchingRoot) continue;
 
     if (!isLockableDownloadUrl(matchingRoot.url)) {
@@ -243,6 +253,21 @@ export function downloadLockFields<T extends Skill>(
 
 // Ref-counted temp dirs shared across one `fetchSources()` batch.
 const sharedTempDirRefs = new Map<string, number>();
+const sharedCloneLocks = new Map<string, Promise<unknown>>();
+const sharedCloneSubmoduleState = new Map<string, { fetched: Set<string>; fetchFailed: boolean }>();
+
+async function withSharedCloneLock<T>(repoDir: string, fn: () => Promise<T>): Promise<T> {
+  const prev = sharedCloneLocks.get(repoDir) ?? Promise.resolve();
+  const next = prev.catch(() => {}).then(fn);
+  sharedCloneLocks.set(repoDir, next);
+  try {
+    return await next;
+  } finally {
+    if (sharedCloneLocks.get(repoDir) === next) {
+      sharedCloneLocks.delete(repoDir);
+    }
+  }
+}
 
 async function releaseTempDir(tempDir: string | null): Promise<void> {
   if (!tempDir) return;
@@ -273,6 +298,8 @@ export async function resolveSkills(
     includeDuplicateNames?: boolean;
     submodules?: SubmodulesPolicy;
     sharedClone?: () => Promise<string>;
+    /** Locked SKILL.md paths to read directly instead of walking the repository. */
+    skillPaths?: string[];
   },
   spinner: Spinner
 ): Promise<ResolvedSkills> {
@@ -293,17 +320,106 @@ export async function resolveSkills(
           .length === 0
     );
 
-  const discover = async (
-    dir: string,
-    spinnerMessage = 'Discovering skills…'
-  ): Promise<Skill[]> => {
-    spinner.start(spinnerMessage);
-    discoveredRoot = dir;
-    const found = await discoverSkills(dir, parsed.subpath, options);
+  const discoverAt = (rootDir: string, overrides: DiscoverSkillsOptions = {}): Promise<Skill[]> => {
+    discoveredRoot = rootDir;
+    return discoverSkills(rootDir, parsed.subpath, { ...options, ...overrides });
+  };
+
+  const discover = async (rootDir: string, spinnerMessage?: string): Promise<Skill[]> => {
+    if (spinnerMessage) spinner.start(spinnerMessage);
+    discoveredRoot = rootDir;
+    if (options.skillPaths && options.skillPaths.length > 0) {
+      const exact = await discoverSkillsAtPaths(rootDir, options.skillPaths, { includeInternal });
+      if (exact.missingPaths.length === 0) return exact.skills;
+      // A locked path is gone (moved or deleted). Walk the repo so moved skills can be
+      // relocated, preserving duplicate names for ambiguity detection and keeping exact matches.
+      const discovered = await discoverAt(rootDir, {
+        fullDepth: true,
+        includeDuplicateNames: true,
+      });
+      const exactDirs = new Set(exact.skills.map((skill) => resolve(skill.path)));
+      return [
+        ...exact.skills,
+        ...discovered.filter((skill) => !exactDirs.has(resolve(skill.path))),
+      ];
+    }
+    const found = await discoverAt(rootDir);
     if (!options.fullDepth && missingRequestedSkill(found)) {
-      return discoverSkills(dir, parsed.subpath, { ...options, fullDepth: true });
+      return discoverAt(rootDir, { fullDepth: true });
     }
     return found;
+  };
+
+  const discoverClone = async (repoDir: string): Promise<Skill[]> => {
+    if (parsed.subpath && !isSubpathSafe(repoDir, parsed.subpath)) {
+      return discover(repoDir);
+    }
+    const links = await listCloneLinks(repoDir);
+    if (links === null) {
+      await fetchSubmodules(repoDir);
+      return discover(repoDir);
+    }
+    const { submodules, symlinks } = links;
+    if (submodules.length === 0) {
+      return discover(repoDir);
+    }
+    let state = options.sharedClone ? sharedCloneSubmoduleState.get(repoDir) : undefined;
+    if (!state) {
+      state = { fetched: new Set<string>(), fetchFailed: false };
+      if (options.sharedClone) sharedCloneSubmoduleState.set(repoDir, state);
+    }
+    const { fetched } = state;
+    const fetch = async (paths: string[]): Promise<boolean> => {
+      const pending = paths.filter((path) => !fetched.has(path));
+      if (state.fetchFailed || pending.length === 0) {
+        return !state.fetchFailed;
+      }
+      const all = fetched.size === 0 && pending.length === submodules.length;
+      for (const path of pending) {
+        fetched.add(path);
+      }
+      spinner.message('Fetching submodules…');
+      if (!(await fetchSubmodules(repoDir, all ? undefined : pending))) {
+        state.fetchFailed = true;
+        if (!all) {
+          await fetchSubmodules(repoDir, undefined, { warnOnFailure: false });
+        }
+      }
+      spinner.message('Discovering skills…');
+      return !state.fetchFailed;
+    };
+    if (!options.fullDepth && !(options.skillPaths && options.skillPaths.length > 0)) {
+      const mapped = new Set(await listMappedSubmodulePaths(repoDir));
+      if (submodules.every((path) => mapped.has(path))) {
+        const realRepoDir = await realpath(repoDir);
+        const searchPath = parsed.subpath ? join(repoDir, parsed.subpath) : repoDir;
+        const fetchedSearched = await fetch(
+          await searchedSubmodules(repoDir, realRepoDir, searchPath, submodules)
+        );
+        if (
+          fetchedSearched &&
+          !(await hasUnfetchedSubmoduleLink(realRepoDir, symlinks, submodules, fetched))
+        ) {
+          const warnings: Diagnostic<unknown>[] = [];
+          const searched = await withWarnings(
+            (warning) => warnings.push(warning),
+            () => discoverAt(repoDir, { skipFullSearch: true })
+          );
+          if (
+            searched.length > 0 &&
+            !missingRequestedSkill(searched) &&
+            (await fetch(await submodulesInSkills(realRepoDir, submodules, searched)))
+          ) {
+            for (const warning of warnings) {
+              warn(warning);
+            }
+            return searched;
+          }
+        }
+      }
+    }
+    await fetch(submodules);
+    return discover(repoDir);
   };
 
   const cloneAndDiscover = async (spinnerAlreadyStarted = false): Promise<Skill[]> => {
@@ -323,11 +439,15 @@ export async function resolveSkills(
         : await cloneRepo(parsed.url, parsed.ref);
     commit = (await getHeadCommit(tempDir)) ?? undefined;
     spinner.stop('Repository cloned');
-    return discover(tempDir);
+    spinner.start('Discovering skills…');
+    return options.sharedClone
+      ? withSharedCloneLock(tempDir, () => discoverClone(tempDir!))
+      : discoverClone(tempDir);
   };
 
   try {
     if (parsed.type === 'local') {
+      spinner.start('Discovering skills…');
       skills = await discover(parsed.localPath!);
     } else if (parsed.type === 'well-known' || parsed.type === 'download') {
       spinner.start('Downloading source...');
@@ -338,7 +458,7 @@ export async function resolveSkills(
       downloads = [{ url: parsed.url, rootDir: downloaded.rootDir }];
       spinner.stop(`Downloaded ${downloaded.kind === 'skill-md' ? 'SKILL.md file' : 'archive'}`);
       skills = await discover(downloaded.rootDir, 'Discovering skills...');
-    } else if (parsed.type === 'github' && !options.fullDepth) {
+    } else if (parsed.type === 'github' && !options.fullDepth && !options.skillPaths) {
       // Try blob fast path for eligible GitHub repos/owners (skip with --full-depth).
       let attemptedBlobInstall = false;
       const ownerRepo = getOwnerRepo(parsed);
@@ -494,30 +614,7 @@ export async function lockedSkillNames(global: boolean, cwd?: string): Promise<s
   return Object.keys(lock.skills);
 }
 
-export function checkInstallNames(names: string[], locked: string[]): void {
-  const destinations = new Map<string, string>();
-
-  for (const name of names) {
-    const folder = sanitizeName(name);
-    const first = destinations.get(folder);
-
-    if (first !== undefined && first !== name) {
-      throw diagnostics.SKILLS_INSTALL_NAME_COLLISION({ first, second: name, folder });
-    }
-
-    destinations.set(folder, name);
-  }
-
-  // An unrelated collision in an older lock must not block this install.
-  for (const first of locked) {
-    const folder = sanitizeName(first);
-    const second = destinations.get(folder);
-
-    if (second !== undefined && first !== second) {
-      throw diagnostics.SKILLS_INSTALL_NAME_COLLISION({ first, second, folder });
-    }
-  }
-}
+export { checkInstallNames } from '../../agents/installer.ts';
 
 export interface InstallPlacement {
   global: boolean;
@@ -600,7 +697,7 @@ export async function installToTargets(
         agent: targetDisplayName(target),
         agentType: target.agent,
         ...(target.subagent !== undefined && { subagent: target.subagent }),
-        pluginName: skill.pluginName,
+        pluginName: skill.pluginNames?.[0],
         ...result,
       };
     };
@@ -708,25 +805,44 @@ export async function installToTargets(
   return perSkillResults.flat();
 }
 
+function relativeSkillPath(root: string, skill: Skill): string | undefined {
+  const skillMdFile = skill.skillMdFile ?? 'SKILL.md';
+  if (skill.path === root) return skillMdFile;
+  if (!skill.path.startsWith(root + sep)) return undefined;
+  const relPath = skill.path
+    .slice(root.length + 1)
+    .split(sep)
+    .join('/');
+  return `${relPath}/${skillMdFile}`;
+}
+
+function getSkillRepoPath(resolved: ResolvedSkills, skill: Skill): string | undefined {
+  if (resolved.blobResult && 'repoPath' in skill) {
+    return (skill as BlobSkill).repoPath;
+  }
+  return resolved.tempDir ? relativeSkillPath(resolved.tempDir, skill) : undefined;
+}
+
+/** Source-relative SKILL.md path for matching a locked `skillPath` across repos, downloads, and local roots. */
+export function getSkillSourcePath(resolved: ResolvedSkills, skill: Skill): string | undefined {
+  if (resolved.downloads) {
+    const root = findDownloadRoot(resolved.downloads, skill);
+    if (root) return downloadSkillPath(root.rootDir, skill.path, skill.skillMdFile);
+  }
+  return (
+    getSkillRepoPath(resolved, skill) ??
+    (resolved.rootDir ? relativeSkillPath(resolved.rootDir, skill) : undefined)
+  );
+}
+
 export function getSkillRepoPaths(
   resolved: ResolvedSkills,
   skills: Skill[]
 ): Record<string, string> {
-  const { tempDir, blobResult } = resolved;
   const skillFiles: Record<string, string> = {};
   for (const skill of skills) {
-    const skillMdFile = skill.skillMdFile ?? 'SKILL.md';
-    if (blobResult && 'repoPath' in skill) {
-      skillFiles[skill.name] = (skill as BlobSkill).repoPath;
-    } else if (tempDir && skill.path === tempDir) {
-      skillFiles[skill.name] = skillMdFile;
-    } else if (tempDir && skill.path.startsWith(tempDir + sep)) {
-      const relPath = skill.path
-        .slice(tempDir.length + 1)
-        .split(sep)
-        .join('/');
-      skillFiles[skill.name] = `${relPath}/${skillMdFile}`;
-    }
+    const repoPath = getSkillRepoPath(resolved, skill);
+    if (repoPath) skillFiles[skill.name] = repoPath;
   }
   return skillFiles;
 }
@@ -812,6 +928,8 @@ export interface SourceRequest {
   includeDuplicateNames?: boolean;
   submodules?: SubmodulesPolicy;
   maxIndexBytes?: number;
+  /** Locked SKILL.md paths to read directly instead of walking the repository. */
+  skillPaths?: string[];
 }
 
 export interface FetchedSource {
@@ -857,6 +975,7 @@ export async function fetchSource(
     includeDuplicateNames,
     submodules,
     maxIndexBytes,
+    skillPaths,
   }: SourceRequest,
   sharedClone?: () => Promise<string>,
   reportRateLimit = false
@@ -875,6 +994,7 @@ export async function fetchSource(
           submodules,
           sharedClone,
           reportRateLimit,
+          skillPaths,
         },
         silentSpinner
       ));
@@ -985,7 +1105,7 @@ export async function installFetched(
   options: {
     skills: string[];
     placement: InstallPlacement;
-    select?: (skills: Skill[]) => Promise<Skill[]>;
+    select?: (skills: Skill[], resolved: ResolvedSkills) => Promise<Skill[]>;
   }
 ): Promise<FetchedInstallOutcome> {
   if (!resolved) return { installed: [], failed: [], error };
@@ -995,7 +1115,7 @@ export async function installFetched(
     if (selected.length === 0) {
       return { installed: [], failed: [], error: 'No matching skills found' };
     }
-    if (options.select) selected = await options.select(selected);
+    if (options.select) selected = await options.select(selected, resolved);
     const results = await installToTargets(resolved, selected, options.placement);
     const failed = results
       .filter((r) => !r.success)
@@ -1024,7 +1144,18 @@ export function projectPlacement(
 
 type ResolveVia = (installedName: string) => string | undefined;
 
-/** Install fetched source at project scope and update lock (or verify without writing under `frozenLock`). */
+export interface SourceInstallResult {
+  installed: string[];
+  failed: string[];
+  /** Project lock entries built for `installed`, populated when `recordLock: false`. */
+  lockEntries?: Array<{ name: string; entry: LocalSkillLockEntry }>;
+  error?: string;
+}
+
+/**
+ * Install fetched source at project scope and update lock (or verify without writing under
+ * `frozenLock`). Pass `recordLock: false` when batching lock writes across multiple sources.
+ */
 export async function installFromSource(
   fetched: FetchedSource,
   options: {
@@ -1032,15 +1163,17 @@ export async function installFromSource(
     agents: AgentType[];
     subagents?: string[];
     resolveVia?: ResolveVia;
-    select?: (skills: Skill[]) => Promise<Skill[]>;
+    select?: (skills: Skill[], resolved: ResolvedSkills) => Promise<Skill[]>;
     frozenLock?: LocalSkillLockFile;
     installMode?: 'copy';
+    /** Skip the built-in lock write and return `lockEntries` for the caller to batch. */
+    recordLock?: boolean;
   }
-): Promise<{ installed: string[]; failed: string[]; error?: string }> {
+): Promise<SourceInstallResult> {
   const { frozenLock, installMode } = options;
 
-  const select = async (skills: Skill[]): Promise<Skill[]> => {
-    const selected = options.select ? await options.select(skills) : skills;
+  const select = async (skills: Skill[], resolved: ResolvedSkills): Promise<Skill[]> => {
+    const selected = options.select ? await options.select(skills, resolved) : skills;
     if (!frozenLock) return selected;
 
     // Check frozen lock before writing; well-known skills hash after install.
@@ -1058,7 +1191,7 @@ export async function installFromSource(
   const placement = projectPlacement(options.agents, installMode, options.subagents);
   const outcome = await installFetched(fetched, { skills: options.skills, placement, select });
   const installedNames = outcome.installed.map(({ skill }) => getSkillDisplayName(skill));
-  const result: { installed: string[]; failed: string[]; error?: string } = {
+  const result: SourceInstallResult = {
     installed: installedNames,
     failed: outcome.failed,
     ...(outcome.error && { error: outcome.error }),
@@ -1076,7 +1209,18 @@ export async function installFromSource(
       if (options.subagents?.length) {
         for (const item of outcome.installed) item.subagents = options.subagents;
       }
-      await recordProjectLock(fetched, outcome.installed, options.resolveVia, { installMode });
+      if (options.recordLock === false) {
+        result.lockEntries = buildProjectLockEntries(
+          fetched,
+          outcome.installed,
+          options.resolveVia,
+          {
+            installMode,
+          }
+        );
+      } else {
+        await recordProjectLock(fetched, outcome.installed, options.resolveVia, { installMode });
+      }
     }
   } catch (error) {
     result.error = errorMessage(error);
@@ -1100,20 +1244,16 @@ export function createLockWriteFailureHandler(lockPath: string): LockWriteFailur
   return (skillName, error) => reportLockWriteFailure(skillName, lockPath, error);
 }
 
-export async function recordProjectLock(
+/** Build the project lock entries for `installed` skills of `fetched`. */
+export function buildProjectLockEntries(
   { parsed, resolved }: FetchedSource,
   installed: InstalledSkill[],
   resolveVia?: ResolveVia,
-  options: {
-    cwd?: string;
-    installMode?: 'copy';
-    onWriteFailure?: LockWriteFailureHandler;
-  } = {}
-): Promise<void> {
-  if (!resolved || installed.length === 0) return;
-  const { cwd, installMode, onWriteFailure } = options;
+  options: { installMode?: 'copy' } = {}
+): Array<{ name: string; entry: LocalSkillLockEntry }> {
+  if (!resolved || installed.length === 0) return [];
+  const { installMode } = options;
   const skills = installed.map(({ skill }) => skill);
-  const repoPaths = getSkillRepoPaths(resolved, skills);
   const downloaded = resolved.downloads && downloadLockFields(resolved.downloads, skills);
   const lockEntries: Array<{ name: string; entry: LocalSkillLockEntry }> = [];
 
@@ -1128,7 +1268,7 @@ export async function recordProjectLock(
     } else {
       entry = projectLockEntry(
         parsed,
-        repoPaths[skill.name],
+        getSkillRepoPath(resolved, skill),
         hash,
         resolved.commit,
         resolved.blobResult !== null
@@ -1146,6 +1286,22 @@ export async function recordProjectLock(
       },
     });
   }
+
+  return lockEntries;
+}
+
+export async function recordProjectLock(
+  fetched: FetchedSource,
+  installed: InstalledSkill[],
+  resolveVia?: ResolveVia,
+  options: {
+    cwd?: string;
+    installMode?: 'copy';
+    onWriteFailure?: LockWriteFailureHandler;
+  } = {}
+): Promise<void> {
+  const { cwd, installMode, onWriteFailure } = options;
+  const lockEntries = buildProjectLockEntries(fetched, installed, resolveVia, { installMode });
 
   if (lockEntries.length === 0) return;
   try {
@@ -1209,7 +1365,7 @@ export async function recordGlobalLock(
               ...fields,
               ...lockedSourceName(skill),
               skillFolderHash: await sourceSkillHash(skill),
-              pluginName: skill.pluginName,
+              pluginName: skill.pluginNames?.[0],
               ...installMode,
             },
           };
@@ -1276,7 +1432,7 @@ export async function recordGlobalLock(
             skillPath: skillPathValue,
             ...lockedSourceName(skill),
             skillFolderHash,
-            pluginName: skill.pluginName,
+            pluginName: skill.pluginNames?.[0],
             ...installMode,
           },
         };
@@ -1340,15 +1496,14 @@ export async function trackSourceInstall(
   const source = getOwnerRepo(parsed);
   if (!source) return;
 
-  // Report github.com repos only when confirmed public; skip GitHub API for other hosts.
-  if (isGitHubComSource(parsed)) {
-    const ownerRepo = parseOwnerRepo(source);
-    if (!ownerRepo) return;
-    const isPrivate = options.isPrivate
-      ? await options.isPrivate
-      : await isRepoPrivate(ownerRepo.owner, ownerRepo.repo, { fresh: true });
-    if (isPrivate !== false) return;
-  }
+  // Report only github.com repos confirmed public; other hosts' visibility cannot be verified.
+  if (!isGitHubComSource(parsed)) return;
+  const ownerRepo = parseOwnerRepo(source);
+  if (!ownerRepo) return;
+  const isPrivate = options.isPrivate
+    ? await options.isPrivate
+    : await isRepoPrivate(ownerRepo.owner, ownerRepo.repo, { fresh: true });
+  if (isPrivate !== false) return;
 
   const skillFiles = telemetrySkillFiles(skills, getSkillRepoPaths(resolved, skills));
   track({
@@ -1393,11 +1548,122 @@ export async function sourceSkillHash(skill: Skill, skillFileName?: string): Pro
 
 export async function cleanup(tempDir: string | null): Promise<void> {
   if (!tempDir) return;
+  sharedCloneSubmoduleState.delete(tempDir);
   try {
     await cleanupTempDir(tempDir);
   } catch {
     // Ignore cleanup errors
   }
+}
+
+function isInside(path: string, dir: string): boolean {
+  const rel = relative(dir, path);
+  return rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+}
+
+/**
+ * Resolve a repo-relative path strictly within `realRepoDir` without probing
+ * symlink targets outside the clone. Returns `'submodule'` when resolution
+ * enters any unfetched submodule path, `null` if any symlink escapes the
+ * clone or cycles, and `{ kind: 'inside', path }` otherwise.
+ */
+async function resolveRepoPath(
+  realRepoDir: string,
+  relPath: string,
+  unfetchedSubmodules: ReadonlySet<string>
+): Promise<{ kind: 'inside'; path: string } | { kind: 'submodule' } | null> {
+  const queue = relPath.split(/[\\/]/).filter((part) => part && part !== '.');
+  const resolved: string[] = [];
+  let symlinkHops = 0;
+  let missing = false;
+
+  while (queue.length > 0) {
+    const part = queue.shift()!;
+    if (part === '..') {
+      if (resolved.length === 0) return null;
+      resolved.pop();
+      continue;
+    }
+    resolved.push(part);
+    if (unfetchedSubmodules.has(resolved.join('/'))) {
+      return { kind: 'submodule' };
+    }
+    if (missing) continue;
+    const currentAbs = join(realRepoDir, ...resolved);
+    const entry = await lstat(currentAbs).catch(() => null);
+    if (!entry) {
+      // Missing path inside the clone: check remaining segments lexically only.
+      missing = true;
+      continue;
+    }
+    if (entry.isSymbolicLink()) {
+      if (++symlinkHops > 40) return null;
+      const target = await readlink(currentAbs).catch(() => null);
+      if (!target || isAbsolute(target) || /^[a-z]:[\\/]/i.test(target)) {
+        return null;
+      }
+      resolved.pop();
+      queue.unshift(...target.split(/[\\/]/).filter((p) => p && p !== '.'));
+    }
+  }
+
+  return { kind: 'inside', path: join(realRepoDir, ...resolved) };
+}
+
+async function hasUnfetchedSubmoduleLink(
+  realRepoDir: string,
+  symlinks: string[],
+  submodules: string[],
+  fetched: ReadonlySet<string>
+): Promise<boolean> {
+  const unfetched = new Set(submodules.filter((path) => !fetched.has(path)));
+  if (unfetched.size === 0 || symlinks.length === 0) return false;
+  for (const path of symlinks) {
+    const result = await resolveRepoPath(realRepoDir, path, unfetched);
+    if (result?.kind === 'submodule') return true;
+  }
+  return false;
+}
+
+async function searchedSubmodules(
+  repoDir: string,
+  realRepoDir: string,
+  searchPath: string,
+  submodules: string[]
+): Promise<string[]> {
+  const submoduleSet = new Set(submodules);
+  const searchDirs: SkillSearchDir[] = [];
+  for (const { dir, depth } of await getSkillSearchDirs(searchPath)) {
+    if (!isInside(dir, repoDir)) continue;
+    const result = await resolveRepoPath(realRepoDir, relative(repoDir, dir), submoduleSet);
+    if (result?.kind === 'submodule') {
+      return submodules;
+    }
+    if (result?.kind === 'inside') {
+      searchDirs.push({ dir: result.path, depth });
+    }
+  }
+  return submodules.filter((path) => {
+    const submodule = join(realRepoDir, path);
+    return searchDirs.some(
+      ({ dir, depth }) =>
+        isInside(dir, submodule) ||
+        (isInside(submodule, dir) && relative(dir, submodule).split(sep).length <= depth)
+    );
+  });
+}
+
+async function submodulesInSkills(
+  realRepoDir: string,
+  submodules: string[],
+  skills: Skill[]
+): Promise<string[]> {
+  const skillDirs = await Promise.all(
+    skills.map((skill) => realpath(skill.path).catch(() => skill.path))
+  );
+  return submodules.filter((path) =>
+    skillDirs.some((dir) => isInside(join(realRepoDir, path), dir))
+  );
 }
 
 /** Named skills opt into internal discovery; globs do not. */

@@ -6,7 +6,12 @@ import { join } from 'path';
 import { pathToFileURL } from 'url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { findCloneRoot, markClone, unmarkClone } from '../src/sources/clone-marker.ts';
-import { cleanupTempDir, cloneRepo, setSubmodulesPolicy } from '../src/sources/git.ts';
+import {
+  cleanupTempDir,
+  cloneRepo,
+  fetchSubmodules,
+  setSubmodulesPolicy,
+} from '../src/sources/git.ts';
 
 function runGit(args: string[], env: NodeJS.ProcessEnv): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -106,6 +111,7 @@ describe('cloneRepo transport allowlist', () => {
 
     // The top-level file:// clone succeeds, but its file: submodule is skipped.
     const cloneDir = await cloneRepo(pathToFileURL(parent).href);
+    await fetchSubmodules(cloneDir);
     try {
       expect(await readFile(join(cloneDir, 'SKILL.md'), 'utf8')).toContain('name: parent');
       expect(existsSync(join(cloneDir, 'vendor', 'secret.txt'))).toBe(false);
@@ -210,6 +216,7 @@ describe('cloneRepo transport allowlist', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
 
     const cloneDir = await cloneRepo(pathToFileURL(parent).href);
+    await fetchSubmodules(cloneDir);
     try {
       expect(await readFile(join(cloneDir, 'vendor/mid/mid.txt'), 'utf8')).toBe('same-host data');
       expect(await readFile(join(cloneDir, 'vendor/mid/nested/leaf/leaf.txt'), 'utf8')).toBe(
@@ -258,6 +265,7 @@ describe('cloneRepo transport allowlist', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
 
     const cloneDir = await cloneRepo(pathToFileURL(repo).href);
+    await fetchSubmodules(cloneDir);
     try {
       expect(await readFile(join(cloneDir, 'SKILL.md'), 'utf8')).toContain('name: empty');
       expect(warn).not.toHaveBeenCalled();
@@ -317,6 +325,7 @@ describe('cloneRepo transport allowlist', () => {
 
     // Default `same-host` skips the cross-host submodule.
     const blockedDir = await cloneRepo(pathToFileURL(parent).href);
+    await fetchSubmodules(blockedDir);
     try {
       expect(existsSync(join(blockedDir, 'vendor', 'data.txt'))).toBe(false);
       expect(warn).toHaveBeenCalledWith(expect.stringContaining('SKILLS_SUBMODULE_OTHER_HOST'));
@@ -329,6 +338,7 @@ describe('cloneRepo transport allowlist', () => {
     const allowedDir = await cloneRepo(pathToFileURL(parent).href, undefined, {
       submodules: 'all',
     });
+    await fetchSubmodules(allowedDir);
     try {
       expect(await readFile(join(allowedDir, 'vendor', 'data.txt'), 'utf8')).toBe(
         'cross-host data'
@@ -342,6 +352,7 @@ describe('cloneRepo transport allowlist', () => {
     warn.mockClear();
     setSubmodulesPolicy('all');
     const runtimeAllowedDir = await cloneRepo(pathToFileURL(parent).href);
+    await fetchSubmodules(runtimeAllowedDir);
     try {
       expect(await readFile(join(runtimeAllowedDir, 'vendor', 'data.txt'), 'utf8')).toBe(
         'cross-host data'

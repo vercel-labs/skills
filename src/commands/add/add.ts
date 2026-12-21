@@ -1,10 +1,13 @@
 import {
   p,
   isQuiet,
+  isInClackFlow,
   withQuietOutput,
+  withClackWarnings,
   logInfo,
   errorOutro,
   silentSpinner,
+  startJsonOutput,
   diagnosticDetail,
   securityNote,
   agentDetectedNote,
@@ -14,10 +17,12 @@ import { kebabToTitle } from '../../ui/format.ts';
 import { existsSync } from 'fs';
 import {
   getOwnerRepo,
+  hasGitHubRootFragmentRef,
   lookupGitHubRepo,
   parseAddSource,
   withCanonicalGitHubRepo,
 } from '../../sources/parser.ts';
+import { isMissingRefError } from '../../sources/git.ts';
 import { searchMultiselect } from '../../ui/search-multiselect.ts';
 import type { Diagnostic } from 'nostics';
 import { diagnostics, formatError, gitCloneDiagnostics } from '../../diagnostics.ts';
@@ -34,10 +39,14 @@ import {
   buildJsonSecurity,
   buildSecurityLines,
   fetchAuditData,
+  hasCriticalAudits,
   hasFlaggedAudits,
   isAuditEnabled,
+  skillAuditUrl,
+  sourceAuditBaseUrl,
   type AuditResponse,
 } from '../../security/audit.ts';
+import { sanitizeMetadata } from '../../skills/sanitize.ts';
 import { detectAgent, getAgentType } from '../../agents/detect.ts';
 import { getSkillLockPath, isPromptDismissed, dismissPrompt } from '../../lock/global.ts';
 import { getLocalLockPath } from '../../lock/local.ts';
@@ -60,6 +69,8 @@ export interface AddOptions {
   global?: boolean;
   agent?: string[];
   yes?: boolean;
+  /** Internal override for callers passing implicit `yes: true` (e.g. `promptForFindSkills`). */
+  explicitYes?: boolean;
   skill?: string[];
   exclude?: string[];
   metadata?: string;
@@ -107,9 +118,12 @@ function selectAddSkills(
   };
 }
 
-export async function runAdd(args: string[], options: AddOptions = {}): Promise<void> {
-  if (options.quiet && !isQuiet()) return withQuietOutput(() => runAdd(args, options));
+export async function runAdd(args: string[], inputOptions: AddOptions = {}): Promise<void> {
+  if (inputOptions.quiet && !isQuiet()) return withQuietOutput(() => runAdd(args, inputOptions));
+  if (!isInClackFlow()) return withClackWarnings(() => runAdd(args, inputOptions));
 
+  const options: AddOptions = { ...inputOptions };
+  const explicitYes = options.explicitYes ?? options.yes === true;
   const source = args[0];
   const jsonMode = options.json === true;
   let shownNonInteractiveTip = false;
@@ -117,28 +131,7 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
 
   // JSON mode: reserve stdout for one JSON array; route progress/errors to stderr.
   const jsonResults: Array<Record<string, unknown>> = [];
-  const originalStdoutWrite = process.stdout.write;
-  let stdoutSuppressed = false;
-  let jsonEmitted = false;
-
-  if (jsonMode) {
-    process.stdout.write = process.stderr.write.bind(process.stderr) as typeof process.stdout.write;
-    stdoutSuppressed = true;
-  }
-
-  const restoreStdout = () => {
-    if (stdoutSuppressed) {
-      process.stdout.write = originalStdoutWrite;
-      stdoutSuppressed = false;
-    }
-  };
-
-  const emitJson = () => {
-    if (!jsonMode || jsonEmitted) return;
-    jsonEmitted = true;
-    restoreStdout();
-    console.log(JSON.stringify(jsonResults, null, 2));
-  };
+  const emitJson = jsonMode ? startJsonOutput(jsonResults) : () => {};
 
   /** Emit one JSON array and exit in json mode (typed as `never` for TS control-flow narrowing). */
   const exitJson: (code: number, errorText?: string) => never = (code, errorText) => {
@@ -151,9 +144,6 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
     }
     process.exit(code);
   };
-
-  // Safety net so nested exit paths still emit one JSON array.
-  if (jsonMode) process.once('exit', emitJson);
 
   const failAndExit = async (error: unknown, useOutro = false): Promise<never> => {
     if (useOutro) errorOutro(pc.red(formatError(error)));
@@ -412,7 +402,7 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
         skills.map((skill) => ({
           label: getSkillDisplayName(skill),
           description: skill.description,
-          pluginName: skill.pluginName,
+          pluginNames: skill.pluginNames,
         })),
         'Use --skill <name> to install specific skills'
       );
@@ -466,21 +456,25 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
         }))
       );
     } else {
-      const sortedSkills = [...selectedSkills].sort(
-        (a, b) =>
-          Number(!a.pluginName) - Number(!b.pluginName) ||
-          (a.pluginName ?? '').localeCompare(b.pluginName ?? '') ||
-          getSkillDisplayName(a).localeCompare(getSkillDisplayName(b))
-      );
-      const hasPluginGroups = sortedSkills.some((skill) => skill.pluginName);
-      const items = sortedSkills.map((skill) => ({
+      // One entry per skill and plugin group; every entry shares the same skill value.
+      const entries = selectedSkills
+        .flatMap((skill) =>
+          (skill.pluginNames?.length ? skill.pluginNames : [undefined]).map((group) => ({
+            skill,
+            group,
+          }))
+        )
+        .sort(
+          (a, b) =>
+            Number(!a.group) - Number(!b.group) ||
+            (a.group ?? '').localeCompare(b.group ?? '') ||
+            getSkillDisplayName(a.skill).localeCompare(getSkillDisplayName(b.skill))
+        );
+      const hasPluginGroups = entries.some((entry) => entry.group);
+      const items = entries.map(({ skill, group }) => ({
         value: skill,
         label: getSkillDisplayName(skill),
-        group: hasPluginGroups
-          ? skill.pluginName
-            ? kebabToTitle(skill.pluginName)
-            : 'Other'
-          : undefined,
+        group: hasPluginGroups ? (group ? kebabToTitle(group) : 'Other') : undefined,
         detail: skill.description,
       }));
 
@@ -561,7 +555,10 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
 
     const cwd = process.cwd();
     const plan = await output.renderInstallSummary(
-      selectedSkills,
+      selectedSkills.map((skill) => ({
+        name: skill.name,
+        pluginName: skill.pluginNames?.[0],
+      })),
       installTargets,
       installMode,
       installGlobally,
@@ -569,9 +566,10 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
       { interactive: !options.yes, byPlugin: true }
     );
 
-    // Audit failures never block installation.
+    // Audit fetch failures fail open; critical findings block non-interactive runs without explicit -y.
     let auditData: AuditResponse | null = null;
     let hasFlaggedRisk = false;
+    let criticalSkills: Skill[] = [];
     try {
       auditData = await auditPromise;
       if (canFetchAudit && (await repoInfoPromise)?.private === null) {
@@ -579,6 +577,9 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
       }
       if (auditData && auditRepo) {
         hasFlaggedRisk = hasFlaggedAudits(auditData, auditSlugs);
+        criticalSkills = selectedSkills.filter((skill) =>
+          hasCriticalAudits(auditData, [pipeline.sourceSkillName(skill)])
+        );
         const securityLines = buildSecurityLines(
           auditData,
           selectedSkills.map((skill) => ({
@@ -593,6 +594,20 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
       }
     } catch {
       // Silently skip — security info is advisory only
+    }
+
+    const canPrompt = !options.yes && Boolean(process.stdin.isTTY);
+    if (criticalSkills.length > 0 && auditRepo && !canPrompt && !explicitYes) {
+      const url =
+        criticalSkills.length === 1
+          ? skillAuditUrl(auditRepo, pipeline.sourceSkillName(criticalSkills[0]!))
+          : sourceAuditBaseUrl(auditRepo);
+      await failAndExit(
+        diagnostics.SKILLS_AUDIT_BLOCKED({
+          skills: criticalSkills.map((skill) => sanitizeMetadata(getSkillDisplayName(skill))),
+          url,
+        })
+      );
     }
 
     await targets.confirmProceed(options.yes, onCancel, hasFlaggedRisk ? false : undefined);
@@ -735,21 +750,34 @@ export async function runAdd(args: string[], options: AddOptions = {}): Promise<
     await promptForFindSkills(options, targetAgents);
   } catch (error) {
     const isCloneError = gitCloneDiagnostics.is(error);
+    const fragmentHint =
+      diagnostics.SKILLS_GIT_CLONE_FAILED.is(error) &&
+      isMissingRefError(error.message) &&
+      source &&
+      hasGitHubRootFragmentRef(source)
+        ? 'The URL fragment was treated as a Git ref. If you copied a README link, remove the #... part.'
+        : '';
     if (isCloneError) {
       p.log.error(pc.red('Failed to clone repository'));
-      for (const line of formatError(error).split('\n')) {
-        diagnosticDetail(pc.dim(line));
-      }
+      const detailLines = formatError(error)
+        .split('\n')
+        .map((line) => pc.dim(line));
+      if (fragmentHint) detailLines.push(pc.dim(fragmentHint));
+      diagnosticDetail(detailLines.join('\n'));
     } else {
       p.log.error(error instanceof Error ? formatError(error) : 'Unknown error occurred');
     }
     showNonInteractiveTip();
     p.outro(pc.red('Installation failed'));
     const fallbackMessage = error instanceof Error ? error.message : 'Unknown error occurred';
-    exitJson(1, isCloneError ? `Failed to clone repository\n${error.message}` : fallbackMessage);
+    exitJson(
+      1,
+      isCloneError
+        ? `Failed to clone repository\n${error.message}${fragmentHint ? `\n${fragmentHint}` : ''}`
+        : fallbackMessage
+    );
   } finally {
-    if (jsonMode) process.removeListener('exit', emitJson);
-    restoreStdout();
+    emitJson();
     await pipeline.cleanup(tempDir);
   }
 }
@@ -802,6 +830,8 @@ export async function promptForFindSkills(
         skill: ['find-skills'],
         global: true,
         yes: true,
+        explicitYes: false,
+        bypassAudit: options?.bypassAudit,
         agent: agentsForFindSkills,
       });
     } catch {

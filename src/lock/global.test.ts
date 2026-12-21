@@ -7,9 +7,11 @@ import {
   addSkillToLock,
   dismissPrompt,
   getGitHubToken,
+  getLastSelectedScope,
   getSkillLockPath,
   readSkillLock,
   saveSelectedAgents,
+  saveSelectedScope,
 } from './global.ts';
 
 describe('getGitHubToken', () => {
@@ -105,6 +107,55 @@ describe('global skill lock', () => {
 
     expect(await readFile(lockPath, 'utf-8')).toBe(content);
     expect(warnSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('remembers the last selected install scope', async () => {
+    expect(await getLastSelectedScope()).toBeUndefined();
+
+    await saveSelectedScope('global');
+    expect(await getLastSelectedScope()).toBe('global');
+
+    await saveSelectedScope('project');
+    expect(await getLastSelectedScope()).toBe('project');
+  });
+
+  it('ignores an invalid remembered install scope', async () => {
+    await writeFile(
+      lockPath,
+      JSON.stringify({ version: 3, skills: {}, lastSelectedScope: 'sideways' })
+    );
+
+    expect(await getLastSelectedScope()).toBeUndefined();
+  });
+
+  it('rejects a lock whose skills field is an array instead of dropping new entries', async () => {
+    const content = JSON.stringify({ version: 3, skills: [] });
+    await writeFile(lockPath, content);
+
+    await expect(addSkillToLock('gamma', entry)).rejects.toMatchObject({
+      code: 'SKILLS_INVALID_GLOBAL_LOCK',
+    });
+    expect(await readFile(lockPath, 'utf-8')).toBe(content);
+  });
+
+  it('rejects a lock with a null entry instead of crashing', async () => {
+    await writeFile(lockPath, JSON.stringify({ version: 2, skills: { alpha: null } }));
+
+    await expect(readSkillLock()).rejects.toMatchObject({
+      code: 'SKILLS_INVALID_GLOBAL_LOCK',
+      message: expect.stringContaining('skill entry "alpha" is not an object'),
+    });
+  });
+
+  it('keeps control characters from the lock out of the error message', async () => {
+    await writeFile(
+      lockPath,
+      JSON.stringify({ version: 3, skills: { 'alpha\nnext line\u001b[31m': null } })
+    );
+
+    const error = await readSkillLock().catch((caught: unknown) => caught);
+    expect(error).toMatchObject({ code: 'SKILLS_INVALID_GLOBAL_LOCK' });
+    expect((error as Error).message).toContain('skill entry "alpha next line" is not an object');
   });
 
   it('keeps every entry when skills are added concurrently', async () => {

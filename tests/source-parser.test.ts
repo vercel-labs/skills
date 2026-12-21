@@ -9,7 +9,7 @@
 import { platform } from 'os';
 import { resolve } from 'path';
 import { describe, expect, it } from 'vitest';
-import { parseSource } from '../src/sources/parser.ts';
+import { hasGitHubRootFragmentRef, parseSource } from '../src/sources/parser.ts';
 
 const isWindows = platform() === 'win32';
 
@@ -76,6 +76,19 @@ describe('parseSource', () => {
           subpath: 'my skill',
           skillFilter: 'review',
         },
+      ],
+      [
+        'https://x-access-token:SECRET@github.com/owner/repo/tree/main/skills',
+        {
+          type: 'github',
+          url: 'https://github.com/owner/repo.git',
+          ref: 'main',
+          subpath: 'skills',
+        },
+      ],
+      [
+        'https://oauth2:SECRET@gitlab.com/group/repo',
+        { type: 'gitlab', url: 'https://gitlab.com/group/repo.git' },
       ],
       [
         'https://user:token@git.corp.com:8443/group/repo.git/-/tree/main/skills/',
@@ -166,6 +179,13 @@ describe('parseSource', () => {
   });
 
   describe('GitHub shorthand tests', () => {
+    it.each(['owner/repo', 'github:owner/repo', 'owner/repo/skills/foo', 'owner/repo@my-skill'])(
+      'accepts an existing .git suffix in %s',
+      (source) => {
+        expect(parseSource(source.replace('repo', 'repo.git'))).toEqual(parseSource(source));
+      }
+    );
+
     it('GitHub shorthand - owner/repo#branch@skill', () => {
       const result = parseSource('owner/repo#my-branch@my-skill');
       expect(result.type).toBe('github');
@@ -225,5 +245,31 @@ describe('Prefix shorthand tests', () => {
       expect(result.url).toBe('https://github.com/owner/repo.git');
       expect(result.ref).toBe('feature/install');
     });
+  });
+});
+
+describe('hasGitHubRootFragmentRef', () => {
+  it('matches GitHub repository-root web URLs with a fragment ref and excludes clone or non-root URLs', () => {
+    for (const url of [
+      'https://github.com/owner/repo#readme',
+      'https://github.com/owner/repo/#readme',
+      'https://github.com/owner/repo?tab=readme-ov-file#agent-skills',
+      'github.com/owner/repo#readme',
+    ]) {
+      expect(hasGitHubRootFragmentRef(url), url).toBe(true);
+    }
+
+    for (const url of [
+      'https://github.com/owner/repo.git#foo',
+      'github.com/owner/repo.git#foo',
+      'https://github.com/owner/repo/tree/main/skills#readme',
+      'https://github.com/owner/repo#@skill',
+      'https://github.com/owner/repo#',
+      'https://gitlab.com/owner/repo#readme',
+      'owner/repo#readme',
+      'git@github.com:owner/repo#readme',
+    ]) {
+      expect(hasGitHubRootFragmentRef(url), url).toBe(false);
+    }
   });
 });

@@ -2,17 +2,61 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Key } from 'node:readline';
 import type { Readable } from 'node:stream';
 import * as prompts from '@clack/prompts';
+import { formatError, withWarnings } from '../diagnostics.ts';
 import { pc } from './color.ts';
 
 const quietMode = new AsyncLocalStorage<boolean>();
+const clackMode = new AsyncLocalStorage<boolean>();
 const noop = () => {};
 
 export function withQuietOutput<T>(fn: () => Promise<T>): Promise<T> {
   return quietMode.run(true, fn);
 }
 
+/** Reserve stdout for one JSON array: route other output to stderr until `emit` prints `results`, also on exit. */
+export function startJsonOutput(results: Array<Record<string, unknown>>): () => void {
+  const originalWrite = process.stdout.write;
+  process.stdout.write = process.stderr.write.bind(process.stderr) as typeof process.stdout.write;
+  let emitted = false;
+  const emit = () => {
+    if (emitted) return;
+    emitted = true;
+    process.removeListener('exit', emit);
+    process.stdout.write = originalWrite;
+    console.log(JSON.stringify(results, null, 2));
+  };
+  process.once('exit', emit);
+  return emit;
+}
+
 export function isQuiet(): boolean {
   return quietMode.getStore() === true;
+}
+
+export function isInClackFlow(): boolean {
+  return clackMode.getStore() === true;
+}
+
+/** Route `warn()` diagnostics and multiline warning details into Clack's `│` rail on stderr. */
+export function withClackWarnings<T>(fn: () => T): T {
+  if (isInClackFlow()) return fn();
+  return clackMode.run(true, () =>
+    withWarnings((warning) => {
+      prompts.log.warn(formatError(warning), { output: process.stderr });
+    }, fn)
+  );
+}
+
+export function clackWarnDetail(message: string): void {
+  prompts.log.message(message, { output: process.stderr });
+}
+
+function indentOutro(message: string, withGuide?: boolean): string {
+  if (withGuide === false || !message.includes('\n')) return message;
+  return message
+    .split('\n')
+    .map((line, index) => (index === 0 || line.length === 0 ? line : `   ${line}`))
+    .join('\n');
 }
 
 export const silentSpinner = {
@@ -49,7 +93,10 @@ function stderrWhenQuiet<Fn extends (...args: any[]) => void>(
 export const p = {
   ...prompts,
   intro: suppressWhenQuiet(() => prompts.intro),
-  outro: suppressWhenQuiet(() => prompts.outro),
+  outro: suppressWhenQuiet(
+    () => (message?: string, opts?: prompts.CommonOptions) =>
+      prompts.outro(message === undefined ? undefined : indentOutro(message, opts?.withGuide), opts)
+  ),
   cancel: stderrWhenQuiet(() => prompts.cancel),
   note: suppressWhenQuiet(() => prompts.note),
   spinner: (...args: Parameters<typeof prompts.spinner>) =>
@@ -75,7 +122,7 @@ export function errorOutro(message: string): void {
   if (isQuiet()) {
     console.error(message);
   } else {
-    prompts.outro(message);
+    prompts.outro(indentOutro(message));
   }
 }
 

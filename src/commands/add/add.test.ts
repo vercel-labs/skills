@@ -2,7 +2,7 @@ import { execFileSync } from 'child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join, resolve } from 'path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { agents } from '../../agents/definitions.ts';
 import { isInternalSkill, matchSkillExclusions } from '../../skills/discovery.ts';
 import { runCli, stripAnsi } from '../../utils/test-utils.ts';
@@ -1449,5 +1449,115 @@ describe('add command --gitignore', () => {
     const addRes = runCli(['add', invSource, '--skill', 'beta', '-y'], invProject);
     expect(addRes.exitCode).toBe(0);
     expect(existsSync(join(invProject, '.agents', 'skills', 'beta', 'SKILL.md'))).toBe(true);
+  });
+});
+
+describe('runAdd missing-ref fragment hint', () => {
+  const missingRefDetail = 'fatal: Remote branch readme not found in upstream origin';
+
+  async function setupRunAdd(detail: string) {
+    vi.resetModules();
+    const logMessage = vi.fn();
+    const noop = () => {};
+
+    vi.doMock('@clack/prompts', () => ({
+      intro: noop,
+      outro: noop,
+      note: noop,
+      confirm: vi.fn().mockResolvedValue(true),
+      cancel: noop,
+      log: {
+        info: noop,
+        message: logMessage,
+        warn: noop,
+        error: noop,
+        step: noop,
+        success: noop,
+      },
+      spinner: () => ({ start: noop, stop: noop, message: noop }),
+    }));
+
+    vi.doMock('../../agents/detect.ts', () => ({
+      detectAgent: vi.fn().mockResolvedValue({ isAgent: false, agent: { name: 'none' } }),
+      getAgentType: vi.fn(),
+    }));
+
+    vi.doMock('../../sources/blob.ts', async (importActual) => ({
+      ...(await importActual<typeof import('../../sources/blob.ts')>()),
+      fetchRepoInfo: vi.fn().mockResolvedValue(null),
+    }));
+
+    const { diagnostics } = await import('../../diagnostics.ts');
+    const cloneError = diagnostics.SKILLS_GIT_CLONE_FAILED({
+      url: 'https://github.com/acme/skills.git',
+      detail,
+    });
+
+    vi.doMock('../../sources/git.ts', async (importActual) => ({
+      ...(await importActual<typeof import('../../sources/git.ts')>()),
+      cloneRepo: vi.fn().mockRejectedValue(cloneError),
+      cleanupTempDir: vi.fn().mockResolvedValue(undefined),
+    }));
+
+    vi.spyOn(process, 'exit').mockImplementation(() => {
+      throw new Error('process.exit called');
+    });
+
+    const { runAdd } = await import('./add.ts');
+    return { runAdd, logMessage };
+  }
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.doUnmock('@clack/prompts');
+    vi.doUnmock('../../agents/detect.ts');
+    vi.doUnmock('../../sources/blob.ts');
+    vi.doUnmock('../../sources/git.ts');
+    vi.resetModules();
+  });
+
+  it('explains missing fragment refs for GitHub root URLs in text and JSON output', async () => {
+    const { runAdd, logMessage } = await setupRunAdd(missingRefDetail);
+
+    await expect(
+      runAdd(['https://github.com/acme/skills?tab=readme-ov-file#agent-skills'], {
+        list: true,
+        fullDepth: true,
+      })
+    ).rejects.toThrow('process.exit called');
+    expect(logMessage.mock.calls.flat().join(' ')).toContain(
+      'URL fragment was treated as a Git ref'
+    );
+
+    const jsonOutput = vi.spyOn(console, 'log').mockImplementation(() => {});
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    await expect(
+      runAdd(['https://github.com/acme/skills#readme'], {
+        json: true,
+        yes: true,
+        fullDepth: true,
+      })
+    ).rejects.toThrow('process.exit called');
+    const result = JSON.parse(String(jsonOutput.mock.calls.at(-1)?.[0]));
+    expect(result[0].error).toContain('Remote branch readme not found');
+    expect(result[0].error).toContain('URL fragment was treated as a Git ref');
+  });
+
+  it('omits the fragment hint for .git URLs, non-root paths, and other clone errors', async () => {
+    const cases: Array<[string, string]> = [
+      ['https://github.com/acme/skills.git#readme', missingRefDetail],
+      ['https://github.com/acme/skills/tree/main/skills#readme', missingRefDetail],
+      ['https://github.com/acme/skills#readme', 'fatal: unable to access: network error'],
+    ];
+
+    for (const [source, detail] of cases) {
+      const { runAdd, logMessage } = await setupRunAdd(detail);
+      await expect(runAdd([source], { list: true, fullDepth: true })).rejects.toThrow(
+        'process.exit called'
+      );
+      expect(logMessage.mock.calls.flat().join(' '), source).not.toContain(
+        'URL fragment was treated as a Git ref'
+      );
+    }
   });
 });

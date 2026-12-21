@@ -73,6 +73,8 @@ For GitHub tree lookups, `skills` tries anonymous API calls, then `GITHUB_TOKEN`
 | `--gitignore` | Add project-scoped skill paths to `.gitignore` (skips already-ignored folders) |
 | `--no-gitignore` | Leave `.gitignore` untouched (overrides `gitignore: always` in config) |
 
+The interactive scope prompt preselects the scope you chose last time. Set a permanent default with `skills config set -g scope global`.
+
 `--exclude` accepts comma-separated values and repeats. Escape a literal comma with `--exclude 'draft-one\,two'`. Both `--skill` and `--exclude` use Node glob syntax; match a comma inside an alternative with an extglob such as `'draft-@(one,two|three)'` (matching `draft-one,two` and `draft-three`). Persistent exclusions live under `exclude` in `skills.config.yaml` or `~/.config/skills/config.yaml`. CLI `--exclude` unions with configured `exclude` (local config overrides global per key). Pass `--no-config` to ignore config exclusions for one run.
 
 ### Examples
@@ -193,11 +195,13 @@ npx skills update -p -y --prune
 | `--prune` | Remove verified, unchanged project skills deleted upstream |
 | `--discover` | Install new skills from tracked Git sources |
 | `--bypass-audit` | Skip skills.sh security audit checks |
+| `--json` | Print results as one JSON array (requires `-y`) |
 | `[skills...]` | Update named skills only |
 
 - `--discover` runs `add` discovery on tracked Git sources at their recorded refs, skipping internal skills, ambiguous names, and existing paths, using the same target selection as `update`. Positional skill names restrict scanning to their tracked sources. It skips direct downloads; well-known sources keep showing their install suggestion.
 - Direct downloads refetch and reinstall on hash mismatch or a missing folder.
 - Public GitHub updates check [skills.sh](https://skills.sh) security audits before reinstalling. Medium-or-higher risk, Socket alerts, or warn/fail results print details and review links and prompt before installing (with `-y` or no TTY, `skills` warns and installs). Skip with `--bypass-audit`, `DO_NOT_TRACK=1`, or `DISABLE_TELEMETRY=1`.
+- `--json` prints one entry per selected skill on stdout and sends progress to stderr: `name`, `scope` (`global` or `project`), `source`, `status` (`updated`, `up_to_date`, `failed`, or `skipped`), and `hash` (the lock hash after the run for `updated` and `up_to_date`, else `null`). `failed` entries add `error`; `skipped` entries add `reason` (such as `Deleted upstream` or `No skill path recorded`). Without `-y` it prints a `failed` entry instead of prompting. The exit code is `1` when any skill fails. `skills check` does not accept `--json`.
 - `--prune` deletes project skills removed upstream when the original Git commit is available and every installed copy matches it byte-for-byte. Modified, unverifiable, and global skills (whose lock has no comparable installed-content hash) stay intact with a reason. `skills check` stays read-only.
 
 ## `skills init`
@@ -230,8 +234,18 @@ npx skills rm my-skill
 | `-y, --yes` | Skip confirmation prompts |
 | `--all` | Shorthand for `--skill '*' --agent '*' -y` |
 | `-q, --quiet` | Suppress informational output |
+| `--json` | Print results as one JSON array (requires skill names or `--all`, and `-y`) |
 
 `--all` and `--skill '*'` remove lock-tracked skills only (`skills-lock.json` for project, global lock with `-g`). They skip untracked folders (such as handwritten skills); remove one by name (`npx skills remove my-skill`).
+
+With `--json`, stdout holds one array and progress goes to stderr. Each entry has `name` and `status`:
+
+- `removed`: adds `source`, `sourceType`, `path`, `scope`, `agents` (where it was installed, as in `skills list --json`), and `keptByAgents` (agents that still use the canonical copy).
+- `not_found`: no installed or locked skill matches the name; adds `error` and `code`.
+- `skipped`: an untracked skill that `--all` leaves in place; adds `reason` and `code`.
+- `failed`: adds `error` and, for diagnostics, `code`. A failure of the whole command (such as missing `-y` or an invalid agent) is one entry with no `name`.
+
+The exit code is `1` when any entry is `not_found` or `failed`.
 
 <a id="skills-sync"></a>
 
@@ -312,7 +326,7 @@ Aliases: `skills i` (behaves like `skills add` when given a source), `skills exp
 npx skills install
 ```
 
-`skills install` restores locked sources into `.agents/skills/` and links them into agent directories. Skills in `.agents/skills/` matching their lock hash stay untouched and receive any missing agent links; mismatched skills restore from source. Pass `--force` to reinstall every skill. Install npm dependencies before running restore; npm entries sync from dependencies on disk without running npm.
+`skills install` restores locked sources into `.agents/skills/` and links them into agent directories. Each repository is fetched once per locked ref or commit, and its locked skills are read directly by their recorded `skillPath` (falling back to a full walk when a skill moved inside its repository, updating `skillPath` in the lock). A skill missing upstream is reported without stopping the rest, and the command exits with code `1`. Skills in `.agents/skills/` matching their lock hash stay untouched and receive any missing agent links; mismatched skills restore from source. Pass `--force` to reinstall every skill. Install npm dependencies before running restore; npm entries sync from dependencies on disk without running npm.
 
 To mix authored skills with installed ones in `.agents/skills/`, add external skills with `skills add <owner/repo> --gitignore` so Git ignores only the installed copies. Commit your authored skills, `.gitignore`, and `skills-lock.json`, then run `skills install` after cloning to restore the ignored skills.
 

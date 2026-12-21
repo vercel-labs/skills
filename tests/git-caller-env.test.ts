@@ -5,7 +5,7 @@ import { tmpdir } from 'os';
 import { dirname, join, resolve } from 'path';
 import { pathToFileURL } from 'url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanupTempDir, cloneRepo, getHeadCommit } from '../src/sources/git.ts';
+import { cleanupTempDir, cloneRepo, fetchSubmodules, getHeadCommit } from '../src/sources/git.ts';
 import { gitEnvForOtherRepo, parseGitConfigParameters } from '../src/sources/git-env.ts';
 
 const fixtureEnv = {
@@ -299,6 +299,7 @@ describe('cloneRepo with Git variables from the caller environment', () => {
       for (const [key, value] of Object.entries(envVars)) vi.stubEnv(key, value);
 
       const dir = await clone(source.url);
+      await fetchSubmodules(dir);
 
       expect(existsSync(join(dir, 'vendor/sub/trigger.txt'))).toBe(true);
       expect(existsSync(marker)).toBe(false);

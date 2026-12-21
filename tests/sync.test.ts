@@ -70,6 +70,63 @@ describe('sync command', () => {
     }
   });
 
+  describe('configured agents', () => {
+    const codexOnly = 'include: [codex]';
+
+    function sync(agents: string, flags: string[] = []) {
+      declareDeps(['lib']);
+      writeSkill(join(createPackage('lib'), 'skills', 'demo'), 'demo');
+      writeFileSync(join(testDir, 'skills.config.yaml'), `agents: {${agents}}\n`);
+
+      const result = runCli(['sync', ...flags], testDir, { AI_AGENT: 'codex' });
+      expect(result.stdout).toContain('demo from lib');
+      expect(result.stdout).toContain('Agent detected');
+      return result;
+    }
+
+    it.each([
+      { name: 'the allowed host', agents: codexOnly },
+      { name: 'an excluded universal agent', agents: 'exclude: [cursor]' },
+    ])('syncs with $name', ({ agents }) => {
+      const result = sync(agents);
+
+      expect(result.exitCode, result.stdout).toBe(0);
+      expect(readFileSync(join(testDir, '.agents', 'skills', 'demo', 'SKILL.md'), 'utf-8')).toBe(
+        skillMd('demo')
+      );
+      const lock = JSON.parse(readFileSync(join(testDir, 'skills-lock.json'), 'utf-8'));
+      expect(lock.skills.demo).toMatchObject({
+        source: 'lib',
+        sourceType: 'node_modules',
+        version: '1.0.0',
+        skillPath: 'skills/demo/SKILL.md',
+      });
+    });
+
+    it.each([
+      {
+        name: 'rejects an explicit disallowed agent',
+        agents: codexOnly,
+        flags: ['-y', '-a', 'claude-code'],
+        code: 'SKILLS_AGENT_NOT_ALLOWED',
+      },
+      {
+        name: 'does not fall back to defaults when all host candidates are filtered out',
+        agents: 'include: [claude-code], default: [claude-code]',
+        flags: [],
+        code: 'SKILLS_NO_TARGET_AGENTS',
+      },
+    ])('$name', ({ agents, flags, code }) => {
+      const result = sync(agents, flags);
+
+      expect(result.exitCode).toBe(1);
+      expect(result.stdout).toContain(code);
+      for (const path of ['.agents', '.claude', 'skills-lock.json']) {
+        expect(existsSync(join(testDir, path))).toBe(false);
+      }
+    });
+  });
+
   describe('root package.json', () => {
     it('does nothing on a first sync without a package.json', () => {
       writeSkill(createPackage('orphan-pkg'), 'orphan-skill');
@@ -645,20 +702,6 @@ describe('sync command', () => {
       expect(existsSync(join(canonical('beta'), 'SKILL.md'))).toBe(true);
     });
 
-    it('restores the locked selection when only part of it remains on disk', () => {
-      const source = createSkillsRepo('repo', ['alpha', 'beta']);
-      declareProject([], [{ source, skills: ['alpha', 'beta'] }]);
-      expect(sync().exitCode).toBe(0);
-      const file = join(canonical('alpha'), 'SKILL.md');
-      const original = readFileSync(file, 'utf8');
-      writeFileSync(file, original + 'changed');
-      rmSync(canonical('beta'), { recursive: true });
-
-      expect(sync('--frozen-lockfile').exitCode).toBe(0);
-      expect(readFileSync(file, 'utf8')).toBe(original);
-      expect(existsSync(join(canonical('beta'), 'SKILL.md'))).toBe(true);
-    });
-
     it('keeps cached skills scoped to their Git subpath when changing refs', () => {
       const repo = createSkillsRepo('repo', ['alpha', 'beta'], 'v1');
       execFileSync('git', ['tag', 'v2'], { cwd: new URL(repo) });
@@ -713,6 +756,17 @@ describe('sync command', () => {
       expect(readFileSync(join(canonical('beta'), 'SKILL.md'), 'utf8')).toContain('changed');
       expect(existsSync(join(canonical('gamma'), 'SKILL.md'))).toBe(true);
       expect(readLock()).toEqual(lock);
+
+      const edited = original + 'local edit';
+      writeFileSync(join(canonical('alpha'), 'SKILL.md'), edited);
+      for (const flag of ['--frozen-lockfile', '--no-frozen-lockfile']) {
+        rmSync(canonical('beta'), { recursive: true });
+        const result = sync(flag);
+        expect(result.exitCode, result.stdout).toBe(0);
+        expect(readFileSync(join(canonical('alpha'), 'SKILL.md'), 'utf8')).toBe(edited);
+        expect(existsSync(join(canonical('beta'), 'SKILL.md'))).toBe(true);
+        expect(readLock()).toEqual(lock);
+      }
     });
 
     describe('restoring sync ownership', () => {
@@ -810,6 +864,30 @@ describe('sync command', () => {
           expect.soft(skills(), flag).toEqual({ beta, manual });
         }
       });
+    });
+
+    it('restores missing skills without replacing cached siblings', () => {
+      const repo = createSkillsRepo('repo', ['remote-a', 'remote-b']);
+      for (const declaration of [repo, { source: repo, skills: ['remote-a', 'remote-b'] }]) {
+        rmSync(join(testDir, '.agents'), { recursive: true, force: true });
+        rmSync(join(testDir, '.claude'), { recursive: true, force: true });
+        rmSync(join(testDir, 'skills-lock.json'), { force: true });
+
+        declareProject([], [declaration]);
+        expect(sync().exitCode).toBe(0);
+        const lock = readLock();
+        const kept = join(canonical('remote-a'), 'SKILL.md');
+        writeFileSync(kept, skillMd('remote-a', 'local edit'));
+
+        for (const flag of ['--frozen-lockfile', '--no-frozen-lockfile']) {
+          rmSync(canonical('remote-b'), { recursive: true });
+          const result = sync(flag);
+          expect(result.exitCode).toBe(0);
+          expect(existsSync(join(canonical('remote-b'), 'SKILL.md'))).toBe(true);
+          expect(readFileSync(kept, 'utf-8')).toContain('local edit');
+          expect(readLock()).toEqual(lock);
+        }
+      }
     });
 
     it('removes excluded remote skills without refetching the source', () => {

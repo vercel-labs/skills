@@ -1,11 +1,14 @@
 import '../env.ts';
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { runConfig } from '../../src/commands/config.ts';
+import { runFind } from '../../src/commands/find.ts';
 import { runList } from '../../src/commands/list.ts';
-import { diagnostics, formatError } from '../../src/diagnostics.ts';
+import { diagnostics, formatError, warn } from '../../src/diagnostics.ts';
 import { computeSkillFolderHash, writeLocalLock } from '../../src/lock/local.ts';
-import { BOLD, DIM, RESET } from '../../src/ui/color.ts';
+import { BOLD, DIM, pc, RESET } from '../../src/ui/color.ts';
+import { errorOutro, p, withClackWarnings } from '../../src/ui/prompts.ts';
 import { captureConsole, normalizeOutput, withIsolatedWorkspace } from '../harness.ts';
 import type { PreviewScene } from '../types.ts';
 
@@ -19,6 +22,45 @@ function createSkill(dir: string, name: string, description: string): void {
 }
 
 export const commandOutputScenes: readonly PreviewScene[] = [
+  {
+    id: 'commands/find-ninth-result',
+    group: 'commands',
+    title: 'skills find (Ninth Result)',
+    description: 'Press Down eight times in ten search results to scroll the ninth into view.',
+    render: () =>
+      execFileSync(process.execPath, [join(import.meta.dirname, 'find-prompt.ts')], {
+        encoding: 'utf-8',
+        env: { DISABLE_TELEMETRY: '1' },
+      }),
+  },
+  {
+    id: 'commands/find-source-fallback',
+    group: 'commands',
+    title: 'skills find (Source fallback)',
+    description: 'Search result with a repository and skill slug but no separate source field.',
+    columns: 100,
+    render: () =>
+      withIsolatedWorkspace(async () => {
+        const originalFetch = globalThis.fetch;
+        const originalApiUrl = process.env.SKILLS_API_URL;
+        const originalTelemetry = process.env.DISABLE_TELEMETRY;
+        process.env.SKILLS_API_URL = 'https://skills.sh';
+        process.env.DISABLE_TELEMETRY = '1';
+        globalThis.fetch = async () =>
+          Response.json({
+            skills: [{ id: 'acme/team-skills/testing', name: 'testing', installs: 1200 }],
+          });
+        try {
+          return await captureConsole(() => runFind(['testing']));
+        } finally {
+          globalThis.fetch = originalFetch;
+          if (originalApiUrl === undefined) delete process.env.SKILLS_API_URL;
+          else process.env.SKILLS_API_URL = originalApiUrl;
+          if (originalTelemetry === undefined) delete process.env.DISABLE_TELEMETRY;
+          else process.env.DISABLE_TELEMETRY = originalTelemetry;
+        }
+      }),
+  },
   {
     id: 'commands/list-populated',
     group: 'commands',
@@ -181,6 +223,10 @@ export const commandOutputScenes: readonly PreviewScene[] = [
             flagged: ['Gen: high risk', 'Socket: 3 alerts', 'Snyk: high risk'],
             url: 'https://skills.sh/acme/agent-skills/untrusted-shell-macro',
           }),
+          diagnostics.SKILLS_AUDIT_BLOCKED({
+            skills: ['untrusted-shell-macro'],
+            url: 'https://skills.sh/acme/agent-skills/untrusted-shell-macro',
+          }),
           diagnostics.SKILLS_INVALID_PACKAGE_JSON({
             path: 'node_modules/@acme/skills-pack/package.json',
             reason: 'Expected property name or "}" in JSON at position 42',
@@ -195,6 +241,52 @@ export const commandOutputScenes: readonly PreviewScene[] = [
           if (index > 0) console.log();
           console.log(formatError(diag));
         });
+      }),
+  },
+  {
+    id: 'commands/diagnostics-clack-flow',
+    group: 'commands',
+    title: 'Diagnostics in Clack Flow',
+    description:
+      'Real `withClackWarnings`, `p.log.error`, and multiline `errorOutro` keeping `╰▶ fix:` lines aligned inside Clack’s `│` gutter.',
+    columns: 100,
+    render: () =>
+      captureConsole(() => {
+        p.intro(pc.bgCyan(pc.black(' skills ')));
+        p.log.step('Source: vercel-labs/agent-skills');
+        withClackWarnings(() => {
+          warn(
+            diagnostics.SKILLS_CATEGORY_DIR_CONFLICT({
+              path: '.claude/skills/frontend',
+              skills: ['react-perf', 'tailwind-audit'],
+            })
+          );
+          warn(
+            diagnostics.SKILLS_DOWNLOAD_NOT_LOCKED({
+              url: 'https://downloads.example.com/skills/alpha.md',
+              skills: ['alpha'],
+            })
+          );
+        });
+        p.log.error(
+          formatError(
+            diagnostics.SKILLS_GIT_AUTH_FAILED({
+              url: 'https://github.com/acme/private-skills.git',
+              sshUrl: 'git@github.com:acme/private-skills.git',
+              host: 'github.com',
+            })
+          )
+        );
+        errorOutro(
+          pc.red(
+            formatError(
+              diagnostics.SKILLS_INVALID_AGENTS({
+                invalid: ['claud'],
+                valid: ['claude-code', 'codex', 'cursor'],
+              })
+            )
+          )
+        );
       }),
   },
 ];
