@@ -30,6 +30,7 @@ import { normalizeSkillPath, resolveSkillLocations } from './update/relocation.t
 import { pinProjectSkillCommits } from './update/update.ts';
 import { parseSource } from '../sources/parser.ts';
 import { filterSkills } from '../skills/discovery.ts';
+import { sanitizeMetadata } from '../skills/sanitize.ts';
 import { isCI } from '../utils/ci.ts';
 import { getCanonicalPath, getInstallPath, installSkillForAgent } from '../agents/installer.ts';
 import { getLastSelectedAgents } from '../lock/global.ts';
@@ -38,7 +39,7 @@ import type { AgentsConfig, SkillsConfig } from '../api/types.ts';
 import type { AgentType, Skill } from '../types.ts';
 
 function formatSkillNames(names: string[]): string {
-  return names.map((name) => pc.cyan(name)).join(', ');
+  return names.map((name) => pc.cyan(sanitizeMetadata(name))).join(', ');
 }
 
 function formatSkillCount(count: number): string {
@@ -284,7 +285,11 @@ export async function runInstallFromLock(
 
     if (!installSource) {
       p.log.error(
-        formatError(diagnostics.SKILLS_LOCK_MISSING_SOURCE_URL({ skill: pc.cyan(skillName) }))
+        formatError(
+          diagnostics.SKILLS_LOCK_MISSING_SOURCE_URL({
+            skill: pc.cyan(sanitizeMetadata(skillName)),
+          })
+        )
       );
       failedSkills.push(skillName);
       continue;
@@ -345,7 +350,7 @@ export async function runInstallFromLock(
   if (dryRun) {
     for (const { source, copy, skills } of sourceGroups.values()) {
       p.log.message(
-        `${formatSkillNames(skills)} ${pc.dim(`from ${source}${copy ? ' (copy)' : ''}`)}`
+        `${formatSkillNames(skills)} ${pc.dim(`from ${sanitizeMetadata(source)}${copy ? ' (copy)' : ''}`)}`
       );
     }
     sourceGroups.clear();
@@ -395,7 +400,7 @@ export async function runInstallFromLock(
 
     if (result.error) {
       p.log.error(
-        `Failed to restore ${formatSkillNames(group.skills)} from ${pc.cyan(group.source)}: ${result.error}`
+        `Failed to restore ${formatSkillNames(group.skills)} from ${pc.cyan(sanitizeMetadata(group.source))}: ${result.error}`
       );
       failedSkills.push(...group.skills);
       continue;
@@ -406,7 +411,9 @@ export async function runInstallFromLock(
     }
 
     for (const item of resolution.relocated) {
-      p.log.info(`${pc.cyan(item.name)} moved to ${pc.dim(item.to)}`);
+      p.log.info(
+        `${pc.cyan(sanitizeMetadata(item.name))} moved to ${pc.dim(sanitizeMetadata(item.to))}`
+      );
     }
 
     restoredCount += result.installed.length;
@@ -415,13 +422,15 @@ export async function runInstallFromLock(
     }
 
     if (resolution.missing.length > 0) {
-      p.log.error(`${formatSkillNames(resolution.missing)} not found in ${pc.cyan(group.source)}`);
+      p.log.error(
+        `${formatSkillNames(resolution.missing)} not found in ${pc.cyan(sanitizeMetadata(group.source))}`
+      );
       failedSkills.push(...resolution.missing);
     }
 
     for (const name of resolution.ambiguous) {
       p.log.error(
-        `Cannot restore ${pc.cyan(name)} from ${pc.cyan(group.source)}: more than one skill in the source has that name`
+        `Cannot restore ${pc.cyan(sanitizeMetadata(name))} from ${pc.cyan(sanitizeMetadata(group.source))}: more than one skill in the source has that name`
       );
       failedSkills.push(name);
     }
@@ -506,7 +515,7 @@ async function linkInstalledSkills(
       });
       if (!result.success) {
         p.log.error(
-          `Failed to link ${pc.cyan(name)} to ${agents[agent].displayName}: ${result.error}`
+          `Failed to link ${pc.cyan(sanitizeMetadata(name))} to ${agents[agent].displayName}: ${result.error}`
         );
         process.exitCode = 1;
       }

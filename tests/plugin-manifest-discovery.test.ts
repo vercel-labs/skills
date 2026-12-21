@@ -351,4 +351,46 @@ description: Standard location
     expect(byName.get('docx')).toEqual(['document-skills']);
     expect(byName.get('xlsx')).toEqual(['document-skills', 'office-tools', 'nested-plugin']);
   });
+
+  it('deduplicates many distinct plugin names in linear time while preserving order across same-name merges', async () => {
+    const countPerDir = 10_000;
+    mkdirSync(join(testDir, '.claude-plugin'), { recursive: true });
+    mkdirSync(join(testDir, 'skills/shared-a'), { recursive: true });
+    mkdirSync(join(testDir, 'skills/shared-b'), { recursive: true });
+    writeFileSync(
+      join(testDir, 'skills/shared-a/SKILL.md'),
+      '---\nname: shared-skill\ndescription: First shared dir\n---\n'
+    );
+    writeFileSync(
+      join(testDir, 'skills/shared-b/SKILL.md'),
+      '---\nname: shared-skill\ndescription: Second shared dir\n---\n'
+    );
+
+    const plugins: Array<{ name: string; source: string; skills: string[] }> = [];
+    for (let i = 0; i < countPerDir; i++) {
+      plugins.push({ name: `plugin-a-${i}`, source: './', skills: ['./skills/shared-a'] });
+    }
+    // Duplicate of first plugin on shared-a must not move or duplicate it.
+    plugins.push({ name: 'plugin-a-0', source: './', skills: ['./skills/shared-a'] });
+    // Overlap with shared-a plus distinct plugins on shared-b to exercise cross-dir merging.
+    plugins.push({ name: 'plugin-a-0', source: './', skills: ['./skills/shared-b'] });
+    for (let i = 0; i < countPerDir; i++) {
+      plugins.push({ name: `plugin-b-${i}`, source: './', skills: ['./skills/shared-b'] });
+    }
+
+    writeFileSync(join(testDir, '.claude-plugin/marketplace.json'), JSON.stringify({ plugins }));
+
+    const start = performance.now();
+    const skills = await discoverSkills(testDir);
+    const elapsedMs = performance.now() - start;
+
+    expect(skills).toHaveLength(1);
+    const merged = skills[0]?.pluginNames;
+    expect(merged).toHaveLength(countPerDir * 2);
+    expect(merged?.[0]).toBe('plugin-a-0');
+    expect(merged?.[countPerDir - 1]).toBe(`plugin-a-${countPerDir - 1}`);
+    expect(merged?.[countPerDir]).toBe('plugin-b-0');
+    expect(merged?.[countPerDir * 2 - 1]).toBe(`plugin-b-${countPerDir - 1}`);
+    expect(elapsedMs).toBeLessThan(3000);
+  });
 });

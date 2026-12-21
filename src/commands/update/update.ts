@@ -815,14 +815,14 @@ export async function promptDeletions(
 
   console.log();
   console.log(
-    `${DIM}Warning:${RESET} The following skills from ${DIM}${source}${RESET} appear to have been deleted upstream:`
+    `${DIM}Warning:${RESET} The following skills from ${DIM}${sanitizeMetadata(source)}${RESET} appear to have been deleted upstream:`
   );
   for (const skillName of deletedSkills) {
-    console.log(`  ${DIM}•${RESET} ${skillName}`);
+    console.log(`  ${DIM}•${RESET} ${sanitizeMetadata(skillName)}`);
   }
 
   const removeSkill = (name: string, strict = false) => {
-    console.log(`${DIM}Removing${RESET} ${strict ? sanitizeMetadata(name) : name}…`);
+    console.log(`${DIM}Removing${RESET} ${sanitizeMetadata(name)}…`);
     return removeCommand([name], {
       yes: true,
       global: isGlobal,
@@ -875,7 +875,7 @@ export async function checkAndPromptForDeletions(
   if (resolution.ambiguousSkills.length > 0) {
     console.log();
     console.log(
-      `${DIM}Warning:${RESET} Multiple current paths match these skills from ${DIM}${source}${RESET}; skipping them rather than deleting or migrating the wrong skill:`
+      `${DIM}Warning:${RESET} Multiple current paths match these skills from ${DIM}${sanitizeMetadata(source)}${RESET}; skipping them rather than deleting or migrating the wrong skill:`
     );
     for (const name of resolution.ambiguousSkills) {
       console.log(`  ${DIM}•${RESET} ${sanitizeMetadata(name)}`);
