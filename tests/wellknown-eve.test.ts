@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@clack/prompts', () => {
@@ -23,7 +23,7 @@ vi.mock('@clack/prompts', () => {
       step: noop,
       success: noop,
     },
-    spinner: () => ({ start: noop, stop: noop, clear: noop }),
+    spinner: () => ({ start: noop, stop: noop, clear: noop, message: noop }),
   };
 });
 vi.mock('../src/agents/detect.ts', () => ({
@@ -38,10 +38,12 @@ vi.mock('../src/agents/definitions.ts', async (importOriginal) => {
 import * as prompts from '@clack/prompts';
 import * as installer from '../src/agents/installer.ts';
 import { runAdd, type AddOptions } from '../src/commands/add/add.ts';
+import { updateProjectSkills } from '../src/commands/update/update.ts';
 import { readLocalLock } from '../src/lock/local.ts';
 
 const baseUrl = 'https://skills.example.com';
 const content = '---\nname: remote-eve\ndescription: Remote Eve fixture\n---\n# Remote fixture\n';
+let remoteContent: string;
 let project: string;
 let originalCwd: string;
 
@@ -57,6 +59,7 @@ async function install(options: AddOptions = {}): Promise<void> {
 
 beforeEach(async () => {
   vi.clearAllMocks();
+  remoteContent = content;
   vi.stubEnv('DISABLE_TELEMETRY', '1');
   process.exitCode = undefined;
   project = await mkdtemp(join(tmpdir(), 'wellknown-eve-'));
@@ -78,7 +81,8 @@ beforeEach(async () => {
           ],
         });
       }
-      if (url.endsWith('/.well-known/skills/remote-eve/SKILL.md')) return new Response(content);
+      if (url.endsWith('/.well-known/skills/remote-eve/SKILL.md'))
+        return new Response(remoteContent);
       if (url.endsWith('/.well-known/skills/remote-eve/references/note.md'))
         return new Response('Reference fixture\n');
       return new Response(null, { status: 404 });
@@ -114,6 +118,37 @@ describe('well-known Eve subagents', () => {
     expect(process.exitCode).toBe(1);
     expect(existsSync(location())).toBe(false);
     expect(existsSync(location('research'))).toBe(false);
+  });
+
+  it('keeps locked subagents across a restricted restore and the next update', async () => {
+    await install({ subagent: ['research'] });
+    await rm(dirname(location('research')), { recursive: true });
+
+    for (const version of ['v2', 'v3']) {
+      remoteContent = content + version;
+      await updateProjectSkills({ yes: true, config: { agents: { include: ['codex'] } } });
+
+      expect(await readFile(join(project, '.agents/skills/remote-eve/SKILL.md'), 'utf8')).toBe(
+        remoteContent
+      );
+      expect(existsSync(location('research'))).toBe(false);
+      expect((await readLocalLock(project)).skills['remote-eve']?.subagents).toEqual(['research']);
+    }
+  });
+
+  it('refreshes only existing subagents alongside a shared install when Eve is excluded', async () => {
+    await install({ agent: ['codex', 'eve'], copy: false, subagent: ['research', 'writing'] });
+    await rm(dirname(location('writing')), { recursive: true });
+    remoteContent += 'v2\n';
+
+    await updateProjectSkills({ yes: true, config: { agents: { exclude: ['eve'] } } });
+
+    expect(await readFile(location('research'), 'utf8')).toBe(remoteContent);
+    expect(existsSync(location('writing'))).toBe(false);
+    expect((await readLocalLock(project)).skills['remote-eve']?.subagents).toEqual([
+      'research',
+      'writing',
+    ]);
   });
 
   it('records only Eve targets that installed successfully', async () => {

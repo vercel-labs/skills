@@ -93,7 +93,7 @@ export function matchesUpdateSource(
 }
 
 export function formatSourceInput(sourceUrl: string, ref?: string): string {
-  return ref ? `${sourceUrl}#${ref}` : sourceUrl;
+  return ref ? `${sourceUrl}#${encodeURIComponent(ref)}` : sourceUrl;
 }
 
 export function buildGitHubCompareUrl(

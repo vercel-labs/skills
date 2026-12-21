@@ -14,5 +14,8 @@ Diagnostics Catalog Preview (src/diagnostics.ts)
 [SKILLS_AUDIT_FLAGGED] Security audits on skills.sh flag untrusted-shell-macro: Gen: high risk, Socket: 3 alerts, Snyk: high risk
 ╰▶ fix: Review the findings before an agent uses it: https://skills.sh/acme/agent-skills/untrusted-shell-macro
 
+[SKILLS_AUDIT_BLOCKED] Blocked due to critical security audit findings on skills.sh: untrusted-shell-macro
+╰▶ fix: Review the findings at https://skills.sh/acme/agent-skills/untrusted-shell-macro. Re-run with --bypass-audit (or --yes on add/update) to proceed anyway.
+
 [SKILLS_INVALID_PACKAGE_JSON] Cannot load node_modules/@acme/skills-pack/package.json: Expected property name or "}" in JSON at position 42
 ╰▶ fix: Fix package.json or reinstall the package; previously synced skills are kept until it can be read

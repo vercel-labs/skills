@@ -8,7 +8,7 @@ import { getSkillsShSearchDirs } from '../sources/skills-sh.ts';
 import type { Skill } from '../types.ts';
 import { DEFAULT_SKILL_CONTAINER_DEPTH } from '../utils/constants.ts';
 import { parseFrontmatterAsync } from './frontmatter-fast.ts';
-import { getPluginGroupings, getPluginSkillPaths } from './plugin-manifest.ts';
+import { appendPluginName, getPluginGroupings, getPluginSkillPaths } from './plugin-manifest.ts';
 import { sanitizeMetadata, stripTerminalEscapes } from './sanitize.ts';
 
 // Skipped in skill containers; omits `build`/`dist` since they can be category names (`skills/build/<skill>`).
@@ -220,7 +220,8 @@ export async function discoverSkills(
   }
 
   const skills: Skill[] = [];
-  const seenNames = new Set<string>();
+  // Kept skill per name; a later skill with the same name only adds its plugin groups.
+  const keptByName = new Map<string, Skill>();
   const parsedSkillPaths = new Set<string>();
 
   const realBase = await realpath(basePath).catch(() => null);
@@ -241,12 +242,22 @@ export async function discoverSkills(
 
   const lockedSkillNames = new Set(lockedNamesList.map(normalizeSkillName));
 
-  const enhanceSkill = (skill: Skill): Skill => {
-    const pluginName = pluginGroupings.get(resolve(skill.path));
-    if (pluginName !== undefined) {
-      skill.pluginName = pluginName;
+  const addSkill = (skill: Skill): void => {
+    const pluginNames = pluginGroupings.get(resolve(skill.path));
+    if (pluginNames) skill.pluginNames = [...pluginNames];
+    skills.push(skill);
+    keptByName.set(skill.name, skill);
+  };
+
+  // Duplicate skill names stay dropped, but their plugin groups merge into the kept skill.
+  const mergeIntoKept = (skill: Skill): boolean => {
+    if (options?.includeDuplicateNames) return false;
+    const kept = keptByName.get(skill.name);
+    if (!kept) return false;
+    for (const pluginName of pluginGroupings.get(resolve(skill.path)) ?? []) {
+      appendPluginName((kept.pluginNames ??= []), pluginName);
     }
-    return skill;
+    return true;
   };
 
   const isInstalledProjectSkill = (skill: Skill): boolean => {
@@ -278,8 +289,7 @@ export async function discoverSkills(
   if (rootSkillMd) {
     const skill = await parseSkillAt(rootSkillMd);
     if (skill && !isInstalledProjectSkill(skill)) {
-      skills.push(enhanceSkill(skill));
-      seenNames.add(skill.name);
+      addSkill(skill);
       if (!options?.fullDepth) {
         return skills;
       }
@@ -409,10 +419,8 @@ export async function discoverSkills(
       toParse.map(({ skillMdPath }) => parseSkillMd(skillMdPath, options))
     );
     for (const skill of parsed) {
-      if (!skill || (!options?.includeDuplicateNames && seenNames.has(skill.name))) continue;
-      if (isInstalledProjectSkill(skill)) continue;
-      skills.push(enhanceSkill(skill));
-      seenNames.add(skill.name);
+      if (!skill || isInstalledProjectSkill(skill) || mergeIntoKept(skill)) continue;
+      addSkill(skill);
     }
   };
 

@@ -661,6 +661,22 @@ export declare const diagnostics: Omit<import("nostics").Diagnostics<{
       url: string;
     };
   };
+  readonly SKILLS_AUDIT_BLOCKED: {
+    readonly why: (p: {
+      skills: string[];
+      url: string;
+    }) => string;
+    readonly fix: (p: {
+      url: string;
+    }) => string;
+    readonly data: (p: {
+      skills: string[];
+      url: string;
+    }) => {
+      skills: string[];
+      url: string;
+    };
+  };
   readonly SKILLS_AUDIT_SKIPPED: {
     readonly why: (p: {
       source: string;
@@ -966,6 +982,9 @@ export declare const diagnostics: Omit<import("nostics").Diagnostics<{
     flagged: string[];
     url: string;
   }, "SKILLS_AUDIT_FLAGGED"> | Diagnostic$1<{
+    skills: string[];
+    url: string;
+  }, "SKILLS_AUDIT_BLOCKED"> | Diagnostic$1<{
     source: string;
   }, "SKILLS_AUDIT_SKIPPED"> | Diagnostic$1<undefined, "SKILLS_CLEANUP_OUTSIDE_TEMP_DIR"> | Diagnostic$1<{
     path: string;
