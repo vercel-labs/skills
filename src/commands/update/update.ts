@@ -117,7 +117,8 @@ import {
   supportsGlobalInstall,
 } from '../../agents/definitions.ts';
 import type { AgentType, ParsedSource, Skill } from '../../types.ts';
-import type { SkillsConfig } from '../../api/types.ts';
+import { isAgentAllowed } from '../../api/config.ts';
+import type { AgentsConfig, SkillsConfig } from '../../api/types.ts';
 import { BOLD, CLEAR_LINE, DIM, RESET, TEXT } from '../../ui/color.ts';
 import { isInClackFlow, withClackWarnings } from '../../ui/prompts.ts';
 import { pruneSkipReason, type PruneLockEntry } from './prune.ts';
@@ -428,8 +429,9 @@ function existingCopies(
 }
 
 /** Refresh installed skills in place (canonical dir or existing copies); place missing skills like `add -y`. */
-function placementResolver(global: boolean): PlacementResolver {
+function placementResolver(global: boolean, agentsConfig?: AgentsConfig): PlacementResolver {
   let agentsPromise: Promise<AgentType[]> | undefined;
+  const isAllowed = (agent: AgentType) => !agentsConfig || isAgentAllowed(agent, agentsConfig);
   const subagentAgents = getSubagentAgents();
   const ownCanonicalAgents = getOwnCanonicalAgents();
   return async (name, subagents, installMode) => {
@@ -462,6 +464,14 @@ function placementResolver(global: boolean): PlacementResolver {
     };
 
     if (name !== undefined) {
+      // Locked subagents can be missing even when a sibling copy is being refreshed.
+      const refreshTargets = (targets: InstallTarget[]) =>
+        targets.filter(
+          ({ agent, subagent }) =>
+            !createMissingAgentRoot(agent) ||
+            isAllowed(agent) ||
+            (projectRoot && hasOwnCanonicalSkill(name, agent, subagent, projectRoot))
+        );
       if (installMode !== 'copy' && hasCanonicalInstall(name, global, projectRoot)) {
         const extraOwnAgents =
           projectRoot !== undefined
@@ -475,13 +485,18 @@ function placementResolver(global: boolean): PlacementResolver {
           toTargets([UNIVERSAL_AGENT_ID, ...extraOwnAgents]),
           'symlink'
         );
-        return { global, targets, mode: 'symlink', createMissingAgentRoot };
+        return {
+          global,
+          targets: refreshTargets(targets),
+          mode: 'symlink',
+          createMissingAgentRoot,
+        };
       }
       // Refresh copy-mode installs in place.
       const subagentTargets = hasSubagents
         ? filterProjectTargets(toTargets(subagentAgents), 'copy')
         : undefined;
-      const targets = existingCopies(name, global, subagentTargets, projectRoot);
+      const targets = refreshTargets(existingCopies(name, global, subagentTargets, projectRoot));
       if (targets.length > 0) {
         return { global, targets, mode: 'copy', createMissingAgentRoot };
       }
@@ -489,10 +504,13 @@ function placementResolver(global: boolean): PlacementResolver {
 
     agentsPromise ??= nonInteractiveTargetAgents(undefined, {
       preferProjectExclusive: !global,
+      isAllowed,
     }).then((detected) => skipAgentsWithoutGlobalDir(detected, { global }));
     let targetAgents = await agentsPromise;
     if (hasSubagents) {
-      const missingSubagentAgents = subagentAgents.filter((a) => !targetAgents.includes(a));
+      const missingSubagentAgents = subagentAgents.filter(
+        (a) => isAllowed(a) && !targetAgents.includes(a)
+      );
       if (missingSubagentAgents.length > 0) {
         targetAgents = [...targetAgents, ...missingSubagentAgents];
       }
@@ -1037,7 +1055,7 @@ export async function processWellKnownUpdates(
       }),
     }))
   );
-  const placementFor = placementResolver(isGlobal);
+  const placementFor = placementResolver(isGlobal, options.config?.agents);
 
   for (const [index, { baseUrl, itemByName, changedSkills }] of pending.entries()) {
     const source = fetched[index]!;
@@ -1055,6 +1073,10 @@ export async function processWellKnownUpdates(
             installMode: item.installMode,
           });
         } else {
+          // A restricted update can refresh only a subset of the locked subagents.
+          if (item.subagents?.length) {
+            for (const installed of outcome.installed) installed.subagents = item.subagents;
+          }
           await recordProjectLock(source, outcome.installed, undefined, {
             installMode: item.installMode,
           });
@@ -1094,7 +1116,7 @@ async function processDownloadUpdates(
     }))
   );
   const onDisk = await installedSkillNames(isGlobal);
-  const placementFor = placementResolver(isGlobal);
+  const placementFor = placementResolver(isGlobal, options.config?.agents);
 
   for (const [index, [url, group]] of groups.entries()) {
     const source = fetched[index]!;
@@ -1310,7 +1332,7 @@ async function handleNewGitSkills(
   const projectRoot = realpathSync(cwd);
   const subagents = subagentsOf(firstEntry, isGlobal);
   const resolved: ResolvedSkills = { skills: candidates, tempDir, blobResult: null };
-  const placement = await placementResolver(isGlobal)(undefined, subagents, firstEntry.installMode);
+  const placement = await context.placementFor(undefined, subagents, firstEntry.installMode);
 
   for (const skill of unseenCandidates) {
     const sanitizedName = sanitizeName(skill.name);
@@ -1945,7 +1967,7 @@ async function updateScopeSkills(
     options,
     counts,
     onDisk,
-    placementFor: placementResolver(isGlobal),
+    placementFor: placementResolver(isGlobal, options.config?.agents),
     locks: currentLocks,
   };
 
