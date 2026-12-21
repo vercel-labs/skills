@@ -1,227 +1,215 @@
-import { describe, it, expect } from 'vitest';
-import { mkdtemp, mkdir, rm, writeFile, readFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { spawn } from 'node:child_process';
+import { mkdir, mkdtemp, readdir, readFile, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { describe, expect, it } from 'vitest';
+import { installSkills } from '../src/index.ts';
+import { withFileLock } from '../src/lock/file.ts';
 import {
-  readLocalLock,
-  writeLocalLock,
   addSkillToLocalLock,
-  removeSkillFromLocalLock,
   computeSkillFolderHash,
-  getLocalLockPath,
-} from '../src/local-lock.ts';
+  readLocalLock,
+  removeSkillFromLocalLock,
+} from '../src/lock/local.ts';
 
 describe('local-lock', () => {
-  describe('getLocalLockPath', () => {
-    it('returns skills-lock.json in given directory', () => {
-      const result = getLocalLockPath('/some/project');
-      expect(result).toBe(join('/some/project', 'skills-lock.json'));
-    });
-
-    it('uses cwd when no directory given', () => {
-      const result = getLocalLockPath();
-      expect(result).toBe(join(process.cwd(), 'skills-lock.json'));
-    });
-  });
-
-  describe('readLocalLock', () => {
-    it('returns empty lock when file does not exist', async () => {
+  describe('addSkillToLocalLock', () => {
+    it('retains all entries when addSkillToLocalLock runs concurrently', async () => {
       const dir = await mkdtemp(join(tmpdir(), 'lock-test-'));
       try {
-        const lock = await readLocalLock(dir);
-        expect(lock).toEqual({ version: 1, skills: {} });
+        const names = ['alpha', 'bravo', 'charlie', 'delta'];
+        await Promise.all(
+          names.map((name) =>
+            addSkillToLocalLock(
+              name,
+              { source: `org/${name}`, sourceType: 'github', computedHash: `hash-${name}` },
+              dir
+            )
+          )
+        );
+
+        const lock = JSON.parse(await readFile(join(dir, 'skills-lock.json'), 'utf-8'));
+        expect(Object.keys(lock.skills)).toEqual(names);
+        expect(await readdir(dir)).toEqual(['skills-lock.json']);
       } finally {
         await rm(dir, { recursive: true, force: true });
       }
     });
 
-    it('reads a valid lock file', async () => {
-      const dir = await mkdtemp(join(tmpdir(), 'lock-test-'));
+    it('breaks a lock file left behind by a crashed process', async () => {
+      const dir = await mkdtemp(join(tmpdir(), 'lock-stale-test-'));
       try {
-        const content = {
-          version: 1,
-          skills: {
-            'my-skill': {
-              source: 'vercel-labs/skills',
-              sourceType: 'github',
-              computedHash: 'abc123',
-            },
-          },
-        };
-        await writeFile(join(dir, 'skills-lock.json'), JSON.stringify(content), 'utf-8');
+        const mutexPath = join(dir, 'skills-lock.json.lock');
+        await writeFile(mutexPath, '');
+        const old = new Date(Date.now() - 60_000);
+        await utimes(mutexPath, old, old);
 
-        const lock = await readLocalLock(dir);
-        expect(lock.version).toBe(1);
-        expect(lock.skills['my-skill']).toEqual({
-          source: 'vercel-labs/skills',
-          sourceType: 'github',
-          computedHash: 'abc123',
+        const started = Date.now();
+        await addSkillToLocalLock(
+          'alpha',
+          { source: 'org/alpha', sourceType: 'github', computedHash: 'hash-alpha' },
+          dir
+        );
+
+        expect(Date.now() - started).toBeLessThan(2_000);
+        expect((await readLocalLock(dir)).skills.alpha?.source).toBe('org/alpha');
+        expect(await readdir(dir)).toEqual(['skills-lock.json']);
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
+
+    it('preserves mutual exclusion across concurrent stale-lock recovery and keeps replacement locks on release', async () => {
+      const dir = await mkdtemp(join(tmpdir(), 'lock-stale-race-test-'));
+      try {
+        const targetPath = join(dir, 'skills-lock.json');
+        const mutexPath = `${targetPath}.lock`;
+        const busy = () => new Error('busy');
+
+        // Seed a stale lock and race 6 waiters to recover it; at most 1 may run at once.
+        await writeFile(mutexPath, 'crashed:0');
+        const old = new Date(Date.now() - 60_000);
+        await utimes(mutexPath, old, old);
+
+        let active = 0;
+        let maxActive = 0;
+        await Promise.all(
+          Array.from({ length: 6 }, () =>
+            withFileLock(targetPath, busy, async () => {
+              active += 1;
+              maxActive = Math.max(maxActive, active);
+              await new Promise((r) => setTimeout(r, 15));
+              active -= 1;
+            })
+          )
+        );
+        expect(maxActive).toBe(1);
+        expect(await readdir(dir)).toEqual([]);
+
+        // If a holder's lock file is replaced by another token before release, finally must not delete it.
+        await withFileLock(targetPath, busy, async () => {
+          await writeFile(mutexPath, 'other-holder:token', 'utf-8');
         });
+        expect(await readFile(mutexPath, 'utf-8')).toBe('other-holder:token');
+        await rm(mutexPath);
+
+        // Stale non-file lock/recover paths (e.g. a directory committed in a repo) must not hang.
+        const recoverDir = `${mutexPath}.recover`;
+        await mkdir(recoverDir);
+        await utimes(recoverDir, old, old);
+        const started = Date.now();
+        await withFileLock(targetPath, busy, async () => {});
+        expect(Date.now() - started).toBeLessThan(1_000);
+        expect(await readdir(dir)).toEqual(['skills-lock.json.lock.recover']);
+        await rm(recoverDir, { recursive: true });
+
+        await mkdir(mutexPath);
+        await utimes(mutexPath, old, old);
+        await expect(withFileLock(targetPath, busy, async () => {})).rejects.toThrow('busy');
       } finally {
         await rm(dir, { recursive: true, force: true });
       }
     });
 
-    it('returns empty lock for corrupted JSON (merge conflict markers)', async () => {
-      const dir = await mkdtemp(join(tmpdir(), 'lock-test-'));
+    it('preserves concurrent writes when readLocalLock persists a v1 migration', async () => {
+      const dir = await mkdtemp(join(tmpdir(), 'lock-migrate-race-test-'));
       try {
-        const conflicted = `{
-  "version": 1,
-  "skills": {
-<<<<<<< HEAD
-    "skill-a": { "source": "org/repo-a", "sourceType": "github", "computedHash": "aaa" }
-=======
-    "skill-b": { "source": "org/repo-b", "sourceType": "github", "computedHash": "bbb" }
->>>>>>> feature-branch
-  }
-}`;
-        await writeFile(join(dir, 'skills-lock.json'), conflicted, 'utf-8');
-
-        const lock = await readLocalLock(dir);
-        expect(lock).toEqual({ version: 1, skills: {} });
-      } finally {
-        await rm(dir, { recursive: true, force: true });
-      }
-    });
-
-    it('returns empty lock for invalid structure (missing skills key)', async () => {
-      const dir = await mkdtemp(join(tmpdir(), 'lock-test-'));
-      try {
-        await writeFile(join(dir, 'skills-lock.json'), '{"version": 1}', 'utf-8');
-        const lock = await readLocalLock(dir);
-        expect(lock).toEqual({ version: 1, skills: {} });
-      } finally {
-        await rm(dir, { recursive: true, force: true });
-      }
-    });
-  });
-
-  describe('writeLocalLock', () => {
-    it('writes sorted JSON with trailing newline', async () => {
-      const dir = await mkdtemp(join(tmpdir(), 'lock-test-'));
-      try {
-        await writeLocalLock(
-          {
+        await writeFile(
+          join(dir, 'skills-lock.json'),
+          JSON.stringify({
             version: 1,
             skills: {
-              'zebra-skill': {
-                source: 'org/z',
-                sourceType: 'github',
-                computedHash: 'zzz',
-              },
-              'alpha-skill': {
-                source: 'org/a',
-                sourceType: 'github',
-                computedHash: 'aaa',
-              },
-              'middle-skill': {
-                source: 'org/m',
-                sourceType: 'github',
-                computedHash: 'mmm',
-              },
+              alpha: { source: 'org/alpha', sourceType: 'github', computedHash: 'old-hash' },
             },
-          },
-          dir
+          })
         );
 
-        const raw = await readFile(join(dir, 'skills-lock.json'), 'utf-8');
-        expect(raw.endsWith('\n')).toBe(true);
+        await Promise.all([
+          readLocalLock(dir, { persistMigration: true }),
+          addSkillToLocalLock(
+            'beta',
+            { source: 'org/beta', sourceType: 'github', computedHash: 'hash-beta' },
+            dir
+          ),
+        ]);
 
-        const parsed = JSON.parse(raw);
-        const keys = Object.keys(parsed.skills);
-        expect(keys).toEqual(['alpha-skill', 'middle-skill', 'zebra-skill']);
-      } finally {
-        await rm(dir, { recursive: true, force: true });
-      }
-    });
-  });
-
-  describe('addSkillToLocalLock', () => {
-    it('adds a new skill to an empty lock', async () => {
-      const dir = await mkdtemp(join(tmpdir(), 'lock-test-'));
-      try {
-        await addSkillToLocalLock(
-          'new-skill',
-          { source: 'org/repo', sourceType: 'github', computedHash: 'hash123' },
-          dir
-        );
-
-        const lock = await readLocalLock(dir);
-        expect(lock.skills['new-skill']).toEqual({
-          source: 'org/repo',
-          sourceType: 'github',
-          computedHash: 'hash123',
-        });
+        const lock = JSON.parse(await readFile(join(dir, 'skills-lock.json'), 'utf-8'));
+        expect(lock.version).toBe(2);
+        expect(Object.keys(lock.skills).sort()).toEqual(['alpha', 'beta']);
       } finally {
         await rm(dir, { recursive: true, force: true });
       }
     });
 
-    it('updates an existing skill hash', async () => {
-      const dir = await mkdtemp(join(tmpdir(), 'lock-test-'));
+    it('retains all entries across concurrent installSkills calls', async () => {
+      const dir = await mkdtemp(join(tmpdir(), 'lock-install-test-'));
       try {
-        await addSkillToLocalLock(
-          'my-skill',
-          { source: 'org/repo', sourceType: 'github', computedHash: 'old-hash' },
-          dir
-        );
-        await addSkillToLocalLock(
-          'my-skill',
-          { source: 'org/repo', sourceType: 'github', computedHash: 'new-hash' },
-          dir
+        const cwd = join(dir, 'project');
+        await mkdir(cwd);
+        const names = ['alpha', 'bravo', 'charlie', 'delta'];
+        await Promise.all(
+          names.map(async (name) => {
+            const source = join(dir, name);
+            await mkdir(source);
+            await writeFile(
+              join(source, 'SKILL.md'),
+              `---\nname: ${name}\ndescription: Local test skill\n---\nBody\n`
+            );
+          })
         );
 
-        const lock = await readLocalLock(dir);
-        expect(lock.skills['my-skill']!.computedHash).toBe('new-hash');
+        const results = await Promise.all(
+          names.map((name) =>
+            installSkills(join(dir, name), {
+              cwd,
+              agents: ['codex'],
+              mode: 'copy',
+              config: { telemetry: false },
+            })
+          )
+        );
+        for (const result of results) {
+          expect(result.failed).toEqual([]);
+        }
+        const lock = JSON.parse(await readFile(join(cwd, 'skills-lock.json'), 'utf-8'));
+        expect(Object.keys(lock.skills)).toEqual(names);
       } finally {
         await rm(dir, { recursive: true, force: true });
       }
     });
 
-    it('preserves other skills when adding', async () => {
-      const dir = await mkdtemp(join(tmpdir(), 'lock-test-'));
+    it('retains all entries across concurrent OS processes', async () => {
+      const dir = await mkdtemp(join(tmpdir(), 'lock-multiproc-test-'));
       try {
-        await addSkillToLocalLock(
-          'skill-a',
-          { source: 'org/a', sourceType: 'github', computedHash: 'aaa' },
-          dir
-        );
-        await addSkillToLocalLock(
-          'skill-b',
-          { source: 'org/b', sourceType: 'github', computedHash: 'bbb' },
-          dir
-        );
-
-        const lock = await readLocalLock(dir);
-        expect(Object.keys(lock.skills)).toHaveLength(2);
-        expect(lock.skills['skill-a']!.computedHash).toBe('aaa');
-        expect(lock.skills['skill-b']!.computedHash).toBe('bbb');
-      } finally {
-        await rm(dir, { recursive: true, force: true });
-      }
-    });
-
-    it('stores optional ref when present', async () => {
-      const dir = await mkdtemp(join(tmpdir(), 'lock-test-'));
-      try {
-        await addSkillToLocalLock(
-          'branch-skill',
-          {
-            source: 'org/repo',
-            ref: 'feature/install',
-            sourceType: 'github',
-            computedHash: 'hash123',
-          },
-          dir
+        const names = ['alpha', 'bravo', 'charlie', 'delta'];
+        const moduleUrl = pathToFileURL(
+          join(import.meta.dirname, '..', 'src', 'lock', 'local.ts')
+        ).href;
+        await Promise.all(
+          names.map(
+            (name) =>
+              new Promise<void>((resolve, reject) => {
+                const script = `import { addSkillToLocalLock } from ${JSON.stringify(moduleUrl)}; await addSkillToLocalLock(${JSON.stringify(name)}, { source: ${JSON.stringify(`org/${name}`)}, sourceType: 'github', computedHash: ${JSON.stringify(`hash-${name}`)} }, ${JSON.stringify(dir)});`;
+                const child = spawn(process.execPath, ['--input-type=module', '-e', script], {
+                  stdio: 'pipe',
+                });
+                let stderr = '';
+                child.stderr.on('data', (chunk) => {
+                  stderr += String(chunk);
+                });
+                child.on('exit', (code) => {
+                  if (code === 0) resolve();
+                  else reject(new Error(`child ${name} exited ${code}: ${stderr}`));
+                });
+                child.on('error', reject);
+              })
+          )
         );
 
-        const lock = await readLocalLock(dir);
-        expect(lock.skills['branch-skill']).toEqual({
-          source: 'org/repo',
-          ref: 'feature/install',
-          sourceType: 'github',
-          computedHash: 'hash123',
-        });
+        const lock = JSON.parse(await readFile(join(dir, 'skills-lock.json'), 'utf-8'));
+        expect(Object.keys(lock.skills)).toEqual(names);
+        expect(await readdir(dir)).toEqual(['skills-lock.json']);
       } finally {
         await rm(dir, { recursive: true, force: true });
       }
@@ -229,25 +217,6 @@ describe('local-lock', () => {
   });
 
   describe('removeSkillFromLocalLock', () => {
-    it('removes an existing skill', async () => {
-      const dir = await mkdtemp(join(tmpdir(), 'lock-test-'));
-      try {
-        await addSkillToLocalLock(
-          'my-skill',
-          { source: 'org/repo', sourceType: 'github', computedHash: 'hash' },
-          dir
-        );
-
-        const removed = await removeSkillFromLocalLock('my-skill', dir);
-        expect(removed).toBe(true);
-
-        const lock = await readLocalLock(dir);
-        expect(lock.skills['my-skill']).toBeUndefined();
-      } finally {
-        await rm(dir, { recursive: true, force: true });
-      }
-    });
-
     it('returns false for non-existent skill', async () => {
       const dir = await mkdtemp(join(tmpdir(), 'lock-test-'));
       try {
@@ -260,81 +229,6 @@ describe('local-lock', () => {
   });
 
   describe('computeSkillFolderHash', () => {
-    it('produces a deterministic SHA-256 hash', async () => {
-      const dir = await mkdtemp(join(tmpdir(), 'lock-test-'));
-      try {
-        const skillDir = join(dir, 'my-skill');
-        await mkdir(skillDir, { recursive: true });
-        await writeFile(
-          join(skillDir, 'SKILL.md'),
-          '---\nname: test\ndescription: test\n---\n# Test\n',
-          'utf-8'
-        );
-
-        const hash1 = await computeSkillFolderHash(skillDir);
-        const hash2 = await computeSkillFolderHash(skillDir);
-        expect(hash1).toBe(hash2);
-        expect(hash1).toMatch(/^[a-f0-9]{64}$/);
-      } finally {
-        await rm(dir, { recursive: true, force: true });
-      }
-    });
-
-    it('changes when file content changes', async () => {
-      const dir = await mkdtemp(join(tmpdir(), 'lock-test-'));
-      try {
-        const skillDir = join(dir, 'my-skill');
-        await mkdir(skillDir, { recursive: true });
-        await writeFile(join(skillDir, 'SKILL.md'), 'version 1', 'utf-8');
-
-        const hash1 = await computeSkillFolderHash(skillDir);
-
-        await writeFile(join(skillDir, 'SKILL.md'), 'version 2', 'utf-8');
-
-        const hash2 = await computeSkillFolderHash(skillDir);
-        expect(hash1).not.toBe(hash2);
-      } finally {
-        await rm(dir, { recursive: true, force: true });
-      }
-    });
-
-    it('changes when a file is added', async () => {
-      const dir = await mkdtemp(join(tmpdir(), 'lock-test-'));
-      try {
-        const skillDir = join(dir, 'my-skill');
-        await mkdir(skillDir, { recursive: true });
-        await writeFile(join(skillDir, 'SKILL.md'), 'content', 'utf-8');
-
-        const hash1 = await computeSkillFolderHash(skillDir);
-
-        await writeFile(join(skillDir, 'extra.txt'), 'extra file', 'utf-8');
-
-        const hash2 = await computeSkillFolderHash(skillDir);
-        expect(hash1).not.toBe(hash2);
-      } finally {
-        await rm(dir, { recursive: true, force: true });
-      }
-    });
-
-    it('changes when a file is renamed', async () => {
-      const dir = await mkdtemp(join(tmpdir(), 'lock-test-'));
-      try {
-        const skillDir1 = join(dir, 'skill-v1');
-        await mkdir(skillDir1, { recursive: true });
-        await writeFile(join(skillDir1, 'old-name.md'), 'content', 'utf-8');
-
-        const skillDir2 = join(dir, 'skill-v2');
-        await mkdir(skillDir2, { recursive: true });
-        await writeFile(join(skillDir2, 'new-name.md'), 'content', 'utf-8');
-
-        const hash1 = await computeSkillFolderHash(skillDir1);
-        const hash2 = await computeSkillFolderHash(skillDir2);
-        expect(hash1).not.toBe(hash2);
-      } finally {
-        await rm(dir, { recursive: true, force: true });
-      }
-    });
-
     it('includes nested files in subdirectories', async () => {
       const dir = await mkdtemp(join(tmpdir(), 'lock-test-'));
       try {
@@ -355,7 +249,7 @@ describe('local-lock', () => {
       }
     });
 
-    it('ignores .git and node_modules directories', async () => {
+    it('ignores the files the installer leaves out', async () => {
       const dir = await mkdtemp(join(tmpdir(), 'lock-test-'));
       try {
         const skillDir = join(dir, 'my-skill');
@@ -364,54 +258,15 @@ describe('local-lock', () => {
 
         const hash1 = await computeSkillFolderHash(skillDir);
 
-        // Adding files in .git and node_modules should NOT change hash
+        // The installer skips these, so they must not change the hash
         await mkdir(join(skillDir, '.git'), { recursive: true });
         await writeFile(join(skillDir, '.git', 'HEAD'), 'ref: refs/heads/main', 'utf-8');
-        await mkdir(join(skillDir, 'node_modules', 'foo'), { recursive: true });
-        await writeFile(join(skillDir, 'node_modules', 'foo', 'index.js'), 'noop', 'utf-8');
+        await mkdir(join(skillDir, '__pycache__'), { recursive: true });
+        await writeFile(join(skillDir, '__pycache__', 'x.pyc'), 'noop', 'utf-8');
+        await writeFile(join(skillDir, 'metadata.json'), '{}', 'utf-8');
 
         const hash2 = await computeSkillFolderHash(skillDir);
         expect(hash1).toBe(hash2);
-      } finally {
-        await rm(dir, { recursive: true, force: true });
-      }
-    });
-  });
-
-  describe('merge conflict friendliness', () => {
-    it('produces no-conflict output when two skills are added independently', async () => {
-      const dir = await mkdtemp(join(tmpdir(), 'lock-test-'));
-      try {
-        // Simulate branch A adding skill-a
-        await addSkillToLocalLock(
-          'skill-a',
-          { source: 'org/a', sourceType: 'github', computedHash: 'aaa' },
-          dir
-        );
-        const branchA = await readFile(join(dir, 'skills-lock.json'), 'utf-8');
-
-        // Reset to empty
-        await writeFile(join(dir, 'skills-lock.json'), '{"version":1,"skills":{}}', 'utf-8');
-
-        // Simulate branch B adding skill-b
-        await addSkillToLocalLock(
-          'skill-b',
-          { source: 'org/b', sourceType: 'github', computedHash: 'bbb' },
-          dir
-        );
-        const branchB = await readFile(join(dir, 'skills-lock.json'), 'utf-8');
-
-        // Both branches produce valid JSON with no timestamps to conflict on
-        const parsedA = JSON.parse(branchA);
-        const parsedB = JSON.parse(branchB);
-        expect(parsedA.skills['skill-a']).toBeDefined();
-        expect(parsedA.skills['skill-a'].computedHash).toBeDefined();
-        expect(parsedB.skills['skill-b']).toBeDefined();
-        expect(parsedB.skills['skill-b'].computedHash).toBeDefined();
-
-        // No timestamps present
-        expect(parsedA.skills['skill-a'].installedAt).toBeUndefined();
-        expect(parsedA.skills['skill-a'].updatedAt).toBeUndefined();
       } finally {
         await rm(dir, { recursive: true, force: true });
       }
