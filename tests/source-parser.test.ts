@@ -166,6 +166,13 @@ describe('parseSource', () => {
   });
 
   describe('GitHub shorthand tests', () => {
+    it.each(['owner/repo', 'github:owner/repo', 'owner/repo/skills/foo', 'owner/repo@my-skill'])(
+      'accepts an existing .git suffix in %s',
+      (source) => {
+        expect(parseSource(source.replace('repo', 'repo.git'))).toEqual(parseSource(source));
+      }
+    );
+
     it('GitHub shorthand - owner/repo#branch@skill', () => {
       const result = parseSource('owner/repo#my-branch@my-skill');
       expect(result.type).toBe('github');

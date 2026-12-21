@@ -155,7 +155,7 @@ describe('global update agent selection', () => {
   );
 });
 
-describe('global GitHub submodule updates', () => {
+describe('global GitHub updates', () => {
   let root = '';
 
   afterEach(() => {
@@ -167,6 +167,92 @@ describe('global GitHub submodule updates', () => {
     }
   });
 
+  const git = (cwd: string, ...args: string[]) =>
+    execFileSync(
+      'git',
+      ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...args],
+      { cwd, encoding: 'utf8' }
+    ).trim();
+  const commit = (repo: string, message: string) => {
+    git(repo, 'add', '.');
+    git(repo, 'commit', '-qm', message);
+    return git(repo, 'rev-parse', 'HEAD');
+  };
+
+  it('recognizes both GitHub root hashes across fallback, discovery and API recovery', async () => {
+    root = mkdtempSync(join(tmpdir(), 'skills-global-root-'));
+    const home = join(root, 'home');
+    const catalog = join(root, 'catalog');
+    const sourceUrl = 'https://github.com/example/catalog.git';
+    const source = { source: 'example/catalog', sourceUrl, sourceType: 'github' as const };
+    for (const [key, value] of Object.entries({
+      ...createTestHomeEnvironment(home),
+      GIT_CONFIG_COUNT: '1',
+      GIT_CONFIG_KEY_0: `url.${pathToFileURL(catalog).href}.insteadOf`,
+      GIT_CONFIG_VALUE_0: sourceUrl,
+    })) {
+      vi.stubEnv(key, value);
+    }
+    for (const name of ['scope-skill', 'logs-support']) {
+      const dir = name === 'scope-skill' ? catalog : join(catalog, name);
+      for (const path of [dir, join(home, '.agents', 'skills', name)]) {
+        mkdirSync(path, { recursive: true });
+        writeFileSync(join(path, 'SKILL.md'), skillContent('v1').replace('scope-skill', name));
+      }
+    }
+    git(catalog, 'init', '-q', '-b', 'main');
+    const sha = commit(catalog, 'v1');
+    const tree = git(catalog, 'ls-tree', '-r', '-t', 'HEAD')
+      .split('\n')
+      .map((line) => {
+        const [mode, type, sha, path] = line.split(/\s+/);
+        return { mode, type, sha, path };
+      });
+    let available = false;
+    vi.stubGlobal('fetch', async () =>
+      available ? Response.json({ sha, tree }) : new Response(null, { status: 503 })
+    );
+    const lockRoot = (skillFolderHash: string, commit?: string) =>
+      addSkillToLock('scope-skill', { ...source, skillPath: 'SKILL.md', skillFolderHash, commit });
+    const check = async (discover = false, checkedCount = 1) => {
+      const reportOutdated = vi.fn();
+      const result = await updateGlobalSkills({ discover, reportOutdated });
+      expect(result).toMatchObject({ checkedCount, failCount: 0 });
+      expect(reportOutdated).not.toHaveBeenCalled();
+    };
+    await lockRoot(sha);
+    await check();
+    available = true;
+    await check(true);
+    const rootTree = git(catalog, 'rev-parse', 'HEAD^{tree}');
+    await lockRoot(rootTree);
+    // Verifying the root must preserve Trees API casing repair for sibling locks.
+    await addSkillToLock('logs-support', {
+      ...source,
+      skillPath: 'Logs-Support/SKILL.md',
+      skillFolderHash: git(catalog, 'rev-parse', 'HEAD:logs-support'),
+    });
+    await check(false, 2);
+    const options = { yes: true, bypassAudit: true };
+    expect(await updateGlobalSkills(options)).toMatchObject({ successCount: 0, failCount: 0 });
+    expect((await getSkillFromLock('logs-support'))?.skillPath).toBe('logs-support/SKILL.md');
+
+    // Discovery records both the root tree and its commit. A matching API commit needs no Git.
+    await lockRoot(rootTree, sha);
+    vi.stubEnv('GIT_CONFIG_KEY_0', `url.${pathToFileURL(join(root, 'offline')).href}.insteadOf`);
+    await check(false, 2);
+    expect(await updateGlobalSkills(options)).toMatchObject({ successCount: 0, failCount: 0 });
+    vi.stubEnv('GIT_CONFIG_KEY_0', `url.${pathToFileURL(catalog).href}.insteadOf`);
+    expect((await getSkillFromLock('scope-skill'))?.skillFolderHash).toBe(rootTree);
+
+    available = false;
+    writeFileSync(join(catalog, 'SKILL.md'), skillContent('v2'));
+    const next = commit(catalog, 'v2');
+    expect(await updateGlobalSkills(options)).toMatchObject({ successCount: 1, failCount: 0 });
+    expect((await getSkillFromLock('scope-skill'))?.skillFolderHash).toBe(next);
+    await check(false, 2);
+  });
+
   it('updates to the catalog pin rather than the tip of the submodule', async () => {
     root = mkdtempSync(join(tmpdir(), 'skills-global-submodule-'));
     const catalog = join(root, 'catalog');
@@ -176,17 +262,6 @@ describe('global GitHub submodule updates', () => {
     const source = 'https://github.com/example/catalog.git';
     const packSource = 'https://github.com/example/pack.git';
     const submodule = 'skills/pack';
-    const git = (cwd: string, ...args: string[]) =>
-      execFileSync(
-        'git',
-        ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...args],
-        { cwd, encoding: 'utf8' }
-      ).trim();
-    const commit = (repo: string, message: string) => {
-      git(repo, 'add', '.');
-      git(repo, 'commit', '-qm', message);
-      return git(repo, 'rev-parse', 'HEAD');
-    };
     const publish = (version: string) => {
       writeFileSync(join(pack, 'scope-skill', 'SKILL.md'), skillContent(version));
       return commit(pack, version);
