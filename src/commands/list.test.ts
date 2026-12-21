@@ -19,8 +19,13 @@ describe('list command', () => {
     }
   });
 
-  function createTestSkill(root: string, name: string, description: string): string {
-    const skillDir = join(root, '.agents', 'skills', name);
+  function createTestSkill(
+    root: string,
+    name: string,
+    description: string,
+    dir = '.agents'
+  ): string {
+    const skillDir = join(root, dir, 'skills', name);
     mkdirSync(skillDir, { recursive: true });
     writeFileSync(
       join(skillDir, 'SKILL.md'),
@@ -62,6 +67,33 @@ description: ${description}
             },
           })
         );
+      });
+
+      it('lists reusable agent IDs alongside display names in JSON', () => {
+        createTestSkill(testDir, 'demo', 'Demo skill', '.claude');
+        const env = { HOME: join(testDir, 'home') };
+        const rows = JSON.parse(runCli(['list', '--json'], testDir, env).stdout);
+        expect(rows).toContainEqual(
+          expect.objectContaining({
+            name: 'handmade-skill',
+            agents: [],
+            agentIds: [],
+          })
+        );
+        expect(rows).toContainEqual(
+          expect.objectContaining({
+            name: 'gone-skill',
+            status: 'missing',
+            agents: [],
+            agentIds: [],
+          })
+        );
+        const demo = rows.find((row: { name: string }) => row.name === 'demo');
+        expect(demo).toMatchObject({ agents: ['Claude Code'], agentIds: ['claude-code'] });
+
+        const filtered = runCli(['list', '--json', '-a', demo.agentIds[0]], testDir, env);
+        expect(filtered.exitCode).toBe(0);
+        expect(JSON.parse(filtered.stdout)).toContainEqual(demo);
       });
 
       it('labels untracked skills and lists missing ones', () => {
