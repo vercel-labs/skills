@@ -18,6 +18,23 @@ describe('searchSkills', () => {
     expect(Object.keys(skills[0]!)).toEqual(['name', 'source', 'match']);
   });
 
+  it('derives the repository from the slug when source is omitted', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      Response.json({ skills: [{ id: 'owner/repo/testing', name: 'testing' }] })
+    );
+
+    const { skills } = await searchSkills('testing');
+
+    expect(skills).toEqual([
+      {
+        name: 'testing',
+        source: 'owner/repo@testing',
+        match: 'exact',
+        url: 'https://skills.sh/owner/repo/testing',
+      },
+    ]);
+  });
+
   it('passes the cancellation signal through to the search request', async () => {
     const controller = new AbortController();
     const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_input, options) => {
