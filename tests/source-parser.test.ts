@@ -78,6 +78,19 @@ describe('parseSource', () => {
         },
       ],
       [
+        'https://x-access-token:SECRET@github.com/owner/repo/tree/main/skills',
+        {
+          type: 'github',
+          url: 'https://github.com/owner/repo.git',
+          ref: 'main',
+          subpath: 'skills',
+        },
+      ],
+      [
+        'https://oauth2:SECRET@gitlab.com/group/repo',
+        { type: 'gitlab', url: 'https://gitlab.com/group/repo.git' },
+      ],
+      [
         'https://user:token@git.corp.com:8443/group/repo.git/-/tree/main/skills/',
         {
           type: 'gitlab',
