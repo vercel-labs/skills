@@ -414,9 +414,8 @@ export function reportInstallResults(
         if (firstResult.mode === 'copy') {
           resultLines.push(...buildCopyResultLines(firstResult.skill, skillResults, cwd));
         } else {
-          const displayPath = firstResult.canonicalPath
-            ? shortenPath(firstResult.canonicalPath, cwd)
-            : firstResult.skill;
+          const canonicalPath = skillResults.find((result) => result.canonicalPath)?.canonicalPath;
+          const displayPath = canonicalPath ? shortenPath(canonicalPath, cwd) : firstResult.skill;
           resultLines.push(
             `${pc.green('✓')} ${displayPath}`,
             ...buildResultLines(skillResults, targetAgents, isGlobal)

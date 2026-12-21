@@ -507,7 +507,8 @@ function placementResolver(global: boolean, agentsConfig?: AgentsConfig): Placem
           global,
           targets: refreshTargets(targets),
           mode: 'symlink',
-          createMissingAgentRoot,
+          createMissingAgentRoot: (agent) =>
+            createMissingAgentRoot(agent) || Boolean(agents[agent].ownsCanonicalDir),
         };
       }
       // Refresh copy-mode installs in place.
@@ -516,7 +517,13 @@ function placementResolver(global: boolean, agentsConfig?: AgentsConfig): Placem
         : undefined;
       const targets = refreshTargets(existingCopies(name, global, subagentTargets, projectRoot));
       if (targets.length > 0) {
-        return { global, targets, mode: 'copy', createMissingAgentRoot };
+        return {
+          global,
+          targets,
+          mode: 'copy',
+          createMissingAgentRoot: (agent) =>
+            createMissingAgentRoot(agent) || Boolean(agents[agent].ownsCanonicalDir),
+        };
       }
     }
 
