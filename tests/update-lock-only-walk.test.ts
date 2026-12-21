@@ -15,6 +15,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { computeSkillFolderHash } from '../src/skills/hash.ts';
 import { runCli } from '../src/utils/test-utils.ts';
 
 describe('project update reads locked skill paths', () => {
@@ -269,6 +270,39 @@ describe('project update reads locked skill paths', () => {
       ).toContain('# alpha');
     }
   );
+
+  it('checks and updates an explicitly installed internal skill at its locked path', async () => {
+    const skillPath = 'skills/alpha/SKILL.md';
+    const installed = join(project, '.agents', skillPath);
+    const v1 = '---\nname: alpha\ndescription: alpha\nmetadata: {internal: true}\n---\nv1\n';
+    writeFileSync(join(repo, skillPath), v1);
+    commitRepo('make alpha internal');
+    expect(runCli(['add', repoUrl, '-s', 'alpha', '-a', 'universal', '-y'], project).exitCode).toBe(
+      0
+    );
+    expect(readFileSync(installed, 'utf-8')).toBe(v1);
+    const before = lock();
+    expect(before.skills.alpha?.skillPath).toBe(skillPath);
+
+    const v2 = v1.replace('v1', 'v2');
+    writeFileSync(join(repo, skillPath), v2);
+    commitRepo('update alpha body');
+    const check = runCli(['check', '-p'], project);
+    expect(check.exitCode, check.stdout).toBe(1);
+    expect(check.stdout).toContain('alpha has an update');
+    expect(readFileSync(installed, 'utf-8')).toBe(v1);
+    expect(lock()).toEqual(before);
+
+    expect(update().exitCode).toBe(0);
+    expect(readFileSync(installed, 'utf-8')).toBe(v2);
+    expect(lock().skills.alpha).toMatchObject({
+      skillPath,
+      computedHash: await computeSkillFolderHash(join(repo, 'skills', 'alpha')),
+    });
+    const recheck = runCli(['check', '-p'], project);
+    expect(recheck.exitCode).toBe(0);
+    expect(recheck.stdout).toContain('All project skills are up to date');
+  });
 
   it('updates a generic Git skill from its locked path despite a same-name mirror', () => {
     // A committed mirror, as when a repo deploys its own skills into .claude/skills (#2594).
