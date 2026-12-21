@@ -1,10 +1,16 @@
+import * as prompts from '@clack/prompts';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { agents, getUniversalAgents, readsCanonicalGlobally } from '../../agents/definitions.js';
 import * as skillLock from '../../lock/global.js';
 import * as searchMultiselectModule from '../../ui/search-multiselect.js';
-import { promptForAgents, selectAgentsInteractive } from './targets.js';
+import { promptForAgents, promptForInstallScope, selectAgentsInteractive } from './targets.js';
 
 // Mock dependencies
+vi.mock('@clack/prompts', async (importOriginal) => ({
+  ...(await importOriginal<typeof prompts>()),
+  select: vi.fn(),
+  isCancel: (value: unknown): value is symbol => typeof value === 'symbol',
+}));
 vi.mock('../../agents/definitions.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../agents/definitions.js')>()),
   detectInstalledAgents: vi.fn(),
@@ -85,5 +91,42 @@ describe('selectAgentsInteractive', () => {
     await selectAgentsInteractive({ global: true, installedAgents: ['claude-code'] });
 
     expect(promptArgs().initialSelected).toEqual([]);
+  });
+});
+
+describe('promptForInstallScope', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('preselects the remembered scope and persists the newly chosen scope', async () => {
+    vi.mocked(skillLock.getLastSelectedScope).mockResolvedValue('global');
+    vi.mocked(prompts.select).mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+
+    await expect(promptForInstallScope()).resolves.toBe(true);
+    expect(prompts.select).toHaveBeenCalledWith(
+      expect.objectContaining({ message: 'Installation scope', initialValue: true })
+    );
+    expect(skillLock.saveSelectedScope).toHaveBeenCalledWith('global');
+
+    await expect(promptForInstallScope()).resolves.toBe(false);
+    expect(skillLock.saveSelectedScope).toHaveBeenCalledWith('project');
+  });
+
+  it('omits initialValue when nothing is remembered and skips saving on cancel', async () => {
+    vi.mocked(skillLock.getLastSelectedScope).mockResolvedValue(undefined);
+    vi.mocked(prompts.select).mockResolvedValueOnce(true);
+
+    await promptForInstallScope();
+    expect(vi.mocked(prompts.select).mock.calls[0]![0]).not.toHaveProperty('initialValue');
+
+    vi.mocked(skillLock.saveSelectedScope).mockClear();
+    vi.mocked(prompts.select).mockResolvedValueOnce(Symbol.for('clack:cancel'));
+    await expect(
+      promptForInstallScope(async () => {
+        throw new Error('cancelled');
+      })
+    ).rejects.toThrow('cancelled');
+    expect(skillLock.saveSelectedScope).not.toHaveBeenCalled();
   });
 });

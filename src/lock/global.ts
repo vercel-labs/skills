@@ -1,6 +1,7 @@
 import { mkdir } from 'fs/promises';
 import { homedir } from 'os';
 import { dirname, join } from 'path';
+import type { Scope } from '../api/types.ts';
 import { diagnostics, warn } from '../diagnostics.ts';
 import { readLockFile, withFileLock, writeLockFile } from './file.ts';
 
@@ -32,14 +33,12 @@ export interface DismissedPrompts {
   findSkillsPrompt?: boolean;
 }
 
-export type InstallScope = 'project' | 'global';
-
 export interface SkillLockFile {
   version: number;
   skills: Record<string, SkillLockEntry>;
   dismissed?: DismissedPrompts;
   lastSelectedAgents?: string[];
-  lastSelectedScope?: InstallScope;
+  lastSelectedScope?: Scope;
 }
 
 export function getSkillLockPath(): string {
@@ -166,13 +165,13 @@ export async function saveSelectedAgents(agents: string[]): Promise<void> {
   });
 }
 
-export async function getLastSelectedScope(): Promise<InstallScope | undefined> {
+export async function getLastSelectedScope(): Promise<Scope | undefined> {
   const lock = await readSkillLock();
   const scope = lock.lastSelectedScope;
   return scope === 'project' || scope === 'global' ? scope : undefined;
 }
 
-export async function saveSelectedScope(scope: InstallScope): Promise<void> {
+export async function saveSelectedScope(scope: Scope): Promise<void> {
   await updatePreferences((lock) => {
     lock.lastSelectedScope = scope;
   });
