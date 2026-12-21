@@ -1,0 +1,108 @@
+import { describe, expect, it } from 'vitest';
+import {
+  buildGitHubCompareUrl,
+  buildLocalUpdateSource,
+  buildUpdateInstallSource,
+  lockedSubpathForUpdate,
+  matchesUpdateSource,
+  shouldUseFullDepthForUpdate,
+} from './source.ts';
+
+describe('update-source', () => {
+  it.each([
+    'git@github.com:Owner/Repo.git',
+    'ssh://git@github.com/Owner/Repo.git',
+    'ssh://git@ssh.github.com:443/Owner/Repo.git',
+  ])('matches a GitHub SSH source across transports: %s', (url) => {
+    const entry = { source: 'Owner/Repo', sourceUrl: url, sourceType: 'git' };
+    expect(matchesUpdateSource(entry, 'owner/repo')).toBe(true);
+    expect(matchesUpdateSource(entry, 'https://github.com/owner/repo')).toBe(true);
+    expect(matchesUpdateSource({ source: 'owner/repo', sourceType: 'github' }, url)).toBe(true);
+    expect(matchesUpdateSource(entry, 'git@gitlab.com:Owner/Repo.git')).toBe(false);
+    expect(matchesUpdateSource(entry, 'ssh://git@ssh.github.com:22/Owner/Repo.git')).toBe(false);
+  });
+
+  it('matches the GitLab web URL used to install a skill', () => {
+    const sourceUrl = 'https://gitlab.com/group/team/repo.git';
+    const entry = { source: sourceUrl, sourceUrl, sourceType: 'gitlab' };
+    expect(matchesUpdateSource(entry, 'https://gitlab.com/group/team/repo')).toBe(true);
+    expect(matchesUpdateSource(entry, 'https://other.example/group/team/repo')).toBe(false);
+    expect(matchesUpdateSource(entry, 'https://gitlab.com/group/team/repo/-/tree/other')).toBe(
+      false
+    );
+  });
+
+  describe('buildLocalUpdateSource', () => {
+    it('appends skill folder for github.com HTTPS URLs', () => {
+      const result = buildLocalUpdateSource({
+        source: 'https://github.com/owner/repo',
+        skillPath: 'skills/my-skill/SKILL.md',
+      });
+      expect(result).toBe('https://github.com/owner/repo/skills/my-skill');
+    });
+  });
+
+  describe('shouldUseFullDepthForUpdate', () => {
+    it('returns true for ssh:// sources without a .git suffix', () => {
+      expect(
+        shouldUseFullDepthForUpdate({
+          source: 'ssh://git@gitea.example.com/owner/repo',
+          sourceType: 'git',
+          skillPath: 'plugins/example/skills/deep-skill/SKILL.md',
+        })
+      ).toBe(true);
+    });
+
+    it('returns false when no skillPath is recorded', () => {
+      expect(
+        shouldUseFullDepthForUpdate({
+          source: 'git@gitea.example.com:owner/repo.git',
+          sourceType: 'git',
+        })
+      ).toBe(false);
+    });
+  });
+
+  describe('lockedSubpathForUpdate', () => {
+    it('strips lowercase and mixed-case skill.md filenames when deriving subpaths', () => {
+      expect(
+        buildUpdateInstallSource({
+          source: 'owner/repo',
+          sourceType: 'github',
+          skillPath: 'logs-support/skill.md',
+        })
+      ).toBe('owner/repo/logs-support');
+      expect(
+        buildUpdateInstallSource({
+          source: 'owner/repo',
+          sourceType: 'github',
+          skillPath: 'skill.md',
+        })
+      ).toBe('owner/repo');
+      expect(
+        lockedSubpathForUpdate({
+          source: 'owner/repo',
+          sourceUrl: 'https://gitea.example.com/owner/repo.git',
+          sourceType: 'git',
+          skillPath: 'skills/skill-a/Skill.md',
+        })
+      ).toBe('skills/skill-a');
+    });
+  });
+});
+
+describe('buildGitHubCompareUrl', () => {
+  const oldCommit = 'a'.repeat(40);
+  const newCommit = 'b'.repeat(40);
+
+  it.each([
+    'git@github.com:example/skills.git',
+    'ssh://git@github.com/example/skills.git',
+    'ssh://git@github.com:22/example/skills.git',
+    'ssh://git@ssh.github.com:443/example/skills.git',
+  ])('links updates installed from %s', (source) => {
+    expect(buildGitHubCompareUrl(source, oldCommit, newCommit)).toBe(
+      `https://github.com/example/skills/compare/${oldCommit}..${newCommit}`
+    );
+  });
+});

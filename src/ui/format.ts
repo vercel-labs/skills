@@ -1,0 +1,30 @@
+import { homedir } from 'os';
+import { sep } from 'path';
+import { sanitizeMetadata } from '../skills/sanitize.ts';
+
+/** Replace homedir with `~` and cwd with `.` on whole path-segment boundaries. */
+export function shortenPath(fullPath: string, cwd: string): string {
+  const home = homedir();
+  if (fullPath === home || fullPath.startsWith(home + sep)) {
+    return '~' + fullPath.slice(home.length);
+  }
+  if (fullPath === cwd || fullPath.startsWith(cwd + sep)) {
+    return '.' + fullPath.slice(cwd.length);
+  }
+  return fullPath;
+}
+
+export function formatList(items: string[], maxShow: number = 5): string {
+  if (items.length <= maxShow) {
+    return items.join(', ');
+  }
+  return `${items.slice(0, maxShow).join(', ')} +${items.length - maxShow} more`;
+}
+
+/** Title-case plugin header name with terminal escapes stripped. */
+export function kebabToTitle(name: string): string {
+  return sanitizeMetadata(name)
+    .split('-')
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+    .join(' ');
+}
