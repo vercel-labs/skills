@@ -151,6 +151,26 @@ export const commandOutputScenes: readonly PreviewScene[] = [
       }),
   },
   {
+    id: 'commands/config-init-yml',
+    group: 'commands',
+    title: 'skills config init (Existing .yml)',
+    description: 'Initialize a project that already has skills.config.yml.',
+    columns: 100,
+    render: () =>
+      withIsolatedWorkspace(async ({ projectDir }) => {
+        writeFileSync(join(projectDir, 'skills.config.yml'), 'mode: copy\n');
+        const raw = await captureConsole(async () => {
+          try {
+            await runConfig(['init'], projectDir);
+          } catch (error) {
+            if (!diagnostics.SKILLS_CONFIG_FILE_EXISTS.is(error)) throw error;
+            console.error(`Error: ${formatError(error)}`);
+          }
+        });
+        return normalizeOutput(raw, [[projectDir, '~/project']]);
+      }),
+  },
+  {
     id: 'commands/config-list',
     group: 'commands',
     title: 'skills config list',

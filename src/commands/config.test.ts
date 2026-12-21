@@ -127,6 +127,34 @@ describe('skills config CLI & integration', () => {
     );
   });
 
+  it.each(['local', 'global'])('initializes an existing %s .yml only with --force', (scope) => {
+    const dir = scope === 'global' ? join(homeDir, '.config', 'skills') : projectDir;
+    mkdirSync(dir, { recursive: true });
+    const path = join(dir, scope === 'global' ? 'config.yml' : 'skills.config.yml');
+    const original = 'mode: copy\n';
+    writeFileSync(path, original);
+
+    const init = ['config', 'init', ...(scope === 'global' ? ['-g'] : [])];
+    const mode = () => JSON.parse(cli(['config', 'get', 'mode', '--json']).stdout);
+    const validate = () => {
+      const result = cli(['config', 'validate', '--json']);
+      expect(result.exitCode).toBe(0);
+      expect(JSON.parse(result.stdout)).toEqual({ valid: true, checked: [path], issues: [] });
+    };
+
+    expect(mode()).toEqual({ key: 'mode', value: 'copy', source: scope });
+    const result = cli(init);
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toContain('SKILLS_CONFIG_FILE_EXISTS');
+    expect(readFileSync(path, 'utf8')).toBe(original);
+    expect(mode()).toEqual({ key: 'mode', value: 'copy', source: scope });
+    validate();
+
+    expect(cli([...init, '--force']).exitCode).toBe(0);
+    expect(readFileSync(path, 'utf8')).not.toBe(original);
+    validate();
+  });
+
   it('fails `skills config validate` on warnings (unknown keys or global-only keys in local)', () => {
     writeFileSync(
       join(projectDir, 'skills.config.yaml'),
