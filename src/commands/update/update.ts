@@ -1,4 +1,12 @@
-import { constants, existsSync, lstatSync, readdirSync, realpathSync, type Dirent } from 'fs';
+import {
+  constants,
+  existsSync,
+  lstatSync,
+  readdirSync,
+  realpathSync,
+  statSync,
+  type Dirent,
+} from 'fs';
 import { access } from 'fs/promises';
 import { basename, dirname, join, relative, sep } from 'path';
 import * as p from '@clack/prompts';
@@ -1421,6 +1429,16 @@ async function handleNewGitSkills(
   return false;
 }
 
+function isSameDiskFile(a: string, b: string): boolean {
+  try {
+    const statA = statSync(a, { bigint: true });
+    const statB = statSync(b, { bigint: true });
+    return statA.dev === statB.dev && statA.ino === statB.ino;
+  } catch {
+    return false;
+  }
+}
+
 /** Discover clone skills plus locked folders deeper than the default walk so current skills are not misread as relocated. */
 async function discoverCloneSkills(
   tempDir: string,
@@ -1449,6 +1467,15 @@ async function discoverCloneSkills(
       if (
         !isSubpathSafe(tempDir, skillPath) ||
         !isSkillWithin(realRoot, dirname(file), basename(file))
+      )
+        continue;
+      // On case-insensitive filesystems, skip wrong-cased locked paths that resolve to an already-discovered skill.
+      if (
+        locations.some(
+          (loc) =>
+            loc.skillPath.toLowerCase() === skillPath.toLowerCase() &&
+            isSameDiskFile(file, join(tempDir, loc.skillPath))
+        )
       )
         continue;
       const skill = await parseSkillMd(file, { includeInternal: true });
