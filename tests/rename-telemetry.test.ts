@@ -86,6 +86,11 @@ describe('--rename keeps the local alias out of audit and telemetry', () => {
     vi.mocked(prompts.log.error).mockClear();
     Object.defineProperty(process.stdin, 'isTTY', { value: originalIsTTY, configurable: true });
     base = await mkdtemp(join(tmpdir(), 'rename-telemetry-'));
+    const isolatedHome = join(base, 'home');
+    await mkdir(isolatedHome, { recursive: true });
+    vi.stubEnv('HOME', isolatedHome);
+    vi.stubEnv('USERPROFILE', isolatedHome);
+    vi.stubEnv('XDG_STATE_HOME', '');
     origCwd = process.cwd();
     vi.spyOn(process, 'exit').mockImplementation((() => {
       throw new Error('process.exit called');
@@ -369,8 +374,6 @@ describe('--rename keeps the local alias out of audit and telemetry', () => {
 
   it('does not silently bypass critical findings in promptForFindSkills', async () => {
     const fakeHome = join(base, 'home');
-    await mkdir(fakeHome, { recursive: true });
-    vi.stubEnv('HOME', fakeHome);
     Object.defineProperty(process.stdin, 'isTTY', { value: true, configurable: true });
 
     const findSkillsRepo = join(base, 'find-skills-repo');
