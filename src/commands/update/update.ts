@@ -157,7 +157,7 @@ interface ClonedSourceContext {
 }
 
 type SourceCheckout =
-  | { kind: 'tree'; tree: RepoTree; treePaths: Set<string> }
+  | { kind: 'tree'; tree: RepoTree; treePaths: Set<string>; rootTreeHash?: string | null }
   | { kind: 'clone'; tempDir: string; note?: string; cloneSource?: string }
   | { kind: 'unchanged' }
   | { kind: 'error'; reason: 'missing-source-url' | 'fetch-failed' };
@@ -1325,8 +1325,6 @@ async function handleNewGitSkills(
     return found.length > 0;
   }
 
-  const newCommit =
-    commit ?? (isGlobal ? ((await getHeadCommit(tempDir)) ?? undefined) : undefined);
   const discoveredCounts = countNormalizedSkillNames(discovered);
   const cwd = process.cwd();
   const projectRoot = realpathSync(cwd);
@@ -1410,7 +1408,7 @@ async function handleNewGitSkills(
         sourceType: firstEntry.sourceType,
         sourceUrl: firstEntry.sourceUrl,
         ref: firstEntry.ref,
-        commit: newCommit,
+        commit,
         skillPath,
         ...(firstEntry.installMode && { installMode: firstEntry.installMode }),
       };
@@ -1583,12 +1581,22 @@ export async function pinProjectSkillCommits(names: string[], cwd: string): Prom
   return pinLocalSkillCommits(groupsOfPins.flat(), cwd);
 }
 
-/** Check GitHub via Trees API, falling back to clone on missing paths (relocation); always clone other hosts. */
+function isRootTreeLock(entry: SkillLockEntry): boolean {
+  return (
+    entry.skillPath?.toLowerCase() === 'skill.md' &&
+    COMMIT_SHA_RE.test(entry.skillFolderHash) &&
+    entry.skillFolderHash !== entry.commit
+  );
+}
+
+/** Check GitHub via Trees API, cloning for relocation or ambiguous root hashes. */
 async function fetchGlobalSource(
-  entry: SkillLockEntry,
+  selected: LockedItem<SkillLockEntry>[],
   lockedSkillPaths: Array<string | undefined>,
   discover = false
 ): Promise<SourceCheckout> {
+  const entry = selected[0]!.entry;
+  const clone = () => cloneRepo(entry.sourceUrl || entry.source, entry.ref);
   let note: string | undefined;
   try {
     if (entry.sourceType === 'github' && !discover) {
@@ -1602,14 +1610,27 @@ async function fetchGlobalSource(
             (skillPath) => !skillPath || resolveTreeSkillPath(treePaths, skillPath) !== null
           )
         ) {
-          return { kind: 'tree', tree, treePaths };
+          // Trees can return the commit SHA for a root skill locked to HEAD^{tree}.
+          // Only verify ambiguous root hashes. Keep other skills on the Trees path.
+          const needsRootTree = selected.some(
+            ({ entry }) =>
+              isRootTreeLock(entry) &&
+              entry.commit !== tree.sha &&
+              entry.skillFolderHash !== tree.sha
+          );
+          if (!needsRootTree) return { kind: 'tree', tree, treePaths };
+          const tempDir = await clone();
+          const rootTreeHash = await withTempDir(tempDir, () =>
+            getGitTreeHash(tempDir, 'SKILL.md')
+          );
+          return { kind: 'tree', tree, treePaths, rootTreeHash };
         }
         note = 'Skill paths changed; resolving via Git clone';
       } else {
         note = 'GitHub API unavailable; checking via Git clone';
       }
     }
-    const tempDir = await cloneRepo(entry.sourceUrl || entry.source, entry.ref);
+    const tempDir = await clone();
     return { kind: 'clone', tempDir, note };
   } catch {
     return { kind: 'error', reason: 'fetch-failed' };
@@ -2013,7 +2034,7 @@ async function updateScopeSkills(
       const firstEntry = items[0]!.entry;
       if (isGlobal) {
         return fetchGlobalSource(
-          firstEntry as SkillLockEntry,
+          items as LockedItem<SkillLockEntry>[],
           allLockedForSource.map((name) => currentLocks[name]?.skillPath),
           options.discover
         );
@@ -2062,7 +2083,11 @@ async function updateScopeSkills(
         const resolvedPath =
           resolveTreeSkillPath(checkout.treePaths, entry.skillPath!) ?? entry.skillPath!;
         const casingHealed = resolvedPath !== entry.skillPath;
-        const latestHash = getSkillFolderHashFromTree(checkout.tree, resolvedPath);
+        const latestHash =
+          isRootTreeLock(entry) &&
+          (entry.commit === checkout.tree.sha || checkout.rootTreeHash === entry.skillFolderHash)
+            ? entry.skillFolderHash
+            : getSkillFolderHashFromTree(checkout.tree, resolvedPath);
         if (latestHash && (latestHash !== entry.skillFolderHash || !onDisk.has(name))) {
           globalUpdates.push({
             name,
@@ -2120,7 +2145,8 @@ async function updateScopeSkills(
           printedSourceNotice = true;
         }
 
-        const commit = isGlobal ? undefined : ((await getHeadCommit(tempDir)) ?? undefined);
+        const commit =
+          !isGlobal || options.discover ? ((await getHeadCommit(tempDir)) ?? undefined) : undefined;
         const cloneContext: ClonedSourceContext = {
           tempDir,
           firstEntry,
@@ -2156,9 +2182,17 @@ async function updateScopeSkills(
             const usesGitTreeHash =
               isGitHubSource &&
               (!entry.skillFolderHash || COMMIT_SHA_RE.test(entry.skillFolderHash));
-            const latestHash = usesGitTreeHash
+            let latestHash = usesGitTreeHash
               ? await getGitTreeHash(tempDir, skillPath)
               : await computeSkillFolderHash(join(tempDir, dirname(skillPath)));
+            // Preserve a matching root tree lock, otherwise use the same commit SHA as Trees.
+            if (
+              usesGitTreeHash &&
+              skillPath.toLowerCase() === 'skill.md' &&
+              latestHash !== entry.skillFolderHash
+            ) {
+              latestHash = commit ?? (await getHeadCommit(tempDir)) ?? latestHash;
+            }
             return { name, entry, skillPath, latestHash };
           })
         );
