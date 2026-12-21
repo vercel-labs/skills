@@ -145,10 +145,14 @@ export const commandOutputScenes: readonly PreviewScene[] = [
         const raw = await captureConsole(async () => {
           await runList(['--json', '-a', 'claude-code']);
         });
-        return normalizeOutput(raw, [
-          [projectDir, '~/project'],
-          [homeDir, '~'],
-        ]);
+        const rows: { path: string }[] = JSON.parse(raw);
+        for (const row of rows) {
+          row.path = normalizeOutput(row.path, [
+            [projectDir, '~/project'],
+            [homeDir, '~'],
+          ]);
+        }
+        return JSON.stringify(rows, null, 2) + '\n';
       }),
   },
   {
