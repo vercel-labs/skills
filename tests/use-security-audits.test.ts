@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { diagnostics } from '../src/diagnostics.ts';
 import type { FlaggedSkillAudit } from '../src/security/audit.ts';
 import type { Skill } from '../src/types.ts';
+import { stripAnsi } from '../src/utils/test-utils.ts';
 
 const { events, findFlaggedAudits, confirmMock, spawnMock, isRunningInAgentMock } = vi.hoisted(
   () => {
@@ -127,7 +128,11 @@ describe('use with security audits', () => {
   });
 
   it('prompts before launching --agent in a TTY and aborts when declined', async () => {
-    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const stderrChunks: string[] = [];
+    vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
+      stderrChunks.push(String(chunk));
+      return true;
+    });
     const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     findFlaggedAudits.mockImplementationOnce(async (sources) => {
       const skill = sources[0]!.skills[0]!;
@@ -142,8 +147,33 @@ describe('use with security audits', () => {
       initialValue: false,
     });
     expect(spawnMock).not.toHaveBeenCalled();
-    expect(warnSpy).toHaveBeenCalled();
+    const stderrText = stripAnsi(stderrChunks.join(''));
+    expect(stderrText).toContain('SKILLS_AUDIT_FLAGGED');
+    expect(stderrText).toContain('│  ╰▶ fix:');
+    expect(stderrText).toContain('│    Runs arbitrary commands without confirmation.');
     expect(errSpy.mock.calls.flat().join('\n')).toContain('Skipped beta');
+  });
+
+  it('keeps stdout clean for piping SKILL.md without --agent when audits flag a skill', async () => {
+    const stdoutChunks: string[] = [];
+    vi.mocked(process.stdout.write).mockImplementation((chunk) => {
+      stdoutChunks.push(String(chunk));
+      return true;
+    });
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    findFlaggedAudits.mockImplementationOnce(async (sources) => {
+      const skill = sources[0]!.skills[0]!;
+      return new Map([[skill, flaggedEntry(skill)]]);
+    });
+
+    await runUse(['acme/skills@beta']);
+
+    expect(confirmMock).not.toHaveBeenCalled();
+    expect(warnSpy.mock.calls.flat().join('\n')).toContain('SKILLS_AUDIT_FLAGGED');
+    const stdoutText = stdoutChunks.join('');
+    expect(stdoutText).toContain('beta body');
+    expect(stdoutText).not.toContain('SKILLS_AUDIT_FLAGGED');
+    expect(stdoutText).not.toContain('│');
   });
 
   it('warns without prompting on --agent when stdin is not a TTY', async () => {

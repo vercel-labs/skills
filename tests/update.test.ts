@@ -247,12 +247,15 @@ describe('Update Cleanup Unit Tests', () => {
       });
 
       it('shows the findings and skips the update when the user declines', async () => {
-        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
         vi.mocked(p.confirm).mockResolvedValue(false);
 
         const result = await updateProjectSkills();
 
-        const warnText = stripAnsi(warn.mock.calls.flat().join('\n'));
+        const warnText = stripAnsi(
+          [...vi.mocked(p.log.warn).mock.calls, ...vi.mocked(p.log.message).mock.calls]
+            .map((call) => String(call[0] ?? ''))
+            .join('\n')
+        );
         expect(warnText).toContain('SKILLS_AUDIT_FLAGGED');
         expect(warnText).toContain('Untrusted shell command execution.');
         expect(warnText).toContain('https://skills.sh/owner/repo/skill-b/security/snyk');
@@ -268,12 +271,17 @@ describe('Update Cleanup Unit Tests', () => {
       });
 
       it('installs the update with a warning and no prompt under --yes', async () => {
-        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-
         const result = await updateProjectSkills({ yes: true });
 
         expect(p.confirm).not.toHaveBeenCalled();
-        expect(warn.mock.calls.flat().join(' ')).toContain('SKILLS_AUDIT_FLAGGED');
+        expect(
+          stripAnsi(
+            vi
+              .mocked(p.log.warn)
+              .mock.calls.map((call) => String(call[0] ?? ''))
+              .join(' ')
+          )
+        ).toContain('SKILLS_AUDIT_FLAGGED');
         expect(add.installToTargets).toHaveBeenCalledTimes(1);
         expect(result.successCount).toBe(1);
       });

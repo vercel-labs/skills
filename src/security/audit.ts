@@ -1,4 +1,3 @@
-import * as p from '@clack/prompts';
 import type { Diagnostic } from 'nostics';
 import { isAuditExcluded } from '../config/schema.ts';
 import { diagnostics, warn } from '../diagnostics.ts';
@@ -7,6 +6,7 @@ import { sanitizeMetadata, stripTerminalEscapes } from '../skills/sanitize.ts';
 import { getOwnerRepo, lookupGitHubRepo } from '../sources/parser.ts';
 import type { ParsedSource, Skill } from '../types.ts';
 import { pc } from '../ui/color.ts';
+import { clackWarnDetail, isInClackFlow, p, withClackWarnings } from '../ui/prompts.ts';
 import { httpConcurrency, mapConcurrent } from '../utils/concurrency.ts';
 import { isEnabled as isTelemetryEnabled } from '../utils/telemetry.ts';
 import { getAuditPolicy, setAuditPolicy, type AuditPolicy } from './audit-policy.ts';
@@ -462,7 +462,9 @@ export function reportFlaggedAudit(flaggedAudit: FlaggedSkillAudit): void {
   const lines = formatFlaggedFindings([
     { displayName: auditSkillDisplayName(flaggedAudit.skill), findings: flaggedAudit.findings },
   ]);
-  if (lines.length > 0) console.warn(lines.join('\n'));
+  if (lines.length === 0) return;
+  if (isInClackFlow()) clackWarnDetail(lines.join('\n'));
+  else console.warn(lines.join('\n'));
 }
 
 export async function confirmFlaggedSkill(
@@ -470,10 +472,10 @@ export async function confirmFlaggedSkill(
   options: ConfirmFlaggedOptions
 ): Promise<boolean> {
   if (!flaggedAudit) return true;
-  reportFlaggedAudit(flaggedAudit);
   const skillName = sanitizeMetadata(auditSkillDisplayName(flaggedAudit.skill));
 
   if (options.prompt) {
+    withClackWarnings(() => reportFlaggedAudit(flaggedAudit));
     const confirmed = await p.confirm({
       message: options.message(skillName),
       initialValue: false,
@@ -483,6 +485,7 @@ export async function confirmFlaggedSkill(
     return false;
   }
 
+  reportFlaggedAudit(flaggedAudit);
   if (!options.explicitYes && hasCriticalFindings(flaggedAudit.findings)) {
     throw diagnostics.SKILLS_AUDIT_BLOCKED({
       skills: [skillName],

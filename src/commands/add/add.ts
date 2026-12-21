@@ -1,7 +1,9 @@
 import {
   p,
   isQuiet,
+  isInClackFlow,
   withQuietOutput,
+  withClackWarnings,
   logInfo,
   errorOutro,
   silentSpinner,
@@ -115,6 +117,7 @@ function selectAddSkills(
 
 export async function runAdd(args: string[], inputOptions: AddOptions = {}): Promise<void> {
   if (inputOptions.quiet && !isQuiet()) return withQuietOutput(() => runAdd(args, inputOptions));
+  if (!isInClackFlow()) return withClackWarnings(() => runAdd(args, inputOptions));
 
   const options: AddOptions = { ...inputOptions };
   const explicitYes = options.explicitYes ?? options.yes === true;
@@ -763,9 +766,12 @@ export async function runAdd(args: string[], inputOptions: AddOptions = {}): Pro
     const isCloneError = gitCloneDiagnostics.is(error);
     if (isCloneError) {
       p.log.error(pc.red('Failed to clone repository'));
-      for (const line of formatError(error).split('\n')) {
-        diagnosticDetail(pc.dim(line));
-      }
+      diagnosticDetail(
+        formatError(error)
+          .split('\n')
+          .map((line) => pc.dim(line))
+          .join('\n')
+      );
     } else {
       p.log.error(error instanceof Error ? formatError(error) : 'Unknown error occurred');
     }
