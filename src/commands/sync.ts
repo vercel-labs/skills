@@ -848,19 +848,26 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
     if (frozen && failOnFrozenLock(staleReasons)) return;
   }
 
-  const isRemoteAlreadyInstalled = (request: FieldRemoteRequest): boolean => {
+  const remoteRequests = (options.remote === false ? [] : filteredRemote).flatMap((request) => {
     const matching = Object.entries(localLock.skills).filter(
-      ([name, entry]) => isFromRequest(entry, request) && existsSync(canonicalPathFor(name))
+      ([name, entry]) =>
+        requestsLockedSkill(request, name, entry) && remoteAllowsSkill(request, name, options)
     );
-    const installedNames = matching.map(([name, entry]) => sanitizeName(entry.skillName ?? name));
-    return request.skills.length === 0
-      ? installedNames.length > 0
-      : request.skills.every((name) => installedNames.includes(sanitizeName(name)));
-  };
+    const byCache = Map.groupBy(matching, ([name]) =>
+      existsSync(join(canonicalPathFor(name), 'SKILL.md'))
+    );
+    const installed = byCache.get(true);
+    if (!installed) return [request];
 
-  const remoteRequests = (options.remote === false ? [] : filteredRemote).filter(
-    (request) => !isRemoteAlreadyInstalled(request)
-  );
+    // A whole-repo declaration can be partially cached. Fetch just the missing skills.
+    const missing = request.skills.length
+      ? request.skills.filter(
+          (selector) =>
+            !installed.some(([name, entry]) => selectsLockedSkill(selector, name, entry))
+        )
+      : (byCache.get(false) ?? []).map(([name, entry]) => entry.skillName ?? name);
+    return missing.length ? [{ ...request, skills: missing }] : [];
+  });
 
   const cachedRemoteSkills: Array<{ skill: Skill; source: string }> = [];
   if (options.remote !== false) {
@@ -868,9 +875,7 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
     for (const [name, entry] of Object.entries(localLock.skills)) {
       const matchesCachedRemote = filteredRemote.some(
         (request) =>
-          !remoteRequests.includes(request) &&
-          requestsLockedSkill(request, name, entry) &&
-          remoteAllowsSkill(request, name, options)
+          requestsLockedSkill(request, name, entry) && remoteAllowsSkill(request, name, options)
       );
       if (shippedNames.has(sanitizeName(name)) || !matchesCachedRemote) continue;
       const skill = await parseSkillMd(join(canonicalPathFor(name), 'SKILL.md'));
@@ -1315,7 +1320,9 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
   const claimedSkillNames = new Set(discoveredSkills.map((skill) => sanitizeName(skill.name)));
   const remoteFetches = remoteRequests.flatMap((request) => {
     const lockEntries = frozen
-      ? Object.entries(localLock.skills).filter(([, entry]) => isFromRequest(entry, request))
+      ? Object.entries(localLock.skills).filter(([name, entry]) =>
+          requestsLockedSkill(request, name, entry)
+        )
       : [];
     const allLocked =
       lockEntries.length > 0 &&
