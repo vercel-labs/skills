@@ -7,6 +7,7 @@
  * GitHub CLI credentials are used through `gh api` without being exported.
  */
 
+import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -16,8 +17,11 @@ vi.mock('node:child_process', async (importActual) => {
 });
 
 import {
+  MAX_TREE_SKILL_API_FALLBACKS,
   fetchRepoTree,
   fetchTreeCommit,
+  fetchTreeSkillFrontmatter,
+  fetchTreeSkillFrontmatters,
   resetRepoTreeAuthState,
   tryBlobInstall,
 } from '../src/sources/blob.ts';
@@ -223,5 +227,250 @@ describe('fetchTreeCommit', () => {
     expect(fetchMock.mock.calls[0]?.[0]).toBe(
       'https://api.github.com/repos/vercel/skills/commits?per_page=1'
     );
+  });
+});
+
+describe('fetchTreeSkillFrontmatter', () => {
+  const BLOB = 'b'.repeat(40);
+  let fetchMock: ReturnType<typeof vi.fn>;
+  let originalFetch: typeof globalThis.fetch;
+
+  beforeEach(() => {
+    resetRepoTreeAuthState();
+    originalFetch = globalThis.fetch;
+    fetchMock = vi.fn();
+    globalThis.fetch = fetchMock as unknown as typeof globalThis.fetch;
+    vi.mocked(execFile).mockReset();
+  });
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  const blobOf = (text: string) =>
+    okResponse({ encoding: 'base64', content: Buffer.from(text).toString('base64') });
+
+  it('reads the declared name and metadata from the blob at the tree commit', async () => {
+    fetchMock.mockResolvedValueOnce(
+      blobOf('---\nname: dev-copy\ndescription: D\nmetadata:\n  internal: true\n---\nBody\n')
+    );
+
+    expect(await fetchTreeSkillFrontmatter('vercel/skills', BLOB)).toEqual({
+      name: 'dev-copy',
+      metadata: { internal: true },
+    });
+    expect(fetchMock.mock.calls[0]?.[0]).toBe(
+      `https://api.github.com/repos/vercel/skills/git/blobs/${BLOB}`
+    );
+  });
+
+  it('returns null for an unreadable blob or a SKILL.md without a description', async () => {
+    fetchMock.mockResolvedValueOnce(blobOf('---\nname: x\n---\n'));
+    expect(await fetchTreeSkillFrontmatter('vercel/skills', BLOB)).toBeNull();
+
+    fetchMock.mockResolvedValueOnce(new Response('oops', { status: 500 }));
+    expect(await fetchTreeSkillFrontmatter('vercel/skills', BLOB)).toBeNull();
+    expect(await fetchTreeSkillFrontmatter('vercel/skills', 'not-a-sha')).toBeNull();
+  });
+});
+
+describe('fetchTreeSkillFrontmatters', () => {
+  let fetchMock: ReturnType<typeof vi.fn>;
+  let originalFetch: typeof globalThis.fetch;
+
+  const gitBlobHash = (content: string) =>
+    createHash('sha1')
+      .update(`blob ${Buffer.byteLength(content, 'utf8')}\0`)
+      .update(content, 'utf8')
+      .digest('hex');
+
+  const blobOf = (text: string) =>
+    okResponse({ encoding: 'base64', content: Buffer.from(text).toString('base64') });
+
+  beforeEach(() => {
+    resetRepoTreeAuthState();
+    originalFetch = globalThis.fetch;
+    fetchMock = vi.fn();
+    globalThis.fetch = fetchMock as unknown as typeof globalThis.fetch;
+    vi.mocked(execFile).mockReset();
+  });
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  it('fetches public github.com SKILL.md anonymously via raw.githubusercontent.com with gitBlobSha verification and zero REST API calls', async () => {
+    const publicMd = '---\nname: public-skill\ndescription: Public skill\n---\nBody\n';
+    const internalMd =
+      '---\nname: dev-copy\ndescription: Dev\nmetadata:\n  internal: true\n---\nBody\n';
+    const staleMd = '---\nname: stale-skill\ndescription: Old version\n---\n';
+    const invalidMd = '---\nname: missing-description\n---\n';
+
+    const publicSha = gitBlobHash(publicMd);
+    const internalSha = gitBlobHash(internalMd);
+    const expectedNewSha = 'c'.repeat(40);
+    const invalidSha = gitBlobHash(invalidMd);
+
+    fetchMock.mockImplementation(async (input: string) => {
+      if (input.endsWith('/skills/my%20skill/SKILL.md')) return new Response(publicMd);
+      if (input.endsWith('/.agents/skills/dev-copy/SKILL.md')) return new Response(internalMd);
+      if (input.endsWith('/skills/stale/SKILL.md')) return new Response(staleMd);
+      if (input.endsWith('/skills/invalid/SKILL.md')) return new Response(invalidMd);
+      throw new Error(`Unexpected request: ${input}`);
+    });
+
+    const results = await fetchTreeSkillFrontmatters(
+      'vercel/skills',
+      'feat/v1 #2',
+      [
+        { path: 'skills/my skill/SKILL.md', blobSha: publicSha },
+        { path: '.agents/skills/dev-copy/SKILL.md', blobSha: internalSha },
+        { path: 'skills/stale/SKILL.md', blobSha: expectedNewSha },
+        { path: 'skills/invalid/SKILL.md', blobSha: invalidSha },
+      ],
+      { getToken: () => 'ghp_must_never_leak_to_raw', host: 'github.com' }
+    );
+
+    expect(results).toEqual([
+      { name: 'public-skill', metadata: undefined },
+      { name: 'dev-copy', metadata: { internal: true } },
+      null,
+      null,
+    ]);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(fetchMock.mock.calls[0]?.[0]).toBe(
+      'https://raw.githubusercontent.com/vercel/skills/feat/v1%20%232/skills/my%20skill/SKILL.md'
+    );
+    for (const [url, init] of fetchMock.mock.calls) {
+      expect(String(url)).toMatch(/^https:\/\/raw\.githubusercontent\.com\//);
+      expect(String(url)).not.toContain('api.github.com');
+      expect((init as RequestInit | undefined)?.headers).toBeUndefined();
+    }
+    expect(execFile).not.toHaveBeenCalled();
+  });
+
+  it('falls back to git/blobs/{sha} under MAX_TREE_SKILL_API_FALLBACKS on private repos and reuses token auth', async () => {
+    const candidates = Array.from({ length: MAX_TREE_SKILL_API_FALLBACKS + 4 }, (_, i) => ({
+      path: `skills/s${i}/SKILL.md`,
+      blobSha: i.toString(16).padStart(40, 'a'),
+    }));
+
+    fetchMock.mockImplementation(async (input: string, init?: RequestInit) => {
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      if (input.startsWith('https://raw.githubusercontent.com/')) {
+        expect(headers.Authorization).toBeUndefined();
+        return new Response('Not Found', { status: 404 });
+      }
+      if (input.startsWith('https://api.github.com/repos/org/private/git/blobs/')) {
+        if (headers.Authorization !== 'Bearer ghp_private') {
+          return new Response('Not Found', { status: 404 });
+        }
+        const sha = input.split('/').at(-1)!;
+        const idx = candidates.findIndex((c) => c.blobSha === sha);
+        return blobOf(`---\nname: skill-${idx}\ndescription: Desc ${idx}\n---\n`);
+      }
+      throw new Error(`Unexpected request: ${input}`);
+    });
+
+    const results = await fetchTreeSkillFrontmatters('org/private', 'main', candidates, {
+      getToken: () => 'ghp_private',
+      host: 'github.com',
+    });
+
+    expect(results).toHaveLength(candidates.length);
+    for (let i = 0; i < MAX_TREE_SKILL_API_FALLBACKS; i++) {
+      expect(results[i]).toEqual({ name: `skill-${i}`, metadata: undefined });
+    }
+    for (let i = MAX_TREE_SKILL_API_FALLBACKS; i < candidates.length; i++) {
+      expect(results[i]).toBeNull();
+    }
+
+    const rawCalls = fetchMock.mock.calls.filter(([url]) =>
+      String(url).startsWith('https://raw.githubusercontent.com/')
+    );
+    const unauthApiCalls = fetchMock.mock.calls.filter(
+      ([url, init]) =>
+        String(url).startsWith('https://api.github.com/') &&
+        !((init as RequestInit | undefined)?.headers as Record<string, string> | undefined)
+          ?.Authorization
+    );
+    const authedApiCalls = fetchMock.mock.calls.filter(
+      ([url, init]) =>
+        String(url).startsWith('https://api.github.com/') &&
+        ((init as RequestInit | undefined)?.headers as Record<string, string> | undefined)
+          ?.Authorization === 'Bearer ghp_private'
+    );
+    expect(rawCalls).toHaveLength(1);
+    expect(unauthApiCalls).toHaveLength(1);
+    expect(authedApiCalls).toHaveLength(MAX_TREE_SKILL_API_FALLBACKS);
+  });
+
+  it('stops immediately on 404 without working auth or rate limit instead of spawning N gh api calls', async () => {
+    const candidates = Array.from({ length: 6 }, (_, i) => ({
+      path: `skills/s${i}/SKILL.md`,
+      blobSha: i.toString(16).padStart(40, 'b'),
+    }));
+
+    // Case 1: 404 with no token and failing gh CLI (non-ENOENT) -> only 1 gh call.
+    fetchMock.mockImplementation(async () => new Response('Not Found', { status: 404 }));
+    vi.mocked(execFile).mockImplementation(((_cmd, _args, _opts, cb) => {
+      (cb as (err: Error | null) => void)(new Error('gh not logged in'));
+    }) as typeof execFile);
+
+    const noAuthResults = await fetchTreeSkillFrontmatters('org/private', 'main', candidates, {
+      getToken: () => null,
+      host: 'github.com',
+    });
+    expect(noAuthResults).toEqual(candidates.map(() => null));
+    expect(execFile).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2); // 1 raw probe + 1 unauth API probe
+
+    // Case 2: rate-limited (403 + X-RateLimit-Remaining: 0) -> stops immediately.
+    fetchMock.mockReset();
+    vi.mocked(execFile).mockReset();
+    resetRepoTreeAuthState();
+    fetchMock.mockImplementation(async (input: string) => {
+      if (input.startsWith('https://raw.githubusercontent.com/')) {
+        return new Response('Not Found', { status: 404 });
+      }
+      return new Response('rate limit', {
+        status: 403,
+        headers: { 'x-ratelimit-remaining': '0' },
+      });
+    });
+    vi.mocked(execFile).mockImplementation(((_cmd, _args, _opts, cb) => {
+      (cb as (err: Error | null) => void)(Object.assign(new Error('missing'), { code: 'ENOENT' }));
+    }) as typeof execFile);
+
+    const rateLimitedResults = await fetchTreeSkillFrontmatters('org/repo', 'main', candidates, {
+      getToken: () => null,
+      host: 'github.com',
+    });
+    expect(rateLimitedResults).toEqual(candidates.map(() => null));
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(execFile).toHaveBeenCalledTimes(1);
+  });
+
+  it('skips raw.githubusercontent.com on non-github.com GHE hosts and respects the API cap', async () => {
+    const candidates = Array.from({ length: MAX_TREE_SKILL_API_FALLBACKS + 2 }, (_, i) => ({
+      path: `skills/s${i}/SKILL.md`,
+      blobSha: i.toString(16).padStart(40, 'd'),
+    }));
+
+    fetchMock.mockImplementation(async (input: string) => {
+      expect(input).toMatch(
+        /^https:\/\/ghe\.example\.com\/api\/v3\/repos\/org\/repo\/git\/blobs\//
+      );
+      const sha = input.split('/').at(-1)!;
+      const idx = candidates.findIndex((c) => c.blobSha === sha);
+      return blobOf(`---\nname: ghe-${idx}\ndescription: GHE ${idx}\n---\n`);
+    });
+
+    const results = await fetchTreeSkillFrontmatters('org/repo', 'main', candidates, {
+      host: 'ghe.example.com',
+    });
+
+    expect(results.filter(Boolean)).toHaveLength(MAX_TREE_SKILL_API_FALLBACKS);
+    expect(fetchMock).toHaveBeenCalledTimes(MAX_TREE_SKILL_API_FALLBACKS);
   });
 });

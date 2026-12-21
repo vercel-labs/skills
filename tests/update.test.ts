@@ -8,6 +8,7 @@ import * as add from '../src/commands/add/pipeline.ts';
 import * as addTargets from '../src/commands/add/targets.ts';
 import * as remove from '../src/commands/remove.ts';
 import {
+  MAX_TREE_TIP_CANDIDATES,
   parseUpdateOptions,
   promptDeletions,
   runUpdate,
@@ -189,6 +190,8 @@ describe('Update Cleanup Unit Tests', () => {
     vi.clearAllMocks();
     vi.mocked(detect.isRunningInAgent).mockResolvedValue(false);
     vi.mocked(skills.filterSkills).mockImplementation(filterSkills);
+    vi.mocked(blob.findSkillMdPaths).mockReturnValue([]);
+    vi.mocked(blob.fetchTreeSkillFrontmatters).mockResolvedValue([]);
     vi.mocked(securityAudit.findFlaggedAudits).mockResolvedValue(new Map());
     vi.mocked(existsSync).mockReturnValue(true);
     process.exitCode = undefined;
@@ -941,6 +944,13 @@ describe('Update Cleanup Unit Tests', () => {
         ...extraNames.map((n) => `skills/${n}/SKILL.md`),
       ]);
       vi.mocked(blob.getSkillFolderHashFromTree).mockReturnValue('same');
+      vi.mocked(blob.fetchTreeSkillFrontmatters).mockImplementation(
+        async (_repo, _branch, candidates) =>
+          candidates.map(({ blobSha }) => ({
+            name: blobSha.replace('sha-', ''),
+            metadata: undefined,
+          }))
+      );
 
       const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
       await updateGlobalSkills({ yes: true });
@@ -949,6 +959,159 @@ describe('Update Cleanup Unit Tests', () => {
         '7 new skills available from owner/repo: s1, s2, s3, s4, s5, and 2 more'
       );
       expect(output).toContain('npx skills update -g --discover');
+      logSpy.mockRestore();
+    });
+
+    it('reads tree candidates, omits internal/unreadable/duplicate skills, and keeps public .agents/skills entries', async () => {
+      const sha = (c: string) => c.repeat(40);
+      vi.mocked(skillLock.readSkillLock).mockResolvedValue({
+        version: 3,
+        skills: {
+          'skill-a': {
+            source: 'owner/repo',
+            skillPath: 'skills/skill-a/SKILL.md',
+            sourceType: 'github',
+            skillFolderHash: 'same',
+            installedAt: '',
+            updatedAt: '',
+          },
+        },
+      });
+      const paths = [
+        'skills/skill-a/SKILL.md',
+        'skills/public-folder/SKILL.md',
+        '.agents/skills/dev-copy/SKILL.md',
+        '.agents/skills/agent-public/SKILL.md',
+        'skills/unreadable/SKILL.md',
+        'skills/dup-one/SKILL.md',
+        'skills/dup-two/SKILL.md',
+        '.agents/skills/internal-same-name/SKILL.md',
+      ];
+      vi.mocked(blob.fetchRepoTree).mockResolvedValue({
+        sha: 'rootsha',
+        branch: 'main',
+        tree: paths.map((path, i) => ({ path, type: 'blob' as const, sha: sha(String(i)) })),
+      });
+      vi.mocked(blob.findSkillMdPaths).mockReturnValue(paths);
+      vi.mocked(blob.getSkillFolderHashFromTree).mockReturnValue('same');
+      vi.mocked(skills.isInternalSkill).mockImplementation(
+        (metadata) => (metadata as { internal?: unknown } | undefined)?.internal === true
+      );
+      const frontmatterBySha = new Map([
+        [sha('1'), { name: 'public-skill', metadata: undefined }],
+        [sha('2'), { name: 'dev-copy', metadata: { internal: true } }],
+        [sha('3'), { name: 'agent-public', metadata: undefined }],
+        [sha('5'), { name: 'ambiguous-skill', metadata: undefined }],
+        [sha('6'), { name: 'Ambiguous Skill', metadata: undefined }],
+        [sha('7'), { name: 'public-skill', metadata: { internal: true } }],
+      ]);
+      vi.mocked(blob.fetchTreeSkillFrontmatters).mockImplementation(
+        async (_repo, _branch, candidates) =>
+          candidates.map(({ blobSha }) => frontmatterBySha.get(blobSha) ?? null)
+      );
+
+      const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+      await updateGlobalSkills({ yes: true });
+      const output = stripAnsi(logSpy.mock.calls.flat().join('\n'));
+      expect(output).toContain(
+        '2 new skills available from owner/repo: public-skill, agent-public'
+      );
+      expect(output).not.toContain('dev-copy');
+      expect(output).not.toContain('unreadable');
+      expect(output).not.toContain('ambiguous-skill');
+      expect(output).not.toContain('Ambiguous Skill');
+      const requestedPaths = vi
+        .mocked(blob.fetchTreeSkillFrontmatters)
+        .mock.calls.flatMap(([, , candidates]) => candidates.map((c) => c.path));
+      expect(requestedPaths).not.toContain('skills/skill-a/SKILL.md');
+      logSpy.mockRestore();
+    });
+
+    it('checks root SKILL.md frontmatter for internal/public status and caps large candidate catalogs', async () => {
+      const sha = (n: number) => n.toString(16).padStart(40, '0');
+      const locked = {
+        version: 3 as const,
+        skills: {
+          'skill-a': {
+            source: 'owner/repo',
+            skillPath: 'skills/skill-a/SKILL.md',
+            sourceType: 'github' as const,
+            skillFolderHash: 'same',
+            installedAt: '',
+            updatedAt: '',
+          },
+        },
+      };
+      vi.mocked(skillLock.readSkillLock).mockResolvedValue(locked);
+      vi.mocked(blob.getSkillFolderHashFromTree).mockReturnValue('same');
+      vi.mocked(skills.isInternalSkill).mockImplementation(
+        (metadata) => (metadata as { internal?: unknown } | undefined)?.internal === true
+      );
+
+      // 1. Internal root SKILL.md must not be blindly suggested as an unnamed skill.
+      const rootPaths = ['SKILL.md', 'skills/skill-a/SKILL.md'];
+      vi.mocked(blob.fetchRepoTree).mockResolvedValue({
+        sha: 'rootsha',
+        branch: 'main',
+        tree: rootPaths.map((path, i) => ({ path, type: 'blob' as const, sha: sha(i + 1) })),
+      });
+      vi.mocked(blob.findSkillMdPaths).mockReturnValue(rootPaths);
+      vi.mocked(blob.fetchTreeSkillFrontmatters).mockResolvedValueOnce([
+        { name: 'internal-root', metadata: { internal: true } },
+      ]);
+
+      const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+      await updateGlobalSkills({ yes: true });
+      let output = stripAnsi(logSpy.mock.calls.flat().join('\n'));
+      expect(output).not.toContain('new skill available');
+      expect(output).not.toContain('internal-root');
+
+      // 2. Public root SKILL.md prints its declared name and hides nested skills.
+      logSpy.mockClear();
+      const rootWithNested = ['SKILL.md', 'skills/skill-a/SKILL.md', 'skills/nested/SKILL.md'];
+      vi.mocked(blob.fetchRepoTree).mockResolvedValue({
+        sha: 'rootsha',
+        branch: 'main',
+        tree: rootWithNested.map((path, i) => ({ path, type: 'blob' as const, sha: sha(i + 1) })),
+      });
+      vi.mocked(blob.findSkillMdPaths).mockReturnValue(rootWithNested);
+      vi.mocked(blob.fetchTreeSkillFrontmatters).mockResolvedValueOnce([
+        { name: 'root-public', metadata: undefined },
+      ]);
+
+      await updateGlobalSkills({ yes: true });
+      output = stripAnsi(logSpy.mock.calls.flat().join('\n'));
+      expect(output).toContain('1 new skill available from owner/repo: root-public');
+      expect(output).not.toContain('nested');
+
+      // 3. Large catalog with 50 untracked skills caps candidate reads at MAX_TREE_TIP_CANDIDATES.
+      logSpy.mockClear();
+      vi.mocked(blob.fetchTreeSkillFrontmatters).mockClear();
+      const manyPaths = [
+        'skills/skill-a/SKILL.md',
+        ...Array.from({ length: 50 }, (_, i) => `skills/extra-${i}/SKILL.md`),
+      ];
+      vi.mocked(blob.fetchRepoTree).mockResolvedValue({
+        sha: 'rootsha',
+        branch: 'main',
+        tree: manyPaths.map((path, i) => ({ path, type: 'blob' as const, sha: sha(i + 10) })),
+      });
+      vi.mocked(blob.findSkillMdPaths).mockReturnValue(manyPaths);
+      vi.mocked(blob.fetchTreeSkillFrontmatters).mockImplementation(
+        async (_repo, _branch, candidates) =>
+          candidates.map((c) => ({
+            name: c.path.split('/')[1]!,
+            metadata: undefined,
+          }))
+      );
+
+      await updateGlobalSkills({ yes: true });
+      const fetchedBatch = vi.mocked(blob.fetchTreeSkillFrontmatters).mock.calls[0]?.[2];
+      expect(fetchedBatch).toHaveLength(MAX_TREE_TIP_CANDIDATES);
+      output = stripAnsi(logSpy.mock.calls.flat().join('\n'));
+      expect(output).toContain(
+        `${MAX_TREE_TIP_CANDIDATES} new skills available from owner/repo: extra-0, extra-1, extra-2, extra-3, extra-4, and ${MAX_TREE_TIP_CANDIDATES - 5} more`
+      );
       logSpy.mockRestore();
     });
 

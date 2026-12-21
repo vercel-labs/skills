@@ -4,10 +4,12 @@ import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { AGENT_PROJECT_SKILL_DIRS } from '../agents/definitions.ts';
 import { parseFrontmatter } from '../skills/frontmatter.ts';
+import { parseFrontmatterAsync } from '../skills/frontmatter-fast.ts';
 import { sanitizeMetadata } from '../skills/sanitize.ts';
 import { getGitHubHost } from './github-host.ts';
 import { GITHUB_FULL_NAME } from './parser.ts';
 import type { Skill } from '../types.ts';
+import { httpConcurrency, mapConcurrent } from '../utils/concurrency.ts';
 import { DEFAULT_SKILL_CONTAINER_DEPTH } from '../utils/constants.ts';
 import { hashSkillFiles, isExcludedPath } from '../skills/hash.ts';
 import { SKILLS_SH_CONFIG_FILE, parseSkillsShPaths } from './skills-sh.ts';
@@ -163,19 +165,7 @@ async function fetchGitHubApi<T>(
   return { value: null, rateLimited, authRetryable };
 }
 
-async function fetchGitHubApiWithAvailableAuth<T>(
-  targets: ApiTarget<T>[],
-  host: string,
-  getToken?: () => string | null
-): Promise<T | null> {
-  const token = getToken?.();
-  if (token) {
-    for (const [endpoint, parse] of targets) {
-      const result = await fetchGitHubApi(endpoint, token, parse, host);
-      if (result.value) return result.value;
-    }
-  }
-
+async function fetchGitHubApiViaGhCli<T>(targets: ApiTarget<T>[], host: string): Promise<T | null> {
   if (_ghCliUnavailable) return null;
   const execOptions = {
     encoding: 'utf8' as const,
@@ -198,7 +188,7 @@ async function fetchGitHubApiWithAvailableAuth<T>(
         );
       });
       const value = parse(JSON.parse(stdout));
-      if (value) return value;
+      if (value !== null) return value;
     } catch (error) {
       if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
         _ghCliUnavailable = true;
@@ -207,6 +197,22 @@ async function fetchGitHubApiWithAvailableAuth<T>(
     }
   }
   return null;
+}
+
+async function fetchGitHubApiWithAvailableAuth<T>(
+  targets: ApiTarget<T>[],
+  host: string,
+  getToken?: () => string | null
+): Promise<T | null> {
+  const token = getToken?.();
+  if (token) {
+    for (const [endpoint, parse] of targets) {
+      const result = await fetchGitHubApi(endpoint, token, parse, host);
+      if (result.value !== null) return result.value;
+    }
+  }
+
+  return fetchGitHubApiViaGhCli(targets, host);
 }
 
 /** GET first responding endpoint: unauth first, then token or `gh api` on rate-limit 403 or private-repo 401/404 (#523, #1318). */
@@ -310,6 +316,239 @@ export function fetchTreeCommit(
   );
 }
 
+/** Frontmatter fields of a SKILL.md read from a repo tree. */
+export interface TreeSkillFrontmatter {
+  name: string;
+  metadata: unknown;
+}
+
+/** A candidate SKILL.md entry from a fetched GitHub repo tree. */
+export interface TreeSkillCandidate {
+  path: string;
+  blobSha: string;
+}
+
+export interface FetchTreeSkillFrontmattersOptions {
+  getToken?: () => string | null;
+  host?: string;
+  concurrency?: number;
+  maxApiFallbacks?: number;
+}
+
+/** Tight cap on REST `git/blobs/{sha}` fallback reads for private repos and GHE hosts. */
+export const MAX_TREE_SKILL_API_FALLBACKS = 8;
+
+const GIT_BLOB_SHA_RE = /^[0-9a-f]{40}$/i;
+
+function encodeGitHubRef(ref: string): string {
+  return ref.split('/').map(encodeURIComponent).join('/');
+}
+
+function encodeGitHubPath(path: string): string {
+  return path.split('/').map(encodeURIComponent).join('/');
+}
+
+function parseBlobContent(data: unknown): string | null {
+  const { content, encoding } = (data ?? {}) as { content?: unknown; encoding?: unknown };
+  if (typeof content !== 'string') return null;
+  return encoding === 'base64' ? Buffer.from(content, 'base64').toString('utf8') : content;
+}
+
+async function parseTreeSkillFrontmatter(content: string): Promise<TreeSkillFrontmatter | null> {
+  try {
+    const { data } = await parseFrontmatterAsync(content);
+    if (typeof data.name !== 'string' || typeof data.description !== 'string') return null;
+    const name = sanitizeMetadata(data.name);
+    const description = sanitizeMetadata(data.description);
+    if (!name || !description) return null;
+    return { name, metadata: data.metadata };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Read a SKILL.md's frontmatter by its blob SHA from a fetched tree, so it is the
+ * file at the same commit as the tree. Uses the same lazy authentication as
+ * fetchRepoTree. Null when the blob cannot be read or is not a valid skill.
+ */
+export async function fetchTreeSkillFrontmatter(
+  ownerRepo: string,
+  blobSha: string,
+  getToken?: () => string | null,
+  host: string = getGitHubHost()
+): Promise<TreeSkillFrontmatter | null> {
+  if (!GIT_BLOB_SHA_RE.test(blobSha)) return null;
+  const content = await fetchFirstGitHubApi(
+    ownerRepo,
+    [[`repos/${ownerRepo}/git/blobs/${blobSha}`, parseBlobContent]],
+    host,
+    getToken
+  );
+  if (content === null) return null;
+  return parseTreeSkillFrontmatter(content);
+}
+
+type RawFrontmatterOutcome =
+  | { status: 'ok'; frontmatter: TreeSkillFrontmatter | null }
+  | { status: 'stale' }
+  | { status: 'unavailable' };
+
+async function fetchRawTreeSkillCandidate(
+  ownerRepo: string,
+  branch: string,
+  skillPath: string,
+  blobSha: string
+): Promise<RawFrontmatterOutcome> {
+  // Always anonymous: never send Authorization / GITHUB_TOKEN / GH_TOKEN to raw.githubusercontent.com.
+  const content = await fetchRawContent(ownerRepo, branch, skillPath);
+  if (content === null) return { status: 'unavailable' };
+  if (gitBlobSha(content) !== blobSha.toLowerCase()) return { status: 'stale' };
+  return { status: 'ok', frontmatter: await parseTreeSkillFrontmatter(content) };
+}
+
+type BlobApiAuthMode = 'unauth' | 'token' | 'gh';
+
+async function probeBlobApi(
+  ownerRepo: string,
+  blobSha: string,
+  host: string,
+  getToken?: () => string | null
+): Promise<{ content: string; mode: BlobApiAuthMode; token: string | null } | null> {
+  const endpoint = `repos/${ownerRepo}/git/blobs/${blobSha}`;
+
+  const tryAuth = async (): Promise<{
+    content: string;
+    mode: BlobApiAuthMode;
+    token: string | null;
+  } | null> => {
+    const token = getToken?.() ?? null;
+    if (token) {
+      const authed = await fetchGitHubApi(endpoint, token, parseBlobContent, host);
+      if (authed.value !== null) return { content: authed.value, mode: 'token', token };
+      if (authed.rateLimited) return null;
+    }
+    const viaGh = await fetchGitHubApiViaGhCli([[endpoint, parseBlobContent]], host);
+    return viaGh !== null ? { content: viaGh, mode: 'gh', token: null } : null;
+  };
+
+  if (_rateLimitedThisSession) {
+    return tryAuth();
+  }
+
+  const unauth = await fetchGitHubApi(endpoint, null, parseBlobContent, host);
+  if (unauth.value !== null) {
+    return { content: unauth.value, mode: 'unauth', token: null };
+  }
+  if (unauth.rateLimited) {
+    _rateLimitedThisSession = true;
+    return tryAuth();
+  }
+  if (unauth.authRetryable) {
+    return tryAuth();
+  }
+  return null;
+}
+
+/**
+ * Read frontmatter for pending SKILL.md candidates from a fetched GitHub repo tree.
+ *
+ * On `github.com`, probes `raw.githubusercontent.com` anonymously first (zero REST API quota,
+ * verifying `gitBlobSha(content) === blobSha`). Only when anonymous raw fetch fails (e.g. a
+ * private repo) or on a non-`github.com` GHE host does it fall back to `git/blobs/{sha}`
+ * under a tight cap, stopping immediately on rate-limit or auth failure.
+ */
+export async function fetchTreeSkillFrontmatters(
+  ownerRepo: string,
+  branch: string,
+  candidates: readonly TreeSkillCandidate[],
+  options: FetchTreeSkillFrontmattersOptions = {}
+): Promise<Array<TreeSkillFrontmatter | null>> {
+  const results: Array<TreeSkillFrontmatter | null> = candidates.map(() => null);
+  if (!GITHUB_FULL_NAME.test(ownerRepo) || candidates.length === 0) return results;
+
+  const valid = candidates
+    .map((candidate, index) => ({ ...candidate, index }))
+    .filter(({ blobSha }) => GIT_BLOB_SHA_RE.test(blobSha));
+  if (valid.length === 0) return results;
+
+  const host = options.host ?? getGitHubHost();
+  const concurrency = options.concurrency ?? httpConcurrency();
+  const maxApiFallbacks = options.maxApiFallbacks ?? MAX_TREE_SKILL_API_FALLBACKS;
+
+  if (host === 'github.com') {
+    const first = valid[0]!;
+    const firstRaw = await fetchRawTreeSkillCandidate(ownerRepo, branch, first.path, first.blobSha);
+    if (firstRaw.status !== 'unavailable') {
+      results[first.index] = firstRaw.status === 'ok' ? firstRaw.frontmatter : null;
+      const rest = valid.slice(1);
+      if (rest.length > 0) {
+        const restOutcomes = await mapConcurrent(
+          rest,
+          (candidate) =>
+            fetchRawTreeSkillCandidate(ownerRepo, branch, candidate.path, candidate.blobSha),
+          concurrency
+        );
+        for (let i = 0; i < rest.length; i++) {
+          const outcome = restOutcomes[i]!;
+          results[rest[i]!.index] = outcome.status === 'ok' ? outcome.frontmatter : null;
+        }
+      }
+      return results;
+    }
+  }
+
+  // Private repo on github.com (anonymous raw 404) or non-github.com GHE host:
+  // fall back to git/blobs/{sha} under a tight cap and stop on auth/rate-limit failures.
+  const apiCandidates = valid.slice(0, Math.max(0, maxApiFallbacks));
+  if (apiCandidates.length === 0) return results;
+
+  const first = apiCandidates[0]!;
+  const probe = await probeBlobApi(ownerRepo, first.blobSha, host, options.getToken);
+  if (!probe) return results;
+
+  results[first.index] = await parseTreeSkillFrontmatter(probe.content);
+  const rest = apiCandidates.slice(1);
+  if (rest.length === 0) return results;
+
+  if (probe.mode === 'gh') {
+    for (const candidate of rest) {
+      const endpoint = `repos/${ownerRepo}/git/blobs/${candidate.blobSha}`;
+      const content = await fetchGitHubApiViaGhCli([[endpoint, parseBlobContent]], host);
+      if (content === null) break;
+      results[candidate.index] = await parseTreeSkillFrontmatter(content);
+    }
+    return results;
+  }
+
+  let stopped = false;
+  await mapConcurrent(
+    rest,
+    async (candidate) => {
+      if (stopped) return;
+      const endpoint = `repos/${ownerRepo}/git/blobs/${candidate.blobSha}`;
+      const result = await fetchGitHubApi(
+        endpoint,
+        probe.mode === 'token' ? probe.token : null,
+        parseBlobContent,
+        host
+      );
+      if (result.value !== null) {
+        results[candidate.index] = await parseTreeSkillFrontmatter(result.value);
+        return;
+      }
+      if (result.rateLimited) {
+        if (probe.mode === 'unauth') _rateLimitedThisSession = true;
+        stopped = true;
+      } else if (result.authRetryable) {
+        stopped = true;
+      }
+    },
+    concurrency
+  );
+  return results;
+}
+
 export function getSkillFolderHashFromTree(tree: RepoTree, skillPath: string): string | null {
   const folderPath = skillPath
     .replace(/\\/g, '/')
@@ -397,8 +636,9 @@ async function fetchRawContent(
   branch: string,
   filePath: string
 ): Promise<string | null> {
+  if (!GITHUB_FULL_NAME.test(ownerRepo)) return null;
   const response = await fetchWithTimeout(
-    `https://raw.githubusercontent.com/${ownerRepo}/${branch}/${filePath}`
+    `https://raw.githubusercontent.com/${ownerRepo}/${encodeGitHubRef(branch)}/${encodeGitHubPath(filePath)}`
   );
   return response?.ok ? response.text().catch(() => null) : null;
 }
