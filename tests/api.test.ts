@@ -506,6 +506,13 @@ describe('listSkills and removeSkills', () => {
     const alpha = skills.find(({ name }) => name === 'alpha')!;
     expect(alpha.agents).toEqual(['trae']);
     expect(alpha.targets.map(({ agent }) => agent).sort()).toEqual(['trae', 'trae-cn']);
+
+    mkdirSync(join(process.env.HOME!, '.trae'));
+    mkdirSync(join(process.env.HOME!, '.trae-cn'));
+    const both = await api.listSkills({ cwd, scope: 'project', agents: ['trae', 'trae-cn'] });
+    const shared = both.skills.find(({ name }) => name === 'alpha')!;
+    expect(shared.agents).toEqual(['trae', 'trae-cn']);
+    expect(shared.targets.map(({ agent }) => agent).sort()).toEqual(['trae', 'trae-cn']);
   });
 
   it('reports both targets when the shared skills directory links to a physical agent copy', async () => {

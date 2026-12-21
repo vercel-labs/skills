@@ -828,7 +828,7 @@ export async function listInstalledSkills(
     const key = `${global ? 'g' : 'p'}:${path}`;
     const existing = scopeMap.get(key);
     if (existing) {
-      if (options.includeDetails) existing.agentTypes?.push(agent);
+      if (options.includeDetails || !onlyIfPresent) existing.agentTypes?.push(agent);
     } else if (!onlyIfPresent || existsSync(path)) {
       addScope({ global, path, agentTypes: [agent] });
     }
@@ -1045,6 +1045,7 @@ export async function listInstalledSkills(
             getAgentBaseDir(agent, scope.global, cwd) === scope.path
         );
       if (scopeReaders?.length === 0) return null;
+      const detectedReaders = scope.agentTypes?.filter((agent) => agentsToCheckSet.has(agent));
 
       const realScopePath = await resolveDirPath(scope.path);
       const entries = await readResolvedDirEntries(realScopePath);
@@ -1073,7 +1074,7 @@ export async function listInstalledSkills(
             return {
               skillDir,
               skill,
-              installedAgents: [scope.agentTypes[0]!],
+              installedAgents: detectedReaders?.length ? detectedReaders : [scope.agentTypes[0]!],
               readers: scope.agentTypes,
               symlinked: entry.isSymbolicLink() || !!linkedSkillsDir,
             };
