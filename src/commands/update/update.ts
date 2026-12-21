@@ -1397,7 +1397,7 @@ async function handleNewGitSkills(
           ...commonFields,
           sourceUrl: firstEntry.sourceUrl!,
           skillFolderHash: folderHash,
-          pluginName: skill.pluginName && sanitizeMetadata(skill.pluginName),
+          pluginName: skill.pluginNames?.[0] && sanitizeMetadata(skill.pluginNames[0]),
         });
       } else {
         await addSkillToLocalLock(skill.name, {

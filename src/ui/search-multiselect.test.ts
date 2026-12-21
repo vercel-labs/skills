@@ -280,6 +280,34 @@ describe('searchMultiselect keyboard navigation', () => {
 
       process.stdin.emit('keypress', '', { name: 'escape' });
       await expect(selectAllPrompt).resolves.toBe(cancelSymbol);
+
+      // Value shown under two groups counts once in totals and summaries
+      const multiGroupPrompt = searchMultiselect({
+        message: 'Select skills',
+        items: [
+          { value: 'shared', label: 'shared', group: 'Alpha' },
+          { value: 'one', label: 'one', group: 'Alpha' },
+          { value: 'shared', label: 'shared', group: 'Beta' },
+        ],
+        selectAll: true,
+        searchable: false,
+        showDetail: true,
+        showSelectedSummary: true,
+      });
+      const multiInitial = stripVTControlCharacters(String(write.mock.calls.at(-1)?.[0]));
+      expect(multiInitial).toContain('Select All (0/2)');
+      expect(multiInitial).toContain('Select or clear all 2 skills.');
+
+      process.stdin.emit('keypress', '', { name: 'space' });
+      const multiSelected = stripVTControlCharacters(String(write.mock.calls.at(-1)?.[0]));
+      expect(multiSelected).toContain('Select All (2/2)');
+      expect(multiSelected).toContain('Selected: shared, one');
+
+      process.stdin.emit('keypress', '', { name: 'return' });
+      await expect(multiGroupPrompt).resolves.toEqual(['shared', 'one']);
+      expect(stripVTControlCharacters(String(write.mock.calls.at(-1)?.[0]))).toContain(
+        '│  shared, one\n'
+      );
     } finally {
       write.mockRestore();
     }

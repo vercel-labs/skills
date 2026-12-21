@@ -423,7 +423,7 @@ export async function runAdd(args: string[], inputOptions: AddOptions = {}): Pro
         skills.map((skill) => ({
           label: getSkillDisplayName(skill),
           description: skill.description,
-          pluginName: skill.pluginName,
+          pluginNames: skill.pluginNames,
         })),
         'Use --skill <name> to install specific skills'
       );
@@ -477,21 +477,25 @@ export async function runAdd(args: string[], inputOptions: AddOptions = {}): Pro
         }))
       );
     } else {
-      const sortedSkills = [...selectedSkills].sort(
-        (a, b) =>
-          Number(!a.pluginName) - Number(!b.pluginName) ||
-          (a.pluginName ?? '').localeCompare(b.pluginName ?? '') ||
-          getSkillDisplayName(a).localeCompare(getSkillDisplayName(b))
-      );
-      const hasPluginGroups = sortedSkills.some((skill) => skill.pluginName);
-      const items = sortedSkills.map((skill) => ({
+      // One entry per skill and plugin group; every entry shares the same skill value.
+      const entries = selectedSkills
+        .flatMap((skill) =>
+          (skill.pluginNames?.length ? skill.pluginNames : [undefined]).map((group) => ({
+            skill,
+            group,
+          }))
+        )
+        .sort(
+          (a, b) =>
+            Number(!a.group) - Number(!b.group) ||
+            (a.group ?? '').localeCompare(b.group ?? '') ||
+            getSkillDisplayName(a.skill).localeCompare(getSkillDisplayName(b.skill))
+        );
+      const hasPluginGroups = entries.some((entry) => entry.group);
+      const items = entries.map(({ skill, group }) => ({
         value: skill,
         label: getSkillDisplayName(skill),
-        group: hasPluginGroups
-          ? skill.pluginName
-            ? kebabToTitle(skill.pluginName)
-            : 'Other'
-          : undefined,
+        group: hasPluginGroups ? (group ? kebabToTitle(group) : 'Other') : undefined,
         detail: skill.description,
       }));
 
@@ -572,7 +576,10 @@ export async function runAdd(args: string[], inputOptions: AddOptions = {}): Pro
 
     const cwd = process.cwd();
     const plan = await output.renderInstallSummary(
-      selectedSkills,
+      selectedSkills.map((skill) => ({
+        name: skill.name,
+        pluginName: skill.pluginNames?.[0],
+      })),
       installTargets,
       installMode,
       installGlobally,
