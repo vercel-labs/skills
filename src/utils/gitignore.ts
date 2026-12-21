@@ -1,5 +1,5 @@
-import { existsSync, type Stats } from 'fs';
-import { lstat, readFile, writeFile } from 'fs/promises';
+import { constants, existsSync, type Stats } from 'fs';
+import { lstat, open, type FileHandle } from 'fs/promises';
 import { dirname, isAbsolute, join, posix, relative, resolve, sep } from 'path';
 
 export const GITIGNORE_START_MARKER = '# skills:start';
@@ -25,13 +25,106 @@ export interface SyncedSkillPath {
 }
 
 export interface UpdateSyncGitignoreResult {
-  status: 'skipped' | 'unchanged' | 'created' | 'updated' | 'malformed';
+  status: 'skipped' | 'unchanged' | 'created' | 'updated' | 'malformed' | 'unsafe';
   added: string[];
   removed: string[];
 }
 
 // Synthetic sibling name to probe whether a parent dir ignores siblings.
 const PROBE_NAME = 'x7f3a9c2e';
+
+const O_NOFOLLOW = constants.O_NOFOLLOW ?? 0;
+const O_NONBLOCK = constants.O_NONBLOCK ?? 0;
+
+function isNodeErrorCode(error: unknown, ...codes: string[]): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    codes.includes(String((error as { code?: unknown }).code))
+  );
+}
+
+type RegularFileReadResult =
+  { status: 'missing' } | { status: 'unsafe' } | { status: 'ok'; content: string };
+
+/**
+ * Read `filePath` only when it is a regular file (never following a symlink or
+ * blocking on a FIFO/special file). Combines `lstat` (for Windows where
+ * `O_NOFOLLOW` is unavailable), `O_NOFOLLOW` (for POSIX TOCTOU protection),
+ * and `fstat` on the opened descriptor.
+ */
+async function readRegularFileIfExists(filePath: string): Promise<RegularFileReadResult> {
+  let stats: Stats;
+  try {
+    stats = await lstat(filePath);
+  } catch (error) {
+    if (isNodeErrorCode(error, 'ENOENT')) return { status: 'missing' };
+    throw error;
+  }
+
+  if (!stats.isFile()) {
+    return { status: 'unsafe' };
+  }
+
+  let handle: FileHandle | undefined;
+  try {
+    handle = await open(filePath, constants.O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+    const fdStats = await handle.stat();
+    if (!fdStats.isFile()) {
+      return { status: 'unsafe' };
+    }
+    const content = await handle.readFile({ encoding: 'utf-8' });
+    return { status: 'ok', content };
+  } catch (error) {
+    if (isNodeErrorCode(error, 'ENOENT')) return { status: 'missing' };
+    if (isNodeErrorCode(error, 'ELOOP', 'EMLINK', 'EISDIR')) return { status: 'unsafe' };
+    throw error;
+  } finally {
+    await handle?.close();
+  }
+}
+
+/**
+ * Write `content` to `filePath` without following symlinks or writing to
+ * non-regular files. Returns `false` when the target is a symlink or non-regular
+ * file (including one swapped in between `lstat` and `open`).
+ */
+async function writeRegularFile(filePath: string, content: string): Promise<boolean> {
+  try {
+    const stats = await lstat(filePath);
+    if (!stats.isFile()) {
+      return false;
+    }
+  } catch (error) {
+    if (!isNodeErrorCode(error, 'ENOENT')) {
+      throw error;
+    }
+  }
+
+  let handle: FileHandle | undefined;
+  try {
+    handle = await open(
+      filePath,
+      constants.O_WRONLY | constants.O_CREAT | O_NOFOLLOW | O_NONBLOCK,
+      0o666
+    );
+    const fdStats = await handle.stat();
+    if (!fdStats.isFile()) {
+      return false;
+    }
+    await handle.truncate(0);
+    await handle.writeFile(content, { encoding: 'utf-8' });
+    return true;
+  } catch (error) {
+    if (isNodeErrorCode(error, 'ELOOP', 'EMLINK', 'EISDIR', 'ENXIO')) {
+      return false;
+    }
+    throw error;
+  } finally {
+    await handle?.close();
+  }
+}
 
 const toPosix = (filePath: string) => filePath.split(sep).join('/');
 const compareLexicographically = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
@@ -315,7 +408,9 @@ export class UserGitignoreChecker {
     const content =
       resolvedDir === this.resolvedCwd
         ? this.cwdUserContent
-        : await readFile(join(resolvedDir, '.gitignore'), 'utf-8').catch(() => null);
+        : await readRegularFileIfExists(join(resolvedDir, '.gitignore'))
+            .then((result) => (result.status === 'ok' ? result.content : null))
+            .catch(() => null);
     const rules = content ? parseGitignoreRules(content) : [];
     this.rulesCache.set(resolvedDir, rules);
     return rules;
@@ -431,12 +526,11 @@ async function reconcileManagedGitignore(options: {
   const gitignorePath = join(cwd, '.gitignore');
   const gitRoot = findGitRoot(cwd);
 
-  const existingContent = await readFile(gitignorePath, 'utf-8').catch(
-    (error: { code?: string }) => {
-      if (error?.code === 'ENOENT') return null;
-      throw error;
-    }
-  );
+  const existingRead = await readRegularFileIfExists(gitignorePath);
+  if (existingRead.status === 'unsafe') {
+    return emptyGitignoreResult('unsafe');
+  }
+  const existingContent = existingRead.status === 'ok' ? existingRead.content : null;
 
   if (skipWhenNoGitOrFile && gitRoot === null && existingContent === null) {
     return emptyGitignoreResult('skipped');
@@ -481,7 +575,10 @@ async function reconcileManagedGitignore(options: {
   }
 
   if (!dryRun) {
-    await writeFile(gitignorePath, nextContent, 'utf-8');
+    const wrote = await writeRegularFile(gitignorePath, nextContent);
+    if (!wrote) {
+      return emptyGitignoreResult('unsafe');
+    }
   }
 
   const previousSet = new Set(previousEntries);

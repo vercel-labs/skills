@@ -1,16 +1,18 @@
 import {
   p,
   isQuiet,
+  isInClackFlow,
   logInfo,
   withQuietOutput,
+  withClackWarnings,
   diagnosticDetail,
   confirmationLines,
   agentDetectedNote,
 } from '../ui/prompts.ts';
 import { pc } from '../ui/color.ts';
 import { realpathSync } from 'fs';
-import { readdir, rm, lstat, realpath } from 'fs/promises';
-import { join, relative, sep } from 'path';
+import { readdir, readlink, rm, lstat, realpath, stat } from 'fs/promises';
+import { basename, dirname, isAbsolute, join, relative, sep } from 'path';
 import {
   agents,
   detectInstalledAgents,
@@ -19,6 +21,7 @@ import {
 } from '../agents/definitions.ts';
 import { diagnostics, formatError, warn } from '../diagnostics.ts';
 import { verifyCliArgs } from './args.ts';
+import { cleanupLegacySkillDirs } from './migrate.ts';
 import { track, isEnabled as isTelemetryEnabled } from '../utils/telemetry.ts';
 import { getOwnerRepo, isRepoPrivate, parseOwnerRepo } from '../sources/parser.ts';
 import { isGitHubComSource, sanitizeTelemetryUrl } from './add/pipeline.ts';
@@ -89,6 +92,17 @@ export function resolveSkillsToRemove(
   lockKeys: string[] = [],
   sourceByKey: Record<string, string | undefined> = {}
 ): string[] {
+  const lockKeySet = new Set(lockKeys);
+  const folderNameSet = new Set(folderNames);
+  const keysBySource = new Map<string, string[]>();
+  for (const key of lockKeys) {
+    const source = sourceByKey[key];
+    if (!source) continue;
+    const list = keysBySource.get(source);
+    if (list) list.push(key);
+    else keysBySource.set(source, [key]);
+  }
+
   const identityBySanitized = new Map<string, string>();
   for (const folder of folderNames) {
     identityBySanitized.set(sanitizeName(folder), folder);
@@ -99,14 +113,22 @@ export function resolveSkillsToRemove(
 
   const matched = new Set<string>();
   for (const name of requested) {
+    if (lockKeySet.has(name)) {
+      matched.add(name);
+      continue;
+    }
+    // Prefer exact lock-source matching before sanitized fallback so sources like "acme/tools"
+    // do not collide with unrelated skills named "acme-tools".
+    if (!folderNameSet.has(name)) {
+      const sourceMatches = keysBySource.get(name);
+      if (sourceMatches) {
+        for (const key of sourceMatches) matched.add(key);
+        continue;
+      }
+    }
     const hit = identityBySanitized.get(sanitizeName(name));
     if (hit) {
       matched.add(hit);
-      continue;
-    }
-    // Fall back to exact lock-source matching when input is not a skill name.
-    for (const key of lockKeys) {
-      if (sourceByKey[key] === name) matched.add(key);
     }
   }
   return Array.from(matched);
@@ -121,6 +143,9 @@ export function findUntrackedSkills(folderNames: string[], lockKeys: string[]): 
 export async function removeCommand(skillNames: string[], options: RemoveOptions): Promise<void> {
   if (options.quiet && !isQuiet()) {
     return withQuietOutput(() => removeCommand(skillNames, options));
+  }
+  if (!isInClackFlow()) {
+    return withClackWarnings(() => removeCommand(skillNames, options));
   }
 
   const cancel = (): never => {
@@ -408,6 +433,30 @@ async function cleanAgentPath(
   await rm(pathToCleanup, { recursive: true, force: true });
 }
 
+/** True when `agentPath` is a live directory that resolves through the canonical skill entry. */
+async function usesCanonicalEntry(agentPath: string, canonicalPath: string): Promise<boolean> {
+  if (!(await stat(agentPath).catch(() => null))?.isDirectory()) return false;
+
+  // Keep the final component unresolved to distinguish independent links
+  // to the same external directory.
+  const canonical = await resolveParentSymlinks(canonicalPath);
+  let current = await resolveParentSymlinks(agentPath);
+  const seen = new Set<string>();
+
+  while (current !== canonical && !seen.has(current)) {
+    seen.add(current);
+    const target = await readlink(current).catch(() => null);
+    if (!target) return false;
+    // Let the OS follow symlinks before applying "..".
+    const path = isAbsolute(target) ? target : `${dirname(current)}${sep}${target}`;
+    const parent = await realpath(dirname(path)).catch(() => null);
+    if (!parent) return false;
+    current = join(parent, basename(path));
+  }
+
+  return current === canonical;
+}
+
 /** Remove `skills` from `targetAgents`; drop canonical copy and lock entry only if no other installed agent uses them. */
 export async function removeInstalledSkills(
   skills: string[],
@@ -467,7 +516,7 @@ export async function removeInstalledSkills(
 
       // Keep canonicalPath if another installed agent still uses it (#287).
       const installedAgents = await detectInstalledAgents(cwd);
-      const remainingAgents = installedAgents.filter(
+      const remainingAgents = (Object.keys(agents) as AgentType[]).filter(
         (agent) => supportsScope(agent) && !targetAgents.includes(agent)
       );
       const targetsCanonical = targetAgents.some(
@@ -478,21 +527,29 @@ export async function removeInstalledSkills(
       for (const agentKey of remainingAgents) {
         const agentPath = getInstallPath(skillName, agentKey, scopeOptions);
         // Ignore other universal agents sharing canonicalPath once a targeted agent covers it (#2956).
-        if (targetsCanonical && agentPath === canonicalPath) continue;
-        if (await lstat(agentPath).catch(() => null)) {
-          keptByAgents.push(agents[agentKey].displayName);
-        }
-      }
+        const detected = installedAgents.includes(agentKey);
+        if (agentPath === canonicalPath && (targetsCanonical || !detected)) continue;
 
-      const isStillUsed = keptByAgents.length > 0;
-      if (!isStillUsed) {
-        await rm(canonicalPath, { recursive: true, force: true });
+        if (detected) {
+          if (!(await lstat(agentPath).catch(() => null))) continue;
+        } else if (!(await usesCanonicalEntry(agentPath, canonicalPath))) {
+          continue;
+        }
+        keptByAgents.push(agents[agentKey].displayName);
       }
 
       // Keep the lock entry while canonicalPath survives so remaining agents stay updatable (#1718).
       const lockEntry = isGlobal
         ? await getSkillFromLock(skillName)
         : (await readLocalLock(cwd)).skills[skillName];
+
+      const isStillUsed = keptByAgents.length > 0;
+      if (!isStillUsed) {
+        if (targetsCanonical) {
+          await cleanupLegacySkillDirs([skillName], { global: isGlobal, cwd });
+        }
+        await rm(canonicalPath, { recursive: true, force: true });
+      }
       if (options.lockfile !== false && !isStillUsed) {
         if (isGlobal) {
           await removeSkillFromLock(skillName);

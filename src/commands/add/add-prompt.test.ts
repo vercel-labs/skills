@@ -1,17 +1,56 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import * as prompts from '@clack/prompts';
+import { existsSync, readFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { agents, getUniversalAgents, readsCanonicalGlobally } from '../../agents/definitions.js';
 import * as skillLock from '../../lock/global.js';
 import * as searchMultiselectModule from '../../ui/search-multiselect.js';
+import { stripAnsi } from '../../utils/test-utils.js';
+import { runAdd } from './add.js';
 import { promptForAgents, selectAgentsInteractive } from './targets.js';
 
 // Mock dependencies
+vi.mock('@clack/prompts', async (importOriginal) => {
+  const actual = await importOriginal<typeof prompts>();
+  return {
+    ...actual,
+    intro: vi.fn(),
+    outro: vi.fn(),
+    note: vi.fn(),
+    confirm: vi.fn().mockResolvedValue(true),
+    cancel: vi.fn(),
+    spinner: () => ({ start: vi.fn(), stop: vi.fn(), clear: vi.fn() }),
+    log: {
+      ...actual.log,
+      info: vi.fn(),
+      message: vi.fn(),
+      warn: vi.fn(),
+      error: vi.fn(),
+      step: vi.fn(),
+      success: vi.fn(),
+    },
+  };
+});
 vi.mock('../../agents/definitions.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../agents/definitions.js')>()),
   detectInstalledAgents: vi.fn(),
 }));
-vi.mock('../../lock/global.js');
-vi.mock('../../ui/search-multiselect.js');
+vi.mock('../../agents/detect.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../agents/detect.js')>()),
+  detectAgent: vi.fn().mockResolvedValue({ isAgent: false }),
+}));
+vi.mock('../../lock/global.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../lock/global.js')>()),
+  getLastSelectedAgents: vi.fn(),
+}));
+vi.mock('../../ui/search-multiselect.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../ui/search-multiselect.js')>()),
+  searchMultiselect: vi.fn(),
+}));
 vi.mock('../../utils/telemetry.js', () => ({
+  isEnabled: vi.fn(() => false),
   setVersion: vi.fn(),
   track: vi.fn(),
 }));
@@ -62,18 +101,18 @@ describe('selectAgentsInteractive', () => {
     await selectAgentsInteractive({ global: true });
 
     const { items, lockedSection } = promptArgs();
-    for (const agent of ['antigravity', 'antigravity-cli'] as const) {
-      expect(items).toContainEqual({
-        value: agent,
-        label: agents[agent].displayName,
-        hint: agents[agent].globalSkillsDir,
-      });
-      expect(values(lockedSection!.items)).not.toContain(agent);
-    }
+    expect(items).toContainEqual({
+      value: 'antigravity',
+      label: agents.antigravity.displayName,
+      hint: agents.antigravity.globalSkillsDir,
+    });
+    expect(values(lockedSection!.items)).not.toContain('antigravity');
+    expect(values(items)).not.toContain('antigravity-cli');
 
     const lockedUniversal = getUniversalAgents().filter(
       (a) => agents[a].globalSkillsDir && readsCanonicalGlobally(a)
     );
+    expect(lockedUniversal).toContain('antigravity-cli');
     expect(values(lockedSection!.items)).toContain('codex');
     expect(lockedUniversal).toEqual(expect.arrayContaining(values(lockedSection!.items)));
     expect(lockedSection!.hiddenCount).toBe(lockedUniversal.length - lockedSection!.items.length);
@@ -85,5 +124,104 @@ describe('selectAgentsInteractive', () => {
     await selectAgentsInteractive({ global: true, installedAgents: ['claude-code'] });
 
     expect(promptArgs().initialSelected).toEqual([]);
+  });
+});
+
+describe('multi-plugin skill prompt and --list', () => {
+  let base: string;
+  let fixture: string;
+  let project: string;
+  let origCwd: string;
+
+  async function writeSkill(dir: string, name: string): Promise<void> {
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, 'SKILL.md'), `---\nname: ${name}\ndescription: ${name} skill\n---\n`);
+  }
+
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    vi.mocked(prompts.confirm).mockResolvedValue(true);
+    base = await mkdtemp(join(tmpdir(), 'multi-plugin-'));
+    fixture = join(base, 'repo');
+    await writeSkill(join(fixture, 'skills/xlsx'), 'xlsx');
+    await writeSkill(join(fixture, 'skills/docx'), 'docx');
+    await writeSkill(join(fixture, 'skills/standalone'), 'standalone');
+    await mkdir(join(fixture, '.claude-plugin'), { recursive: true });
+    await writeFile(
+      join(fixture, '.claude-plugin/marketplace.json'),
+      JSON.stringify({
+        plugins: [
+          { name: 'document-skills', source: './', skills: ['./skills/xlsx', './skills/docx'] },
+          { name: 'office-tools', source: './', skills: ['./skills/xlsx'] },
+        ],
+      })
+    );
+
+    project = join(base, 'project');
+    await mkdir(project, { recursive: true });
+    origCwd = process.cwd();
+    process.chdir(project);
+  });
+
+  afterEach(async () => {
+    process.chdir(origCwd);
+    await rm(base, { recursive: true, force: true });
+    vi.restoreAllMocks();
+  });
+
+  it('shows the skill under every group in the prompt, installs it once, and summarizes it once', async () => {
+    vi.mocked(searchMultiselectModule.searchMultiselect).mockImplementation(async ({ items }) => [
+      items.find((item) => item.label === 'xlsx')!.value,
+    ]);
+
+    await runAdd([fixture], { agent: ['codex'], global: false, copy: true });
+
+    const { items } = vi.mocked(searchMultiselectModule.searchMultiselect).mock.calls[0]![0];
+    expect(items.map((item) => [item.group, item.label])).toEqual([
+      ['Document Skills', 'docx'],
+      ['Document Skills', 'xlsx'],
+      ['Office Tools', 'xlsx'],
+      ['Other', 'standalone'],
+    ]);
+    const xlsxItems = items.filter((item) => item.label === 'xlsx');
+    expect(xlsxItems[0]!.value).toBe(xlsxItems[1]!.value);
+    expect(existsSync(join(project, '.agents/skills/xlsx/SKILL.md'))).toBe(true);
+    expect(existsSync(join(project, '.agents/skills/docx'))).toBe(false);
+    expect(
+      Object.keys(JSON.parse(readFileSync(join(project, 'skills-lock.json'), 'utf8')).skills)
+    ).toEqual(['xlsx']);
+
+    const summaryNote = vi
+      .mocked(prompts.note)
+      .mock.calls.find(([, title]) => title === 'Installation Summary');
+    expect(stripAnsi(String(summaryNote?.[0]))).toContain('Document Skills');
+    expect(stripAnsi(String(summaryNote?.[0]))).not.toContain('Office Tools');
+  });
+
+  it('lists the skill under every group with --list', async () => {
+    const lines: string[] = [];
+    const record = (...args: unknown[]) => lines.push(stripAnsi(args.join(' ')).trim());
+    vi.mocked(prompts.log.step).mockImplementation(record);
+    vi.mocked(prompts.log.message).mockImplementation(record);
+    vi.spyOn(console, 'log').mockImplementation(record);
+    vi.spyOn(process, 'exit').mockImplementation((() => {
+      throw new Error('process.exit called');
+    }) as never);
+
+    await expect(runAdd([fixture], { list: true })).rejects.toThrow('process.exit called');
+
+    const headersAndNames = lines
+      .slice(lines.indexOf('Available Skills'))
+      .filter((line) => line && !line.endsWith(' skill'));
+    expect(headersAndNames).toEqual([
+      'Available Skills',
+      'Document Skills',
+      'docx',
+      'xlsx',
+      'Office Tools',
+      'xlsx',
+      'General',
+      'standalone',
+    ]);
   });
 });

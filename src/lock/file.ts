@@ -2,18 +2,9 @@
 import { randomBytes } from 'crypto';
 import type { Stats } from 'fs';
 import { constants } from 'fs';
-import {
-  access,
-  link,
-  open,
-  readFile,
-  realpath,
-  rename,
-  stat,
-  unlink,
-  writeFile,
-} from 'fs/promises';
+import { access, lstat, open, readFile, realpath, rename, unlink, writeFile } from 'fs/promises';
 import { resolve } from 'path';
+import { sanitizeMetadata } from '../skills/sanitize.ts';
 
 export interface LockFileShape {
   version: number;
@@ -27,16 +18,20 @@ export function isNodeErrorCode(error: unknown, ...codes: string[]): boolean {
   return error instanceof Error && 'code' in error && codes.includes(String(error.code));
 }
 
-function isLockFileShape(value: unknown): value is LockFileShape {
-  return (
-    typeof value === 'object' &&
-    value !== null &&
-    'version' in value &&
-    typeof value.version === 'number' &&
-    'skills' in value &&
-    typeof value.skills === 'object' &&
-    value.skills !== null
-  );
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** Return why `value` is not a lock file, or undefined when it is one. */
+function lockFileShapeError(value: unknown): string | undefined {
+  if (!isPlainObject(value) || typeof value.version !== 'number' || !isPlainObject(value.skills)) {
+    return 'expected an object with "version" and "skills"';
+  }
+  const { skills } = value;
+  const badEntry = Object.keys(skills).find((name) => !isPlainObject(skills[name]));
+  return badEntry === undefined
+    ? undefined
+    : `skill entry "${sanitizeMetadata(badEntry)}" is not an object`;
 }
 
 /** Read and validate a lock file; throws on corrupt JSON instead of returning empty (which would wipe entries on write). */
@@ -66,8 +61,9 @@ export async function readLockFile<T extends LockFileShape>(
     throw invalid({ path, reason, cause: error });
   }
 
-  if (!isLockFileShape(parsed)) {
-    throw invalid({ path, reason: 'expected an object with "version" and "skills"' });
+  const reason = lockFileShapeError(parsed);
+  if (reason !== undefined) {
+    throw invalid({ path, reason });
   }
   return parsed as T;
 }
@@ -124,20 +120,79 @@ export async function writeFileAtomic(path: string, content: string): Promise<vo
 // STALE_LOCK_MS must stay below LOCK_ACQUIRE_TIMEOUT_MS so waiters can recover crashed locks.
 const LOCK_ACQUIRE_TIMEOUT_MS = 10_000;
 const STALE_LOCK_MS = 5_000;
+const RECOVER_WAIT_TIMEOUT_MS = 2_000;
 
-/** Claim stale mutex via unique rename; restore it if a new live holder took the lock first. */
-async function breakStaleLock(mutexPath: string, staleStat: Stats): Promise<void> {
-  const claimedPath = `${mutexPath}.${process.pid}.${randomSuffix()}.stale`;
+function isLockContentionError(error: unknown): boolean {
+  // Windows reports EPERM/EBUSY instead of EEXIST while a previous holder deletes the file.
+  const pendingDelete = process.platform === 'win32' && isNodeErrorCode(error, 'EPERM', 'EBUSY');
+  return pendingDelete || isNodeErrorCode(error, 'EEXIST');
+}
+
+type RecoverLockOutcome = 'acquired' | 'unavailable' | 'busy';
+
+/**
+ * Serialize stale-lock recovery and ownership-checked release via a companion
+ * `<mutexPath>.recover` file so two waiters never race to touch `mutexPath`
+ * and a slow holder never unlinks a replacement lock.
+ */
+async function withRecoverLock(
+  recoverPath: string,
+  wait: boolean,
+  fn: () => Promise<void>
+): Promise<RecoverLockOutcome> {
+  const deadline = Date.now() + RECOVER_WAIT_TIMEOUT_MS;
+  while (true) {
+    try {
+      const handle = await open(recoverPath, 'wx');
+      await handle.close().catch(() => {});
+      break;
+    } catch (error) {
+      if (!isLockContentionError(error)) return 'unavailable';
+      const recoverStat = await lstat(recoverPath).catch(() => null);
+      if (recoverStat && !recoverStat.isFile()) return 'unavailable';
+      if (Date.now() >= deadline) return 'busy';
+      if (recoverStat && Date.now() - recoverStat.mtimeMs > STALE_LOCK_MS) {
+        const removed = await unlink(recoverPath).then(
+          () => true,
+          () => false
+        );
+        if (removed && Date.now() < deadline) continue;
+      }
+      if (!wait || Date.now() >= deadline) return 'busy';
+      await sleep(5 + Math.floor(Math.random() * 10));
+    }
+  }
+
   try {
-    await rename(mutexPath, claimedPath);
-  } catch {
-    return;
+    await fn();
+    return 'acquired';
+  } finally {
+    await unlink(recoverPath).catch(() => {});
   }
-  const movedStat = await stat(claimedPath).catch(() => null);
-  if (movedStat && movedStat.mtimeMs !== staleStat.mtimeMs) {
-    await link(claimedPath, mutexPath).catch(() => {});
-  }
-  await unlink(claimedPath).catch(() => {});
+}
+
+/** Remove a stale mutex while holding `<mutexPath>.recover`, re-checking after acquisition. */
+async function breakStaleLock(
+  mutexPath: string,
+  recoverPath: string,
+  staleStat: Stats
+): Promise<boolean> {
+  let removed = false;
+  await withRecoverLock(recoverPath, false, async () => {
+    const currentStat = await lstat(mutexPath).catch(() => null);
+    if (
+      currentStat?.isFile() &&
+      Date.now() - currentStat.mtimeMs > STALE_LOCK_MS &&
+      currentStat.mtimeMs === staleStat.mtimeMs &&
+      currentStat.ino === staleStat.ino
+    ) {
+      removed = await unlink(mutexPath).then(
+        () => true,
+        () => false
+      );
+    }
+  });
+  return removed;
 }
 
 /** Cross-process file mutex via exclusive `<path>.lock` (not reentrant). */
@@ -147,23 +202,35 @@ export async function withFileLock<T>(
   fn: () => Promise<T>
 ): Promise<T> {
   const mutexPath = `${resolve(path)}.lock`;
+  const recoverPath = `${mutexPath}.recover`;
   const deadline = Date.now() + LOCK_ACQUIRE_TIMEOUT_MS;
+  const token = `${process.pid}:${randomSuffix()}`;
 
   while (true) {
     try {
       const handle = await open(mutexPath, 'wx');
+      try {
+        await handle.writeFile(token, 'utf-8');
+      } catch (writeError) {
+        await handle.close().catch(() => {});
+        await unlink(mutexPath).catch(() => {});
+        throw writeError;
+      }
       await handle.close().catch(() => {});
       break;
     } catch (error) {
-      // Windows reports EPERM/EBUSY instead of EEXIST while a previous holder deletes the mutex.
-      const pendingDelete =
-        process.platform === 'win32' && isNodeErrorCode(error, 'EPERM', 'EBUSY');
-      if (!pendingDelete && !isNodeErrorCode(error, 'EEXIST')) throw error;
+      if (!isLockContentionError(error)) throw error;
 
-      const lockStat = await stat(mutexPath).catch(() => null);
+      const lockStat = await lstat(mutexPath).catch(() => null);
+      if (lockStat && !lockStat.isFile()) {
+        throw busy({ path: mutexPath, cause: error });
+      }
+      if (Date.now() >= deadline) {
+        throw busy({ path: mutexPath, cause: error });
+      }
       if (lockStat && Date.now() - lockStat.mtimeMs > STALE_LOCK_MS) {
-        await breakStaleLock(mutexPath, lockStat);
-        continue;
+        const removed = await breakStaleLock(mutexPath, recoverPath, lockStat);
+        if (removed && Date.now() < deadline) continue;
       }
       if (Date.now() >= deadline) {
         throw busy({ path: mutexPath, cause: error });
@@ -172,9 +239,21 @@ export async function withFileLock<T>(
     }
   }
 
+  const releaseOwnedMutex = async () => {
+    const current = await readFile(mutexPath, 'utf-8').catch(() => null);
+    if (current === token) {
+      await unlink(mutexPath).catch(() => {});
+    }
+  };
+
   try {
     return await fn();
   } finally {
-    await unlink(mutexPath).catch(() => {});
+    const outcome = await withRecoverLock(recoverPath, true, releaseOwnedMutex);
+    // If `<mutexPath>.recover` cannot be created (e.g. a directory occupies that path),
+    // no stale-breaker can run either; still clean up our own mutex token directly.
+    if (outcome === 'unavailable') {
+      await releaseOwnedMutex();
+    }
   }
 }
