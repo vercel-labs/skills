@@ -1,6 +1,8 @@
 import { PassThrough } from 'node:stream';
 import { stripVTControlCharacters } from 'node:util';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as parser from '../sources/parser.ts';
+import * as add from './add/add.ts';
 import * as detectAgent from '../agents/detect.ts';
 import { parseFindOptions, runFind, searchSkills, searchSkillsAPI } from './find.ts';
 
@@ -30,13 +32,7 @@ interface PromptContext {
 }
 
 async function withPrompt(test: (prompt: PromptContext) => Promise<void>) {
-  vi.useFakeTimers();
-  vi.spyOn(detectAgent, 'isRunningInAgent').mockResolvedValue(false);
-  const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode: vi.fn() });
-  vi.spyOn(process, 'stdin', 'get').mockReturnValue(stdin as unknown as typeof process.stdin);
-  const write = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
-  vi.spyOn(console, 'log').mockImplementation(() => {});
-  vi.stubEnv('DISABLE_TELEMETRY', '1');
+  const { stdin, write } = mockTerminal();
   const fetchMock = vi.fn().mockResolvedValue({
     ok: true,
     json: async () => ({
@@ -118,6 +114,98 @@ it('navigates search results with Ctrl+P/Ctrl+N while plain p/n still search', a
       expect(output()).toContain(`> ${expected} `);
     }
     expect(queries()).toEqual(['pn']);
+  });
+});
+
+function mockSelection() {
+  vi.spyOn(parser, 'isRepoPrivate').mockResolvedValue(true);
+  return vi.spyOn(add, 'runAdd').mockResolvedValue(undefined);
+}
+
+function searchResponse(...names: string[]) {
+  return Response.json({
+    skills: names.map((name) => ({
+      id: `owner/repo/${name}`,
+      name,
+      source: 'owner/repo',
+      installs: 1,
+    })),
+  });
+}
+
+it.each(['r', ''])('cannot select a late result after backspacing to "%s"', async (query) => {
+  const install = mockSelection();
+  await withPrompt(async ({ stdin, write, output, queries }) => {
+    const pending = Promise.withResolvers<Response>();
+    vi.mocked(fetch).mockReturnValueOnce(pending.promise);
+    stdin.write('re');
+    await vi.advanceTimersByTimeAsync(250);
+    expect(queries()).toEqual(['re']);
+
+    stdin.write(query ? '\x7f' : '\x7f\x7f');
+    const frame = output().split('Search skills: ').at(-1);
+    expect(frame?.startsWith(`${query}_\n\nStart typing to search (min 2 chars)`)).toBe(true);
+    write.mockClear();
+    pending.resolve(searchResponse('stale-re'));
+    await vi.advanceTimersByTimeAsync(0);
+    const redrawn = output();
+    stdin.write('\r');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(install).not.toHaveBeenCalled();
+    expect(redrawn).toBe('');
+  });
+});
+
+it.each(['success', 'empty'])(
+  'keeps the highlighted react result after a late re %s',
+  async (outcome) => {
+    const install = mockSelection();
+    await withPrompt(async ({ stdin, write, output, queries }) => {
+      const first = Promise.withResolvers<Response>();
+      const second = Promise.withResolvers<Response>();
+      vi.mocked(fetch).mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+      stdin.write('re');
+      await vi.advanceTimersByTimeAsync(250);
+      expect(queries()).toEqual(['re']);
+      await vi.advanceTimersByTimeAsync(25);
+      stdin.write('act');
+      await vi.advanceTimersByTimeAsync(150);
+      expect(queries()).toEqual(['re', 'react']);
+
+      await vi.advanceTimersByTimeAsync(35);
+      write.mockClear();
+      second.resolve(searchResponse('other-react', 'fresh-react'));
+      await vi.advanceTimersByTimeAsync(0);
+      stdin.write('\x1b[B');
+      await vi.advanceTimersByTimeAsync(40);
+      const freshFrame = output().split('Search skills: ').at(-1);
+      expect(freshFrame).toMatch(/^react_[\s\S]*> fresh-react /);
+      first.resolve(outcome === 'empty' ? searchResponse() : searchResponse('stale-re'));
+      await vi.advanceTimersByTimeAsync(10);
+      const lastFrame = output().split('Search skills: ').at(-1);
+      stdin.write('\r');
+      expect.soft(lastFrame).toBe(freshFrame);
+    });
+    expect(install).toHaveBeenCalledExactlyOnceWith(
+      ['owner/repo'],
+      expect.objectContaining({ skill: ['fresh-react'] })
+    );
+  }
+);
+
+it('invalidates an earlier search even when the same query is retyped', async () => {
+  await withPrompt(async ({ stdin, write, queries }) => {
+    const first = Promise.withResolvers<Response>();
+    vi.mocked(fetch).mockReturnValueOnce(first.promise);
+    stdin.write('re');
+    await vi.advanceTimersByTimeAsync(250);
+    stdin.write('\x7fe');
+    write.mockClear();
+    first.resolve(searchResponse('stale-re'));
+    await vi.advanceTimersByTimeAsync(249);
+    expect(write).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(queries()).toEqual(['re', 're']);
   });
 });
 
