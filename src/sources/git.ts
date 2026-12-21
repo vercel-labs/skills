@@ -18,8 +18,9 @@ const NETWORK_GIT_PROTOCOLS = 'https:http:ssh:git';
 // Block `file` in `.gitmodules` unless the caller opted in, and never allow it in `gh`.
 const TOP_LEVEL_GIT_PROTOCOLS = `${NETWORK_GIT_PROTOCOLS}:file`;
 const CLONE_TIMEOUT_MS = (() => {
-  const parsed = Number.parseInt(process.env.SKILLS_CLONE_TIMEOUT_MS ?? '', 10);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_CLONE_TIMEOUT_MS;
+  const raw = process.env.SKILLS_CLONE_TIMEOUT_MS;
+  const parsed = raw !== undefined && /^[0-9]+$/.test(raw) ? Number(raw) : NaN;
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : DEFAULT_CLONE_TIMEOUT_MS;
 })();
 const execFileAsync = promisify(execFile);
 
@@ -632,14 +633,32 @@ async function trySparseClone(
   try {
     await execFileAsync('git', cloneArgs, gitOpts);
     // Disable sparse-checkout if `subpath` or its ancestors contain symlinks.
+    const lsTreeOpts = { ...gitOpts, env: { ...env, GIT_OPTIONAL_LOCKS: '0' } };
     const segments = subpath.split('/');
-    const pathSpecs = segments.map((_, index) => segments.slice(0, index + 1).join('/'));
-    const { stdout: treeOut } = await execFileAsync(
-      'git',
-      ['-C', tempDir, '--literal-pathspecs', 'ls-tree', '-r', '-z', 'HEAD', '--', ...pathSpecs],
-      { ...gitOpts, env: { ...env, GIT_OPTIONAL_LOCKS: '0' } }
-    );
-    const hasSymlink = treeOut.split('\0').some((entry) => entry.startsWith('120000 '));
+    const ancestors = segments
+      .slice(0, -1)
+      .map((_, index) => segments.slice(0, index + 1).join('/'));
+    let hasSymlink = false;
+    if (ancestors.length > 0) {
+      // Check ancestors without `-r` so large sibling subtrees are never walked.
+      const { stdout: ancestorTree } = await execFileAsync(
+        'git',
+        ['-C', tempDir, '--literal-pathspecs', 'ls-tree', '-z', 'HEAD', '--', ...ancestors],
+        lsTreeOpts
+      );
+      hasSymlink = ancestorTree.split('\0').some((entry) => {
+        if (!entry.startsWith('120000 ')) return false;
+        return ancestors.includes(entry.slice(entry.indexOf('\t') + 1));
+      });
+    }
+    if (!hasSymlink) {
+      const { stdout: subpathTree } = await execFileAsync(
+        'git',
+        ['-C', tempDir, '--literal-pathspecs', 'ls-tree', '-r', '-z', 'HEAD', '--', subpath],
+        lsTreeOpts
+      );
+      hasSymlink = subpathTree.split('\0').some((entry) => entry.startsWith('120000 '));
+    }
 
     if (hasSymlink) {
       await execFileAsync(
@@ -653,8 +672,9 @@ async function trySparseClone(
         [...SAFE_GIT_CONFIG_ARGS, '-C', tempDir, 'sparse-checkout', 'set', '--cone', '--', subpath],
         gitOpts
       );
-      await execFileAsync('git', [...SAFE_GIT_CONFIG_ARGS, '-C', tempDir, 'checkout'], gitOpts);
     }
+    // The clone used --no-checkout, even when sparse checkout was disabled.
+    await execFileAsync('git', [...SAFE_GIT_CONFIG_ARGS, '-C', tempDir, 'checkout'], gitOpts);
     return true;
   } catch {
     await resetTempDir(tempDir);
@@ -703,8 +723,9 @@ async function cloneIntoTempDir(
     );
     await initializeSubmodules(tempDir, url, options?.submodules);
     return tempDir;
-  } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : String(error);
+  } catch (cloneError) {
+    let error = cloneError;
+    let errorMessage = error instanceof Error ? error.message : String(error);
 
     // Retry with bare-SHA fetch when `--branch` rejects a 40-char commit SHA.
     if (refCanBeSha && isMissingRefError(errorMessage)) {
@@ -713,8 +734,10 @@ async function cloneIntoTempDir(
         await cloneAtSha(url, ref!, tempDir);
         await initializeSubmodules(tempDir, url, options?.submodules);
         return tempDir;
-      } catch {
-        // Fall through to standard error handling below.
+      } catch (shaError) {
+        // The missing-ref error is expected for a SHA; report why the fetch itself failed.
+        error = shaError;
+        errorMessage = shaError instanceof Error ? shaError.message : String(shaError);
       }
     }
 
@@ -766,10 +789,39 @@ async function cloneIntoTempDir(
   }
 }
 
-/** Git tree SHA for `skillPath` (matches GitHub Trees API folder SHA). */
-export function getGitTreeHash(repoDir: string, skillPath: string): Promise<string | null> {
-  const folderPath = skillPath.replace(/\\/g, '/').split('/').slice(0, -1).join('/');
-  return revParse(repoDir, folderPath ? `HEAD:${folderPath}` : 'HEAD^{tree}');
+/** Git tree SHA for a skill folder, following initialized submodules at their pinned commits. */
+export async function getGitTreeHash(repoDir: string, skillPath: string): Promise<string | null> {
+  const parts = skillPath.replace(/\\/g, '/').split('/').slice(0, -1);
+  if (parts.some((part) => part === '' || part === '.' || part === '..')) return null;
+
+  let revision = 'HEAD';
+  for (let depth = 0; depth <= MAX_SUBMODULE_DEPTH + 1; depth++) {
+    if (parts.length === 0) return revParse(repoDir, `${revision}^{tree}`);
+
+    const folder = parts.join('/');
+    // Include ancestors so a gitlink is visible even if the skill is deeper inside it.
+    const prefixes = parts.map((_, index) => parts.slice(0, index + 1).join('/'));
+    const entries = await listTreePaths(repoDir, revision, prefixes, ['-d']);
+    if (!entries) return null;
+    const tree = entries.find((entry) => entry.path === folder && entry.mode === '040000');
+    if (tree) return tree.sha;
+
+    const gitlink = entries.find(
+      (entry) =>
+        entry.mode === '160000' && (folder === entry.path || folder.startsWith(`${entry.path}/`))
+    );
+    // Without a gitlink, keep the plain rev-parse result (for example a symlinked skill folder).
+    if (!gitlink) return revParse(repoDir, `${revision}:${folder}`);
+
+    repoDir = join(repoDir, gitlink.path);
+    // An uninitialized submodule must not resolve Git commands against the parent checkout.
+    if (!existsSync(join(repoDir, '.git')) || (await getHeadCommit(repoDir)) !== gitlink.sha) {
+      return null;
+    }
+    revision = gitlink.sha;
+    parts.splice(0, gitlink.path.split('/').length);
+  }
+  return null;
 }
 
 export function getHeadCommit(repoDir: string): Promise<string | null> {
@@ -832,32 +884,46 @@ export async function getRemoteHeadCommit(url: string, ref?: string): Promise<st
   }
 }
 
-/** A worktree can be incomplete, so verify absence against its Git tree. */
-export async function isGitPathMissing(repoDir: string, path: string): Promise<boolean> {
-  const parts = path.split('/');
-  const prefixes = parts.map((_, index) => parts.slice(0, index + 1).join('/'));
+async function listTreePaths(
+  repoDir: string,
+  revision: string,
+  paths: string[],
+  flags: string[] = []
+): Promise<Array<{ mode: string; sha: string; path: string }> | null> {
   try {
     const stdout = await execGitInRepo(repoDir, [
       '--literal-pathspecs',
       'ls-tree',
       '-z',
       '--full-tree',
-      'HEAD',
+      ...flags,
+      revision,
       '--',
-      ...prefixes,
+      ...paths,
     ]);
-    return !stdout.split('\0').some((entry) => {
-      const entryPath = entry.slice(entry.indexOf('\t') + 1);
-      // Treat submodule (160000) or symlink (120000) ancestors as potentially containing `path`.
-      return (
-        entryPath === path ||
-        ((entry.startsWith('160000 ') || entry.startsWith('120000 ')) &&
-          path.startsWith(`${entryPath}/`))
-      );
+    return stdout.split('\0').flatMap((entry) => {
+      const tab = entry.indexOf('\t');
+      const [mode, , sha] = entry.slice(0, tab).split(' ');
+      return tab >= 0 && mode && sha ? [{ mode, sha, path: entry.slice(tab + 1) }] : [];
     });
   } catch {
-    return false;
+    return null;
   }
+}
+
+/** A worktree can be incomplete, so verify absence against its Git tree. */
+export async function isGitPathMissing(repoDir: string, path: string): Promise<boolean> {
+  const parts = path.split('/');
+  const prefixes = parts.map((_, index) => parts.slice(0, index + 1).join('/'));
+  const entries = await listTreePaths(repoDir, 'HEAD', prefixes);
+  // Treat submodule (160000) or symlink (120000) ancestors as potentially containing `path`.
+  return (
+    entries?.every(
+      (entry) =>
+        entry.path !== path &&
+        !((entry.mode === '160000' || entry.mode === '120000') && path.startsWith(`${entry.path}/`))
+    ) ?? false
+  );
 }
 
 async function revParse(repoDir: string, revision: string): Promise<string | null> {

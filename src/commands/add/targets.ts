@@ -8,6 +8,7 @@ import {
   DEFAULT_SELECTED_AGENTS,
   agents,
   detectInstalledAgents,
+  getAgentIds,
   getSubagentAgents,
   getUniversalAgents,
   getVisibleUniversalAgents,
@@ -145,20 +146,28 @@ export function defaultInstallMode(targets: InstallTarget[], global: boolean): I
 /** Auto-select agents: host+universal, project-exclusive, detected+universal, or all when none detected. */
 export async function nonInteractiveTargetAgents(
   cwd = process.cwd(),
-  { preferProjectExclusive = true } = {}
+  {
+    preferProjectExclusive = true,
+    isAllowed = () => true,
+  }: {
+    preferProjectExclusive?: boolean;
+    isAllowed?: (agent: AgentType) => boolean;
+  } = {}
 ): Promise<AgentType[]> {
   const detectedHost = await detectAgent();
   const hostAgent = detectedHost.isAgent ? getAgentType(detectedHost.agent.name) : null;
-  if (hostAgent) return ensureUniversalAgents([hostAgent]);
+  if (hostAgent) {
+    const targets = ensureUniversalAgents([hostAgent]).filter(isAllowed);
+    if (targets.length > 0) return targets;
+  }
 
   const installed = await detectInstalledAgents(cwd);
   if (preferProjectExclusive) {
-    const exclusive = installed.find((agent) => agents[agent].projectExclusive !== undefined);
+    const exclusive = installed.find((agent) => agents[agent].projectExclusive && isAllowed(agent));
     if (exclusive) return [exclusive];
   }
-  return installed.length > 0
-    ? ensureUniversalAgents(installed)
-    : (Object.keys(agents) as AgentType[]);
+  const detected = installed.length > 0 ? ensureUniversalAgents(installed).filter(isAllowed) : [];
+  return detected.length > 0 ? detected : getAgentIds().filter(isAllowed);
 }
 
 /** Exit 0 on interactive cancel; exit 1 in non-TTY where stdin EOF cancelled the prompt. */

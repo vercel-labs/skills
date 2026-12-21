@@ -9,6 +9,7 @@ import { diagnostics, warn } from '../../diagnostics.ts';
 import {
   cloneRepo,
   cleanupTempDir,
+  getGitTreeHash,
   getHeadCommit,
   type SubmodulesPolicy,
 } from '../../sources/git.ts';
@@ -73,7 +74,7 @@ import {
 } from '../../sources/blob.ts';
 import packageJson from '../../../package.json' with { type: 'json' };
 import { downloadNotionUrl, isNotionPackUrl } from '../notion-test.ts';
-import { targetDisplayName, type InstallTarget } from './targets.ts';
+import { buildInstallTargets, targetDisplayName, type InstallTarget } from './targets.ts';
 
 setVersion(packageJson.version);
 
@@ -576,7 +577,7 @@ export async function installToTargets(
         agent: targetDisplayName(target),
         agentType: target.agent,
         ...(target.subagent !== undefined && { subagent: target.subagent }),
-        pluginName: skill.pluginName,
+        pluginName: skill.pluginNames?.[0],
         ...result,
       };
     };
@@ -984,15 +985,21 @@ export async function installFetched(
 
 export function projectPlacement(
   agents: AgentType[],
-  mode: InstallMode = 'symlink'
+  mode: InstallMode = 'symlink',
+  subagents?: string[]
 ): InstallPlacement {
   return {
     global: false,
-    targets: agents.map((agent) => ({ agent })),
+    targets: buildInstallTargets(
+      agents,
+      subagents?.length ? subagents.map((s) => s || undefined) : [undefined]
+    ),
     mode,
     createMissingAgentRoot: () => true,
   };
 }
+
+type ResolveVia = (installedName: string) => string | undefined;
 
 /** Install fetched source at project scope and update lock (or verify without writing under `frozenLock`). */
 export async function installFromSource(
@@ -1000,7 +1007,8 @@ export async function installFromSource(
   options: {
     skills: string[];
     agents: AgentType[];
-    via?: string;
+    subagents?: string[];
+    resolveVia?: ResolveVia;
     select?: (skills: Skill[]) => Promise<Skill[]>;
     frozenLock?: LocalSkillLockFile;
     installMode?: 'copy';
@@ -1024,7 +1032,7 @@ export async function installFromSource(
     return selected;
   };
 
-  const placement = projectPlacement(options.agents, installMode);
+  const placement = projectPlacement(options.agents, installMode, options.subagents);
   const outcome = await installFetched(fetched, { skills: options.skills, placement, select });
   const installedNames = outcome.installed.map(({ skill }) => getSkillDisplayName(skill));
   const result: { installed: string[]; failed: string[]; error?: string } = {
@@ -1041,7 +1049,11 @@ export async function installFromSource(
       });
       if (changes.length > 0) result.error = frozenLockfileError(changes);
     } else {
-      await recordProjectLock(fetched, outcome.installed, options.via, { installMode });
+      // A restore limited to another agent must not erase the locked subagent targets.
+      if (options.subagents?.length) {
+        for (const item of outcome.installed) item.subagents = options.subagents;
+      }
+      await recordProjectLock(fetched, outcome.installed, options.resolveVia, { installMode });
     }
   } catch (error) {
     result.error = errorMessage(error);
@@ -1068,7 +1080,7 @@ export function createLockWriteFailureHandler(lockPath: string): LockWriteFailur
 export async function recordProjectLock(
   { parsed, resolved }: FetchedSource,
   installed: InstalledSkill[],
-  via?: string,
+  resolveVia?: ResolveVia,
   options: {
     cwd?: string;
     installMode?: 'copy';
@@ -1099,6 +1111,7 @@ export async function recordProjectLock(
         resolved.blobResult !== null
       );
     }
+    const via = resolveVia?.(skill.name);
     lockEntries.push({
       name: skill.name,
       entry: {
@@ -1173,7 +1186,7 @@ export async function recordGlobalLock(
               ...fields,
               ...lockedSourceName(skill),
               skillFolderHash: await sourceSkillHash(skill),
-              pluginName: skill.pluginName,
+              pluginName: skill.pluginNames?.[0],
               ...installMode,
             },
           };
@@ -1215,8 +1228,11 @@ export async function recordGlobalLock(
           const hash = getSkillFolderHashFromTree(blobResult.tree, skillPathValue);
           if (hash) skillFolderHash = hash;
         } else if (parsed.type === 'github' && skillPathValue && cachedTree) {
-          const hash = getSkillFolderHashFromTree(cachedTree, skillPathValue);
-          if (hash) skillFolderHash = hash;
+          // The parent GitHub tree contains gitlinks, not the skills inside them.
+          skillFolderHash =
+            getSkillFolderHashFromTree(cachedTree, skillPathValue) ??
+            (tempDir ? await getGitTreeHash(tempDir, skillPathValue) : null) ??
+            '';
         } else if (skillPathValue && tempDir) {
           const skillDir = join(tempDir, dirname(skillPathValue));
           const hash = await computeSkillFolderHash(skillDir);
@@ -1237,7 +1253,7 @@ export async function recordGlobalLock(
             skillPath: skillPathValue,
             ...lockedSourceName(skill),
             skillFolderHash,
-            pluginName: skill.pluginName,
+            pluginName: skill.pluginNames?.[0],
             ...installMode,
           },
         };

@@ -116,6 +116,63 @@ describe('git clone fallbacks', () => {
     }
   });
 
+  describe('clone timeout', () => {
+    afterEach(() => {
+      vi.resetModules();
+    });
+
+    async function expectCloneTimeout(value: string | undefined, block: number): Promise<void> {
+      vi.stubEnv('SKILLS_CLONE_TIMEOUT_MS', value);
+      vi.resetModules();
+      const { cloneRepo } = await import('./git.ts');
+      simpleGitMock.mockReset().mockReturnValue(createGitClientMock(vi.fn()));
+      execFileMock.mockReset();
+
+      const tempDir = await cloneRepo('https://gitlab.com/acme/skills.git');
+      try {
+        expect
+          .soft(simpleGitMock, JSON.stringify(value))
+          .toHaveBeenCalledWith(expect.objectContaining({ timeout: { block } }));
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    }
+
+    it('ignores invalid SKILLS_CLONE_TIMEOUT_MS', async () => {
+      const invalidValues = [
+        undefined,
+        '',
+        '   ',
+        '0',
+        '-5',
+        'NaN',
+        'Infinity',
+        '50MB',
+        '10m',
+        '12.5',
+        '10abc',
+        '1e3',
+        '0x10',
+        '+10',
+        ' 10 ',
+        '9007199254740992',
+      ];
+      for (const value of invalidValues) {
+        await expectCloneTimeout(value, 300_000);
+      }
+    });
+
+    it('honours valid SKILLS_CLONE_TIMEOUT_MS', async () => {
+      for (const [value, timeout] of [
+        ['600000', 600_000],
+        ['001500', 1500],
+        ['1', 1],
+      ] as const) {
+        await expectCloneTimeout(value, timeout);
+      }
+    });
+  });
+
   it('recognizes the configured GitHub Enterprise host', () => {
     vi.stubEnv('GH_HOST', 'github.example.com');
 
@@ -804,6 +861,48 @@ describe('git clone fallbacks', () => {
       code: 'SKILLS_GIT_AUTH_FAILED',
     });
     expect(simpleGitMock).toHaveBeenCalledTimes(1);
+  });
+
+  function mockShaFallback(fetchError: Error) {
+    const primaryClone = vi
+      .fn()
+      .mockRejectedValue(
+        new Error(`fatal: Remote branch ${FULL_SHA} not found in upstream origin`)
+      );
+    const shaClient = Object.assign(createGitClientMock(vi.fn()), {
+      init: vi.fn().mockResolvedValue(undefined),
+      fetch: vi.fn().mockRejectedValue(fetchError),
+      checkout: vi.fn().mockResolvedValue(undefined),
+    });
+    simpleGitMock
+      .mockReturnValueOnce(createGitClientMock(primaryClone))
+      .mockReturnValueOnce(shaClient);
+    return shaClient;
+  }
+
+  it('reports the SHA fetch error when the fallback fails', async () => {
+    const fetchError = new Error(
+      "fatal: unable to access 'https://gitlab.com/group/repo.git/': SSL connection timeout"
+    );
+    const shaClient = mockShaFallback(fetchError);
+
+    const error = await cloneRepo('https://gitlab.com/group/repo.git', FULL_SHA).catch((e) => e);
+
+    expect(shaClient.fetch).toHaveBeenCalledWith(['--depth', '1', 'origin', FULL_SHA]);
+    expect(diagnostics.SKILLS_GIT_CLONE_FAILED.is(error)).toBe(true);
+    expect(error.message).toContain('SSL connection timeout');
+    expect(error.message).not.toContain('not found in upstream origin');
+    expect(error.cause).toBe(fetchError);
+  });
+
+  it('reports a timeout when the SHA fetch fallback times out', async () => {
+    const fetchError = new Error('block timeout reached');
+    mockShaFallback(fetchError);
+
+    const error = await cloneRepo('https://gitlab.com/group/repo.git', FULL_SHA).catch((e) => e);
+
+    expect(diagnostics.SKILLS_GIT_CLONE_TIMEOUT.is(error)).toBe(true);
+    expect(error.cause).toBe(fetchError);
   });
 });
 

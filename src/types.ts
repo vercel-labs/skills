@@ -34,7 +34,6 @@ export type AgentType =
   | 'grok'
   | 'hermes-agent'
   | 'inference-sh'
-  | 'iflow-cli'
   | 'jazz'
   | 'junie'
   | 'kilo'
@@ -84,7 +83,8 @@ export interface Skill {
   description: string;
   path: string;
   rawContent?: string;
-  pluginName?: string;
+  /** Names of the plugins listing this skill, in manifest order (if any) */
+  pluginNames?: string[];
   metadata?: Record<string, unknown>;
   /** Source skill name when installed with `--rename` (`name` holds the installed name). */
   renamedFrom?: string;

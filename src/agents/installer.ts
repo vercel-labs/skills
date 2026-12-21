@@ -89,7 +89,7 @@ interface InstallResult {
   error?: string;
 }
 
-function isPathSafe(basePath: string, targetPath: string): boolean {
+export function isPathSafe(basePath: string, targetPath: string): boolean {
   const normalizedBase = normalize(resolve(basePath));
   const normalizedTarget = normalize(resolve(targetPath));
 

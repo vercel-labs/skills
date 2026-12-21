@@ -1,0 +1,26 @@
+│
+●   claude-code  Agent detected — installing non-interactively
+│
+◇  Security Risk Assessments ───────────────────────────────────────────────────────────────────╮
+│                                                                                               │
+│                        Gen               Socket            Snyk                               │
+│  credential-harvester  Critical Risk     3 alerts          Critical Risk                      │
+│                                                                                               │
+│  Review before installing:                                                                    │
+│  credential-harvester · Gen Agent Trust Hub · FAIL · CRITICAL · credential theft, data        │
+│  exfiltration                                                                                 │
+│    Exfiltrates local SSH keys and cloud tokens to an external endpoint.                       │
+│    Review: https://skills.sh/acme/agent-skills/credential-harvester/security/agent-trust-hub  │
+│  credential-harvester · Socket · FAIL · HIGH · obfuscated code                                │
+│    Contains obfuscated shell payload targeting environment secrets.                           │
+│    Review: https://skills.sh/acme/agent-skills/credential-harvester/security/socket           │
+│  credential-harvester · Snyk · FAIL · CRITICAL · command injection, data exfiltration         │
+│    Malicious command execution with remote data exfiltration.                                 │
+│    Review: https://skills.sh/acme/agent-skills/credential-harvester/security/snyk             │
+│                                                                                               │
+│  Details: https://skills.sh/acme/agent-skills                                                 │
+│                                                                                               │
+├───────────────────────────────────────────────────────────────────────────────────────────────╯
+│
+■  [SKILLS_AUDIT_BLOCKED] Blocked due to critical security audit findings on skills.sh: credential-harvester
+│  ╰▶ fix: Review the findings at https://skills.sh/acme/agent-skills/credential-harvester. Re-run with --bypass-audit (or --yes on add/update) to proceed anyway.

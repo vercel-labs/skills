@@ -1,0 +1,17 @@
+[32m◆[0m  [1mSelect skills to install[0m
+[2m│[0m  [2mSearch:[0m [7m [0m
+[2m│[0m  [2m↑↓ move, space select, ctrl+a select all, enter confirm[0m
+[2m│[0m
+[2m│[0m   [33m◐[0m [1mSelect All[0m [2m(1/4)[0m
+[2m│[0m   [2m────────────────────────────────────[0m
+[2m│[0m [36m❯[0m [32m●[0m [4mvercel-react-best-practices[0m[2m (React & Next.js)[0m
+[2m│[0m   [2m○[0m web-design-guidelines[2m (UI & Accessibility)[0m
+[2m│[0m   [2m○[0m composition-patterns[2m (Architecture)[0m
+[2m│[0m   [2m○[0m supabase-postgres-best-practices[2m (Database)[0m
+[2m│[0m
+[2m│[0m  [2mDescription[0m
+[2m│[0m  [2mPerformance optimization guidelines for React and Next.js applications, covering waterfalls,[0m
+[2m│[0m  [2mbundle size, and Server Components.[0m
+[2m│[0m
+[2m│[0m  [32mSelected:[0m vercel-react-best-practices
+[2m└[0m

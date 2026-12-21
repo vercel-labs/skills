@@ -96,7 +96,7 @@ ${skillData.description}
       vi.spyOn(agentsModule, 'detectInstalledAgents').mockResolvedValue([]);
       const created: string[] = [];
       try {
-        for (const agentType of ['claude-code', 'augment', 'codex'] as const) {
+        for (const agentType of ['claude-code', 'trae', 'codex'] as const) {
           const agent = agentsModule.agents[agentType];
           const base = global ? agent.globalSkillsDir! : join(testDir, agent.skillsDir);
           const dir = join(base, `${agentType}-filter-test`);
@@ -125,9 +125,9 @@ ${skillData.description}
 
         const all = await listInstalledSkills({ global, cwd: testDir });
         expect(all.map((skill) => skill.name).sort()).toEqual([
-          'augment-filter-test',
           'claude-code-filter-test',
           'codex-filter-test',
+          'trae-filter-test',
         ]);
       } finally {
         for (const dir of created) await rm(dir, { recursive: true, force: true });
