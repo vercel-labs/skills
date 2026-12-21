@@ -4,8 +4,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as parser from '../sources/parser.ts';
 import * as add from './add/add.ts';
 import * as detectAgent from '../agents/detect.ts';
-import * as sourceParser from '../sources/parser.ts';
-import * as addCommand from './add/add.ts';
 import { parseFindOptions, runFind, searchSkills, searchSkillsAPI } from './find.ts';
 
 function mockTerminal() {
@@ -33,16 +31,19 @@ interface PromptContext {
   queries: () => (string | null)[];
 }
 
-async function withPrompt(test: (prompt: PromptContext) => Promise<void>) {
+async function withPrompt(
+  test: (prompt: PromptContext) => Promise<void>,
+  names = ['one', 'two', 'three']
+) {
   const { stdin, write } = mockTerminal();
   const fetchMock = vi.fn().mockResolvedValue({
     ok: true,
     json: async () => ({
-      skills: ['one', 'two', 'three'].map((name, index) => ({
+      skills: names.map((name, index) => ({
         id: `owner/repo/${name}`,
         name,
         source: 'owner/repo',
-        installs: 3 - index,
+        installs: names.length - index,
       })),
     }),
   });
@@ -117,6 +118,32 @@ it('navigates search results with Ctrl+P/Ctrl+N while plain p/n still search', a
     }
     expect(queries()).toEqual(['pn']);
   });
+});
+
+it('keeps the selection visible past eight rows and installs the highlighted result on Enter', async () => {
+  const names = Array.from({ length: 10 }, (_, i) => `demo${i + 1}`);
+  vi.spyOn(parser, 'isRepoPrivate').mockResolvedValue(false);
+  const runAdd = vi.spyOn(add, 'runAdd').mockResolvedValue(undefined);
+
+  await withPrompt(async ({ stdin, write, output }) => {
+    stdin.write('demo');
+    await vi.advanceTimersByTimeAsync(300);
+    stdin.write('\x1b[B'.repeat(8));
+
+    write.mockClear();
+    stdin.write('\x1b[B');
+    expect(output().match(/> \S+/g)).toEqual(['> demo10']);
+
+    write.mockClear();
+    stdin.write('\x1b[A');
+    expect(output().match(/> \S+/g)).toEqual(['> demo9']);
+    stdin.write('\r');
+  }, names);
+
+  expect(runAdd).toHaveBeenCalledWith(
+    ['owner/repo'],
+    expect.objectContaining({ skill: ['demo9'] })
+  );
 });
 
 function mockSelection() {
@@ -304,8 +331,8 @@ describe('searchSkills', () => {
 
 it('installs an interactive search result from its repository when source is absent', async () => {
   const { stdin } = mockTerminal();
-  const add = vi.spyOn(addCommand, 'runAdd').mockResolvedValue(undefined);
-  vi.spyOn(sourceParser, 'isRepoPrivate').mockResolvedValue(false);
+  const runAdd = vi.spyOn(add, 'runAdd').mockResolvedValue(undefined);
+  vi.spyOn(parser, 'isRepoPrivate').mockResolvedValue(false);
   vi.stubGlobal(
     'fetch',
     vi
@@ -322,7 +349,7 @@ it('installs an interactive search result from its repository when source is abs
     await vi.advanceTimersByTimeAsync(300);
     stdin.emit('keypress', '\r', { name: 'return', sequence: '\r' });
     await prompt;
-    expect(add).toHaveBeenCalledWith(
+    expect(runAdd).toHaveBeenCalledWith(
       ['owner/repo'],
       expect.objectContaining({ skill: ['testing'] })
     );

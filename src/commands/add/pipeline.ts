@@ -614,30 +614,7 @@ export async function lockedSkillNames(global: boolean, cwd?: string): Promise<s
   return Object.keys(lock.skills);
 }
 
-export function checkInstallNames(names: string[], locked: string[]): void {
-  const destinations = new Map<string, string>();
-
-  for (const name of names) {
-    const folder = sanitizeName(name);
-    const first = destinations.get(folder);
-
-    if (first !== undefined && first !== name) {
-      throw diagnostics.SKILLS_INSTALL_NAME_COLLISION({ first, second: name, folder });
-    }
-
-    destinations.set(folder, name);
-  }
-
-  // An unrelated collision in an older lock must not block this install.
-  for (const first of locked) {
-    const folder = sanitizeName(first);
-    const second = destinations.get(folder);
-
-    if (second !== undefined && first !== second) {
-      throw diagnostics.SKILLS_INSTALL_NAME_COLLISION({ first, second, folder });
-    }
-  }
-}
+export { checkInstallNames } from '../../agents/installer.ts';
 
 export interface InstallPlacement {
   global: boolean;
@@ -1519,15 +1496,14 @@ export async function trackSourceInstall(
   const source = getOwnerRepo(parsed);
   if (!source) return;
 
-  // Report github.com repos only when confirmed public; skip GitHub API for other hosts.
-  if (isGitHubComSource(parsed)) {
-    const ownerRepo = parseOwnerRepo(source);
-    if (!ownerRepo) return;
-    const isPrivate = options.isPrivate
-      ? await options.isPrivate
-      : await isRepoPrivate(ownerRepo.owner, ownerRepo.repo, { fresh: true });
-    if (isPrivate !== false) return;
-  }
+  // Report only github.com repos confirmed public; other hosts' visibility cannot be verified.
+  if (!isGitHubComSource(parsed)) return;
+  const ownerRepo = parseOwnerRepo(source);
+  if (!ownerRepo) return;
+  const isPrivate = options.isPrivate
+    ? await options.isPrivate
+    : await isRepoPrivate(ownerRepo.owner, ownerRepo.repo, { fresh: true });
+  if (isPrivate !== false) return;
 
   const skillFiles = telemetrySkillFiles(skills, getSkillRepoPaths(resolved, skills));
   track({

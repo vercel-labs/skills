@@ -84,7 +84,7 @@ describe('remove telemetry source masking (#2278)', () => {
       .mock.calls.map(([data]) => data as { event: string; source?: string })
       .filter((data) => data.event === 'remove');
 
-  it('never looks up a self-hosted source on the GitHub API', async () => {
+  it('does not report a self-hosted source or look it up on the GitHub API', async () => {
     const fetchSpy = stubGitHubVisibility({ 'team/app': false });
     await writeLock(project, {
       a: {
@@ -97,9 +97,7 @@ describe('remove telemetry source masking (#2278)', () => {
     await removeCommand(['a'], { yes: true });
 
     expect(fetchSpy).not.toHaveBeenCalled();
-    expect(removed()).toEqual([
-      expect.objectContaining({ source: 'git@corp.example.com:team/app.git' }),
-    ]);
+    expect(removed()).toEqual([]);
   });
 
   it('skips sources that carry credentials or a query string', async () => {

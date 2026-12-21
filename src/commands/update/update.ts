@@ -1,4 +1,12 @@
-import { constants, existsSync, lstatSync, readdirSync, realpathSync, type Dirent } from 'fs';
+import {
+  constants,
+  existsSync,
+  lstatSync,
+  readdirSync,
+  realpathSync,
+  statSync,
+  type Dirent,
+} from 'fs';
 import { access } from 'fs/promises';
 import { basename, dirname, join, relative, sep } from 'path';
 import * as p from '@clack/prompts';
@@ -83,6 +91,7 @@ import {
 } from '../../security/audit.ts';
 import { isRunningInAgent } from '../../agents/detect.ts';
 import {
+  normalizeSkillPath,
   resolveSkillLocations,
   resolveTreeSkillPath,
   type DiscoveredSkillLocation,
@@ -177,6 +186,10 @@ type RecordDownloadUpdate = (
 
 const COMMIT_SHA_RE = /^[0-9a-f]{40}$/i;
 const MAX_NEW_SKILL_NAMES = 5;
+
+function hasContentHash(entry: AnyLockEntry): boolean {
+  return 'skillFolderHash' in entry && /^[0-9a-f]{64}$/i.test(entry.skillFolderHash);
+}
 
 function logDim(message: string): void {
   console.log(`${DIM}${message}${RESET}`);
@@ -1441,10 +1454,21 @@ async function handleNewGitSkills(
   return false;
 }
 
+function isSameDiskFile(a: string, b: string): boolean {
+  try {
+    const statA = statSync(a, { bigint: true });
+    const statB = statSync(b, { bigint: true });
+    return statA.dev === statB.dev && statA.ino === statB.ino;
+  } catch {
+    return false;
+  }
+}
+
 /** Discover clone skills plus locked folders deeper than the default walk so current skills are not misread as relocated. */
 async function discoverCloneSkills(
   tempDir: string,
-  lockedPaths: Array<string | undefined>
+  lockedPaths: Array<string | undefined>,
+  checkLockedPaths: boolean
 ): Promise<{ skills: Skill[]; locations: DiscoveredSkillLocation[] }> {
   const skills = await discoverSkills(tempDir, undefined, {
     fullDepth: true,
@@ -1456,7 +1480,38 @@ async function discoverCloneSkills(
   const contained = skills.filter((skill) =>
     isSkillWithin(realRoot, skill.path, skill.skillMdFile)
   );
-  return { skills: contained, locations: cloneSkillLocations(tempDir, contained) };
+  const locations = cloneSkillLocations(tempDir, contained);
+  if (checkLockedPaths) {
+    // Discovery hides internal skills and deduplicates symlinks. An explicit lock can name either.
+    const found = new Set(locations.map(({ skillPath }) => skillPath));
+    for (const path of lockedPaths) {
+      if (!path) continue;
+      const skillPath = normalizeSkillPath(path);
+      if (found.has(skillPath) || basename(skillPath).toLowerCase() !== 'skill.md') continue;
+      const file = join(tempDir, skillPath);
+      if (
+        !isSubpathSafe(tempDir, skillPath) ||
+        !isSkillWithin(realRoot, dirname(file), basename(file))
+      )
+        continue;
+      // On case-insensitive filesystems, skip wrong-cased locked paths that resolve to an already-discovered skill.
+      if (
+        locations.some(
+          (loc) =>
+            loc.skillPath.toLowerCase() === skillPath.toLowerCase() &&
+            isSameDiskFile(file, join(tempDir, loc.skillPath))
+        )
+      )
+        continue;
+      const skill = await parseSkillMd(file, { includeInternal: true });
+      if (skill) {
+        contained.push(skill);
+        locations.push({ name: skill.name, skillPath });
+        found.add(skillPath);
+      }
+    }
+  }
+  return { skills: contained, locations };
 }
 
 async function findRestorableProjectSkill(
@@ -1591,17 +1646,17 @@ function isRootTreeLock(entry: SkillLockEntry): boolean {
   );
 }
 
-/** Check GitHub via Trees API, cloning for relocation or ambiguous root hashes. */
+/** Use the Trees API when it can supply every selected GitHub hash and locked path; clone for relocation or ambiguous root hashes. */
 async function fetchGlobalSource(
   selected: LockedItem<SkillLockEntry>[],
   lockedSkillPaths: Array<string | undefined>,
-  discover = false
+  useTreeApi: boolean
 ): Promise<SourceCheckout> {
   const entry = selected[0]!.entry;
   const clone = () => cloneRepo(entry.sourceUrl || entry.source, entry.ref);
   let note: string | undefined;
   try {
-    if (entry.sourceType === 'github' && !discover) {
+    if (useTreeApi) {
       const tree = await fetchRepoTree(entry.source, entry.ref, getGitHubToken);
       if (tree) {
         const treePaths = new Set(
@@ -2003,13 +2058,18 @@ async function updateScopeSkills(
 
   const groups = [...groupBy(gitItems, (item) => sourceKeyOf(item.entry)).values()].map((items) => {
     const firstEntry = items[0]!.entry;
-    const allLockedForSource = Object.entries(currentLocks)
-      .filter(([, entry]) => sourceKeyOf(entry) === sourceKeyOf(firstEntry))
-      .map(([name]) => name);
+    const sourceLocks = Object.entries(currentLocks).filter(
+      ([, entry]) => sourceKeyOf(entry) === sourceKeyOf(firstEntry)
+    );
+    const checkGitHub = isGlobal && !options.discover && firstEntry.sourceType === 'github';
     return {
       items,
-      allLockedForSource,
+      allLockedForSource: sourceLocks.map(([name]) => name),
       cloneSource: isGlobal ? null : buildLocalCloneSource(firstEntry),
+      // GitHub adds without a tree store SHA-256 content hashes, which need the shared clone.
+      useTreeApi: checkGitHub && !items.some(({ entry }) => hasContentHash(entry)),
+      // Content-hashed locks can point at internal or symlinked skills skipped by default discovery.
+      hasContentLocks: checkGitHub && sourceLocks.some(([, entry]) => hasContentHash(entry)),
     };
   });
 
@@ -2025,11 +2085,6 @@ async function updateScopeSkills(
       ).length;
   printFetching(fetchCount);
 
-  const allGitHubApiChecks =
-    isGlobal &&
-    !options.discover &&
-    groups.every(({ items }) => items[0]!.entry.sourceType === 'github');
-
   const checkouts: SourceCheckout[] = await mapConcurrent(
     groups.map((group, index) => ({ group, index })),
     async ({ group, index }): Promise<SourceCheckout> => {
@@ -2039,7 +2094,7 @@ async function updateScopeSkills(
         return fetchGlobalSource(
           items as LockedItem<SkillLockEntry>[],
           allLockedForSource.map((name) => currentLocks[name]?.skillPath),
-          options.discover
+          group.useTreeApi
         );
       }
       if (unchangedProjectGroups.has(index)) return { kind: 'unchanged' };
@@ -2049,14 +2104,34 @@ async function updateScopeSkills(
       await fetchSubmodules(tempDir);
       return { kind: 'clone', tempDir, cloneSource };
     },
-    allGitHubApiChecks ? httpConcurrency() : undefined
+    groups.every((group) => group.useTreeApi) ? httpConcurrency() : undefined
   );
 
   const globalUpdates: Array<{ name: string; entry: SkillLockEntry; skillFolderHash: string }> = [];
+
+  async function compareGlobalSkill(
+    name: string,
+    entry: SkillLockEntry,
+    skillPath: string,
+    latestHash: string | null
+  ) {
+    const pathChanged = skillPath !== entry.skillPath;
+    const relocated =
+      pathChanged &&
+      (entry.sourceType !== 'github' ||
+        skillPath.toLowerCase() !== normalizeSkillPath(entry.skillPath!).toLowerCase());
+    const resolved = pathChanged ? { ...entry, skillPath } : entry;
+    if (relocated || (latestHash && (latestHash !== entry.skillFolderHash || !onDisk.has(name)))) {
+      globalUpdates.push({ name, entry: resolved, skillFolderHash: latestHash ?? '' });
+    } else if (latestHash && pathChanged && !options.reportOutdated) {
+      await addSkillToLock(name, resolved);
+    }
+  }
+
   let upToDateCount = downloadResult.upToDateCount;
   let printedSourceNotice = false;
 
-  for (const [index, { items, allLockedForSource }] of groups.entries()) {
+  for (const [index, { items, allLockedForSource, hasContentLocks }] of groups.entries()) {
     const checkout = checkouts[index]!;
     if (checkout.kind === 'unchanged') {
       upToDateCount += items.length;
@@ -2085,21 +2160,12 @@ async function updateScopeSkills(
       for (const { name, entry } of items as LockedItem<SkillLockEntry>[]) {
         const resolvedPath =
           resolveTreeSkillPath(checkout.treePaths, entry.skillPath!) ?? entry.skillPath!;
-        const casingHealed = resolvedPath !== entry.skillPath;
         const latestHash =
           isRootTreeLock(entry) &&
           (entry.commit === checkout.tree.sha || checkout.rootTreeHash === entry.skillFolderHash)
             ? entry.skillFolderHash
             : getSkillFolderHashFromTree(checkout.tree, resolvedPath);
-        if (latestHash && (latestHash !== entry.skillFolderHash || !onDisk.has(name))) {
-          globalUpdates.push({
-            name,
-            entry: casingHealed ? { ...entry, skillPath: resolvedPath } : entry,
-            skillFolderHash: latestHash,
-          });
-        } else if (latestHash && casingHealed && !options.reportOutdated) {
-          await addSkillToLock(name, { ...entry, skillPath: resolvedPath });
-        }
+        await compareGlobalSkill(name, entry, resolvedPath, latestHash);
       }
       if (!options.discover) {
         const newSkills = findNewGitHubTreeSkills(
@@ -2128,7 +2194,8 @@ async function updateScopeSkills(
           ? { skills: locked, locations: cloneSkillLocations(tempDir, locked) }
           : await discoverCloneSkills(
               tempDir,
-              allLockedForSource.map((name) => currentLocks[name]?.skillPath)
+              allLockedForSource.map((name) => currentLocks[name]?.skillPath),
+              hasContentLocks
             );
 
         const resolution = await checkAndPromptForDeletions(
@@ -2203,17 +2270,7 @@ async function updateScopeSkills(
         for (const hashed of hashedItems) {
           if (!hashed) continue;
           const { name, entry, skillPath, latestHash } = hashed;
-          const relocated = skillPath !== entry.skillPath;
-          if (
-            relocated ||
-            (latestHash && (latestHash !== entry.skillFolderHash || !onDisk.has(name)))
-          ) {
-            globalUpdates.push({
-              name,
-              entry: { ...entry, skillPath },
-              skillFolderHash: latestHash ?? '',
-            });
-          }
+          await compareGlobalSkill(name, entry, skillPath, latestHash);
         }
       } catch (error) {
         if (diagnostics.SKILLS_AUDIT_BLOCKED.is(error)) throw error;
