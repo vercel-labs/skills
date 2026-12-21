@@ -603,6 +603,12 @@ const AGENT_SPECS: Record<AgentType, AgentSpec> = {
     showInUniversalPrompt: false,
     detect: '.loaf',
   },
+  m31a: {
+    displayName: 'M31A',
+    skillsDir: '.m31a/skills',
+    globalSkillsDir: '.m31a/skills',
+    detect: '.m31a',
+  },
   mcpjam: {
     displayName: 'MCPJam',
     skillsDir: '.agents/skills',
