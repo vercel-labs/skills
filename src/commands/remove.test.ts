@@ -12,6 +12,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { runCli, runCliWithInput } from '../utils/test-utils.js';
+import { resolveSkillsToRemove } from './remove.ts';
 
 describe('remove command', { timeout: 30000 }, () => {
   let testDir: string;
@@ -372,3 +373,22 @@ describe(
     });
   }
 );
+
+describe('resolveSkillsToRemove', () => {
+  it('prefers exact lock keys over sanitized collisions and exact source names over unrelated skills', () => {
+    expect(resolveSkillsToRemove(['ce:review'], ['ce-review'], ['ce:review', 'ce-review'])).toEqual(
+      ['ce:review']
+    );
+    expect(resolveSkillsToRemove(['ce-review'], ['ce-review'], ['ce:review'])).toEqual([
+      'ce:review',
+    ]);
+    expect(
+      resolveSkillsToRemove(
+        ['acme/tools'],
+        ['acme-tools', 'lint', 'fmt'],
+        ['acme-tools', 'lint', 'fmt'],
+        { 'acme-tools': 'other/repo', lint: 'acme/tools', fmt: 'acme/tools' }
+      )
+    ).toEqual(['lint', 'fmt']);
+  });
+});
