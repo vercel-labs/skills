@@ -37,8 +37,9 @@ function resolveLimit(envName: string, optionValue: number | undefined, fallback
     typeof optionValue === 'number' && Number.isInteger(optionValue) && optionValue > 0
       ? optionValue
       : fallback;
-  const envValue = Number.parseInt(process.env[envName] ?? '', 10);
-  return Number.isFinite(envValue) && envValue > 0 ? envValue : defaultValue;
+  const raw = process.env[envName];
+  const parsed = raw !== undefined && /^[0-9]+$/.test(raw) ? Number(raw) : NaN;
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : defaultValue;
 }
 
 function isPathSafe(basePath: string, targetPath: string): boolean {
@@ -55,7 +56,6 @@ function validateArchivePath(entryPath: string): string | null {
   return normalized;
 }
 
-/** A readable archive whose contents are refused, as opposed to one that is not an archive at all. */
 function isRejectedArchive(error: unknown): error is Diagnostic {
   return rejectedArchiveDiagnostics.is(error);
 }
@@ -142,7 +142,7 @@ async function extractTar(
   extractDir: string,
   limits: DownloadLimits
 ): Promise<void> {
-  // Load `tar` lazily so non-tar commands do not pay its startup cost.
+  // Dynamic import avoids `tar` startup cost on non-tar commands.
   const tar = await import('tar');
   let extractedBytes = 0;
   let entryCount = 0;

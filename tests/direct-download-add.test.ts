@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { lstat, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
@@ -23,7 +23,7 @@ vi.mock('@clack/prompts', () => {
       step: noop,
       success: noop,
     },
-    spinner: () => ({ start: noop, stop: noop }),
+    spinner: () => ({ start: noop, stop: noop, clear: noop }),
   };
 });
 
@@ -70,7 +70,7 @@ vi.mock('../src/sources/parser.ts', async (importActual) => {
 import * as p from '@clack/prompts';
 import { runAdd } from '../src/commands/add/add.ts';
 import { searchMultiselect } from '../src/ui/search-multiselect.ts';
-import { track } from '../src/utils/telemetry.ts';
+import { isEnabled, track } from '../src/utils/telemetry.ts';
 
 const DISCOVERY_SCHEMA_V2 = 'https://schemas.agentskills.io/discovery/0.2.0/schema.json';
 
@@ -152,6 +152,7 @@ describe('direct download add', () => {
 
   beforeEach(async () => {
     vi.clearAllMocks();
+    vi.mocked(isEnabled).mockReturnValue(false);
     project = await mkdtemp(join(tmpdir(), 'direct-download-add-'));
     originalCwd = process.cwd();
     process.chdir(project);
@@ -212,6 +213,47 @@ describe('direct download add', () => {
       expect(existsSync(join(project, 'skills-lock.json'))).toBe(false);
     }
   );
+
+  it.each([
+    { selection: '--all', options: { all: true }, agents: { include: ['codex'] } },
+    { selection: 'auto-detection', options: {}, agents: { exclude: ['claude-code'] } },
+  ])('respects well-known agent limits with $selection', async ({ options, agents }) => {
+    const { installUrl } = mockLegacyPack();
+    vi.stubEnv('CLAUDE_CONFIG_DIR', join(project, '.claude'));
+    mkdirSync(join(project, '.claude'));
+
+    await runAdd([installUrl], {
+      global: false,
+      yes: true,
+      exclude: ['incomplete'],
+      config: { agents },
+      ...options,
+    });
+
+    await expect(
+      readFile(join(project, '.agents', 'skills', 'healthy', 'SKILL.md'), 'utf8')
+    ).resolves.toContain('# Healthy');
+    await expect(lstat(join(project, '.claude', 'skills', 'healthy'))).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
+  });
+
+  it('rejects a well-known install when agent limits leave no targets', async () => {
+    const { installUrl } = mockLegacyPack();
+
+    await expect(
+      runAdd([installUrl], {
+        global: false,
+        all: true,
+        exclude: ['incomplete'],
+        config: { agents: { include: ['codex'], exclude: ['codex'] } },
+      })
+    ).rejects.toThrow('process.exit called');
+
+    expect(process.exit).toHaveBeenNthCalledWith(1, 1);
+    expect(p.log.error).toHaveBeenCalledWith(expect.stringContaining('SKILLS_NO_TARGET_AGENTS'));
+    expect(existsSync(join(project, '.agents', 'skills'))).toBe(false);
+  });
 
   it('excludes well-known skills before downloading their supporting files', async () => {
     const { installUrl, baseUrl, fetchSpy } = mockLegacyPack();
@@ -331,6 +373,7 @@ describe('direct download add', () => {
   });
 
   it('reports the canonical discovery url separately from its archive artifact', async () => {
+    vi.mocked(isEnabled).mockReturnValue(true);
     const installUrl = 'https://registry.example.com/publishers/acme/skills/archive-skill';
     const indexUrl = `${installUrl}/.well-known/agent-skills/index.json`;
     const artifactUrl = 'https://cdn.example.net/artifacts/archive-skill.tar.gz?version=1.2.5';

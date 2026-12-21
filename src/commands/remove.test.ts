@@ -3,6 +3,7 @@ import {
   lstatSync,
   mkdirSync,
   readFileSync,
+  readlinkSync,
   renameSync,
   rmSync,
   symlinkSync,
@@ -12,6 +13,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { runCli, runCliWithInput } from '../utils/test-utils.js';
+import { resolveSkillsToRemove } from './remove.ts';
 
 describe('remove command', { timeout: 30000 }, () => {
   let testDir: string;
@@ -60,18 +62,18 @@ This is a test skill.
     return agentSkillsDir;
   }
 
-  function writeProjectLock(names: string[]) {
+  function writeProjectLock(names: string[], cwd = testDir) {
     const skills = Object.fromEntries(
       names.map((name) => [
         name,
         { source: `example/${name}`, sourceType: 'github', computedHash: 'somehash' },
       ])
     );
-    writeFileSync(join(testDir, 'skills-lock.json'), JSON.stringify({ version: 2, skills }));
+    writeFileSync(join(cwd, 'skills-lock.json'), JSON.stringify({ version: 2, skills }));
   }
 
-  function readProjectLockKeys(): string[] {
-    return Object.keys(JSON.parse(readFileSync(join(testDir, 'skills-lock.json'), 'utf-8')).skills);
+  function readProjectSkills(cwd = testDir) {
+    return JSON.parse(readFileSync(join(cwd, 'skills-lock.json'), 'utf-8')).skills;
   }
 
   function createSymlink(skillName: string, targetDir: string) {
@@ -145,6 +147,130 @@ This is a test skill.
     });
   });
 
+  describe('targeted removal of a shared skill', () => {
+    let project: string;
+    let home: string;
+
+    beforeEach(() => {
+      project = join(testDir, 'project');
+      home = join(testDir, 'home');
+      mkdirSync(project);
+      mkdirSync(home);
+      createTestSkill('alpha', 'Test alpha', testDir);
+    });
+
+    it.each([false, true])('keeps the Claude link readable (detected: %s)', (detected) => {
+      if (detected) mkdirSync(join(home, '.claude'));
+      const env = { HOME: home };
+      const add = runCli(['add', '../alpha', '-a', 'codex', 'claude-code', '-y'], project, env);
+      expect(add.exitCode).toBe(0);
+
+      const canonical = join(project, '.agents/skills/alpha');
+      const link = join(project, '.claude/skills/alpha');
+      const content = readFileSync(join(testDir, 'alpha/SKILL.md'), 'utf8');
+      const entry = readProjectSkills(project).alpha;
+      expect(entry).toBeDefined();
+      function checkInstallation() {
+        expect(lstatSync(link).isSymbolicLink()).toBe(true);
+        if (process.platform !== 'win32')
+          expect(readlinkSync(link)).toBe('../../.agents/skills/alpha');
+        expect(readFileSync(join(link, 'SKILL.md'), 'utf8')).toBe(content);
+        expect(readFileSync(join(canonical, 'SKILL.md'), 'utf8')).toBe(content);
+      }
+      checkInstallation();
+
+      const result = runCli(['remove', 'alpha', '-a', 'codex', '-y'], project, env);
+      expect(result.exitCode).toBe(0);
+      checkInstallation();
+      expect(readProjectSkills(project).alpha).toEqual(entry);
+    });
+
+    it('keeps skills reached through an undetected agent’s linked skills directory', () => {
+      const shared = join(project, '.agents/skills');
+      const dir = join(project, '.claude/skills');
+      mkdirSync(shared, { recursive: true });
+      mkdirSync(join(project, '.claude'));
+      symlinkSync(shared, dir, 'junction');
+      const env = { HOME: home };
+      expect(
+        runCli(['add', '../alpha', '-a', 'codex', 'claude-code', '-y'], project, env).exitCode
+      ).toBe(0);
+      symlinkSync(join(testDir, 'alpha'), join(shared, 'linked'), 'junction');
+      writeProjectLock(['alpha', 'linked'], project);
+      const before = readProjectSkills(project);
+      const content = readFileSync(join(testDir, 'alpha/SKILL.md'), 'utf8');
+      expect(existsSync(join(home, '.claude'))).toBe(false);
+      expect(readFileSync(join(dir, 'alpha/SKILL.md'), 'utf8')).toBe(content);
+
+      expect(
+        runCli(['remove', 'alpha', 'linked', '-a', 'codex', '-y'], project, env).exitCode
+      ).toBe(0);
+      expect(readFileSync(join(dir, 'alpha/SKILL.md'), 'utf8')).toBe(content);
+      expect(readFileSync(join(dir, 'linked/SKILL.md'), 'utf8')).toBe(content);
+      expect(readProjectSkills(project)).toEqual(before);
+    });
+
+    describe.skipIf(process.platform === 'win32')('symlink followed by ..', () => {
+      it.each([true, false])('keeps the shared entry only when used (used: %s)', (used) => {
+        const other = join(testDir, 'other');
+        const canonical = createTestSkill('alpha', 'Shared', join(project, '.agents/skills'));
+        createTestSkill('alpha', 'Independent', join(other, '.agents/skills'));
+        writeProjectLock(['alpha'], project);
+
+        // The OS follows vendor before processing "..", crossing between projects.
+        const child = join(used ? project : other, 'child');
+        mkdirSync(child);
+        symlinkSync(child, join(used ? other : project, 'vendor'));
+        const dir = join(project, '.claude/skills');
+        mkdirSync(dir, { recursive: true });
+        const file = join(dir, 'alpha/SKILL.md');
+        const base = used ? '../../../other' : '../..';
+        symlinkSync(`${base}/vendor/../.agents/skills/alpha`, join(dir, 'alpha'));
+        const before = readFileSync(file, 'utf8');
+        expect(before).toContain(used ? 'Shared' : 'Independent');
+
+        expect(
+          runCli(['remove', 'alpha', '-a', 'codex', '-y'], project, { HOME: home }).exitCode
+        ).toBe(0);
+        expect(existsSync(canonical)).toBe(used);
+        expect(Object.hasOwn(readProjectSkills(project), 'alpha')).toBe(used);
+        expect(readFileSync(file, 'utf8')).toBe(before);
+      });
+    });
+
+    it.each(['directory', 'unrelated link', 'same external target'])(
+      'cleans up the last use with Claude entry %s',
+      (kind) => {
+        const env = { HOME: home };
+        expect(runCli(['add', '../alpha', '-a', 'codex', '-y'], project, env).exitCode).toBe(0);
+        const canonical = join(project, '.agents/skills/alpha');
+        expect(lstatSync(canonical).isDirectory()).toBe(true);
+        expect(readProjectSkills(project).alpha).toBeDefined();
+
+        const dir = join(project, '.claude/skills');
+        const other = join(dir, 'alpha');
+        if (kind === 'directory') {
+          createTestSkill('alpha', 'Independent', dir);
+        } else {
+          if (kind === 'same external target') {
+            renameSync(canonical, join(project, 'backup'));
+            symlinkSync(join(testDir, 'alpha'), canonical, 'junction');
+          }
+          mkdirSync(dir, { recursive: true });
+          symlinkSync(join(testDir, 'alpha'), other, 'junction');
+        }
+        const file = join(other, 'SKILL.md');
+        const before = readFileSync(file, 'utf8');
+
+        expect(runCli(['remove', 'alpha', '-a', 'codex', '-y'], project, env).exitCode).toBe(0);
+        expect(lstatSync(canonical, { throwIfNoEntry: false })).toBeUndefined();
+        expect(readProjectSkills(project).alpha).toBeUndefined();
+        expect(lstatSync(other).isSymbolicLink()).toBe(kind !== 'directory');
+        expect(readFileSync(file, 'utf8')).toBe(before);
+      }
+    );
+  });
+
   describe('agent filtering', () => {
     beforeEach(() => {
       createTestSkill('test-skill');
@@ -214,20 +340,19 @@ This is a test skill.
       expect(lstatSync(claudeLink, { throwIfNoEntry: false })).toBeUndefined();
       expect(existsSync(join(mineDir, 'SKILL.md'))).toBe(true);
       expect(existsSync(join(otherDir, 'SKILL.md'))).toBe(true);
-      expect(readProjectLockKeys()).toEqual([]);
+      expect(Object.keys(readProjectSkills())).toEqual([]);
     });
   });
 
-  // OpenClaw's project dir is a bare `skills/`, the natural home of a skills
-  // repo's own sources, so a real directory there is only deleted when it is
+  // Plain agent dirs like AstrBot's `data/skills` are only deleted when they are
   // provably a copy the CLI installed (#1771).
   describe('plain agent dirs that double as source folders (#1771)', () => {
-    it('removes an unmodified OpenClaw copy install', () => {
+    it('removes an unmodified AstrBot copy install', () => {
       const sourceRoot = join(testDir, 'vendor');
       createTestSkill('copied-skill', 'from elsewhere', sourceRoot);
-      const add = runCli(['add', sourceRoot, '-a', 'openclaw', '--copy', '-y'], testDir);
+      const add = runCli(['add', sourceRoot, '-a', 'astrbot', '--copy', '-y'], testDir);
       expect(add.exitCode).toBe(0);
-      const copyDir = join(testDir, 'skills', 'copied-skill');
+      const copyDir = join(testDir, 'data', 'skills', 'copied-skill');
       expect(lstatSync(copyDir).isDirectory()).toBe(true);
 
       const result = runCli(['remove', 'copied-skill', '-y'], testDir);
@@ -373,3 +498,22 @@ describe(
     });
   }
 );
+
+describe('resolveSkillsToRemove', () => {
+  it('prefers exact lock keys over sanitized collisions and exact source names over unrelated skills', () => {
+    expect(resolveSkillsToRemove(['ce:review'], ['ce-review'], ['ce:review', 'ce-review'])).toEqual(
+      ['ce:review']
+    );
+    expect(resolveSkillsToRemove(['ce-review'], ['ce-review'], ['ce:review'])).toEqual([
+      'ce:review',
+    ]);
+    expect(
+      resolveSkillsToRemove(
+        ['acme/tools'],
+        ['acme-tools', 'lint', 'fmt'],
+        ['acme-tools', 'lint', 'fmt'],
+        { 'acme-tools': 'other/repo', lint: 'acme/tools', fmt: 'acme/tools' }
+      )
+    ).toEqual(['lint', 'fmt']);
+  });
+});

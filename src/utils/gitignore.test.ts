@@ -1,5 +1,13 @@
-import { execFileSync } from 'child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'fs';
+import { execFileSync, spawnSync } from 'child_process';
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -7,6 +15,8 @@ import {
   GITIGNORE_END_MARKER,
   GITIGNORE_START_MARKER,
   UserGitignoreChecker,
+  addPathsToGitignore,
+  compileGitignoreRule,
   updateManagedBlock,
   updateSyncGitignore,
 } from './gitignore.ts';
@@ -156,6 +166,53 @@ describe('gitignore utilities', () => {
         ).toBe(expectedIgnoredByGit);
       }
     });
+
+    it('reads bracket expressions the way git does', async () => {
+      execFileSync('git', ['init', '-q'], { cwd: testDir });
+
+      const cases: Array<[rule: string, name: string, ignored: boolean]> = [
+        // A `]` right after the opening bracket, or after its negation, is a member.
+        ['[]s]kip', ']kip', true],
+        ['[!]]kip', 'skip', true],
+        ['[!]]kip', ']kip', false],
+        // Named classes; an unknown name makes the whole pattern match nothing.
+        ['[[:alpha:]]kip', 'skip', true],
+        ['[![:upper:][:digit:]]kip', 'skip', true],
+        ['[[:digit:]_]kip', 'skip', false],
+        ['[[:nope:]s]kip', 'skip', false],
+        // A backslash makes the next character literal, never a RegExp class.
+        ['[\\d]kip', 'dkip', true],
+        ['[\\d]kip', '1kip', false],
+        ['[\\w]kip', 'skip', false],
+        // A range that runs backwards matches only its first character.
+        ['[s-a]kip', 'skip', true],
+        ['[s-a]kip', 'bkip', false],
+        // An unclosed bracket makes the whole pattern match nothing.
+        ['[[:alpha:]', '[a', false],
+        ['foo[bar', 'foo[bar', false],
+      ];
+
+      for (const [rule, name, ignored] of cases) {
+        const label = `rule=${JSON.stringify(rule)} name=${name}`;
+        writeFileSync(join(testDir, '.gitignore'), `${rule}\n`);
+        const git = spawnSync(
+          'git',
+          ['-c', 'core.ignorecase=false', 'check-ignore', '-q', '--no-index', name],
+          { cwd: testDir }
+        );
+        expect(git.status === 0, `git: ${label}`).toBe(ignored);
+
+        const checker = new UserGitignoreChecker(testDir, testDir, `${rule}\n`);
+        expect(await checker.isPathIgnored(name, false), label).toBe(ignored);
+      }
+
+      // Repeated `[:` sequences compile in linear time rather than rescanning to EOF.
+      const start = performance.now();
+      expect(compileGitignoreRule('[[:'.repeat(8000))).toBeNull();
+      expect(compileGitignoreRule('[[:a:]'.repeat(4000))).toBeNull();
+      expect(compileGitignoreRule(`${'[[:'.repeat(8000)}x]`)).not.toBeNull();
+      expect(performance.now() - start).toBeLessThan(100);
+    });
   });
 
   describe('updateSyncGitignore', () => {
@@ -271,6 +328,69 @@ describe('gitignore utilities', () => {
       });
 
       expect(dryRun.removed).toEqual(['/.agents/skills/secret']);
+    });
+
+    it('refuses to read or write through symlinked or non-regular .gitignore files', async () => {
+      const projectDir = join(testDir, 'project');
+      const externalDir = join(testDir, 'external');
+      mkdirSync(projectDir, { recursive: true });
+      mkdirSync(externalDir, { recursive: true });
+
+      const externalFile = join(externalDir, 'gitconfig');
+      const originalContent = '[user]\n\tname = keep\n';
+      writeFileSync(externalFile, originalContent);
+
+      const gitignorePath = join(projectDir, '.gitignore');
+      symlinkSync(externalFile, gitignorePath);
+
+      const syncRes = await updateSyncGitignore({
+        cwd: projectDir,
+        mode: 'always',
+        frozen: false,
+        dryRun: false,
+        syncedPaths: [{ relPath: '.agents/skills/synced-skill', isDir: false }],
+        activeSkillNames: new Set(['synced-skill']),
+        knownSkillsDirs,
+      });
+      expect(syncRes).toEqual({ status: 'unsafe', added: [], removed: [] });
+      expect(readFileSync(externalFile, 'utf-8')).toBe(originalContent);
+      expect(lstatSync(gitignorePath).isSymbolicLink()).toBe(true);
+
+      // Dangling symlink must neither create the external target nor overwrite the symlink.
+      rmSync(gitignorePath);
+      const danglingTarget = join(externalDir, 'created-via-dangling');
+      symlinkSync(danglingTarget, gitignorePath);
+
+      const addRes = await addPathsToGitignore({
+        cwd: projectDir,
+        paths: [{ relPath: '.agents/skills/added-skill', isDir: false }],
+      });
+      expect(addRes).toEqual({ status: 'unsafe', added: [], removed: [] });
+      expect(existsSync(danglingTarget)).toBe(false);
+      expect(lstatSync(gitignorePath).isSymbolicLink()).toBe(true);
+
+      // Non-regular entry (directory) is skipped cleanly without throwing.
+      rmSync(gitignorePath);
+      mkdirSync(gitignorePath);
+      const dirRes = await updateSyncGitignore({
+        cwd: projectDir,
+        mode: 'always',
+        frozen: false,
+        dryRun: false,
+        syncedPaths: [{ relPath: '.agents/skills/synced-skill', isDir: false }],
+        activeSkillNames: new Set(['synced-skill']),
+        knownSkillsDirs,
+      });
+      expect(dirRes).toEqual({ status: 'unsafe', added: [], removed: [] });
+
+      // Nested symlinked .gitignore is ignored rather than followed by UserGitignoreChecker.
+      const externalIgnore = join(externalDir, 'rules');
+      writeFileSync(externalIgnore, '*\n');
+      mkdirSync(join(projectDir, '.agents', 'skills'), { recursive: true });
+      symlinkSync(externalIgnore, join(projectDir, '.agents', 'skills', '.gitignore'));
+
+      const checker = new UserGitignoreChecker(projectDir, projectDir, null);
+      expect(await checker.isCoveredByUserRules('.agents/skills/foo', false)).toBe(false);
     });
   });
 });

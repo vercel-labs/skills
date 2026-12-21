@@ -1,10 +1,4 @@
-/**
- * Public programmatic API of `skills`.
- *
- * Every export is listed by name on purpose: this file is the whole public
- * contract and is guarded by the tsnapi snapshot in `__snapshots__/tsnapi`.
- * Never `export *`, and never re-export internal types. See docs/api.md.
- */
+/** Public programmatic API guarded by `__snapshots__/tsnapi`. Export by name only; see docs/api.md. */
 
 export { getSupportedAgents, detectAgents } from './api/agents.ts';
 export { loadConfig } from './api/load-config.ts';

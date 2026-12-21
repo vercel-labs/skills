@@ -45,7 +45,6 @@ export const GIT_SUBKEYS = ['submodules'] as const;
 export const AGENTS_SUBKEYS = ['include', 'exclude', 'default'] as const;
 export const WELL_KNOWN_SUBKEYS = ['maxIndexSize'] as const;
 
-/** All dot-path keys accepted by `skills config get / set / unset`. */
 export const CONFIG_KEY_PATHS = [
   'scope',
   'telemetry',
@@ -162,12 +161,7 @@ export interface ValidatedConfig {
   warnings: Diagnostic<unknown>[];
 }
 
-/**
- * Validate a parsed YAML root value against the `SkillsConfig` schema.
- * Throws `SKILLS_CONFIG_PARSE_ERROR` when the root is not a mapping (or empty).
- * Emits non-fatal warnings and ignores unknown keys, global-only keys in local
- * config, and invalid/unsupported field values.
- */
+/** Validate parsed YAML mapping against `SkillsConfig`; warns and drops unknown, disallowed-scope, or invalid keys. */
 export function validateRawConfig(
   raw: unknown,
   options: { path: string; layer: ConfigLayer }
@@ -530,7 +524,6 @@ export function validateRawConfig(
   return { config, warnings };
 }
 
-/** Normalize `audit` (`boolean | AuditConfig | undefined`) into `{ enabled?, exclude? }`. */
 export function normalizeAuditFields(value: boolean | AuditConfig | undefined): AuditConfig {
   if (value === undefined) return {};
   if (typeof value === 'boolean') return { enabled: value };
@@ -540,10 +533,6 @@ export function normalizeAuditFields(value: boolean | AuditConfig | undefined): 
   };
 }
 
-/**
- * Whether a source (`owner/repo`) or skill (`owner/repo@skill`) is excluded
- * from security audit warnings by `audit.exclude`.
- */
 export function isAuditExcluded(
   exclude: readonly string[] | undefined,
   ownerRepo: string,
