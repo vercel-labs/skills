@@ -243,15 +243,11 @@ describe('direct download add', () => {
   });
 
   it.each([
-    { mode: 'symlink', agent: ['claude-code'], options: { symlink: true } },
-    {
-      mode: 'copy',
-      agent: ['universal', 'claude-code'],
-      options: { config: { mode: 'copy' as const } },
-    },
+    { mode: 'symlink', agent: ['claude-code'], symlink: true },
+    { mode: 'copy', agent: ['universal', 'claude-code'], symlink: undefined },
   ])(
-    'installs well-known skills like local skills in $mode mode',
-    async ({ mode, agent, options }) => {
+    'installs well-known skills like local skills in $mode mode with copy configured',
+    async ({ mode, agent, symlink }) => {
       const { installUrl } = mockLegacyPack({ alpha: true });
       const local = join(project, 'source', 'alpha');
       mkdirSync(local, { recursive: true });
@@ -259,12 +255,18 @@ describe('direct download add', () => {
 
       for (const source of [local, installUrl]) {
         process.chdir(await mkdtemp(join(project, 'install-')));
-        await runAdd([source], { yes: true, skill: ['alpha'], agent, ...options });
+        await runAdd([source], {
+          yes: true,
+          skill: ['alpha'],
+          agent,
+          config: { mode: 'copy' },
+          symlink,
+        });
 
         const shared = '.agents/skills/alpha';
         const claude = '.claude/skills/alpha';
-        expect((await lstat(shared)).isDirectory()).toBe(true);
         expect((await lstat(claude)).isSymbolicLink()).toBe(mode === 'symlink');
+        expect((await lstat(shared)).isDirectory()).toBe(true);
         if (mode === 'symlink') expect(await realpath(claude)).toBe(await realpath(shared));
         for (const dir of [shared, claude]) {
           expect(await readFile(join(dir, 'SKILL.md'), 'utf8')).toBe(alphaSkill);
