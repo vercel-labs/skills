@@ -166,6 +166,90 @@ This is a test skill.
       expect(existsSync(join(skillsDir, 'skill-one'))).toBe(true);
       expect(existsSync(join(skillsDir, 'skill-two'))).toBe(true);
     });
+
+    it('prints one JSON array of removed, missing, and skipped skills with --json', () => {
+      writeProjectLock(['skill-one']);
+
+      const result = runCli(['remove', 'skill-one', 'no-such-skill', '--json', '-y'], testDir);
+
+      expect(result.exitCode).toBe(1);
+      const entries = JSON.parse(result.stdout);
+      expect(entries).toEqual([
+        {
+          name: 'no-such-skill',
+          status: 'not_found',
+          error: 'No matching skills found for: no-such-skill',
+          code: 'SKILLS_NO_MATCHING_SKILLS',
+        },
+        expect.objectContaining({
+          name: 'skill-one',
+          status: 'removed',
+          source: 'example/skill-one',
+          sourceType: 'github',
+          path: expect.stringContaining('skill-one'),
+          scope: 'project',
+          agents: expect.arrayContaining(['Claude Code']),
+          keptByAgents: [],
+        }),
+      ]);
+      expect(existsSync(join(skillsDir, 'skill-one'))).toBe(false);
+      expect(Object.keys(readProjectSkills())).toEqual([]);
+
+      const allResult = runCli(['remove', '--all', '--json'], testDir);
+      expect(allResult.exitCode).toBe(0);
+      expect(JSON.parse(allResult.stdout)).toEqual([
+        {
+          name: 'skill-three',
+          status: 'skipped',
+          reason: 'Not recorded in the lock file',
+          code: 'SKILLS_REMOVE_UNTRACKED_SKIPPED',
+        },
+        {
+          name: 'skill-two',
+          status: 'skipped',
+          reason: 'Not recorded in the lock file',
+          code: 'SKILLS_REMOVE_UNTRACKED_SKIPPED',
+        },
+      ]);
+      expect(existsSync(join(skillsDir, 'skill-two'))).toBe(true);
+      expect(existsSync(join(skillsDir, 'skill-three'))).toBe(true);
+    });
+
+    it('fails in JSON for missing -y, missing skill names, or --quiet with --json', () => {
+      for (const [args, expected] of [
+        [
+          ['skill-one'],
+          {
+            status: 'failed',
+            error: 'The --json flag requires --yes (or --all) to run non-interactively.',
+          },
+        ],
+        [
+          ['-y'],
+          {
+            status: 'failed',
+            error: 'The --json flag requires skill names or --all.',
+          },
+        ],
+        [
+          ['skill-one', '-q'],
+          {
+            status: 'failed',
+            error: '--quiet must be used without --json',
+            code: 'SKILLS_INVALID_OPTION_VALUE',
+          },
+        ],
+      ] as const) {
+        const result = runCli(['remove', ...args, '--json'], testDir);
+
+        expect(result.exitCode).toBe(1);
+        expect(JSON.parse(result.stdout)).toEqual([expected]);
+        if ('code' in expected) {
+          expect(result.stderr).toContain(expected.code);
+        }
+      }
+      expect(existsSync(join(skillsDir, 'skill-one'))).toBe(true);
+    });
   });
 
   describe('targeted removal of a shared skill', () => {
