@@ -862,6 +862,48 @@ describe('git clone fallbacks', () => {
     });
     expect(simpleGitMock).toHaveBeenCalledTimes(1);
   });
+
+  function mockShaFallback(fetchError: Error) {
+    const primaryClone = vi
+      .fn()
+      .mockRejectedValue(
+        new Error(`fatal: Remote branch ${FULL_SHA} not found in upstream origin`)
+      );
+    const shaClient = Object.assign(createGitClientMock(vi.fn()), {
+      init: vi.fn().mockResolvedValue(undefined),
+      fetch: vi.fn().mockRejectedValue(fetchError),
+      checkout: vi.fn().mockResolvedValue(undefined),
+    });
+    simpleGitMock
+      .mockReturnValueOnce(createGitClientMock(primaryClone))
+      .mockReturnValueOnce(shaClient);
+    return shaClient;
+  }
+
+  it('reports the SHA fetch error when the fallback fails', async () => {
+    const fetchError = new Error(
+      "fatal: unable to access 'https://gitlab.com/group/repo.git/': SSL connection timeout"
+    );
+    const shaClient = mockShaFallback(fetchError);
+
+    const error = await cloneRepo('https://gitlab.com/group/repo.git', FULL_SHA).catch((e) => e);
+
+    expect(shaClient.fetch).toHaveBeenCalledWith(['--depth', '1', 'origin', FULL_SHA]);
+    expect(diagnostics.SKILLS_GIT_CLONE_FAILED.is(error)).toBe(true);
+    expect(error.message).toContain('SSL connection timeout');
+    expect(error.message).not.toContain('not found in upstream origin');
+    expect(error.cause).toBe(fetchError);
+  });
+
+  it('reports a timeout when the SHA fetch fallback times out', async () => {
+    const fetchError = new Error('block timeout reached');
+    mockShaFallback(fetchError);
+
+    const error = await cloneRepo('https://gitlab.com/group/repo.git', FULL_SHA).catch((e) => e);
+
+    expect(diagnostics.SKILLS_GIT_CLONE_TIMEOUT.is(error)).toBe(true);
+    expect(error.cause).toBe(fetchError);
+  });
 });
 
 describe('gitRemoteHost', () => {
