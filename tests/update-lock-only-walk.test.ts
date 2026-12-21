@@ -365,6 +365,16 @@ describe('project update reads locked skill paths', () => {
 
     // Missing skill folder -> update restores it from the locked source
     rmSync(join(project, '.claude', 'skills', 'alpha'), { recursive: true });
+    const lockPath = join(project, 'skills-lock.json');
+    const before = readFileSync(lockPath);
+    const missing = runCli(['check', '-p', '--json'], project);
+    expect(missing.exitCode).toBe(1);
+    expect(JSON.parse(missing.stdout)).toEqual([
+      { name: 'alpha', scope: 'project', source: repoUrl, status: 'missing' },
+    ]);
+    expect(existsSync(join(project, '.claude', 'skills', 'alpha'))).toBe(false);
+    expect(readFileSync(lockPath)).toEqual(before);
+
     const updateResult = update();
     expect(updateResult.exitCode).toBe(0);
     expect(updateResult.stdout).toContain('Updated alpha');

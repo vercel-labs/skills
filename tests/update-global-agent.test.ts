@@ -218,7 +218,7 @@ describe('global GitHub updates', () => {
 
     const reportOutdated = vi.fn();
     await updateGlobalSkills({ yes: true, reportOutdated });
-    expect(reportOutdated).toHaveBeenCalledWith('scope-skill');
+    expect(reportOutdated).toHaveBeenCalledWith('scope-skill', 'outdated');
   });
 
   const git = (cwd: string, ...args: string[]) =>
@@ -399,7 +399,7 @@ describe('global GitHub updates', () => {
     const v3 = publish('v3');
 
     await updateGlobalSkills({ ...options, reportOutdated: reported });
-    expect(reported).toHaveBeenCalledWith('scope-skill');
+    expect(reported).toHaveBeenCalledWith('scope-skill', 'outdated');
     expect(readInstalled()).toBe(skillContent('v1'));
 
     const entry = await lock();

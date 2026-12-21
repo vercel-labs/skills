@@ -172,7 +172,7 @@ Check installed skills for upstream updates and local changes without modifying 
 npx skills check
 ```
 
-For changed HTTPS GitHub.com project skills with known commits, `skills check` prints a repository diff link. It reports project skills diverging from `skills-lock.json` (`has local changes`) and exits with code `1` on updates, local changes, or failed source checks for CI gating.
+For changed HTTPS GitHub.com project skills with known commits, `skills check` prints a repository diff link. It reports project skills diverging from `skills-lock.json` (`has local changes`) and exits with code `1` on updates, missing installations that need restoring, local changes, or failed source checks for CI gating.
 
 `skills check --json` is read-only and needs no `-y`. It respects skill names, `-g`, `-p`, and `--source`. Progress goes to stderr. Stdout contains one JSON array with a row per finding. The array omits current and skipped results. If there are no findings, the command prints `[]`.
 
@@ -182,7 +182,7 @@ For changed HTTPS GitHub.com project skills with known commits, `skills check` p
 ]
 ```
 
-A skill can have both an `outdated` row for an available update and a `modified` row for local project edits. A `failed` row includes an `error`. The `scope` is `project` or `global`. A source URL with user info, a query, or a fragment appears as `null`.
+A skill can have both an `outdated` row for an available update and a `modified` row for local project edits. When only the installed copy is missing and the source still matches the lock, the check reports `missing`. If the source has also changed, it reports `outdated`. A `failed` row includes an `error`. The `scope` is `project` or `global`. A source URL with user info, a query, or a fragment appears as `null`.
 
 Handle exit code `1` before parsing the findings. To count only available updates, filter by status.
 

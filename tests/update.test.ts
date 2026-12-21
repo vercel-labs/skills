@@ -703,7 +703,19 @@ describe('Update Cleanup Unit Tests', () => {
       ]);
       vi.mocked(git.getGitTreeHash).mockResolvedValue(treeHash);
       vi.mocked(localLock.computeSkillFolderHash).mockResolvedValue('b'.repeat(64));
-      if (!onDisk) vi.mocked(installer.listInstalledSkills).mockResolvedValue([]);
+      if (!onDisk) {
+        vi.mocked(installer.listInstalledSkills).mockResolvedValue([]);
+        const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+        try {
+          await runUpdate(['-g', '--json'], 'check');
+          expect(JSON.parse(String(log.mock.calls.at(-1)?.[0]))).toEqual([
+            { name: 'skill-a', scope: 'global', source: 'owner/private-repo', status: 'missing' },
+          ]);
+        } finally {
+          log.mockRestore();
+          process.exitCode = undefined;
+        }
+      }
 
       await updateGlobalSkills({ yes: true });
 

@@ -116,6 +116,18 @@ describe('direct downloads in the lock', () => {
     expect(installed('alpha')).toContain('# v2');
     expect(lock().skills.alpha.computedHash).not.toBe(entry.computedHash);
     expect(process.exitCode).toBeUndefined();
+
+    await rm(join(project, '.agents', 'skills', 'alpha'), { recursive: true });
+    await runUpdate(['-p', '--json'], 'check');
+    expect(JSON.parse(output.at(-1)!)).toEqual([
+      { name: 'alpha', scope: 'project', source: SKILL_URL, status: 'missing' },
+    ]);
+
+    served.set(SKILL_URL, skillMd('alpha', 'v3'));
+    await runUpdate(['-p', '--json'], 'check');
+    expect(JSON.parse(output.at(-1)!)).toEqual([
+      { name: 'alpha', scope: 'project', source: SKILL_URL, status: 'outdated' },
+    ]);
   });
 
   it('locks each skill of an archive by its path inside the archive', async () => {

@@ -624,11 +624,13 @@ type ReportResult = (
   detail?: string
 ) => void;
 
+type UpdateReason = 'outdated' | 'missing';
+
 type CheckFinding = {
   name: string;
   scope: 'global' | 'project';
   source: string | null;
-  status: 'outdated' | 'modified' | 'failed';
+  status: UpdateReason | 'modified' | 'failed';
   error?: string;
 };
 
@@ -652,7 +654,7 @@ export interface UpdateCheckOptions {
   source?: string;
   skills?: string[];
   json?: boolean;
-  reportOutdated?: (name: string, compareUrl?: string) => void;
+  reportOutdated?: (name: string, reason: UpdateReason, compareUrl?: string) => void;
   reportResult?: ReportResult;
 }
 
@@ -1091,7 +1093,7 @@ export async function processWellKnownUpdates(
     if (result.changedSkills.length === 0) continue;
 
     if (options.reportOutdated) {
-      for (const name of result.changedSkills) options.reportOutdated(name);
+      for (const name of result.changedSkills) options.reportOutdated(name, 'outdated');
     } else {
       pending.push({
         baseUrl,
@@ -1207,12 +1209,13 @@ async function processDownloadUpdates(
         }
         const locked = asLockedSkill(skill, name, entry.skillName);
         const hash = await sourceSkillHash(locked);
-        if (hash === item.hash && onDisk.has(name)) {
+        const changed = hash !== item.hash;
+        if (!changed && onDisk.has(name)) {
           upToDateCount++;
           continue;
         }
         if (options.reportOutdated) {
-          options.reportOutdated(name);
+          options.reportOutdated(name, changed ? 'outdated' : 'missing');
           continue;
         }
         logText(`Updating ${sanitizeMetadata(name)}…`);
@@ -1861,7 +1864,7 @@ async function applyProjectClone(
       const compareUrl = changed
         ? buildGitHubCompareUrl(cloneSource!, item.entry.commit, commit)
         : undefined;
-      options.reportOutdated(item.name, compareUrl);
+      options.reportOutdated(item.name, changed ? 'outdated' : 'missing', compareUrl);
       continue;
     }
 
@@ -2057,13 +2060,13 @@ async function updateScopeSkills(
     const scope = isGlobal ? 'global' : 'project';
     options = {
       ...options,
-      reportOutdated(name, compareUrl) {
-        reportOutdated(name, compareUrl);
+      reportOutdated(name, status, compareUrl) {
+        reportOutdated(name, status, compareUrl);
         checkFindings.push({
           name,
           scope,
           source: checkSource(allLocked[name]!.source),
-          status: 'outdated',
+          status,
         });
       },
       reportResult(name, status) {
@@ -2258,7 +2261,12 @@ async function updateScopeSkills(
     groups.every((group) => group.useTreeApi) ? httpConcurrency() : undefined
   );
 
-  const globalUpdates: Array<{ name: string; entry: SkillLockEntry; skillFolderHash: string }> = [];
+  const globalUpdates: Array<{
+    name: string;
+    entry: SkillLockEntry;
+    skillFolderHash: string;
+    reason: UpdateReason;
+  }> = [];
 
   async function compareGlobalSkill(
     name: string,
@@ -2272,9 +2280,16 @@ async function updateScopeSkills(
       (entry.sourceType !== 'github' ||
         skillPath.toLowerCase() !== normalizeSkillPath(entry.skillPath!).toLowerCase());
     const resolved = pathChanged ? { ...entry, skillPath } : entry;
-    if (relocated || (latestHash && (latestHash !== entry.skillFolderHash || !onDisk.has(name)))) {
-      globalUpdates.push({ name, entry: resolved, skillFolderHash: latestHash ?? '' });
-    } else if (latestHash && pathChanged && !options.reportOutdated) {
+    if (!relocated && !latestHash) return;
+    const changed = relocated || latestHash !== entry.skillFolderHash;
+    if (changed || !onDisk.has(name)) {
+      globalUpdates.push({
+        name,
+        entry: resolved,
+        skillFolderHash: latestHash ?? '',
+        reason: changed ? 'outdated' : 'missing',
+      });
+    } else if (pathChanged && !options.reportOutdated) {
       await addSkillToLock(name, resolved);
     }
   }
@@ -2488,7 +2503,7 @@ async function updateScopeSkills(
       logText('✓ All global skills are up to date');
     }
   } else if (options.reportOutdated) {
-    for (const { name } of globalUpdates) options.reportOutdated(name);
+    for (const { name, reason } of globalUpdates) options.reportOutdated(name, reason);
   } else {
     await applyGlobalUpdates(context, globalUpdates);
   }
@@ -2667,7 +2682,7 @@ async function runUpdateFlow(options: UpdateCheckOptions, mode: 'update' | 'chec
     options.discover = false;
     options.prune = false;
     options.yes = true;
-    options.reportOutdated = (name, compareUrl) => {
+    options.reportOutdated = (name, _reason, compareUrl) => {
       outdatedCount++;
       logText(`↑ ${sanitizeMetadata(name)} has an update`);
       if (compareUrl) console.log(`  Repository changes: ${compareUrl}`);
