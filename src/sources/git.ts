@@ -18,8 +18,9 @@ const NETWORK_GIT_PROTOCOLS = 'https:http:ssh:git';
 // Block `file` in `.gitmodules` unless the caller opted in, and never allow it in `gh`.
 const TOP_LEVEL_GIT_PROTOCOLS = `${NETWORK_GIT_PROTOCOLS}:file`;
 const CLONE_TIMEOUT_MS = (() => {
-  const parsed = Number.parseInt(process.env.SKILLS_CLONE_TIMEOUT_MS ?? '', 10);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_CLONE_TIMEOUT_MS;
+  const raw = process.env.SKILLS_CLONE_TIMEOUT_MS;
+  const parsed = raw !== undefined && /^[0-9]+$/.test(raw) ? Number(raw) : NaN;
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : DEFAULT_CLONE_TIMEOUT_MS;
 })();
 const execFileAsync = promisify(execFile);
 
