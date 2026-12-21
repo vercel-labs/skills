@@ -889,7 +889,7 @@ describe('Update Cleanup Unit Tests', () => {
         vi.mocked(blob.getSkillFolderHashFromTree).mockReset();
       });
 
-      it('reports failed skills and non-interactive errors in JSON, and keeps --json off check', async () => {
+      it('reports failed checks and updates in JSON and requires -y only for update', async () => {
         const log = vi.spyOn(console, 'log').mockImplementation(() => {});
         const err = vi.spyOn(console, 'error').mockImplementation(() => {});
         try {
@@ -926,9 +926,39 @@ describe('Update Cleanup Unit Tests', () => {
           ]);
           expect(process.exitCode).toBe(1);
 
-          await expect(runUpdate(['--json', '-y'], 'check')).rejects.toThrow(
-            'Unknown option: --json'
-          );
+          process.exitCode = undefined;
+          vi.mocked(skillLock.readSkillLock).mockResolvedValue({
+            version: 3,
+            skills: {
+              'skill-a': checked,
+              'skill-b': unchecked,
+              unselected: checked,
+              private: {
+                ...checked,
+                source: 'https://user:secret@example.com/private.git',
+                sourceType: 'git',
+                sourceUrl: 'https://example.com/private.git',
+              },
+            },
+          });
+          await runUpdate(['-g', '--json', 'skill-a', 'skill-b', 'private'], 'check');
+          expect(JSON.parse(String(log.mock.calls.at(-1)?.[0]))).toEqual([
+            {
+              name: 'skill-a',
+              scope: 'global',
+              source: 'owner/repo',
+              status: 'failed',
+              error: 'Failed to check skills from owner/repo',
+            },
+            {
+              name: 'private',
+              scope: 'global',
+              source: null,
+              status: 'failed',
+              error: 'Failed to check skill source',
+            },
+          ]);
+          expect(process.exitCode).toBe(1);
         } finally {
           log.mockRestore();
           err.mockRestore();

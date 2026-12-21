@@ -624,7 +624,21 @@ type ReportResult = (
   detail?: string
 ) => void;
 
+type CheckFinding = {
+  name: string;
+  scope: 'global' | 'project';
+  source: string | null;
+  status: 'outdated' | 'modified' | 'failed';
+  error?: string;
+};
+
+function checkSource(source: string): string | null {
+  const url = URL.parse(source);
+  return url && (url.username || url.password || url.search || url.hash) ? null : source;
+}
+
 export interface UpdateCheckOptions {
+  checkFindings?: CheckFinding[];
   global?: boolean;
   project?: boolean;
   yes?: boolean;
@@ -2038,6 +2052,31 @@ async function updateScopeSkills(
 ): Promise<{ successCount: number; failCount: number; count: number }> {
   if (!isInClackFlow()) return withClackWarnings(() => updateScopeSkills(isGlobal, options));
   const allLocked = await readScopeLock(isGlobal);
+  const { checkFindings, reportOutdated } = options;
+  if (checkFindings && reportOutdated) {
+    const scope = isGlobal ? 'global' : 'project';
+    options = {
+      ...options,
+      reportOutdated(name, compareUrl) {
+        reportOutdated(name, compareUrl);
+        checkFindings.push({
+          name,
+          scope,
+          source: checkSource(allLocked[name]!.source),
+          status: 'outdated',
+        });
+      },
+      reportResult(name, status) {
+        if (status !== 'failed') return;
+        // Fetch errors can include credentials or signed URLs.
+        const source = checkSource(allLocked[name]!.source);
+        const error = source
+          ? `Failed to check skills from ${source}`
+          : 'Failed to check skill source';
+        checkFindings.push({ name, scope, source, status, error });
+      },
+    };
+  }
   const updatedNames = new Set<string>();
   const counts: UpdateCounts = { successCount: 0, failCount: 0, updatedNames };
 
@@ -2251,7 +2290,8 @@ async function updateScopeSkills(
     }
 
     const firstEntry = items[0]!.entry;
-    const source = isGlobal ? firstEntry.source : firstEntry.sourceUrl || firstEntry.source;
+    const label = isGlobal ? firstEntry.source : firstEntry.sourceUrl || firstEntry.source;
+    const source = checkFindings ? (checkSource(label) ?? '[redacted]') : label;
     if (isGlobal) printCheckingSource(source);
 
     if (checkout.kind === 'error') {
@@ -2492,7 +2532,13 @@ async function reportModifiedProjectSkills(options: UpdateCheckOptions): Promise
     )
   );
   const modified = entries.filter((_, index) => states[index] === 'modified');
-  for (const [name] of modified) {
+  for (const [name, entry] of modified) {
+    options.checkFindings?.push({
+      name,
+      scope: 'project',
+      source: checkSource(entry.source),
+      status: 'modified',
+    });
     logText(`✎ ${sanitizeMetadata(name)} has local changes`);
   }
   return modified.length;
@@ -2602,12 +2648,19 @@ export async function runUpdate(
   if (!isInClackFlow()) return withClackWarnings(() => runUpdate(args, mode, config));
   const options = parseUpdateOptions(args);
   if (config) options.config = config;
-  if (options.json) {
-    // Only `update` supports --json; `check` keeps rejecting it.
-    if (mode === 'check') throw diagnostics.SKILLS_UNKNOWN_OPTION({ option: '--json' });
-    return runUpdateJson(options);
-  }
+  if (options.json && mode === 'update') return runUpdateJson(options);
+  if (!options.json) return runUpdateFlow(options, mode);
 
+  const checkFindings: CheckFinding[] = [];
+  const emit = startJsonOutput(checkFindings);
+  try {
+    await runUpdateFlow({ ...options, checkFindings }, mode);
+  } finally {
+    emit();
+  }
+}
+
+async function runUpdateFlow(options: UpdateCheckOptions, mode: 'update' | 'check'): Promise<void> {
   let outdatedCount = 0;
   let modifiedCount = 0;
   if (mode === 'check') {

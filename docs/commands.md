@@ -172,7 +172,26 @@ Check installed skills for upstream updates and local changes without modifying 
 npx skills check
 ```
 
-For changed HTTPS GitHub.com project skills with known commits, `skills check` prints a repository diff link. It reports project skills diverging from `skills-lock.json` (`has local changes`) and exits with code `1` on updates, local changes, or uncheckable sources for CI gating.
+For changed HTTPS GitHub.com project skills with known commits, `skills check` prints a repository diff link. It reports project skills diverging from `skills-lock.json` (`has local changes`) and exits with code `1` on updates, local changes, or failed source checks for CI gating.
+
+`skills check --json` is read-only and needs no `-y`. It respects skill names, `-g`, `-p`, and `--source`. Progress goes to stderr. Stdout contains one JSON array with a row per finding. The array omits current and skipped results. If there are no findings, the command prints `[]`.
+
+```json
+[
+  { "name": "alpha", "scope": "project", "source": "owner/repo", "status": "outdated" }
+]
+```
+
+A skill can have both an `outdated` row for an available update and a `modified` row for local project edits. A `failed` row includes an `error`. The `scope` is `project` or `global`. A source URL with user info, a query, or a fragment appears as `null`.
+
+Handle exit code `1` before parsing the findings. To count only available updates, filter by status.
+
+```sh
+code=0
+findings=$(npx skills check --json) || code=$?
+[ "$code" -le 1 ] || exit "$code"
+printf '%s\n' "$findings" | jq '[.[] | select(.status == "outdated")] | length'
+```
 
 ## `skills update`
 
@@ -201,7 +220,7 @@ npx skills update -p -y --prune
 - `--discover` runs `add` discovery on tracked Git sources at their recorded refs, skipping internal skills, ambiguous names, and existing paths, using the same target selection as `update`. Positional skill names restrict scanning to their tracked sources. It skips direct downloads; well-known sources keep showing their install suggestion.
 - Direct downloads refetch and reinstall on hash mismatch or a missing folder.
 - Public GitHub updates check [skills.sh](https://skills.sh) security audits before reinstalling. Medium-or-higher risk, Socket alerts, or warn/fail results print details and review links and prompt before installing (with `-y` or no TTY, `skills` warns and installs). Skip with `--bypass-audit`, `DO_NOT_TRACK=1`, or `DISABLE_TELEMETRY=1`.
-- `--json` prints one entry per selected skill on stdout and sends progress to stderr: `name`, `scope` (`global` or `project`), `source`, `status` (`updated`, `up_to_date`, `failed`, or `skipped`), and `hash` (the lock hash after the run for `updated` and `up_to_date`, else `null`). `failed` entries add `error`; `skipped` entries add `reason` (such as `Deleted upstream` or `No skill path recorded`). Without `-y` it prints a `failed` entry instead of prompting. The exit code is `1` when any skill fails. `skills check` does not accept `--json`.
+- `--json` prints one entry per selected skill on stdout and sends progress to stderr: `name`, `scope` (`global` or `project`), `source`, `status` (`updated`, `up_to_date`, `failed`, or `skipped`), and `hash` (the lock hash after the run for `updated` and `up_to_date`, else `null`). `failed` entries add `error`; `skipped` entries add `reason` (such as `Deleted upstream` or `No skill path recorded`). Without `-y` it prints a `failed` entry instead of prompting. The exit code is `1` when any skill fails. For a read-only report without `-y`, use `skills check --json`.
 - `--prune` deletes project skills removed upstream when the original Git commit is available and every installed copy matches it byte-for-byte. Modified, unverifiable, and global skills (whose lock has no comparable installed-content hash) stay intact with a reason. `skills check` stays read-only.
 
 ## `skills init`

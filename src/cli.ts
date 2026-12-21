@@ -151,6 +151,7 @@ ${BOLD}Find Options:${RESET}
   --owner <owner>        Search only repositories from a GitHub owner
 
 ${BOLD}Updates:${RESET}
+  check [skills...]    Check for updates and local changes without installing
   update [skills...]   Update skills to latest versions (alias: upgrade)
   migrate              Copy legacy agent skills into .agents/skills
 
@@ -169,7 +170,7 @@ ${BOLD}Update Options:${RESET}
   --prune                Remove verified project skills deleted upstream
   --discover             Install new skills from tracked Git sources
   --bypass-audit         Skip skills.sh security audit checks
-  --json                 Output update results as JSON (requires -y; not for check)
+  --json                 Output check findings or update results as JSON (only update needs -y)
 
 ${BOLD}Project:${RESET}
   install              Restore skills from skills-lock.json (alias: i)

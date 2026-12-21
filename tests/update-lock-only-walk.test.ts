@@ -1,4 +1,4 @@
-import { execFileSync } from 'child_process';
+import { execFileSync, spawnSync } from 'child_process';
 import {
   chmodSync,
   cpSync,
@@ -15,7 +15,11 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { runCli } from '../src/utils/test-utils.ts';
+import {
+  createCliTestEnvironment,
+  createTestHomeEnvironment,
+  runCli,
+} from '../src/utils/test-utils.ts';
 
 describe('project update reads locked skill paths', () => {
   let root: string;
@@ -303,6 +307,48 @@ describe('project update reads locked skill paths', () => {
     expect(
       readFileSync(join(project, '.claude', 'skills', 'alpha', 'SKILL.md'), 'utf-8')
     ).toContain('# alpha updated');
+  });
+
+  it('reports check findings as JSON without changing the lock or installed skill', () => {
+    expect(add().exitCode).toBe(0);
+    const installed = join(project, '.claude', 'skills', 'alpha', 'SKILL.md');
+    const original = readFileSync(installed, 'utf8');
+    const lockPath = join(project, 'skills-lock.json');
+    const before = readFileSync(lockPath);
+    const base = {
+      name: 'alpha',
+      scope: 'project',
+      source: JSON.parse(before.toString()).skills.alpha.source,
+    };
+    const cli = process.env.SKILLS_TEST_CLI_PATH ?? join(import.meta.dirname, '../src/cli.ts');
+    const check = (...statuses: string[]) => {
+      const content = readFileSync(installed);
+      // runCli strips ANSI, so parse the raw stream a script would receive.
+      const result = spawnSync(
+        process.execPath,
+        [cli, 'check', '-p', 'alpha', '--source', repoUrl, '--json'],
+        {
+          cwd: project,
+          encoding: 'utf8',
+          env: createCliTestEnvironment({ ...createTestHomeEnvironment(root), FORCE_COLOR: '1' }),
+        }
+      );
+      expect(result.status, result.stderr).toBe(statuses.length ? 1 : 0);
+      const findings = JSON.parse(result.stdout);
+      expect(findings).toHaveLength(statuses.length);
+      for (const status of statuses) expect(findings).toContainEqual({ ...base, status });
+      expect(readFileSync(lockPath)).toEqual(before);
+      expect(readFileSync(installed)).toEqual(content);
+    };
+
+    check();
+    writeFileSync(installed, original + 'edited\n');
+    check('modified');
+    writeFileSync(join(repo, 'skills', 'alpha', 'SKILL.md'), original + 'upstream\n');
+    commitRepo('change alpha');
+    check('outdated', 'modified');
+    writeFileSync(installed, original);
+    check('outdated');
   });
 
   it('check reports local changes and update reinstalls a skill whose folder was deleted', () => {
