@@ -14,5 +14,8 @@
 [1;31m[SKILLS_AUDIT_FLAGGED][0m Security audits on skills.sh flag untrusted-shell-macro: Gen: high risk, Socket: 3 alerts, Snyk: high risk
 [2m╰▶[0m [2mfix:[0m Review the findings before an agent uses it: https://skills.sh/acme/agent-skills/untrusted-shell-macro
 
+[1;31m[SKILLS_AUDIT_BLOCKED][0m Blocked due to critical security audit findings on skills.sh: untrusted-shell-macro
+[2m╰▶[0m [2mfix:[0m Review the findings at https://skills.sh/acme/agent-skills/untrusted-shell-macro. Re-run with --bypass-audit (or --yes on add/update) to proceed anyway.
+
 [1;31m[SKILLS_INVALID_PACKAGE_JSON][0m Cannot load node_modules/@acme/skills-pack/package.json: Expected property name or "}" in JSON at position 42
 [2m╰▶[0m [2mfix:[0m Fix package.json or reinstall the package; previously synced skills are kept until it can be read

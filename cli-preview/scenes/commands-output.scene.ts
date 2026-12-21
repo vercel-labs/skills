@@ -181,6 +181,10 @@ export const commandOutputScenes: readonly PreviewScene[] = [
             flagged: ['Gen: high risk', 'Socket: 3 alerts', 'Snyk: high risk'],
             url: 'https://skills.sh/acme/agent-skills/untrusted-shell-macro',
           }),
+          diagnostics.SKILLS_AUDIT_BLOCKED({
+            skills: ['untrusted-shell-macro'],
+            url: 'https://skills.sh/acme/agent-skills/untrusted-shell-macro',
+          }),
           diagnostics.SKILLS_INVALID_PACKAGE_JSON({
             path: 'node_modules/@acme/skills-pack/package.json',
             reason: 'Expected property name or "}" in JSON at position 42',
