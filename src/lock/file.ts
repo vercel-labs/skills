@@ -4,6 +4,7 @@ import type { Stats } from 'fs';
 import { constants } from 'fs';
 import { access, lstat, open, readFile, realpath, rename, unlink, writeFile } from 'fs/promises';
 import { resolve } from 'path';
+import { sanitizeMetadata } from '../skills/sanitize.ts';
 
 export interface LockFileShape {
   version: number;
@@ -17,16 +18,20 @@ export function isNodeErrorCode(error: unknown, ...codes: string[]): boolean {
   return error instanceof Error && 'code' in error && codes.includes(String(error.code));
 }
 
-function isLockFileShape(value: unknown): value is LockFileShape {
-  return (
-    typeof value === 'object' &&
-    value !== null &&
-    'version' in value &&
-    typeof value.version === 'number' &&
-    'skills' in value &&
-    typeof value.skills === 'object' &&
-    value.skills !== null
-  );
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** Return why `value` is not a lock file, or undefined when it is one. */
+function lockFileShapeError(value: unknown): string | undefined {
+  if (!isPlainObject(value) || typeof value.version !== 'number' || !isPlainObject(value.skills)) {
+    return 'expected an object with "version" and "skills"';
+  }
+  const { skills } = value;
+  const badEntry = Object.keys(skills).find((name) => !isPlainObject(skills[name]));
+  return badEntry === undefined
+    ? undefined
+    : `skill entry "${sanitizeMetadata(badEntry)}" is not an object`;
 }
 
 /** Read and validate a lock file; throws on corrupt JSON instead of returning empty (which would wipe entries on write). */
@@ -56,8 +61,9 @@ export async function readLockFile<T extends LockFileShape>(
     throw invalid({ path, reason, cause: error });
   }
 
-  if (!isLockFileShape(parsed)) {
-    throw invalid({ path, reason: 'expected an object with "version" and "skills"' });
+  const reason = lockFileShapeError(parsed);
+  if (reason !== undefined) {
+    throw invalid({ path, reason });
   }
   return parsed as T;
 }
