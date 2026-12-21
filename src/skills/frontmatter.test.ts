@@ -116,6 +116,13 @@ describe('setFrontmatterName', () => {
     );
   });
 
+  it('keeps long space-separated names on a single line', () => {
+    const longName = 'word '.repeat(25).trim();
+    const renamed = setFrontmatterName('---\nname: alpha\ndescription: d\n---\n', longName);
+
+    expect(parseFrontmatter(renamed).data).toEqual({ name: longName, description: 'd' });
+  });
+
   it('adds a missing name first', () => {
     expect(setFrontmatterName('---\ndescription: d\n---\n', 'beta')).toBe(
       '---\nname: beta\ndescription: d\n---\n'

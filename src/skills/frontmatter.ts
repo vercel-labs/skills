@@ -28,7 +28,7 @@ export function setFrontmatterName(raw: string, name: string): string {
     string,
   ];
   const current = parseDocument(yamlBody).get('name', true);
-  const value = stringify(name, { blockQuote: false }).trimEnd();
+  const value = stringify(name, { blockQuote: false, lineWidth: 0 }).trimEnd();
   let updated: string;
   if (isNode(current) && current.range) {
     const [start, end] = current.range;
