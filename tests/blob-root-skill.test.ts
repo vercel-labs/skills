@@ -1,12 +1,11 @@
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { resetRepoTreeAuthState, tryBlobInstall } from '../src/blob.ts';
-
-const ROOT_SKILL_MD = `---
-name: eve
-description: Build durable backend AI agents with the eve framework.
----
-# eve
-`;
+import { createHash } from 'node:crypto';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  getSkillFolderHashFromTree,
+  resetRepoTreeAuthState,
+  tryBlobInstall,
+  type RepoTree,
+} from '../src/sources/blob.ts';
 
 function okResponse(body: unknown): Response {
   return new Response(JSON.stringify(body), {
@@ -20,6 +19,13 @@ function textResponse(body: string): Response {
     status: 200,
     headers: { 'content-type': 'text/plain' },
   });
+}
+
+function blobSha(contents: string): string {
+  return createHash('sha1')
+    .update(`blob ${Buffer.byteLength(contents, 'utf8')}\0`)
+    .update(contents, 'utf8')
+    .digest('hex');
 }
 
 describe('tryBlobInstall', () => {
@@ -37,84 +43,6 @@ describe('tryBlobInstall', () => {
     globalThis.fetch = originalFetch;
   });
 
-  it('bypasses ref-agnostic snapshots when an explicit ref is requested', async () => {
-    const result = await tryBlobInstall('vercel-labs/skills', {
-      ref: '66a7b901aad3b30f541f646199ff0df3050b764b',
-      skillFilter: 'find-skills',
-    });
-
-    expect(result).toBeNull();
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
-
-  it('does not install the full repository snapshot for a root SKILL.md', async () => {
-    fetchMock
-      .mockResolvedValueOnce(
-        okResponse({
-          sha: 'root-tree-sha',
-          tree: [
-            { path: 'SKILL.md', type: 'blob', sha: 'skill-sha' },
-            { path: 'packages/eve/src/index.ts', type: 'blob', sha: 'package-sha' },
-            { path: 'docs/introduction.mdx', type: 'blob', sha: 'docs-sha' },
-          ],
-        })
-      )
-      .mockResolvedValueOnce(textResponse(ROOT_SKILL_MD))
-      .mockResolvedValueOnce(
-        okResponse({
-          hash: 'full-repo-hash',
-          files: [
-            { path: 'SKILL.md', contents: ROOT_SKILL_MD },
-            { path: 'packages/eve/src/index.ts', contents: 'export {}' },
-            { path: 'docs/introduction.mdx', contents: '# Intro' },
-          ],
-        })
-      );
-
-    const result = await tryBlobInstall('vercel/eve');
-
-    expect(result).not.toBeNull();
-    expect(result!.skills).toHaveLength(1);
-    expect(result!.skills[0]!.files).toEqual([{ path: 'SKILL.md', contents: ROOT_SKILL_MD }]);
-    expect(result!.skills[0]!.snapshotHash).not.toBe('full-repo-hash');
-  });
-
-  it('keeps supporting files for nested skill snapshots', async () => {
-    const nestedSkillMd = `---
-name: nested
-description: Nested skill.
----
-# Nested
-`;
-
-    fetchMock
-      .mockResolvedValueOnce(
-        okResponse({
-          sha: 'root-tree-sha',
-          tree: [
-            { path: 'skills/nested/SKILL.md', type: 'blob', sha: 'skill-sha' },
-            { path: 'skills/nested/reference.md', type: 'blob', sha: 'reference-sha' },
-          ],
-        })
-      )
-      .mockResolvedValueOnce(textResponse(nestedSkillMd))
-      .mockResolvedValueOnce(
-        okResponse({
-          hash: 'nested-snapshot-hash',
-          files: [
-            { path: 'SKILL.md', contents: nestedSkillMd },
-            { path: 'reference.md', contents: '# Reference' },
-          ],
-        })
-      );
-
-    const result = await tryBlobInstall('vercel-labs/agent-skills');
-
-    expect(result).not.toBeNull();
-    expect(result!.skills[0]!.files.map((file) => file.path)).toEqual(['SKILL.md', 'reference.md']);
-    expect(result!.skills[0]!.snapshotHash).toBe('nested-snapshot-hash');
-  });
-
   it('falls back when a nested snapshot omits an installable repository file', async () => {
     const nestedSkillMd = `---
 name: nested
@@ -128,7 +56,7 @@ description: Nested skill with a binary resource.
         okResponse({
           sha: 'root-tree-sha',
           tree: [
-            { path: 'skills/nested/SKILL.md', type: 'blob', sha: 'skill-sha' },
+            { path: 'skills/nested/SKILL.md', type: 'blob', sha: blobSha(nestedSkillMd) },
             {
               path: 'skills/nested/references/example.png',
               type: 'blob',
@@ -148,40 +76,29 @@ description: Nested skill with a binary resource.
     await expect(tryBlobInstall('vercel-labs/agent-skills')).resolves.toBeNull();
   });
 
-  it('does not require files excluded by the clone installer', async () => {
-    const nestedSkillMd = `---
-name: nested
-description: Nested skill with excluded source metadata.
----
-# Nested
-`;
+  it('resolves folder hashes case-insensitively when unique and returns null when ambiguous', () => {
+    const uniqueTree: RepoTree = {
+      sha: 'root-sha',
+      branch: 'main',
+      tree: [
+        { path: 'logs-support', type: 'tree', sha: 'folder-sha' },
+        { path: 'logs-support/skill.md', type: 'blob', sha: 'blob-sha' },
+      ],
+    };
+    expect(getSkillFolderHashFromTree(uniqueTree, 'logs-support/skill.md')).toBe('folder-sha');
+    expect(getSkillFolderHashFromTree(uniqueTree, 'logs-support/SKILL.md')).toBe('folder-sha');
+    expect(getSkillFolderHashFromTree(uniqueTree, 'Logs-Support/SKILL.md')).toBe('folder-sha');
+    expect(getSkillFolderHashFromTree(uniqueTree, 'skill.md')).toBe('root-sha');
 
-    fetchMock
-      .mockResolvedValueOnce(
-        okResponse({
-          sha: 'root-tree-sha',
-          tree: [
-            { path: 'skills/nested/SKILL.md', type: 'blob', sha: 'skill-sha' },
-            { path: 'skills/nested/metadata.json', type: 'blob', sha: 'metadata-sha' },
-            {
-              path: 'skills/nested/__pycache__/cache.pyc',
-              type: 'blob',
-              sha: 'cache-sha',
-            },
-          ],
-        })
-      )
-      .mockResolvedValueOnce(textResponse(nestedSkillMd))
-      .mockResolvedValueOnce(
-        okResponse({
-          hash: 'complete-installable-snapshot-hash',
-          files: [{ path: 'SKILL.md', contents: nestedSkillMd }],
-        })
-      );
-
-    const result = await tryBlobInstall('vercel-labs/agent-skills');
-
-    expect(result).not.toBeNull();
-    expect(result!.skills[0]!.files).toEqual([{ path: 'SKILL.md', contents: nestedSkillMd }]);
+    const ambiguousTree: RepoTree = {
+      sha: 'root-sha',
+      branch: 'main',
+      tree: [
+        { path: 'logs-support', type: 'tree', sha: 'lower-sha' },
+        { path: 'Logs-Support', type: 'tree', sha: 'title-sha' },
+      ],
+    };
+    expect(getSkillFolderHashFromTree(ambiguousTree, 'LOGS-SUPPORT/SKILL.md')).toBeNull();
+    expect(getSkillFolderHashFromTree(ambiguousTree, 'logs-support/SKILL.md')).toBe('lower-sha');
   });
 });

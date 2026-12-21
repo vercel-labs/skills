@@ -1,0 +1,17 @@
+◆  Select skills to install
+│  Search:  
+│  ↑↓ move, space select, ctrl+a select all, enter confirm
+│
+│   ◐ Select All (1/4)
+│   ────────────────────────────────────
+│ ❯ ● vercel-react-best-practices (React & Next.js)
+│   ○ web-design-guidelines (UI & Accessibility)
+│   ○ composition-patterns (Architecture)
+│   ○ supabase-postgres-best-practices (Database)
+│
+│  Description
+│  Performance optimization guidelines for React and Next.js applications, covering waterfalls,
+│  bundle size, and Server Components.
+│
+│  Selected: vercel-react-best-practices
+└

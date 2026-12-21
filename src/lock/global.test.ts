@@ -1,0 +1,118 @@
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'fs/promises';
+import { tmpdir } from 'os';
+import { join } from 'path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import {
+  addSkillToLock,
+  dismissPrompt,
+  getGitHubToken,
+  getSkillLockPath,
+  readSkillLock,
+  saveSelectedAgents,
+} from './global.ts';
+
+describe('getGitHubToken', () => {
+  const originalGitHubToken = process.env.GITHUB_TOKEN;
+  const originalGhToken = process.env.GH_TOKEN;
+
+  beforeEach(() => {
+    delete process.env.GITHUB_TOKEN;
+    delete process.env.GH_TOKEN;
+  });
+
+  afterEach(() => {
+    if (originalGitHubToken === undefined) {
+      delete process.env.GITHUB_TOKEN;
+    } else {
+      process.env.GITHUB_TOKEN = originalGitHubToken;
+    }
+    if (originalGhToken === undefined) {
+      delete process.env.GH_TOKEN;
+    } else {
+      process.env.GH_TOKEN = originalGhToken;
+    }
+  });
+
+  it('uses an explicitly supplied GH_TOKEN', () => {
+    process.env.GH_TOKEN = 'gh-token';
+
+    expect(getGitHubToken()).toBe('gh-token');
+  });
+});
+
+describe('global skill lock', () => {
+  const entry = { source: 'x/gamma', sourceType: 'github', sourceUrl: '', skillFolderHash: '' };
+  let stateDir: string;
+  let lockPath: string;
+
+  beforeEach(async () => {
+    stateDir = await mkdtemp(join(tmpdir(), 'skills-global-lock-'));
+    vi.stubEnv('XDG_STATE_HOME', stateDir);
+    lockPath = getSkillLockPath();
+    await mkdir(join(stateDir, 'skills'), { recursive: true });
+  });
+
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+    await rm(stateDir, { recursive: true, force: true });
+  });
+
+  it('migrates a v2 lock and keeps its entries', async () => {
+    await writeFile(
+      lockPath,
+      JSON.stringify({
+        version: 2,
+        skills: {
+          alpha: {
+            source: 'x/alpha',
+            sourceType: 'github',
+            sourceUrl: '',
+            contentHash: 'content-sha',
+            installedAt: '',
+            updatedAt: '',
+          },
+        },
+        dismissed: { findSkillsPrompt: true },
+        lastSelectedAgents: ['cursor'],
+      })
+    );
+
+    const lock = await readSkillLock();
+
+    expect(lock.version).toBe(3);
+    expect(lock.skills.alpha).toEqual({
+      source: 'x/alpha',
+      sourceType: 'github',
+      sourceUrl: '',
+      skillFolderHash: '',
+      installedAt: '',
+      updatedAt: '',
+    });
+    expect(lock.skills.alpha).not.toHaveProperty('contentHash');
+    expect(lock.dismissed).toEqual({ findSkillsPrompt: true });
+    expect(lock.lastSelectedAgents).toEqual(['cursor']);
+  });
+
+  it('skips preference writes on an invalid lock and warns', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const content = '{"version":3,"skills":{"alpha":';
+    await writeFile(lockPath, content);
+
+    await saveSelectedAgents(['cursor']);
+    await dismissPrompt('findSkillsPrompt');
+
+    expect(await readFile(lockPath, 'utf-8')).toBe(content);
+    expect(warnSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps every entry when skills are added concurrently', async () => {
+    const names = Array.from({ length: 8 }, (_, i) => `skill-${i}`);
+
+    await Promise.all(names.map((name) => addSkillToLock(name, entry)));
+
+    expect(Object.keys((await readSkillLock()).skills)).toEqual(names);
+    expect(await readdir(join(stateDir, 'skills'))).toEqual(['.skill-lock.json']);
+  });
+});

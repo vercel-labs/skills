@@ -1,0 +1,148 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://skills.sh/schemas/config.json",
+  "title": "skills CLI configuration",
+  "description": "Configuration schema for skills.config.yaml (project) and ~/.config/skills/config.yaml (global).",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "scope": {
+      "type": "string",
+      "enum": ["project", "global"],
+      "default": "project",
+      "description": "Default installation and command scope (global config only; ignored in local skills.config.yaml)."
+    },
+    "telemetry": {
+      "type": "boolean",
+      "default": true,
+      "description": "Send anonymous usage telemetry (global config only; ignored in local skills.config.yaml)."
+    },
+    "mode": {
+      "type": "string",
+      "enum": ["auto", "symlink", "copy"],
+      "default": "auto",
+      "description": "How skills are placed into agent directories."
+    },
+    "lockfile": {
+      "type": "boolean",
+      "default": true,
+      "description": "Record installs and removals in skills-lock.json or the global lock file."
+    },
+    "gitignore": {
+      "oneOf": [
+        { "type": "string", "enum": ["auto", "always"] },
+        { "type": "boolean" }
+      ],
+      "default": "auto",
+      "description": "How .gitignore entries are managed for project skills ('auto', 'always', or false; true aliases 'auto')."
+    },
+    "audit": {
+      "oneOf": [
+        { "type": "boolean" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "default": true,
+              "description": "Whether skills.sh security audit checks run."
+            },
+            "exclude": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 },
+              "description": "Sources (owner/repo or owner/repo@skill) excluded from security audit warnings."
+            }
+          }
+        }
+      ],
+      "default": true,
+      "description": "Security audit checks (boolean shorthand or { enabled, exclude }; global config only, ignored in local skills.config.yaml)."
+    },
+    "fullDepth": {
+      "type": "boolean",
+      "default": false,
+      "description": "Search the entire source tree for skills, not only the usual locations."
+    },
+    "includeInternal": {
+      "type": "boolean",
+      "default": false,
+      "description": "Include skills marked metadata.internal."
+    },
+    "exclude": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "default": [],
+      "description": "Skill names or glob patterns to skip when installing."
+    },
+    "duplicates": {
+      "type": "string",
+      "enum": ["first", "error"],
+      "default": "first",
+      "description": "Behavior when multiple folders in a source declare the same skill name."
+    },
+    "symlinks": {
+      "type": "string",
+      "enum": ["follow", "reject"],
+      "default": "follow",
+      "description": "Handling of symlinks inside a skill folder."
+    },
+    "git": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Git clone settings (global config only; ignored in local skills.config.yaml).",
+      "properties": {
+        "submodules": {
+          "type": "string",
+          "enum": ["same-host", "all"],
+          "default": "same-host",
+          "description": "Which Git submodules to initialize when cloning a repository ('same-host' or 'all')."
+        }
+      }
+    },
+    "agents": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Which agents may be targeted and which agents are targeted by default.",
+      "properties": {
+        "include": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "description": "When set, only these agent IDs may be targeted."
+        },
+        "exclude": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "description": "Agent IDs that are never targeted."
+        },
+        "default": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "description": "Default target agent IDs when none are specified."
+        }
+      }
+    },
+    "wellKnown": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Well-known discovery endpoint settings.",
+      "properties": {
+        "maxIndexSize": {
+          "oneOf": [
+            {
+              "type": "string",
+              "pattern": "^\\s*(?:\\d+|\\d+(?:\\.\\d+)?\\s*[kKmMgG][iI]?[bB]|\\d+\\s*[bB])\\s*$"
+            },
+            {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 67108864
+            }
+          ],
+          "default": "1MiB",
+          "description": "Maximum well-known index.json size (units B, KB, KiB, MB, MiB, GB, GiB, or positive integer bytes, up to 64MiB)."
+        }
+      }
+    }
+  }
+}

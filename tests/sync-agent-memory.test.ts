@@ -17,21 +17,21 @@ vi.mock('@clack/prompts', () => {
   };
 });
 
-vi.mock('../src/telemetry.ts', () => ({ track: vi.fn(), setVersion: vi.fn() }));
+vi.mock('../src/utils/telemetry.ts', () => ({ track: vi.fn(), setVersion: vi.fn() }));
 
-vi.mock('../src/detect-agent.ts', () => ({
+vi.mock('../src/agents/detect.ts', () => ({
   detectAgent: vi.fn().mockResolvedValue({ isAgent: false, agent: { name: 'none' } }),
   getAgentType: vi.fn(),
 }));
 
-vi.mock('../src/prompts/search-multiselect.ts', () => ({ searchMultiselect: vi.fn() }));
+vi.mock('../src/ui/search-multiselect.ts', () => ({ searchMultiselect: vi.fn() }));
 
-import { runSync } from '../src/sync.ts';
-import * as agentsModule from '../src/agents.ts';
-import { searchMultiselect } from '../src/prompts/search-multiselect.ts';
-import { getLastSelectedAgents, saveSelectedAgents } from '../src/skill-lock.ts';
+import { runSync } from '../src/commands/sync.ts';
+import * as agentsModule from '../src/agents/definitions.ts';
+import { searchMultiselect } from '../src/ui/search-multiselect.ts';
+import { getLastSelectedAgents, saveSelectedAgents } from '../src/lock/global.ts';
 
-describe('experimental_sync agent selection', () => {
+describe('sync agent selection', () => {
   let project: string;
   let state: string;
   let originalCwd: string;
