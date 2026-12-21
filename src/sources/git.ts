@@ -18,8 +18,9 @@ const NETWORK_GIT_PROTOCOLS = 'https:http:ssh:git';
 // Block `file` in `.gitmodules` unless the caller opted in, and never allow it in `gh`.
 const TOP_LEVEL_GIT_PROTOCOLS = `${NETWORK_GIT_PROTOCOLS}:file`;
 const CLONE_TIMEOUT_MS = (() => {
-  const parsed = Number.parseInt(process.env.SKILLS_CLONE_TIMEOUT_MS ?? '', 10);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_CLONE_TIMEOUT_MS;
+  const raw = process.env.SKILLS_CLONE_TIMEOUT_MS;
+  const parsed = raw !== undefined && /^[0-9]+$/.test(raw) ? Number(raw) : NaN;
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : DEFAULT_CLONE_TIMEOUT_MS;
 })();
 const execFileAsync = promisify(execFile);
 
@@ -843,10 +844,10 @@ async function cloneIntoTempDir(
     }).clone(url, tempDir, cloneOptions);
     await initializeSubmodules(tempDir, url, options?.submodules, tokenAuth?.env);
     return tempDir;
-  } catch (error) {
-    const rawErrorMessage = error instanceof Error ? error.message : String(error);
-    const errorMessage = redactTokenAuth(rawErrorMessage, tokenAuth);
-    const safeCause = errorMessage === rawErrorMessage ? error : undefined;
+  } catch (cloneError) {
+    let rawErrorMessage = cloneError instanceof Error ? cloneError.message : String(cloneError);
+    let errorMessage = redactTokenAuth(rawErrorMessage, tokenAuth);
+    let safeCause: unknown = errorMessage === rawErrorMessage ? cloneError : undefined;
 
     // Retry with bare-SHA fetch when `--branch` rejects a 40-char commit SHA.
     if (refCanBeSha && isMissingRefError(errorMessage)) {
@@ -855,8 +856,11 @@ async function cloneIntoTempDir(
         await cloneAtSha(url, ref!, tempDir, tokenAuth?.env);
         await initializeSubmodules(tempDir, url, options?.submodules, tokenAuth?.env);
         return tempDir;
-      } catch {
-        // Fall through to standard error handling below.
+      } catch (shaError) {
+        // The missing-ref error is expected for a SHA; report why the fetch itself failed.
+        rawErrorMessage = shaError instanceof Error ? shaError.message : String(shaError);
+        errorMessage = redactTokenAuth(rawErrorMessage, tokenAuth);
+        safeCause = errorMessage === rawErrorMessage ? shaError : undefined;
       }
     }
 

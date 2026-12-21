@@ -276,7 +276,7 @@ export async function runInstallFromLock(
     const selectRenamedSkills = async (found: Skill[]) =>
       found.flatMap((skill) =>
         (group.installNames.get(skill.name.toLowerCase()) ?? [skill.name]).map((name) =>
-          name.toLowerCase() === skill.name.toLowerCase() ? skill : renameSkill(skill, name)
+          renameSkill(skill, name)
         )
       );
 

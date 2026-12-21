@@ -2,6 +2,7 @@ import { execFileSync } from 'child_process';
 import {
   cpSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -57,6 +58,42 @@ describe('update discovery for tracked Git sources', () => {
     url = pathToFileURL(repo).href;
   });
   afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+  it('limits newly discovered skills to configured agents', () => {
+    writeFileSync(join(project, 'skills.config.yaml'), 'agents:\n  include: [codex]\n');
+    expect(cli(['add', url, '-a', 'codex', '-y']).exitCode).toBe(0);
+    skill('beta');
+    commit('beta');
+
+    const result = cli(['update', '-p', '-y', '--discover']);
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(projectLock().beta).toBeDefined();
+    expect(readFileSync(join(project, '.agents/skills/beta/SKILL.md'), 'utf8')).toContain(
+      'name: beta'
+    );
+    expect(() => lstatSync(join(project, '.claude', 'skills', 'beta'))).toThrow(
+      expect.objectContaining({ code: 'ENOENT' })
+    );
+  });
+
+  it('restores and discovers for an allowed installed agent when the host is excluded', () => {
+    mkdirSync(join(home, '.claude'));
+    writeFileSync(join(project, 'skills.config.yaml'), 'agents:\n  include: [claude-code]\n');
+    const env = { HOME: home, AI_AGENT: 'codex' };
+    const added = runCli(['add', url, '-y'], project, env);
+    expect(added.exitCode, added.stderr).toBe(0);
+    rmSync(join(project, '.claude/skills/alpha'), { recursive: true });
+    skill('beta');
+    commit('beta');
+
+    const result = runCli(['update', '-p', '-y', '--discover'], project, env);
+    expect(result.exitCode, result.stdout + result.stderr).toBe(0);
+    expect(Object.keys(projectLock()).sort()).toEqual(['alpha', 'beta']);
+    for (const name of ['alpha', 'beta']) {
+      expect(existsSync(join(project, '.claude/skills', name, 'SKILL.md'))).toBe(true);
+      expect(existsSync(join(project, '.agents/skills', name))).toBe(false);
+    }
+  });
 
   it('keeps an untracked skill in another agent directory', () => {
     expect(cli(['add', url, '--skill', 'alpha', '-a', 'claude-code', '-y']).exitCode).toBe(0);
