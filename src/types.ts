@@ -36,6 +36,7 @@ export type AgentType =
   | 'inference-sh'
   | 'jazz'
   | 'junie'
+  | 'kibo'
   | 'kilo'
   | 'kimchi'
   | 'kimi-code-cli'

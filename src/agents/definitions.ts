@@ -550,6 +550,12 @@ const AGENT_SPECS: Record<AgentType, AgentSpec> = {
     showInUniversalPrompt: false,
     detect: '.junie',
   },
+  kibo: {
+    displayName: 'Kibo Agent',
+    skillsDir: '.agents/skills',
+    globalSkillsDir: '.agents/skills',
+    detect: '.kibo',
+  },
   kilo: {
     displayName: 'Kilo Code',
     skillsDir: '.agents/skills',
