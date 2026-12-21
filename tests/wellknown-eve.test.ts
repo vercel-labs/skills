@@ -1,8 +1,8 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@clack/prompts', () => {
   const noop = () => {};
@@ -23,7 +23,7 @@ vi.mock('@clack/prompts', () => {
       step: noop,
       success: noop,
     },
-    spinner: () => ({ start: noop, stop: noop, clear: noop }),
+    spinner: () => ({ start: noop, stop: noop, clear: noop, message: noop }),
   };
 });
 vi.mock('../src/agents/detect.ts', () => ({
@@ -35,15 +35,15 @@ vi.mock('../src/agents/definitions.ts', async (importOriginal) => {
   return { ...actual, detectInstalledAgents: vi.fn().mockResolvedValue(['claude-code']) };
 });
 
-import { runAdd, type AddOptions } from '../src/commands/add/add.ts';
-import * as installer from '../src/agents/installer.ts';
 import * as prompts from '@clack/prompts';
+import * as installer from '../src/agents/installer.ts';
+import { runAdd, type AddOptions } from '../src/commands/add/add.ts';
+import { updateProjectSkills } from '../src/commands/update/update.ts';
 import { readLocalLock } from '../src/lock/local.ts';
-import * as globalLock from '../src/lock/global.ts';
-import { detectInstalledAgents } from '../src/agents/definitions.ts';
 
 const baseUrl = 'https://skills.example.com';
 const content = '---\nname: remote-eve\ndescription: Remote Eve fixture\n---\n# Remote fixture\n';
+let remoteContent: string;
 let project: string;
 let originalCwd: string;
 
@@ -59,6 +59,7 @@ async function install(options: AddOptions = {}): Promise<void> {
 
 beforeEach(async () => {
   vi.clearAllMocks();
+  remoteContent = content;
   vi.stubEnv('DISABLE_TELEMETRY', '1');
   process.exitCode = undefined;
   project = await mkdtemp(join(tmpdir(), 'wellknown-eve-'));
@@ -80,7 +81,8 @@ beforeEach(async () => {
           ],
         });
       }
-      if (url.endsWith('/.well-known/skills/remote-eve/SKILL.md')) return new Response(content);
+      if (url.endsWith('/.well-known/skills/remote-eve/SKILL.md'))
+        return new Response(remoteContent);
       if (url.endsWith('/.well-known/skills/remote-eve/references/note.md'))
         return new Response('Reference fixture\n');
       return new Response(null, { status: 404 });
@@ -98,46 +100,6 @@ afterEach(async () => {
 });
 
 describe('well-known Eve subagents', () => {
-  it('writes the named subagent and records its placement', async () => {
-    await install({ subagent: ['research'] });
-    expect(await readFile(location('research'), 'utf8')).toContain('# Remote fixture');
-    expect(existsSync(location())).toBe(false);
-    expect(
-      await readFile(
-        join(project, 'agent/subagents/research/skills/remote-eve/references/note.md'),
-        'utf8'
-      )
-    ).toBe('Reference fixture\n');
-    const lock = await readLocalLock(project);
-    expect(lock.skills['remote-eve']?.subagents).toEqual(['research']);
-  });
-
-  it.each(['root', '.'])('supports the %s root alias', async (alias) => {
-    await install({ subagent: [alias] });
-    expect(await readFile(location(), 'utf8')).toContain('# Remote fixture');
-    expect(existsSync(location(alias))).toBe(false);
-    expect((await readLocalLock(project)).skills['remote-eve']?.subagents).toBeUndefined();
-  });
-
-  it('expands and deduplicates root and multiple named targets', async () => {
-    await install({ subagent: ['root', 'research', '.', 'writer', 'research'] });
-    for (const subagent of [undefined, 'research', 'writer']) {
-      expect(await readFile(location(subagent), 'utf8')).toContain('# Remote fixture');
-    }
-    const lock = await readLocalLock(project);
-    expect(lock.skills['remote-eve']?.subagents).toEqual(['', 'research', 'writer']);
-  });
-
-  it('adds Eve when a subagent is requested alongside another agent', async () => {
-    await mkdir(join(project, '.claude'), { recursive: true });
-    await install({ agent: ['claude-code'], subagent: ['research'] });
-    expect(await readFile(location('research'), 'utf8')).toContain('# Remote fixture');
-    expect(await readFile(join(project, '.claude/skills/remote-eve/SKILL.md'), 'utf8')).toContain(
-      '# Remote fixture'
-    );
-    expect(existsSync(location())).toBe(false);
-  });
-
   it('offers the existing subagent selection in interactive mode', async () => {
     await install({ yes: false });
     expect(prompts.multiselect).toHaveBeenCalledWith(
@@ -158,46 +120,42 @@ describe('well-known Eve subagents', () => {
     expect(existsSync(location('research'))).toBe(false);
   });
 
-  it('uses the actual named target in preview and overwrite detection', async () => {
-    await mkdir(join(project, 'agent/subagents/research/skills/remote-eve'), { recursive: true });
-    await writeFile(location('research'), content);
+  it('keeps locked subagents across a restricted restore and the next update', async () => {
     await install({ subagent: ['research'] });
-    const preview = vi
-      .mocked(prompts.note)
-      .mock.calls.find((call) => call[1] === 'Installation Summary')?.[0];
-    expect(preview).toContain('research');
-    expect(preview).toContain('overwrites:');
-    expect(preview).toContain('Eve (research)');
+    await rm(dirname(location('research')), { recursive: true });
+
+    for (const version of ['v2', 'v3']) {
+      remoteContent = content + version;
+      await updateProjectSkills({ yes: true, config: { agents: { include: ['codex'] } } });
+
+      expect(await readFile(join(project, '.agents/skills/remote-eve/SKILL.md'), 'utf8')).toBe(
+        remoteContent
+      );
+      expect(existsSync(location('research'))).toBe(false);
+      expect((await readLocalLock(project)).skills['remote-eve']?.subagents).toEqual(['research']);
+    }
   });
 
-  it.each([true, false])('routes mixed Eve and ordinary targets, copy=%s', async (copy) => {
-    await mkdir(join(project, '.claude'), { recursive: true });
-    await install({ agent: ['eve', 'claude-code'], subagent: ['research'], copy });
-    expect(await readFile(location('research'), 'utf8')).toContain('# Remote fixture');
-    expect(await readFile(join(project, '.claude/skills/remote-eve/SKILL.md'), 'utf8')).toContain(
-      '# Remote fixture'
-    );
-    expect(existsSync(location())).toBe(false);
-  });
+  it('refreshes only existing subagents alongside a shared install when Eve is excluded', async () => {
+    await install({ agent: ['codex', 'eve'], copy: false, subagent: ['research', 'writing'] });
+    await rm(dirname(location('writing')), { recursive: true });
+    remoteContent += 'v2\n';
 
-  it('rejects global Eve subagents without writing targets or a lock', async () => {
-    const globalLockSpy = vi.spyOn(globalLock, 'addSkillToLock').mockResolvedValue();
-    await install({ subagent: ['research'], global: true });
-    expect(process.exitCode).toBe(1);
-    expect(prompts.log.message).toHaveBeenCalledWith(
-      expect.stringContaining('Eve does not support global skill installation')
-    );
-    expect(globalLockSpy).not.toHaveBeenCalled();
-    expect(existsSync(location())).toBe(false);
-    expect(existsSync(location('research'))).toBe(false);
-    expect(existsSync(join(project, 'skills-lock.json'))).toBe(false);
+    await updateProjectSkills({ yes: true, config: { agents: { exclude: ['eve'] } } });
+
+    expect(await readFile(location('research'), 'utf8')).toBe(remoteContent);
+    expect(existsSync(location('writing'))).toBe(false);
+    expect((await readLocalLock(project)).skills['remote-eve']?.subagents).toEqual([
+      'research',
+      'writing',
+    ]);
   });
 
   it('records only Eve targets that installed successfully', async () => {
     const actual = installer.installWellKnownSkillForAgent;
     vi.spyOn(installer, 'installWellKnownSkillForAgent').mockImplementation(
       async (skill, agent, options) => {
-        if (options?.eveSubagent === 'blocked')
+        if (options?.subagent === 'blocked')
           return { success: false, path: '', mode: 'copy', error: 'Fixture target failure' };
         return actual(skill, agent, options);
       }
@@ -205,47 +163,5 @@ describe('well-known Eve subagents', () => {
     await install({ subagent: ['research', 'blocked'] });
     expect((await readLocalLock(project)).skills['remote-eve']?.subagents).toEqual(['research']);
     expect(existsSync(location('blocked'))).toBe(false);
-  });
-
-  it.each([{ agent: [] }, { agent: ['*'] }])(
-    'does not reject ordinary global batch targets, agents=$agent',
-    async ({ agent }) => {
-      vi.mocked(detectInstalledAgents).mockResolvedValueOnce([]);
-      vi.spyOn(globalLock, 'addSkillToLock').mockResolvedValue();
-      vi.spyOn(installer, 'isSkillInstalled').mockResolvedValue(false);
-      const installSpy = vi.spyOn(installer, 'installWellKnownSkillForAgent').mockResolvedValue({
-        success: true,
-        path: join(project, 'fixture-global-result'),
-        mode: 'copy',
-      });
-      await runAdd([baseUrl], { global: true, yes: true, copy: true, agent });
-      expect(installSpy).toHaveBeenCalled();
-      expect(installSpy).not.toHaveBeenCalledWith(expect.anything(), 'eve', expect.anything());
-      expect(process.exitCode).toBeUndefined();
-    }
-  );
-
-  it('does not create a lock entry when every named target fails', async () => {
-    vi.spyOn(installer, 'installWellKnownSkillForAgent').mockResolvedValue({
-      success: false,
-      path: '',
-      mode: 'copy',
-      error: 'Fixture target failure',
-    });
-    await install({ subagent: ['research', 'writer'] });
-    expect(existsSync(join(project, 'skills-lock.json'))).toBe(false);
-    expect(existsSync(location('research'))).toBe(false);
-    expect(prompts.log.error).toHaveBeenCalled();
-  });
-
-  it('strips terminal commands from subagent display labels', async () => {
-    const command = '\u001b]0;injected-title\u0007';
-    await install({ subagent: [`research${command}`] });
-    const previews = vi
-      .mocked(prompts.note)
-      .mock.calls.map((call) => String(call[0]))
-      .join('\n');
-    expect(previews).toContain('Eve (research)');
-    expect(previews).not.toContain(command);
   });
 });

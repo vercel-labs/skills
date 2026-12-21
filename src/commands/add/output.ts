@@ -1,4 +1,11 @@
-import { p, isQuiet, logInfo, diagnosticDetail, confirmationNote } from '../../ui/prompts.ts';
+import {
+  p,
+  isQuiet,
+  isInClackFlow,
+  logInfo,
+  diagnosticDetail,
+  confirmationNote,
+} from '../../ui/prompts.ts';
 import { pc } from '../../ui/color.ts';
 import { basename } from 'path';
 import { formatList, kebabToTitle, shortenPath } from '../../ui/format.ts';
@@ -15,7 +22,7 @@ import {
 import { agents, isUniversalAgent, readsCanonicalGlobally } from '../../agents/definitions.ts';
 import type { Skill, AgentType } from '../../types.ts';
 import { getUpdateNotice } from '../update/notice.ts';
-import { EVE_AGENT_LABEL, targetDisplayName, targetKey, type InstallTarget } from './targets.ts';
+import { targetDisplayName, targetKey, type InstallTarget } from './targets.ts';
 import type { TargetInstallResult } from './pipeline.ts';
 import {
   addPathsToGitignore,
@@ -24,7 +31,7 @@ import {
   GITIGNORE_START_MARKER,
 } from '../../utils/gitignore.ts';
 
-/** An agent category directory (#1723) at a planned install path, with its nested skills. */
+/** Agent category dir (#1723) blocking an install path. */
 export interface CategoryConflict {
   path: string;
   skills: string[];
@@ -51,11 +58,7 @@ function formatLabeledLines(rows: LabeledLine[]): string[] {
   );
 }
 
-/**
- * Splits agents into universal and non-universal (symlinked) groups.
- * Returns display names for each group. On a global install an agent counts as
- * universal only if it reads the canonical directory; others get their own link.
- */
+/** Split agents into universal vs symlinked display groups (global requires canonical global read). */
 function splitAgentsByCanonical(
   agentList: AgentType[],
   isGlobal: boolean
@@ -71,22 +74,19 @@ function splitAgentsByCanonical(
   return { universal, symlinked };
 }
 
-export function formatEveInstallPromptMessage(skills: Skill[]): string {
+export function formatProjectExclusivePromptMessage(agent: AgentType, skills: Skill[]): string {
   const names = skills.map((skill) => pc.cyan(getSkillDisplayName(skill)));
   const formatted = formatList(names, 3);
   const subject =
     stripTerminalEscapes(formatted).length <= 80 ? formatted : `${skills.length} selected skills`;
-  return `Detected an eve project. Install ${subject} for your ${EVE_AGENT_LABEL} to use?`;
+  const config = agents[agent];
+  return (
+    config.projectExclusive?.formatInstallPrompt(subject) ??
+    `Detected a ${config.displayName} project. Install ${subject} for ${config.displayName}?`
+  );
 }
 
-/**
- * What installing each skill to each target would run into. Both maps are keyed
- * by skill name, then target key: whether a skill is already installed there
- * (it will be overwritten), and the category directory in the way, if any.
- *
- * Installing over a category directory (#1723) would delete its nested skills,
- * so the plan records the conflict and skips that target.
- */
+/** Pre-flight overwrite and category-dir conflict (#1723) checks per skill x target. */
 export async function checkInstallPlan(
   skillNames: string[],
   targets: InstallTarget[],
@@ -104,7 +104,7 @@ export async function checkInstallPlan(
 
       await Promise.all(
         targets.map(async (target) => {
-          const targetOpts = { global: isGlobal, eveSubagent: target.subagent };
+          const targetOpts = { global: isGlobal, subagent: target.subagent };
           const key = targetKey(target);
           overwritesForSkill.set(key, await isSkillInstalled(skillName, target.agent, targetOpts));
           try {
@@ -129,18 +129,16 @@ export function categoryConflictLine(targetName: string, conflict: CategoryConfl
   return `  ${pc.red('conflicts with category:')} ${targetName} ${pc.dim(`(${basename(conflict.path)}/ contains ${listed})`)}`;
 }
 
-/** After install: one warning (with the fix) per category directory that was skipped. */
 export function warnCategoryConflicts(conflictsBySkill: CategoryConflictMap): void {
   const allConflicts = [...conflictsBySkill.values()].flatMap((map) => [...map.values()]);
   if (allConflicts.length === 0) return;
-  logInfo();
+  if (!isInClackFlow()) logInfo();
   const uniqueByPath = new Map(allConflicts.map((conflict) => [conflict.path, conflict]));
   for (const conflict of uniqueByPath.values()) {
     warn(diagnostics.SKILLS_CATEGORY_DIR_CONFLICT(conflict));
   }
 }
 
-/** Builds summary lines showing universal vs symlinked agents and Eve subagents. */
 export function buildTargetSummaryLines(
   targets: InstallTarget[],
   installMode: InstallMode,
@@ -157,12 +155,6 @@ export function buildTargetSummaryLines(
   ]);
 }
 
-/**
- * Builds the path lines shown above the agent list in the installation summary.
- * Copy mode writes straight into each agent's own skills directory, while
- * symlink/link mode materializes at the canonical path. Shared paths collapse
- * to a single line.
- */
 export function buildSummaryPathLines(
   skillName: string,
   targets: InstallTarget[],
@@ -171,7 +163,7 @@ export function buildSummaryPathLines(
   cwd: string
 ): string[] {
   const pathLines = targets.map(({ agent, subagent }) => {
-    const pathOptions = { global: isGlobal, cwd, eveSubagent: subagent };
+    const pathOptions = { global: isGlobal, cwd, subagent };
     const destPath =
       installMode === 'copy'
         ? getInstallPath(skillName, agent, pathOptions)
@@ -236,10 +228,6 @@ export async function renderInstallSummary(
   return plan;
 }
 
-/**
- * Builds result lines for a copied skill: one line per distinct path, then the
- * agents skipped because their project directory doesn't exist.
- */
 export function buildCopyResultLines(
   skillName: string,
   results: Array<{ agent: string; path: string; skipReason?: string }>,
@@ -267,7 +255,6 @@ export function buildCopyResultLines(
   ];
 }
 
-/** Builds result lines from symlink installation results, splitting by universal vs symlinked. */
 export function buildResultLines(
   results: Array<{
     agent: string;
@@ -280,7 +267,6 @@ export function buildResultLines(
 ): string[] {
   const { universal, symlinked } = splitAgentsByCanonical(targetAgents, isGlobal);
 
-  // Track symlinked agents that succeeded vs fell back to copy, excluding skipped project dirs
   const symlinkedAgents = results
     .filter((r) => !r.symlinkFailed && !r.skipped && !universal.includes(r.agent))
     .map((r) => r.agent);
@@ -314,7 +300,7 @@ export interface SkillListEntry {
   label: string;
   description: string;
   extra?: string;
-  pluginName?: string;
+  pluginNames?: string[];
 }
 
 export function showSkillList(entries: SkillListEntry[], outroMessage: string): void {
@@ -343,11 +329,7 @@ export function showSkillList(entries: SkillListEntry[], outroMessage: string): 
   p.outro(outroMessage);
 }
 
-/**
- * Start checking whether the other skills in the scope being installed into
- * have upstream updates. It runs while the install does; the skills being
- * installed are left out because their lock entries are about to be rewritten.
- */
+/** Background update check for other locked skills while install runs. */
 export function startUpdateNotice(
   isGlobal: boolean,
   installingSkills: Array<{ name: string; installName?: string }>
@@ -365,15 +347,21 @@ export async function printUpdateNotice(pendingNotice: Promise<string | null>): 
   if (notice) p.log.info(notice);
 }
 
-/** Split items into titled plugin groups (sorted by plugin name) and the ungrouped rest. */
-export function groupByPlugin<T extends { pluginName?: string }>(
+export function groupByPlugin<T extends { pluginName?: string; pluginNames?: string[] }>(
   items: T[]
 ): { groups: Array<[string, T[]]>; ungrouped: T[] } {
   const grouped: Record<string, T[]> = {};
   const ungrouped: T[] = [];
   for (const item of items) {
-    if (item.pluginName) {
-      (grouped[item.pluginName] ??= []).push(item);
+    const names = item.pluginNames?.length
+      ? item.pluginNames
+      : item.pluginName
+        ? [item.pluginName]
+        : [];
+    if (names.length > 0) {
+      for (const pluginName of names) {
+        (grouped[pluginName] ??= []).push(item);
+      }
     } else {
       ungrouped.push(item);
     }
@@ -388,7 +376,6 @@ export function groupByPlugin<T extends { pluginName?: string }>(
   };
 }
 
-/** Render items under a bold header per plugin group; the ungrouped rest goes under "General". */
 export function pushByPlugin<T extends { pluginName?: string }>(
   lines: string[],
   items: T[],
@@ -407,7 +394,6 @@ export function pushByPlugin<T extends { pluginName?: string }>(
 
 export type InstallResultRow = Omit<TargetInstallResult, 'agentType'>;
 
-/** Print the "Installed N skills" note and any failures; failures set a non-zero exit code. */
 export function reportInstallResults(
   results: InstallResultRow[],
   targetAgents: AgentType[],
@@ -420,17 +406,14 @@ export function reportInstallResults(
   if (successful.length > 0) {
     const bySkill = Map.groupBy(successful, (result) => result.skill);
     const resultLines: string[] = [];
-    // One entry per skill (its first result) drives plugin grouping.
     const representativeResults = [...bySkill.values()].map((skillResults) => skillResults[0]!);
 
     pushByPlugin(resultLines, representativeResults, (entries) => {
       for (const firstResult of entries) {
         const skillResults = bySkill.get(firstResult.skill)!;
         if (firstResult.mode === 'copy') {
-          // Copy mode: show skill name and list all agent paths
           resultLines.push(...buildCopyResultLines(firstResult.skill, skillResults, cwd));
         } else {
-          // Symlink mode: show canonical path and universal/symlinked agents
           const displayPath = firstResult.canonicalPath
             ? shortenPath(firstResult.canonicalPath, cwd)
             : firstResult.skill;
@@ -445,7 +428,6 @@ export function reportInstallResults(
     const title = pc.green(`Installed ${bySkill.size} skill${bySkill.size !== 1 ? 's' : ''}`);
     p.note(resultLines.join('\n'), title);
 
-    // Show symlink failure warning (only for symlink mode)
     const symlinkFailures = successful.filter(
       (result) => result.mode === 'symlink' && result.symlinkFailed
     );
@@ -473,7 +455,6 @@ export function reportInstallResults(
   }
 }
 
-/** Print the pending update notice and the closing "Done!" line. */
 export async function printDone(updateNotice: Promise<string | null>): Promise<void> {
   await printUpdateNotice(updateNotice);
   logInfo();
@@ -503,6 +484,12 @@ export function logGitignoreResult(
     );
     return;
   }
+  if (result.status === 'unsafe') {
+    p.log.warn(
+      `Skipped updating ${pc.cyan('.gitignore')}: target is a symlink or not a regular file`
+    );
+    return;
+  }
   if (result.status !== 'created' && result.status !== 'updated') return;
 
   const summaryParts: string[] = [];
@@ -521,7 +508,6 @@ export function logGitignoreResult(
   p.log.info(`${verb} ${pc.cyan('.gitignore')}${suffix}`);
 }
 
-/** Add project-scoped installed paths to `.gitignore` when `skills add --gitignore` is used. */
 export async function applyAddGitignore(
   cwd: string,
   writtenPaths: readonly string[]

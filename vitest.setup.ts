@@ -18,6 +18,7 @@ process.env.USERPROFILE = home;
 for (const key of [
   'APPDATA',
   'LOCALAPPDATA',
+  'ASTRBOT_ROOT',
   'AUTOHAND_HOME',
   'CLAUDE_CONFIG_DIR',
   'CODEX_HOME',

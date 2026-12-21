@@ -49,14 +49,14 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
 
 ================================================================================
-Package: simple-git@4.0.2
+Package: simple-git@4.3.0
 License: MIT
 Repository: https://github.com/steveukx/git-js
 --------------------------------------------------------------------------------
 
 The MIT License (MIT)
 
-Copyright (c) 2025 Steve King
+Copyright (c) 2026 Steve King
 
 Permission is hereby granted, free of charge, to any person obtaining a copy of
 this software and associated documentation files (the "Software"), to deal in

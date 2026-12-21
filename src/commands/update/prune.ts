@@ -1,7 +1,11 @@
 import { lstatSync, readFileSync, readdirSync, type Stats } from 'fs';
 import { lstat, realpath } from 'fs/promises';
 import { dirname, isAbsolute, join, sep } from 'path';
-import { agents, getEveSubagents } from '../../agents/definitions.ts';
+import {
+  getAgentIds,
+  getAgentSkillsDirMap,
+  getAllSubagentSkillsDirs,
+} from '../../agents/definitions.ts';
 import {
   cloneRepo,
   cleanupTempDir,
@@ -10,11 +14,7 @@ import {
   isCommitSha,
   isGitPathMissing,
 } from '../../sources/git.ts';
-import {
-  getCanonicalPath,
-  getInstallPath,
-  getEveSubagentSkillsDir,
-} from '../../agents/installer.ts';
+import { getCanonicalPath, getInstallPath } from '../../agents/installer.ts';
 import {
   computeSkillFolderHash,
   readLocalLock,
@@ -46,7 +46,6 @@ function fileMode(stats: { mode: number }): number {
   return stats.mode & 0o7777;
 }
 
-/** Returns stats, `null` on ENOENT, or `undefined` when the path cannot be inspected. */
 function tryLstat(targetPath: string): Promise<Stats | null | undefined> {
   return lstat(targetPath).catch((error) =>
     (error as NodeJS.ErrnoException).code === 'ENOENT' ? null : undefined
@@ -57,7 +56,7 @@ function tryRealpath(targetPath: string): Promise<string | null> {
   return realpath(targetPath).catch(() => null);
 }
 
-/** Compare exact bytes and modes; lock hashes normalize or omit some content. */
+/** Compare raw bytes and file modes (lock hashes normalize line endings and omit some files). */
 function matchesInstalledCopy(referenceDir: string, installedDir: string): boolean {
   if (fileMode(lstatSync(referenceDir)) !== fileMode(lstatSync(installedDir))) return false;
   const sourceEntries = readdirSync(referenceDir, { withFileTypes: true }).filter(
@@ -114,7 +113,7 @@ async function inspectInstallPath(targetPath: string, folderName: string) {
   };
 }
 
-/** Verify every path removeCommand could delete against the original Git checkout. */
+/** Verify every path `removeCommand` would delete matches the original Git commit. */
 export async function pruneSkipReason(
   name: string,
   isGlobal: boolean,
@@ -173,20 +172,19 @@ export async function pruneSkipReason(
     const projectPaths = new Set<string>([canonicalPath]);
     const globalPaths = new Set<string>([getCanonicalPath(name, globalOptions)]);
 
-    for (const [id, agent] of Object.entries(agents) as Array<
-      [AgentType, (typeof agents)[AgentType]]
-    >) {
+    const projectSkillsDirs = getAgentSkillsDirMap(false, cwd);
+    const globalSkillsDirs = getAgentSkillsDirMap(true, cwd);
+    for (const id of getAgentIds()) {
       projectPaths.add(getInstallPath(name, id, { cwd }));
-      projectPaths.add(join(cwd, agent.skillsDir, folderName));
-      if (agent.globalSkillsDir) {
+      projectPaths.add(join(projectSkillsDirs.get(id)!, folderName));
+      const globalSkillsDir = globalSkillsDirs.get(id);
+      if (globalSkillsDir) {
         globalPaths.add(getInstallPath(name, id, globalOptions));
-        globalPaths.add(join(agent.globalSkillsDir, folderName));
+        globalPaths.add(join(globalSkillsDir, folderName));
       }
-      if (id === 'eve') {
-        for (const subagent of getEveSubagents(cwd)) {
-          projectPaths.add(join(getEveSubagentSkillsDir(subagent, cwd), folderName));
-        }
-      }
+    }
+    for (const { dir } of getAllSubagentSkillsDirs(cwd)) {
+      projectPaths.add(join(dir, folderName));
     }
 
     const resolvedGlobalPaths = new Set<string>();

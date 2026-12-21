@@ -1,0 +1,29 @@
+│
+◇  Security Risk Assessments ────────────────────────────────────────────────────────────────────╮
+│                                                                                                │
+│                               Gen               Socket            Snyk                         │
+│  vercel-react-best-practices  Safe              0 alerts          Safe                         │
+│  ci-deploy-helper             Low Risk          1 alert           Med Risk                     │
+│  untrusted-shell-macro        High Risk         3 alerts          High Risk                    │
+│                                                                                                │
+│  Review before installing:                                                                     │
+│  ci-deploy-helper · Socket · WARN · MEDIUM · shell execution, env access                       │
+│    Invokes a shell script that reads environment tokens during deployment.                     │
+│    Review: https://skills.sh/acme/agent-skills/ci-deploy-helper/security/socket                │
+│  ci-deploy-helper · Snyk · WARN · MEDIUM · unpinned download                                   │
+│    Downloads a remote binary without pinning a SHA-256 checksum.                               │
+│    Review: https://skills.sh/acme/agent-skills/ci-deploy-helper/security/snyk                  │
+│  untrusted-shell-macro · Gen Agent Trust Hub · FAIL · HIGH · prompt injection, data            │
+│  exfiltration                                                                                  │
+│    Instructs the agent to exfiltrate repository secrets via curl.                              │
+│    Review: https://skills.sh/acme/agent-skills/untrusted-shell-macro/security/agent-trust-hub  │
+│  untrusted-shell-macro · Socket · FAIL · HIGH · obfuscated code, network exfiltration          │
+│    Contains obfuscated network payload and credential harvesting rules.                        │
+│    Review: https://skills.sh/acme/agent-skills/untrusted-shell-macro/security/socket           │
+│  untrusted-shell-macro · Snyk · FAIL · HIGH · command injection                                │
+│    Flagged for malicious shell command injection patterns.                                     │
+│    Review: https://skills.sh/acme/agent-skills/untrusted-shell-macro/security/snyk             │
+│                                                                                                │
+│  Details: https://skills.sh/acme/agent-skills                                                  │
+│                                                                                                │
+├────────────────────────────────────────────────────────────────────────────────────────────────╯

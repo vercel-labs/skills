@@ -1,10 +1,10 @@
 import * as p from '@clack/prompts';
 import { pc } from '../ui/color.ts';
-import { agentDetectedNote } from '../ui/prompts.ts';
+import { agentDetectedNote, isInClackFlow, withClackWarnings } from '../ui/prompts.ts';
 import { existsSync } from 'fs';
 import { isDeepStrictEqual } from 'node:util';
 import { glob, lstat, readdir, readFile, readlink, realpath, rm } from 'fs/promises';
-import { basename, dirname, join, posix, relative, resolve, sep } from 'path';
+import { basename, dirname, join, normalize, posix, relative, resolve, sep } from 'path';
 import { shortenPath } from '../ui/format.ts';
 import { hasSkillMd, parseSkillMd } from '../skills/discovery.ts';
 import {
@@ -65,16 +65,13 @@ export interface SyncOptions {
   exclude?: string[];
   remote?: boolean;
   recursive?: boolean;
-  /** Fail instead of changing skills-lock.json. Defaults to isCI(). */
   frozenLockfile?: boolean;
-  /** Manage `.gitignore` entries for synced skills. Defaults to config or `'auto'`. */
   gitignore?: GitignoreMode;
   noTelemetry?: boolean;
   noConfig?: boolean;
   config?: SkillsConfig;
 }
 
-/** Every package the project declares; a missing one (e.g. an omitted optional) is skipped. */
 const DEPENDENCY_FIELDS = [
   'dependencies',
   'devDependencies',
@@ -85,11 +82,9 @@ const DEPENDENCY_FIELDS = [
 interface PackageSkill extends Skill {
   packageName: string;
   packageVersion?: string;
-  /** Path to SKILL.md relative to the package root, e.g. `skills/pdf/SKILL.md`. */
   skillPath: string;
-  /** Package whose `skills` field requested this skill (`.` for the project). */
   via?: string;
-  /** 0 for direct dependencies and the project's own `skills` field, +1 per `npm:` hop. */
+  /** 0 = direct dep or project `skills`; +1 per `npm:` hop. */
   depth: number;
 }
 
@@ -120,7 +115,6 @@ const toRelPosix = (cwd: string, targetPath: string): string =>
 const isUnderNodeModules = (filePath: string): boolean =>
   filePath.split(sep).includes('node_modules');
 
-/** Sync installed this skill: shipped by a package, or requested by a `skills` field. */
 const isOwnedBySync = (entry?: LocalSkillLockEntry): boolean =>
   entry?.sourceType === 'node_modules' || entry?.via !== undefined;
 
@@ -143,10 +137,7 @@ function recordPathDirFlag(byRelPath: Map<string, boolean>, relPath: string, isD
   }
 }
 
-/**
- * `<package>` matches every skill of a package, `<package>#<skill>` one of them.
- * Both parts are globs. Package names cannot contain `#`, so the split is unambiguous.
- */
+/** Match `<package>` or `<package>#<skill>` globs (npm package names never contain `#`). */
 function matchesSkillPatterns(
   skill: { name: string; packageName: string },
   patterns: string[]
@@ -172,11 +163,102 @@ function allowedByFilters(
   );
 }
 
-async function readPackageJson(dir: string): Promise<PackageJson | null> {
+class InvalidPackageJsonError extends Error {
+  constructor(reason: string) {
+    super(reason);
+  }
+}
+
+function isContainedIn(targetPath: string, basePath: string): boolean {
+  const normalizedBase = normalize(resolve(basePath));
+  const normalizedTarget = normalize(resolve(targetPath));
+  const prefix = normalizedBase.endsWith(sep) ? normalizedBase : normalizedBase + sep;
+  return normalizedTarget === normalizedBase || normalizedTarget.startsWith(prefix);
+}
+
+function parsePackageJson(raw: string): PackageJson {
+  let parsed: unknown;
   try {
-    return JSON.parse(await readFile(join(dir, 'package.json'), 'utf-8')) as PackageJson;
+    parsed = JSON.parse(raw);
   } catch {
+    throw new InvalidPackageJsonError('invalid JSON');
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new InvalidPackageJsonError('expected a JSON object');
+  }
+  return parsed as PackageJson;
+}
+
+async function readPackageJson(dir: string): Promise<PackageJson> {
+  return parsePackageJson(await readFile(join(dir, 'package.json'), 'utf-8'));
+}
+
+function safeManifestErrorReason(error: unknown): string {
+  if (error instanceof InvalidPackageJsonError) {
+    return error.message;
+  }
+  const code = (error as NodeJS.ErrnoException | null)?.code;
+  return typeof code === 'string' && code.length > 0
+    ? `could not read file (${code})`
+    : 'could not read file';
+}
+
+/**
+ * Read the manifest of a dependency or workspace package. A missing file means
+ * the package is not installed; one that exists but cannot be read or parsed is
+ * recorded in `invalid`, because what it ships is unknown rather than gone.
+ */
+async function readPackageJsonOrRecord(
+  dir: string,
+  invalid: Map<string, Diagnostic>
+): Promise<PackageJson | null> {
+  try {
+    return await readPackageJson(dir);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | null)?.code !== 'ENOENT') {
+      const path = join(dir, 'package.json');
+      invalid.set(
+        path,
+        diagnostics.SKILLS_INVALID_PACKAGE_JSON({ path, reason: safeManifestErrorReason(error) })
+      );
+    }
     return null;
+  }
+}
+
+async function readRootPackageJson(
+  cwd: string
+): Promise<{ pkg: PackageJson | null; error?: Diagnostic }> {
+  const manifestPath = join(cwd, 'package.json');
+  try {
+    await lstat(manifestPath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+      return { pkg: null };
+    }
+    return {
+      pkg: null,
+      error: diagnostics.SKILLS_INVALID_PACKAGE_JSON({
+        path: manifestPath,
+        reason: safeManifestErrorReason(error),
+      }),
+    };
+  }
+
+  try {
+    const [realBase, realManifest] = await Promise.all([realpath(cwd), realpath(manifestPath)]);
+    if (!isContainedIn(realManifest, realBase)) {
+      throw new InvalidPackageJsonError('symlink target is outside the project directory');
+    }
+    return { pkg: parsePackageJson(await readFile(realManifest, 'utf-8')) };
+  } catch (error) {
+    return {
+      pkg: null,
+      error: diagnostics.SKILLS_INVALID_PACKAGE_JSON({
+        path: manifestPath,
+        reason: safeManifestErrorReason(error),
+      }),
+    };
   }
 }
 
@@ -196,7 +278,6 @@ function remoteAllowsSkill(
   return request.declarers.some((packageName) => allowedByFilters({ name, packageName }, options));
 }
 
-/** Drop excluded packages before fetching; skill patterns are also applied after discovery. */
 function filterRemoteRequests(
   requests: FieldRemoteRequest[],
   options: SyncOptions
@@ -218,7 +299,6 @@ function filterRemoteRequests(
   });
 }
 
-/** `entry` was installed by sync for the remote `skills` entry `request`. */
 function isFromRequest(entry: LocalSkillLockEntry, request: FieldRemoteRequest): boolean {
   return (
     entry.via !== undefined &&
@@ -228,7 +308,6 @@ function isFromRequest(entry: LocalSkillLockEntry, request: FieldRemoteRequest):
 }
 
 function selectsLockedSkill(selected: string, name: string, entry: LocalSkillLockEntry): boolean {
-  // A renamed skill is requested by the name its source uses
   return (
     sanitizeName(selected) === sanitizeName(entry.skillName ?? name) ||
     selected === posix.basename(posix.dirname(entry.skillPath ?? ''))
@@ -256,10 +335,11 @@ function warnSkippedSkill(name: string, reason: string, packageName?: string): v
 async function discoverPackageSkills(
   pkgDir: string,
   packageName: string,
-  depth: number
+  depth: number,
+  invalid: Map<string, Diagnostic>
 ): Promise<PackageSkill[]> {
-  const pkg = await readPackageJson(pkgDir);
-  if (!pkg) return []; // not installed
+  const pkg = await readPackageJsonOrRecord(pkgDir, invalid);
+  if (!pkg) return []; // not installed, or unreadable and recorded in `invalid`
 
   const rootSkill = (await hasSkillMd(pkgDir))
     ? await parseSkillMd(join(pkgDir, 'SKILL.md'))
@@ -295,10 +375,7 @@ async function discoverPackageSkills(
   return discovered.filter((skill): skill is PackageSkill => skill !== null);
 }
 
-/**
- * Node's node_modules lookup from `from` (realpath, then walk up), so the
- * declaring package's own dependencies resolve in pnpm's isolated layout.
- */
+/** Walk up `node_modules` from `realpath(from)` to support pnpm's isolated layout. */
 function findInstalledPackage(from: string, packageName: string): string | undefined {
   for (let dir = from; ; dir = dirname(dir)) {
     const candidate = join(dir, 'node_modules', packageName);
@@ -307,7 +384,6 @@ function findInstalledPackage(from: string, packageName: string): string | undef
   }
 }
 
-/** Directories of the workspace packages declared in pnpm-workspace.yaml or package.json. */
 async function findWorkspacePackages(cwd: string, pkg: PackageJson): Promise<string[]> {
   const patterns = [
     ...(Array.isArray(pkg.workspaces) ? pkg.workspaces : (pkg.workspaces?.packages ?? [])),
@@ -338,15 +414,7 @@ async function findWorkspacePackages(cwd: string, pkg: PackageJson): Promise<str
   return [...dirs].sort();
 }
 
-/**
- * Find skills shipped by the project's direct dependencies, plus the skills
- * that `npm:` entries in `skills` fields point at. Fields are read from the
- * project and its direct dependencies, then from every `npm:` target in turn.
- *
- * Only packages listed in package.json are scanned, so a transitive package
- * reaches the agent only when a direct dependency names it, and the package
- * manager's version resolution decides which copy of a package is seen.
- */
+/** Discover skills in direct dependencies and transitive `npm:` targets declared in `package.json` `skills` fields. */
 async function discoverNodeModuleSkills(
   cwd: string,
   recursive: boolean
@@ -355,14 +423,20 @@ async function discoverNodeModuleSkills(
   remote: FieldRemoteRequest[];
   warnings: Diagnostic[];
   errors: Diagnostic[];
+  /** A manifest could not be read, so the skills found are not the full set. */
+  incomplete: boolean;
 }> {
   const warnings: Diagnostic[] = [];
   const errors: Diagnostic[] = [];
-  // Identical requests from several packages are deduplicated into one
+  const invalidManifests = new Map<string, Diagnostic>();
   const remoteByKey = new Map<string, FieldRemoteRequest>();
 
-  const rootPkg = await readPackageJson(cwd);
-  if (!rootPkg) return { skills: [], remote: [], warnings, errors };
+  const rootManifest = await readRootPackageJson(cwd);
+  if (!rootManifest.pkg) {
+    if (rootManifest.error) errors.push(rootManifest.error);
+    return { skills: [], remote: [], warnings, errors, incomplete: false };
+  }
+  const rootPkg = rootManifest.pkg;
 
   const skills: PackageSkill[] = [];
   const seenSkillPaths = new Set<string>();
@@ -376,11 +450,10 @@ async function discoverNodeModuleSkills(
     }
   };
 
-  // The project, then with --recursive each workspace package, one level further away
   const projects = [{ name: '.', dir: cwd, pkg: rootPkg, depth: 0 }];
   if (recursive) {
     for (const dir of await findWorkspacePackages(cwd, rootPkg)) {
-      const workspacePkg = await readPackageJson(dir);
+      const workspacePkg = await readPackageJsonOrRecord(dir, invalidManifests);
       if (workspacePkg) {
         projects.push({
           name: workspacePkg.name ?? toRelPosix(cwd, dir),
@@ -392,7 +465,6 @@ async function discoverNodeModuleSkills(
     }
   }
 
-  // `depth` is what this declarer's npm: targets get
   const declarers: Array<{ name: string; dir: string; depth: number }> = [];
   for (const project of projects) {
     const depNames = DEPENDENCY_FIELDS.flatMap((field) =>
@@ -403,7 +475,9 @@ async function discoverNodeModuleSkills(
       return dir ? [{ name, dir }] : [];
     });
     const shipped = await Promise.all(
-      installedPackages.map((pkg) => discoverPackageSkills(pkg.dir, pkg.name, project.depth))
+      installedPackages.map((pkg) =>
+        discoverPackageSkills(pkg.dir, pkg.name, project.depth, invalidManifests)
+      )
     );
     await addUniqueSkills(shipped.flat());
     declarers.push({ name: project.name, dir: project.dir, depth: project.depth });
@@ -418,12 +492,15 @@ async function discoverNodeModuleSkills(
     if (!realDir || visitedDeclarers.has(realDir)) continue;
     visitedDeclarers.add(realDir);
 
-    // The project's own field must be valid; a dependency's only produces warnings
+    // Project `skills` field errors fail; dependency field errors only warn.
     const problems = declarer.name === '.' ? errors : warnings;
-    const field = (await readPackageJson(realDir))?.skills;
+    const pkg =
+      declarer.name === '.'
+        ? rootPkg
+        : await readPackageJsonOrRecord(declarer.dir, invalidManifests);
+    const field = pkg?.skills;
     if (field === undefined) continue;
     if (!Array.isArray(field)) {
-      // A dependency may use the key for something else
       if (problems === errors) errors.push(diagnostics.SKILLS_PACKAGE_SKILLS_NOT_ARRAY());
       continue;
     }
@@ -453,7 +530,12 @@ async function discoverNodeModuleSkills(
         );
         continue;
       }
-      const found = await discoverPackageSkills(targetDir, request.package, declarer.depth);
+      const found = await discoverPackageSkills(
+        targetDir,
+        request.package,
+        declarer.depth,
+        invalidManifests
+      );
       const matching = found.filter(
         (skill) =>
           request.skills.length === 0 ||
@@ -465,7 +547,14 @@ async function discoverNodeModuleSkills(
     }
   }
 
-  return { skills, remote: [...remoteByKey.values()], warnings, errors };
+  warnings.push(...invalidManifests.values());
+  return {
+    skills,
+    remote: [...remoteByKey.values()],
+    warnings,
+    errors,
+    incomplete: invalidManifests.size > 0,
+  };
 }
 
 async function matchesSyncHash(destPath: string, entry?: LocalSkillLockEntry): Promise<boolean> {
@@ -474,13 +563,7 @@ async function matchesSyncHash(destPath: string, entry?: LocalSkillLockEntry): P
   return hash !== undefined && (hash === entry.computedHash || hash === entry.eveHash);
 }
 
-/**
- * Why `dest` must not be touched, or null when it is free or already ours.
- * Sync owns a symlink whose target is in node_modules or is the canonical dir,
- * and a real directory whose lock entry sync wrote. Non-ASCII folder names
- * were previously mapped to `unnamed-skill`, so verify the directory hash
- * before treating an existing non-ASCII directory as sync-owned.
- */
+/** Return why `dest` is foreign, or `null` if sync owns it. Verifies hash for non-ASCII dirs (formerly `unnamed-skill`). */
 async function foreignDestReason(
   destPath: string,
   canonicalDir: string,
@@ -501,12 +584,7 @@ async function foreignDestReason(
   return `${shortenPath(destPath, cwd)} already exists and was not installed by sync`;
 }
 
-/**
- * Whether prune must keep the real directory `dest` although sync owns the name.
- * Agent dirs outside a dot-directory (OpenClaw's `skills`, `data/skills`,
- * `agent/skills`) are ordinary repo folders, so only an unmodified copy of what
- * sync installed is removed there, as `skills remove` does (#1771).
- */
+/** Keep non-dot agent dirs (`skills`, `data/skills`, `agent/skills`) unless unmodified from what sync wrote (#1771). */
 async function isUnmanagedRepoDir(
   destPath: string,
   cwd: string,
@@ -537,12 +615,7 @@ function findLockEntry(
   return matching.find((entry) => !isOwnedBySync(entry)) ?? matching[0];
 }
 
-/**
- * Apply confirmed cleanup to destinations sync owns (when `apply` is true), or
- * collect exact relative POSIX paths that cleanup would remove without deleting
- * files or emitting warnings (when `apply` is false, for `--dry-run` `.gitignore` preview).
- * Returns stale names skipped because their lock entry changed while waiting.
- */
+/** Delete stale sync-owned paths (or preview relative POSIX paths when `apply` is false); returns names skipped due to concurrent lock edits. */
 async function processStaleSkills(
   cwd: string,
   staleSkills: StaleSkill[],
@@ -558,7 +631,7 @@ async function processStaleSkills(
 
   for (const { name, lockKey } of staleSkills) {
     const entry = lockKey ? lock.skills[lockKey] : undefined;
-    // The skill may have been replaced while this run was waiting for confirmation.
+    // Skip if the lock entry changed while awaiting confirmation.
     if (
       apply &&
       !isDeepStrictEqual(lockEntriesForSkill(currentLock, name), lockEntriesForSkill(lock, name))
@@ -587,8 +660,7 @@ async function processStaleSkills(
     if (apply) {
       if (lockKey) {
         delete lock.skills[lockKey];
-        // Remove under the file lock: `lock` was read before sync started, so
-        // writing it back would drop entries other processes added since.
+        // Remove under file lock so concurrent lock additions are not overwritten.
         await removeSkillFromLocalLock(lockKey, cwd);
       }
       p.log.info(`Removed ${pc.cyan(name)} ${pc.dim('(no longer provided by a dependency)')}`);
@@ -598,11 +670,7 @@ async function processStaleSkills(
   return { paths, skipped };
 }
 
-/**
- * Why sync must not install `name`, or null: a skill installed with
- * `skills add` is never shadowed, and a destination sync does not own is
- * never replaced.
- */
+/** Return reason to skip `name` (never shadow `skills add` or foreign paths), or `null`. */
 async function blockedReason(
   name: string,
   agentList: AgentType[],
@@ -618,7 +686,6 @@ async function blockedReason(
   return null;
 }
 
-/** Under --frozen-lockfile, report `changes` and mark the run failed; true when there were any. */
 function failOnFrozenLock(changes: string[]): boolean {
   if (changes.length === 0) return false;
   p.log.error(frozenLockfileError(changes));
@@ -627,36 +694,28 @@ function failOnFrozenLock(changes: string[]): boolean {
 }
 
 export async function runSync(_args: string[], options: SyncOptions = {}): Promise<void> {
+  if (!isInClackFlow()) return withClackWarnings(() => runSync(_args, options));
   const cwd = process.cwd();
   const canonicalPathFor = (name: string) => getCanonicalPath(name, { cwd });
   const installPathFor = (name: string, agent: AgentType) => getInstallPath(name, agent, { cwd });
 
-  // Auto-enable non-interactive mode when running inside an AI agent
   const agentResult = await detectAgent();
-  if (agentResult.isAgent) {
-    options.yes = true;
-    const detectedType = !options.agent?.length ? getAgentType(agentResult.agent.name) : null;
-    if (detectedType) {
-      options.agent = [...new Set([detectedType, ...getUniversalAgents()])];
-    }
-  }
-
   console.log();
   if (agentResult.isAgent) {
+    options.yes = true;
     agentDetectedNote(agentResult.agent.name, 'installing');
   } else {
     p.intro(pc.bgCyan(pc.black(' skills sync ')));
   }
 
-  // 1. Discover skills from node_modules
   const spinner = p.spinner();
   spinner.start('Scanning node_modules for skills…');
   const discovery = await discoverNodeModuleSkills(cwd, options.recursive ?? false);
 
   if (discovery.errors.length > 0) {
-    spinner.stop(pc.red('Invalid skills field'));
+    spinner.stop(pc.red('Could not discover skills from package.json'));
     for (const error of discovery.errors) p.log.error(formatError(error));
-    p.outro(pc.red('Fix the "skills" field in package.json and run sync again.'));
+    p.outro(pc.red('Fix the package.json error and run sync again.'));
     process.exitCode = 1;
     return;
   }
@@ -743,11 +802,9 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
     }
   };
 
-  // Find skills that sync installed earlier and nothing provides anymore.
-  // A name is a candidate when its lock entry comes from node_modules, or from a
-  // remote `skills` entry no longer requested, or when its canonical dir links into node_modules.
+  // Collect stale sync-managed skills (removed node_modules or unrequested remote entries); skip if discovery was incomplete.
   let staleSkills: StaleSkill[] = [];
-  if (options.cleanup !== false) {
+  if (options.cleanup !== false && !discovery.incomplete) {
     const activeDiscoveredNames = new Set(
       discoveredSkills.map((skill) => sanitizeName(skill.name))
     );
@@ -760,7 +817,6 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
         (request) =>
           requestsLockedSkill(request, key, entry) && remoteAllowsSkill(request, key, options)
       );
-      // --no-remote leaves remote skills alone, both installing and removing
       const keepRemote =
         entry.sourceType !== 'node_modules' && (options.remote === false || stillRequested);
       if (isOwnedBySync(entry) && !keepRemote) {
@@ -785,20 +841,26 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
     if (frozen && failOnFrozenLock(staleReasons)) return;
   }
 
-  /** Every skill `request` asks for is in the lock and on disk; `skills update` refreshes them. */
-  const isRemoteAlreadyInstalled = (request: FieldRemoteRequest): boolean => {
+  const remoteRequests = (options.remote === false ? [] : filteredRemote).flatMap((request) => {
     const matching = Object.entries(localLock.skills).filter(
-      ([name, entry]) => isFromRequest(entry, request) && existsSync(canonicalPathFor(name))
+      ([name, entry]) =>
+        requestsLockedSkill(request, name, entry) && remoteAllowsSkill(request, name, options)
     );
-    const installedNames = matching.map(([name, entry]) => sanitizeName(entry.skillName ?? name));
-    return request.skills.length === 0
-      ? installedNames.length > 0
-      : request.skills.every((name) => installedNames.includes(sanitizeName(name)));
-  };
+    const byCache = Map.groupBy(matching, ([name]) =>
+      existsSync(join(canonicalPathFor(name), 'SKILL.md'))
+    );
+    const installed = byCache.get(true);
+    if (!installed) return [request];
 
-  const remoteRequests = (options.remote === false ? [] : filteredRemote).filter(
-    (request) => !isRemoteAlreadyInstalled(request)
-  );
+    // A whole-repo declaration can be partially cached. Fetch just the missing skills.
+    const missing = request.skills.length
+      ? request.skills.filter(
+          (selector) =>
+            !installed.some(([name, entry]) => selectsLockedSkill(selector, name, entry))
+        )
+      : (byCache.get(false) ?? []).map(([name, entry]) => entry.skillName ?? name);
+    return missing.length ? [{ ...request, skills: missing }] : [];
+  });
 
   const cachedRemoteSkills: Array<{ skill: Skill; source: string }> = [];
   if (options.remote !== false) {
@@ -806,9 +868,7 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
     for (const [name, entry] of Object.entries(localLock.skills)) {
       const matchesCachedRemote = filteredRemote.some(
         (request) =>
-          !remoteRequests.includes(request) &&
-          requestsLockedSkill(request, name, entry) &&
-          remoteAllowsSkill(request, name, options)
+          requestsLockedSkill(request, name, entry) && remoteAllowsSkill(request, name, options)
       );
       if (shippedNames.has(sanitizeName(name)) || !matchesCachedRemote) continue;
       const skill = await parseSkillMd(join(canonicalPathFor(name), 'SKILL.md'));
@@ -824,23 +884,30 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
     return;
   }
 
-  // Show discovered skills
   for (const skill of discoveredSkills) {
     p.log.info(`${pc.cyan(skill.name)} ${pc.dim(`from ${skill.packageName}`)}`);
     if (skill.description) p.log.message(pc.dim(`  ${skill.description}`));
   }
 
-  // 2. Select agents
   let targetAgents: AgentType[];
   const universalAgents = getUniversalAgents();
   const agentsConfig = options.config?.agents;
   const filterAllowed = <T extends string>(list: T[]): T[] =>
     agentsConfig ? list.filter((agent) => isAgentAllowed(agent, agentsConfig)) : list;
+  const detectedType =
+    agentResult.isAgent && !options.agent?.length ? getAgentType(agentResult.agent.name) : null;
   const requestedAgents =
     options.agent ?? (agentsConfig?.default?.length ? [...agentsConfig.default] : undefined);
 
   if (!hasCandidates) {
     targetAgents = [];
+  } else if (detectedType) {
+    targetAgents = filterAllowed([...new Set([detectedType, ...universalAgents])]);
+    if (targetAgents.length === 0) {
+      p.log.error(formatError(diagnostics.SKILLS_NO_TARGET_AGENTS()));
+      process.exitCode = 1;
+      return;
+    }
   } else if (requestedAgents?.includes('*')) {
     targetAgents = filterAllowed(Object.keys(agents) as AgentType[]);
     p.log.info(`Installing to all ${targetAgents.length} agents`);
@@ -860,10 +927,8 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
       targetAgents = filterAllowed(universalAgents);
       p.log.info('Installing to universal agents');
     } else if (installedAgents.length === 1 || options.yes) {
-      // Ensure universal agents are included
       targetAgents = [...new Set([...installedAgents, ...filterAllowed(universalAgents)])];
     } else {
-      // No detected agents: offer all; several: offer the detected ones
       const nonUniversal = filterAllowed(getNonUniversalAgents());
       const selectableAgents = nonUniversal.filter(
         (agent) => installedAgents.length === 0 || installedAgents.includes(agent)
@@ -881,11 +946,7 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
     }
   }
 
-  // 3. Resolve conflicts for shipped skills, in order:
-  //   1. a skill from a direct dependency wins over one from a transitive package
-  //   2. two packages at the same depth shipping the same skill name install neither
-  //   3. blockedReason: never shadow `skills add`, never replace what sync does not own
-  // A shipped skill replaces one that a remote `skills` entry installed.
+  // Conflict order: direct dep > transitive; same-depth collision installs neither; never shadow `skills add` or foreign paths.
   const lockBySanitizedName = new Map(
     Object.entries(localLock.skills).map(([key, entry]) => [sanitizeName(key), entry])
   );
@@ -893,7 +954,6 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
   for (const [name, allForName] of Map.groupBy(discoveredSkills, (skill) =>
     sanitizeName(skill.name)
   )) {
-    // A direct dependency (or the project's own field) wins over a transitive package
     const minDepth = Math.min(...allForName.map((skill) => skill.depth));
     const winners = allForName.filter((skill) => skill.depth === minDepth);
     for (const shadowed of allForName.filter((skill) => skill.depth !== minDepth)) {
@@ -959,7 +1019,6 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
     return;
   }
 
-  // 4. Build summary
   const useCopyMode = options.copy
     ? true
     : options.symlink
@@ -1004,7 +1063,7 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
     for (const skill of toInstall) {
       plannedSkillNames.add(sanitizeName(skill.name));
       for (const agent of targetAgents) {
-        const agentMode = agent === 'eve' ? 'copy' : mode;
+        const agentMode = agents[agent].transformSkillMd ? 'copy' : mode;
         if (agentMode !== 'copy') await recordPlannedDest(canonicalPathFor(skill.name), false);
         if (!shouldSkipProjectAgentDir(agent, false, cwd, agentMode === 'copy')) {
           await recordPlannedDest(installPathFor(skill.name, agent), agentMode === 'copy');
@@ -1049,8 +1108,7 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
     return;
   }
 
-  // Re-read the lock after confirmation and cleanup so entries changed while
-  // waiting for confirmation are respected during installation.
+  // Re-read lock after confirmation/cleanup to pick up concurrent edits.
   localLock = await readLocalLock(cwd);
   const filterUnblocked = async <T>(
     items: T[],
@@ -1081,7 +1139,6 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
     skill.packageName,
   ]);
 
-  // 5. Install skills (always project-scoped)
   spinner.start('Syncing skills…');
 
   const results: Array<{
@@ -1111,7 +1168,7 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
     });
   };
 
-  // Group agents sharing the same base dir so concurrent installs never race on the same path.
+  // Serialize agents sharing a base dir to prevent concurrent path races.
   const runAgentsByBaseDir = async (
     agentList: AgentType[],
     runForAgent: (agent: AgentType) => Promise<void>
@@ -1147,31 +1204,31 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
 
   await Promise.all(
     activeToInstall.map(async (skill) => {
-      const nonEveAgents = targetAgents.filter((agent) => agent !== 'eve');
-      const hasEve = targetAgents.includes('eve');
+      const transformAgents = targetAgents.filter((agent) =>
+        Boolean(agents[agent].transformSkillMd)
+      );
+      const standardAgents = targetAgents.filter((agent) => !agents[agent].transformSkillMd);
       const tasks: Promise<void>[] = [];
 
-      if (hasEve) {
-        // Eve rewrites SKILL.md frontmatter on install, which a link cannot do
+      // Agents that rewrite SKILL.md require copies instead of symlinks.
+      for (const agent of transformAgents) {
         tasks.push(
-          installSkillForAgent(skill, 'eve', {
+          installSkillForAgent(skill, agent, {
             global: false,
             cwd,
             mode: 'copy',
             createMissingAgentRoot: true,
-          }).then((result) => recordInstallResult(skill.name, skill.packageName, 'eve', result))
+          }).then((result) => recordInstallResult(skill.name, skill.packageName, agent, result))
         );
       }
 
-      if (nonEveAgents.length > 0) {
+      if (standardAgents.length > 0) {
         const installBucketed = (agentList: AgentType[], canonicalAlreadyPrepared: boolean) =>
           runAgentsByBaseDir(agentList, async (agent) => {
             const result = await installSkillForAgent(skill, agent, {
               global: false,
               cwd,
               mode,
-              // A copy has no shared .agents/skills copy to fall back on, so sync
-              // keeps creating the agent's directory for it.
               createMissingAgentRoot: mode === 'copy',
               canonicalAlreadyPrepared,
             });
@@ -1179,15 +1236,14 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
           });
 
         if (mode === 'copy') {
-          tasks.push(installBucketed(nonEveAgents, false));
+          tasks.push(installBucketed(standardAgents, false));
         } else {
-          // Prepare the shared canonical link/copy once, then link remaining agents in parallel.
           tasks.push(
             (async () => {
               let prepared = false;
-              let remainingStart = nonEveAgents.length;
-              for (let i = 0; i < nonEveAgents.length; i++) {
-                const agent = nonEveAgents[i]!;
+              let remainingStart = standardAgents.length;
+              for (let i = 0; i < standardAgents.length; i++) {
+                const agent = standardAgents[i]!;
                 const result = await installSkillForAgent(skill, agent, {
                   global: false,
                   cwd,
@@ -1205,8 +1261,8 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
                   break;
                 }
               }
-              if (prepared && remainingStart < nonEveAgents.length) {
-                await installBucketed(nonEveAgents.slice(remainingStart), true);
+              if (prepared && remainingStart < standardAgents.length) {
+                await installBucketed(standardAgents.slice(remainingStart), true);
               }
             })()
           );
@@ -1223,7 +1279,6 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
   const failed = results.filter((result) => !result.success);
   const successfulSkillNames = new Set(successful.map((result) => result.skill));
 
-  // 6. Update local lock file
   if (!frozen) {
     const skillsToLock = activeToInstall.filter((skill) => successfulSkillNames.has(skill.name));
     if (skillsToLock.length > 0) {
@@ -1264,11 +1319,12 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
     }
   }
 
-  // 7. Install skills that remote `skills` entries request
   const claimedSkillNames = new Set(discoveredSkills.map((skill) => sanitizeName(skill.name)));
   const remoteFetches = remoteRequests.flatMap((request) => {
     const lockEntries = frozen
-      ? Object.entries(localLock.skills).filter(([, entry]) => isFromRequest(entry, request))
+      ? Object.entries(localLock.skills).filter(([name, entry]) =>
+          requestsLockedSkill(request, name, entry)
+        )
       : [];
     const allLocked =
       lockEntries.length > 0 &&
@@ -1298,7 +1354,6 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
         const baseName = sanitizeName(found.name);
         if (!remoteAllowsSkill(request, baseName, options)) continue;
 
-        // A skill this request installed before under another name keeps that name
         const renamedMatch = Object.entries(localLock.skills).find(
           ([, entry]) =>
             entry.skillName !== undefined &&
@@ -1333,7 +1388,7 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
     const outcome = await pipeline.installFromSource(fetchedRemoteSources[index]!, {
       skills: toFetch.skills,
       agents: targetAgents,
-      via: request.via,
+      resolveVia: () => request.via,
       ...(frozen && { frozenLock: localLock }),
       select,
     });
@@ -1352,13 +1407,11 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
     if (outcome.failed.length > 0) process.exitCode = 1;
   }
 
-  // 8. Reconcile .gitignore for vendored skills
   await syncGitignore({
     dryRun: false,
     extraActiveSkills: [...successfulSkillNames, ...remoteInstalledNames],
   });
 
-  // 9. Display results
   console.log();
   if (successful.length > 0) {
     const bySkill = Map.groupBy(successful, (result) => result.skill);
@@ -1383,7 +1436,6 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
     }
   }
 
-  // Track telemetry
   track({
     event: 'experimental_sync',
     skillCount: String(activeToInstall.length + activeCachedToInstall.length),
@@ -1425,8 +1477,7 @@ const SYNC_OPTIONS = {
 } as const;
 
 export function parseSyncOptions(args: string[]): { options: SyncOptions } {
-  // Allow bare `--gitignore` (without a value) as shorthand for `--gitignore=always`,
-  // and track the order of `--gitignore` / `--no-gitignore` so the last flag wins.
+  // Map bare `--gitignore` to `--gitignore=always`; last gitignore flag wins.
   const normalizedArgs: string[] = [];
   let lastGitignoreFlag: 'gitignore' | 'no-gitignore' | undefined;
   let afterTerminator = false;

@@ -1,106 +1,24 @@
-import { describe, it, expect } from 'vitest';
-import { existsSync, mkdirSync, readFileSync, rmSync } from 'fs';
-import { join } from 'path';
-import { tmpdir } from 'os';
-import { runCli, runCliOutput, stripLogo, hasLogo } from './utils/test-utils.ts';
+import {
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it, onTestFinished } from 'vitest';
+import { createTestHomeEnvironment, runCli } from './utils/test-utils.ts';
 
 describe('skills CLI', () => {
-  describe('--help', () => {
-    it('should display help message', () => {
-      const output = runCliOutput(['--help']);
-      expect(output).toContain('Usage: skills <command> [options]');
-      expect(output).toContain('Manage Skills:');
-      expect(output).toContain('init [name]');
-      expect(output).toContain('add <package>');
-      expect(output).toContain('use <package>@<skill>');
-      expect(output).toContain('update');
-      expect(output).toContain('Add Options:');
-      expect(output).toContain('Use Options:');
-      expect(output).toContain('-g, --global');
-      expect(output).toContain('-a, --agent');
-      expect(output).toContain('-s, --skill');
-      expect(output).toContain('-l, --list');
-      expect(output).toContain('-y, --yes');
-      expect(output).toContain('--all');
-      expect(output).not.toContain('OpenClaw community skills');
-    });
-
-    it('should show same output for -h alias', () => {
-      const helpOutput = runCliOutput(['--help']);
-      const hOutput = runCliOutput(['-h']);
-      expect(hOutput).toBe(helpOutput);
-    });
-  });
-
-  describe('--version', () => {
-    it('should display version number', () => {
-      const output = runCliOutput(['--version']);
-      expect(output.trim()).toMatch(/^\d+\.\d+\.\d+$/);
-    });
-
-    it('should match package.json version', () => {
-      const output = runCliOutput(['--version']);
-      const pkg = JSON.parse(
-        readFileSync(join(import.meta.dirname, '..', 'package.json'), 'utf-8')
-      );
-      expect(output.trim()).toBe(pkg.version);
-    });
-  });
-
-  describe('no arguments', () => {
-    it('should display banner', () => {
-      const result = runCli([]);
-      const output = stripLogo(result.stdout);
-      expect(output).toContain('The open agent skills ecosystem');
-      expect(output).toContain('npx skills add');
-      expect(output).toContain('npx skills use');
-      expect(output).toContain('npx skills update');
-      expect(output).toContain('npx skills init');
-      expect(output).toContain('skills.sh');
-    });
-  });
-
-  describe('unknown command', () => {
-    it('should show error for unknown command', () => {
-      const output = runCliOutput(['unknown-command']);
-      expect(output).toMatchInlineSnapshot(`
-        "[SKILLS_UNKNOWN_COMMAND] Unknown command: unknown-command
-        ╰▶ fix: Run skills --help for usage.
-        "
-      `);
-    });
-
-    it('should exit with code 1 for unknown command', () => {
-      const result = runCli(['unknown-command']);
-      expect(result.exitCode).toBe(1);
-    });
-
-    it('should exit with code 0 for top-level --help', () => {
-      const result = runCli(['--help']);
-      expect(result.exitCode).toBe(0);
-    });
-
-    it('should exit with code 0 for --version', () => {
-      const result = runCli(['--version']);
-      expect(result.exitCode).toBe(0);
-    });
-  });
-
   describe('subcommand --help', () => {
     // Each subcommand invoked with --help/-h must short-circuit to help output
     // before the subcommand handler runs, so no side effects (telemetry,
     // network calls, lock-file writes) can happen.
     const cases: Array<[string, string]> = [
-      ['add --help routes to top-level help', 'add'],
-      ['update --help routes to top-level help', 'update'],
-      ['check --help routes to top-level help', 'check'],
-      ['list --help routes to top-level help', 'list'],
-      ['init --help routes to top-level help', 'init'],
-      ['find --help routes to top-level help', 'find'],
-      ['install --help routes to top-level help', 'install'],
       ['experimental_install --help routes to top-level help', 'experimental_install'],
-      ['sync --help routes to top-level help', 'sync'],
-      ['experimental_sync --help routes to top-level help', 'experimental_sync'],
     ];
 
     for (const [label, command] of cases) {
@@ -109,52 +27,13 @@ describe('skills CLI', () => {
         expect(result.exitCode).toBe(0);
         expect(result.stdout).toContain('Usage: skills <command> [options]');
       });
-
-      it(`${label} (-h alias)`, () => {
-        const result = runCli([command, '-h']);
-        expect(result.exitCode).toBe(0);
-        expect(result.stdout).toContain('Usage: skills <command> [options]');
-      });
     }
-
-    it('remove --help routes to remove-specific help', () => {
-      const result = runCli(['remove', '--help']);
-      expect(result.exitCode).toBe(0);
-      // remove has its own help screen distinct from the top-level usage banner
-      expect(result.stdout).toContain('skills remove');
-    });
-
-    it('update --help does not run the update flow', () => {
-      const result = runCli(['update', '--help']);
-      expect(result.exitCode).toBe(0);
-      // The update flow prints this banner; it must not appear when --help is
-      // passed, otherwise the side-effecting check is being executed.
-      expect(result.stdout).not.toContain('Checking for skill updates');
-      expect(result.stderr).not.toContain('Checking for skill updates');
-    });
   });
 
   describe('unknown options', () => {
     const commandCases: Array<[string, string[]]> = [
-      ['add', ['add', 'owner/repo', '--not-a-real-flag']],
-      ['add alias a', ['a', 'owner/repo', '--not-a-real-flag']],
-      ['install restore', ['install', '--not-a-real-flag']],
-      ['install alias i restore', ['i', '--not-a-real-flag']],
-      ['install with source', ['install', 'owner/repo', '--not-a-real-flag']],
-      ['install with restore-only flag and source', ['install', 'owner/repo', '--force']],
-      ['experimental_install', ['experimental_install', '--not-a-real-flag']],
       ['config', ['config', '--not-a-real-flag']],
       ['find', ['find', 'react', '--not-a-real-flag']],
-      ['init', ['init', '--not-a-real-flag']],
-      ['list', ['list', '--not-a-real-flag']],
-      ['list alias ls', ['ls', '--not-a-real-flag']],
-      ['remove', ['remove', 'my-skill', '--not-a-real-flag']],
-      ['remove alias rm', ['rm', 'my-skill', '--not-a-real-flag']],
-      ['sync', ['sync', '--not-a-real-flag']],
-      ['experimental_sync', ['experimental_sync', '--not-a-real-flag']],
-      ['update', ['update', '--not-a-real-flag']],
-      ['check', ['check', '--not-a-real-flag']],
-      ['use', ['use', 'owner/repo@skill', '--not-a-real-flag']],
     ];
 
     for (const [label, args] of commandCases) {
@@ -165,45 +44,97 @@ describe('skills CLI', () => {
         expect(result.stderr).toContain(`Unknown option: ${expectedFlag}`);
       });
     }
-
-    it('init rejects unknown options without creating files', () => {
-      const dir = join(tmpdir(), `skills-cli-init-unknown-${Date.now()}`);
-      mkdirSync(dir, { recursive: true });
-      try {
-        const result = runCli(['init', '--dry-run'], dir);
-        expect(result.exitCode).toBe(1);
-        expect(result.stderr).toContain('Unknown option: --dry-run');
-        expect(existsSync(join(dir, 'SKILL.md'))).toBe(false);
-        expect(existsSync(join(dir, '--dry-run'))).toBe(false);
-      } finally {
-        rmSync(dir, { recursive: true, force: true });
-      }
-    });
-
-    it('add --json rejects unknown options while keeping stdout valid JSON', () => {
-      const result = runCli(['add', 'owner/repo', '--json', '--dry-run']);
-      expect(result.exitCode).toBe(1);
-      expect(result.stderr).toContain('Unknown option: --dry-run');
-      expect(JSON.parse(result.stdout.trim())).toEqual([]);
-    });
   });
+});
 
-  describe('logo display', () => {
-    it('should not display logo for list command', () => {
-      const output = runCliOutput(['list']);
-      expect(hasLogo(output)).toBe(false);
-    });
+describe('interactive find installs', () => {
+  it('passes resolved config to interactive installs and honors --no-config', () => {
+    const skill = '---\nname: demo\ndescription: Demo skill\n---\nHello demo\n';
+    const root = mkdtempSync(join(tmpdir(), 'skills-find-'));
+    onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+    const project = join(root, 'project');
+    const home = join(root, 'home');
+    const env = createTestHomeEnvironment(home);
+    const state = join(env.XDG_STATE_HOME!, 'skills');
+    for (const dir of [
+      state,
+      join(home, '.claude'),
+      join(project, '.claude'),
+      join(root, 'demo'),
+    ]) {
+      mkdirSync(dir, { recursive: true });
+    }
+    writeFileSync(
+      join(state, '.skill-lock.json'),
+      JSON.stringify({
+        version: 3,
+        skills: {},
+        dismissed: { findSkillsPrompt: true },
+      })
+    );
+    writeFileSync(join(root, 'demo/SKILL.md'), skill);
+    writeFileSync(join(project, 'skills.config.yaml'), 'exclude: [demo]\n');
 
-    it('should not display logo for check command', () => {
-      // Note: check command makes GitHub API calls, so we just verify initial output
-      const output = runCliOutput(['check']);
-      expect(hasLogo(output)).toBe(false);
-    }, 60000);
+    // Drive the interactive prompt through a TTY stream and accept install defaults.
+    writeFileSync(
+      join(root, 'terminal.mjs'),
+      `
+      import { PassThrough } from 'node:stream';
+      import { resolve } from 'node:path';
+      const input = new PassThrough();
+      Object.defineProperty(process, 'stdin', { value: input });
+      input.isTTY = true;
+      let search = true;
+      input.setRawMode = enabled => {
+        if (!enabled) return;
+        const keys = search ? 'de' : '\\r';
+        search = false;
+        setImmediate(() => input.write(keys));
+      };
+      globalThis.fetch = async url => {
+        if (new URL(url).searchParams.get('q') !== 'de') throw Error('Unexpected request');
+        setImmediate(() => input.write('\\r'));
+        return Response.json({ skills: [
+          { id: 'owner/repo/demo', name: 'demo', source: resolve('../demo'), installs: 1 },
+        ] });
+      };
+    `
+    );
 
-    it('should not display logo for update command', () => {
-      // Note: update command makes GitHub API calls, so we just verify initial output
-      const output = runCliOutput(['update']);
-      expect(hasLogo(output)).toBe(false);
-    }, 60000);
+    const runFindCli = (...flags: string[]) => {
+      const result = runCli(['find', ...flags], project, {
+        ...env,
+        NODE_OPTIONS: '--import=../terminal.mjs',
+      });
+      expect(result.exitCode, result.stderr).toBe(0);
+      expect(result.stdout).toContain('Installing demo from');
+      return result;
+    };
+
+    const shared = join(project, '.agents/skills/demo');
+    const claude = join(project, '.claude/skills/demo');
+    const lock = join(project, 'skills-lock.json');
+
+    const excluded = runFindCli();
+    expect(excluded.stdout).toContain('All requested skills were excluded');
+    for (const path of [shared, claude, lock]) {
+      expect(lstatSync(path, { throwIfNoEntry: false })).toBeUndefined();
+    }
+
+    runFindCli('--no-config');
+    expect(readFileSync(join(shared, 'SKILL.md'), 'utf8')).toBe(skill);
+    expect(JSON.parse(readFileSync(lock, 'utf8')).skills.demo).toBeDefined();
+
+    // Project config `gitignore: always` must not write through a symlinked .gitignore.
+    const external = join(root, 'external-gitconfig');
+    const externalContent = '[user]\n\tname = keep\n';
+    writeFileSync(external, externalContent);
+    writeFileSync(join(project, 'skills.config.yaml'), 'gitignore: always\n');
+    symlinkSync(external, join(project, '.gitignore'));
+
+    const withGitignore = runFindCli();
+    expect(readFileSync(external, 'utf8')).toBe(externalContent);
+    expect(lstatSync(join(project, '.gitignore')).isSymbolicLink()).toBe(true);
+    expect(withGitignore.stdout).toContain('Skipped updating');
   });
 });

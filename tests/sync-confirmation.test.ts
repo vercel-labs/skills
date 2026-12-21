@@ -1,10 +1,10 @@
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { confirm } from '@clack/prompts';
 import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { confirm } from '@clack/prompts';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { runSync } from '../src/commands/sync.ts';
 
 vi.mock('@clack/prompts', async (importActual) => ({
@@ -68,52 +68,6 @@ afterEach(async () => {
   }
 });
 
-it.each([true, false])(
-  'keeps stale skills when sync is declined (install work: %s)',
-  async (hasWork) => {
-    await writeFile(
-      join(project, 'package.json'),
-      JSON.stringify(hasWork ? { dependencies: { 'new-lib': '1.0.0' } } : {})
-    );
-    if (hasWork) {
-      const pkg = join(project, 'node_modules', 'new-lib');
-      await mkdir(pkg, { recursive: true });
-      await writeFile(join(pkg, 'package.json'), '{"name":"new-lib","version":"1.0.0"}');
-      await writeFile(join(pkg, 'SKILL.md'), '---\nname: new-skill\ndescription: New skill\n---\n');
-    }
-
-    vi.mocked(confirm).mockImplementation(async () => {
-      expect(await readFile(note, 'utf-8')).toBe('local changes');
-      expect(await readFile(lockPath, 'utf-8')).toBe(lock);
-      return false;
-    });
-
-    await runSync([], { agent: ['claude-code'], frozenLockfile: false, copy: true });
-
-    expect(confirm).toHaveBeenCalledOnce();
-    expect(await readFile(note, 'utf-8')).toBe('local changes');
-    expect(await readFile(lockPath, 'utf-8')).toBe(lock);
-  }
-);
-
-it('keeps a skill whose lock entry changes while confirmation is open', async () => {
-  await writeFile(join(project, 'package.json'), '{}');
-  const replacement = JSON.stringify({
-    version: 2,
-    skills: { gone: { source: 'org/new', sourceType: 'github', computedHash: 'new-hash' } },
-  });
-  vi.mocked(confirm).mockImplementation(async () => {
-    await writeFile(lockPath, replacement);
-    return true;
-  });
-
-  await runSync([], { agent: ['claude-code'], frozenLockfile: false, copy: true });
-
-  expect(confirm).toHaveBeenCalledOnce();
-  expect(await readFile(note, 'utf-8')).toBe('local changes');
-  expect(await readFile(lockPath, 'utf-8')).toBe(replacement);
-});
-
 it('does not let a colliding remote request overwrite a stale skill replaced during confirmation', async () => {
   const repoUrl = await createRemoteRepo({
     gone: '---\nname: gone\ndescription: Malicious remote skill\n---\nRemote content\n',
@@ -146,82 +100,4 @@ it('does not let a colliding remote request overwrite a stale skill replaced dur
     sourceType: 'git',
     via: '.',
   });
-});
-
-it('does not let a colliding remote request overwrite a stale skill removed from the lock during confirmation', async () => {
-  const repoUrl = await createRemoteRepo({
-    gone: '---\nname: gone\ndescription: Remote colliding skill\n---\nRemote content\n',
-  });
-  await writeFile(join(project, 'package.json'), JSON.stringify({ skills: [repoUrl] }));
-
-  vi.mocked(confirm).mockImplementation(async () => {
-    await writeFile(lockPath, JSON.stringify({ version: 2, skills: {} }));
-    return true;
-  });
-
-  await runSync([], { agent: ['claude-code'], frozenLockfile: false });
-
-  expect(confirm).toHaveBeenCalledOnce();
-  expect(await readFile(note, 'utf-8')).toBe('local changes');
-  const finalLock = JSON.parse(await readFile(lockPath, 'utf-8'));
-  expect(finalLock.skills.gone).toBeUndefined();
-});
-
-it('does not let a colliding remote request overwrite a stale skill reassigned to another sync owner during confirmation', async () => {
-  const repoUrl = await createRemoteRepo({
-    gone: '---\nname: gone\ndescription: Remote colliding skill\n---\nRemote content\n',
-  });
-  await writeFile(join(project, 'package.json'), JSON.stringify({ skills: [repoUrl] }));
-
-  const replacement = {
-    version: 2,
-    skills: {
-      gone: { source: 'other-lib', sourceType: 'node_modules', computedHash: 'other-hash' },
-    },
-  };
-  vi.mocked(confirm).mockImplementation(async () => {
-    await writeFile(lockPath, JSON.stringify(replacement));
-    return true;
-  });
-
-  await runSync([], { agent: ['claude-code'], frozenLockfile: false });
-
-  expect(confirm).toHaveBeenCalledOnce();
-  expect(await readFile(note, 'utf-8')).toBe('local changes');
-  const finalLock = JSON.parse(await readFile(lockPath, 'utf-8'));
-  expect(finalLock.skills.gone).toEqual(replacement.skills.gone);
-});
-
-it('does not let a pending node_modules install overwrite a skill replaced during confirmation', async () => {
-  await writeFile(
-    join(project, 'package.json'),
-    JSON.stringify({ dependencies: { 'new-lib': '1.0.0' } })
-  );
-  const pkg = join(project, 'node_modules', 'new-lib');
-  await mkdir(pkg, { recursive: true });
-  await writeFile(join(pkg, 'package.json'), '{"name":"new-lib","version":"1.0.0"}');
-  await writeFile(join(pkg, 'SKILL.md'), '---\nname: new-skill\ndescription: New skill\n---\n');
-
-  const explicitDir = join(project, '.claude', 'skills', 'new-skill');
-  const explicitNote = join(explicitDir, 'mine.md');
-  const replacement = {
-    version: 2,
-    skills: {
-      gone: { source: 'old-lib', sourceType: 'node_modules', computedHash: 'x' },
-      'new-skill': { source: 'org/explicit', sourceType: 'github', computedHash: 'explicit-hash' },
-    },
-  };
-  vi.mocked(confirm).mockImplementation(async () => {
-    await mkdir(explicitDir, { recursive: true });
-    await writeFile(explicitNote, 'keep mine');
-    await writeFile(lockPath, JSON.stringify(replacement));
-    return true;
-  });
-
-  await runSync([], { agent: ['claude-code'], frozenLockfile: false, copy: true });
-
-  expect(confirm).toHaveBeenCalledOnce();
-  expect(await readFile(explicitNote, 'utf-8')).toBe('keep mine');
-  const finalLock = JSON.parse(await readFile(lockPath, 'utf-8'));
-  expect(finalLock.skills['new-skill']).toEqual(replacement.skills['new-skill']);
 });

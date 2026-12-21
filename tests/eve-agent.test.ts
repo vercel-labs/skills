@@ -2,10 +2,13 @@ import { describe, expect, it } from 'vitest';
 import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { detectInstalledAgents, getEveSubagents } from '../src/agents/definitions.ts';
+import {
+  detectInstalledAgents,
+  getEveSubagents,
+  getEveSubagentSkillsDir,
+} from '../src/agents/definitions.ts';
 import {
   getAgentBaseDir,
-  getEveSubagentSkillsDir,
   installBlobSkillForAgent,
   installSkillForAgent,
   isSkillInstalled,
@@ -169,7 +172,7 @@ describe('Eve subagents', () => {
       const result = await installSkillForAgent(
         { name: 'subagent-skill', description: 'subagent-skill skill', path: skillDir },
         'eve',
-        { cwd: projectDir, mode: 'copy', global: false, eveSubagent: 'research' }
+        { cwd: projectDir, mode: 'copy', global: false, subagent: 'research' }
       );
 
       expect(result.success).toBe(true);
@@ -205,7 +208,7 @@ describe('Eve subagents', () => {
           ],
         },
         'eve',
-        { cwd: projectDir, mode: 'copy', global: false, eveSubagent: 'research' }
+        { cwd: projectDir, mode: 'copy', global: false, subagent: 'research' }
       );
 
       expect(result.success).toBe(true);
@@ -224,11 +227,11 @@ describe('Eve subagents', () => {
       await installSkillForAgent(
         { name: 'present', description: 'present skill', path: skillDir },
         'eve',
-        { cwd: projectDir, mode: 'copy', global: false, eveSubagent: 'research' }
+        { cwd: projectDir, mode: 'copy', global: false, subagent: 'research' }
       );
 
       await expect(
-        isSkillInstalled('present', 'eve', { cwd: projectDir, eveSubagent: 'research' })
+        isSkillInstalled('present', 'eve', { cwd: projectDir, subagent: 'research' })
       ).resolves.toBe(true);
       // Not installed at the root agent.
       await expect(isSkillInstalled('present', 'eve', { cwd: projectDir })).resolves.toBe(false);

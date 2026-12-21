@@ -69,6 +69,12 @@
       "default": false,
       "description": "Include skills marked metadata.internal."
     },
+    "exclude": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "default": [],
+      "description": "Skill names or glob patterns to skip when installing."
+    },
     "duplicates": {
       "type": "string",
       "enum": ["first", "error"],
@@ -80,6 +86,19 @@
       "enum": ["follow", "reject"],
       "default": "follow",
       "description": "Handling of symlinks inside a skill folder."
+    },
+    "git": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Git clone settings (global config only; ignored in local skills.config.yaml).",
+      "properties": {
+        "submodules": {
+          "type": "string",
+          "enum": ["same-host", "all"],
+          "default": "same-host",
+          "description": "Which Git submodules to initialize when cloning a repository ('same-host' or 'all')."
+        }
+      }
     },
     "agents": {
       "type": "object",
@@ -100,6 +119,28 @@
           "type": "array",
           "items": { "type": "string", "minLength": 1 },
           "description": "Default target agent IDs when none are specified."
+        }
+      }
+    },
+    "wellKnown": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Well-known discovery endpoint settings.",
+      "properties": {
+        "maxIndexSize": {
+          "oneOf": [
+            {
+              "type": "string",
+              "pattern": "^\\s*(?:\\d+|\\d+(?:\\.\\d+)?\\s*[kKmMgG][iI]?[bB]|\\d+\\s*[bB])\\s*$"
+            },
+            {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 67108864
+            }
+          ],
+          "default": "1MiB",
+          "description": "Maximum well-known index.json size (units B, KB, KiB, MB, MiB, GB, GiB, or positive integer bytes, up to 64MiB)."
         }
       }
     }
