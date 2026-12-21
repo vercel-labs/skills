@@ -16,10 +16,12 @@ import { kebabToTitle } from '../../ui/format.ts';
 import { existsSync } from 'fs';
 import {
   getOwnerRepo,
+  hasGitHubRootFragmentRef,
   lookupGitHubRepo,
   parseAddSource,
   withCanonicalGitHubRepo,
 } from '../../sources/parser.ts';
+import { isMissingRefError } from '../../sources/git.ts';
 import { searchMultiselect } from '../../ui/search-multiselect.ts';
 import type { Diagnostic } from 'nostics';
 import { diagnostics, formatError, gitCloneDiagnostics } from '../../diagnostics.ts';
@@ -771,21 +773,32 @@ export async function runAdd(args: string[], inputOptions: AddOptions = {}): Pro
     await promptForFindSkills(options, targetAgents);
   } catch (error) {
     const isCloneError = gitCloneDiagnostics.is(error);
+    const fragmentHint =
+      diagnostics.SKILLS_GIT_CLONE_FAILED.is(error) &&
+      isMissingRefError(error.message) &&
+      source &&
+      hasGitHubRootFragmentRef(source)
+        ? 'The URL fragment was treated as a Git ref. If you copied a README link, remove the #... part.'
+        : '';
     if (isCloneError) {
       p.log.error(pc.red('Failed to clone repository'));
-      diagnosticDetail(
-        formatError(error)
-          .split('\n')
-          .map((line) => pc.dim(line))
-          .join('\n')
-      );
+      const detailLines = formatError(error)
+        .split('\n')
+        .map((line) => pc.dim(line));
+      if (fragmentHint) detailLines.push(pc.dim(fragmentHint));
+      diagnosticDetail(detailLines.join('\n'));
     } else {
       p.log.error(error instanceof Error ? formatError(error) : 'Unknown error occurred');
     }
     showNonInteractiveTip();
     p.outro(pc.red('Installation failed'));
     const fallbackMessage = error instanceof Error ? error.message : 'Unknown error occurred';
-    exitJson(1, isCloneError ? `Failed to clone repository\n${error.message}` : fallbackMessage);
+    exitJson(
+      1,
+      isCloneError
+        ? `Failed to clone repository\n${error.message}${fragmentHint ? `\n${fragmentHint}` : ''}`
+        : fallbackMessage
+    );
   } finally {
     if (jsonMode) process.removeListener('exit', emitJson);
     restoreStdout();
