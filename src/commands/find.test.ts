@@ -304,6 +304,46 @@ describe('searchSkills', () => {
     ]);
   });
 
+  it('prints reusable add arguments for mixed repository and well-known results', async () => {
+    const url = 'https://registry.example/catalog';
+    stubSearch({
+      test: [
+        skill('demo', 4),
+        { id: 'test', source: url, name: 'test', installs: 2 },
+        {
+          id: 'vercel.com/deploy-to-vercel',
+          source: 'vercel.com',
+          name: 'deploy-to-vercel',
+          installs: 1,
+        },
+        { id: 'review', source: `${url}#overview`, name: 'Review %20', installs: 1 },
+      ],
+    });
+    vi.stubEnv('DISABLE_TELEMETRY', '1');
+    vi.stubEnv('SKILLS_API_URL', 'https://skills.sh');
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+    await runFind(['test']);
+
+    const output = stripVTControlCharacters(log.mock.calls.flat().join('\n'));
+    const args = Array.from(output.matchAll(/^(\S+) \d+ installs?$/gm), (match) => match[1]!);
+    expect(args).toEqual([
+      'owner/repo@demo',
+      'https://registry.example/catalog#@test',
+      'https://vercel.com#@deploy-to-vercel',
+      'https://registry.example/catalog#@Review%20%2520',
+    ]);
+    expect(args.map(parser.parseAddSource)).toMatchObject([
+      { skillFilter: 'demo' },
+      { type: 'well-known', url, skillFilter: 'test' },
+      { type: 'well-known', url: 'https://vercel.com', skillFilter: 'deploy-to-vercel' },
+      { type: 'well-known', url, skillFilter: 'Review %20' },
+    ]);
+    expect(output).toContain('Install with npx skills add <source>');
+    expect(output).toContain('└ https://skills.sh/owner/repo/demo');
+    expect(output).toContain('└ https://skills.sh/test');
+  });
+
   it('uses the repository portion of the slug when a search result has no source', async () => {
     stubSearch({ 'webapp-testing': [{ ...skill('webapp-testing'), source: '' }] });
     vi.stubEnv('DISABLE_TELEMETRY', '1');
