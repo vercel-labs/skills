@@ -400,6 +400,57 @@ describe('install', () => {
       expect(lock.skills.secret).toEqual(initialLock.skills.secret);
     });
 
+    it.skipIf(process.platform === 'win32')(
+      'strips terminal escape sequences from relocated skill notices while preserving raw paths',
+      async () => {
+        const repoDir = join(testDir, 'reloc-escape-repo');
+        const maliciousDir = 'new-\x1b]0;pwned\x07\x1b[2Jdir';
+        const rawRelocatedPath = `skills/${maliciousDir}/SKILL.md`;
+        writeSkill(join(repoDir, 'skills', maliciousDir), 'moved');
+
+        writeFileSync(
+          join(testDir, 'skills-lock.json'),
+          JSON.stringify({
+            version: 2,
+            skills: {
+              moved: {
+                source: 'acme/skills',
+                sourceType: 'github',
+                skillPath: 'skills/old-moved/SKILL.md',
+                computedHash: 'old-moved',
+              },
+            },
+          })
+        );
+        vi.mocked(git.cloneRepo).mockResolvedValue(repoDir);
+        const chunks: string[] = [];
+        const stdoutSpy = vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
+          chunks.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf-8'));
+          return true;
+        });
+
+        try {
+          await runInstallFromLock(['--agent', 'universal', '--no-frozen-lockfile']);
+        } finally {
+          stdoutSpy.mockRestore();
+        }
+
+        expect(process.exitCode).toBeUndefined();
+        expect(installed('moved')).toBe(true);
+
+        const rawOutput = chunks.join('');
+        expect(rawOutput).toContain('moved to');
+        expect(rawOutput).toContain('skills/new-dir/SKILL.md');
+        expect(rawOutput).not.toContain('pwned');
+        expect(rawOutput).not.toContain('\x1b]0;');
+        expect(rawOutput).not.toContain('\x1b[2J');
+        expect(rawOutput).not.toContain('\x07');
+
+        const lock = JSON.parse(readFileSync(join(testDir, 'skills-lock.json'), 'utf-8'));
+        expect(lock.skills.moved.skillPath).toBe(rawRelocatedPath);
+      }
+    );
+
     it('restores well-known skills in one fetch and isolates missing entries', async () => {
       const makeWellKnown = (name: string): WellKnownSkill => ({
         name,

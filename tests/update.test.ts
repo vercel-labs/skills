@@ -8,6 +8,7 @@ import * as add from '../src/commands/add/pipeline.ts';
 import * as addTargets from '../src/commands/add/targets.ts';
 import * as remove from '../src/commands/remove.ts';
 import {
+  checkAndPromptForDeletions,
   MAX_TREE_TIP_CANDIDATES,
   parseUpdateOptions,
   promptDeletions,
@@ -1002,6 +1003,39 @@ describe('Update Cleanup Unit Tests', () => {
       await promptDeletions('https://skills.example.com', ['skill-b'], false, { yes: true });
       const output = stripAnsi(logSpy.mock.calls.flat().join('\n'));
       expect(output).not.toContain('--prune');
+      logSpy.mockRestore();
+    });
+
+    it('sanitizes terminal escape sequences in ambiguous and deleted skill notices', async () => {
+      const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+      await checkAndPromptForDeletions(
+        'owner/\x1b]0;pwned-src\x07\x1b[2Jrepo',
+        ['gone-\x1b]0;pwned-del\x07\x1b[2Jskill', 'dup-\x1b]0;pwned-dup\x07\x1b[2Jskill'],
+        {
+          'gone-\x1b]0;pwned-del\x07\x1b[2Jskill': { skillPath: 'skills/gone/SKILL.md' },
+          'dup-\x1b]0;pwned-dup\x07\x1b[2Jskill': {
+            skillPath: 'skills/old-dup/SKILL.md',
+            skillName: 'dup',
+          },
+        },
+        false,
+        { yes: true },
+        [
+          { name: 'dup', skillPath: 'skills/dup-a/SKILL.md' },
+          { name: 'dup', skillPath: 'skills/dup-b/SKILL.md' },
+        ]
+      );
+      const rawOutput = logSpy.mock.calls.flat().join('\n');
+      expect(rawOutput).not.toContain('pwned-src');
+      expect(rawOutput).not.toContain('pwned-del');
+      expect(rawOutput).not.toContain('pwned-dup');
+      expect(rawOutput).not.toContain('\x1b]0;');
+      expect(rawOutput).not.toContain('\x1b[2J');
+      expect(rawOutput).not.toContain('\x07');
+      const output = stripAnsi(rawOutput);
+      expect(output).toContain('owner/repo');
+      expect(output).toContain('gone-skill');
+      expect(output).toContain('dup-skill');
       logSpy.mockRestore();
     });
 
