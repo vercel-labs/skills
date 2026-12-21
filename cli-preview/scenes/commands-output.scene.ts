@@ -34,6 +34,25 @@ export const commandOutputScenes: readonly PreviewScene[] = [
       }),
   },
   {
+    id: 'commands/find-failed',
+    group: 'commands',
+    title: 'skills find (Search unavailable)',
+    description: 'A failed search request must not look like an empty result.',
+    columns: 100,
+    render: () =>
+      withIsolatedWorkspace(async () => {
+        const originalFetch = globalThis.fetch;
+        const exitCode = process.exitCode;
+        globalThis.fetch = async () => new Response(null, { status: 503 });
+        try {
+          return await captureConsole(() => runFind(['testing']));
+        } finally {
+          globalThis.fetch = originalFetch;
+          process.exitCode = exitCode;
+        }
+      }),
+  },
+  {
     id: 'commands/find-source-fallback',
     group: 'commands',
     title: 'skills find (Source fallback)',
