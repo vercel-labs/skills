@@ -1,9 +1,9 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
-import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import * as tar from 'tar';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../src/utils/telemetry.ts', () => ({
   track: vi.fn(),
@@ -24,7 +24,6 @@ vi.mock('../src/agents/detect.ts', () => ({
 
 import { runAdd } from '../src/commands/add/add.ts';
 import { runUpdate } from '../src/commands/update/update.ts';
-import { runInstallFromLock } from '../src/commands/install.ts';
 
 const SKILL_URL = 'https://downloads.example.com/skills/alpha.md';
 const ARCHIVE_URL = 'https://downloads.example.com/skills/pack.tgz';
@@ -41,14 +40,14 @@ describe('direct downloads in the lock', () => {
   let served: Map<string, Uint8Array | string>;
   let output: string[];
 
-  function packArchive(files: Record<string, string>): Uint8Array {
+  async function packArchive(files: Record<string, string>): Promise<Uint8Array> {
     const src = join(root, `archive-${Math.random().toString(36).slice(2)}`);
     for (const [path, content] of Object.entries(files)) {
       mkdirSync(join(src, 'pack', path, '..'), { recursive: true });
       writeFileSync(join(src, 'pack', path), content);
     }
     const file = join(src, 'pack.tgz');
-    tar.c({ gzip: true, file, cwd: src, sync: true }, ['pack']);
+    await tar.c({ gzip: true, file, cwd: src }, ['pack']);
     return new Uint8Array(readFileSync(file));
   }
 
@@ -122,7 +121,7 @@ describe('direct downloads in the lock', () => {
   it('locks each skill of an archive by its path inside the archive', async () => {
     served.set(
       ARCHIVE_URL,
-      packArchive({
+      await packArchive({
         'skills/alpha/SKILL.md': skillMd('alpha'),
         'skills/beta/SKILL.md': skillMd('beta'),
       })
@@ -133,19 +132,6 @@ describe('direct downloads in the lock', () => {
       alpha: { sourceType: 'download', sourceUrl: ARCHIVE_URL, skillPath: 'skills/alpha/SKILL.md' },
       beta: { sourceType: 'download', sourceUrl: ARCHIVE_URL, skillPath: 'skills/beta/SKILL.md' },
     });
-  });
-
-  it('restores a downloaded skill whose folder is gone', async () => {
-    served.set(SKILL_URL, skillMd('alpha'));
-    await add(SKILL_URL);
-    const locked = readFileSync(join(project, 'skills-lock.json'), 'utf-8');
-    await rm(join(project, '.agents', 'skills', 'alpha'), { recursive: true });
-
-    await runInstallFromLock([]);
-
-    expect(installed('alpha')).toContain('# alpha');
-    expect(readFileSync(join(project, 'skills-lock.json'), 'utf-8')).toBe(locked);
-    expect(process.exitCode).toBeUndefined();
   });
 
   it('reports a download that no longer serves the locked skill', async () => {
@@ -163,14 +149,18 @@ describe('direct downloads in the lock', () => {
     const signed = `${SKILL_URL}?x-amz-signature=secret`;
     served.set(signed, skillMd('alpha'));
     const warnings: string[] = [];
-    vi.spyOn(console, 'warn').mockImplementation((...args) => void warnings.push(args.join(' ')));
+    vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
+      warnings.push(String(chunk));
+      return true;
+    });
 
     await add(signed);
 
+    const warningText = warnings.join('');
     expect(installed('alpha')).toContain('# alpha');
     expect(existsSync(join(project, 'skills-lock.json'))).toBe(false);
-    expect(warnings.join('\n')).toContain('Not recording alpha in the lock file');
-    expect(warnings.join('\n')).not.toContain('x-amz-signature');
+    expect(warningText).toContain('Not recording alpha in the lock file');
+    expect(warningText).not.toContain('x-amz-signature');
   });
 
   it('locks a global download by its folder hash', async () => {

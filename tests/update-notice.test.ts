@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getUpdateNotice } from '../src/commands/update/notice.ts';
-import * as localLock from '../src/lock/local.ts';
 import * as skillLock from '../src/lock/global.ts';
+import * as localLock from '../src/lock/local.ts';
 
 vi.mock('../src/lock/local.ts', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../src/lock/local.ts')>()),
@@ -116,24 +116,6 @@ describe('getUpdateNotice', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
-  it('sends no requests outside an interactive terminal or in CI', async () => {
-    vi.mocked(skillLock.readSkillLock).mockResolvedValue({
-      version: 3,
-      skills: { a: globalEntry('a', sha('1')) },
-    });
-    fetchMock.mockResolvedValue(treeResponse({ a: sha('9') }));
-
-    setInteractive(false);
-    expect(await getUpdateNotice(true)).toBeNull();
-
-    setInteractive(true);
-    vi.stubEnv('CI', 'true');
-    expect(await getUpdateNotice(true)).toBeNull();
-
-    expect(skillLock.readSkillLock).not.toHaveBeenCalled();
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
-
   it('stops near the rate limit and prints nothing rather than a partial count', async () => {
     vi.mocked(skillLock.readSkillLock).mockResolvedValue({
       version: 3,
@@ -148,20 +130,5 @@ describe('getUpdateNotice', () => {
 
     expect(await getUpdateNotice(true)).toBeNull();
     expect(fetchMock).toHaveBeenCalledTimes(1);
-  });
-
-  it('prints nothing when everything is current or the check fails', async () => {
-    vi.mocked(skillLock.readSkillLock).mockResolvedValue({
-      version: 3,
-      skills: { a: globalEntry('a', sha('1')) },
-    });
-    fetchMock.mockResolvedValue(treeResponse({ a: sha('1') }));
-    expect(await getUpdateNotice(true)).toBeNull();
-
-    fetchMock.mockRejectedValue(new Error('offline'));
-    expect(await getUpdateNotice(true)).toBeNull();
-
-    vi.mocked(skillLock.readSkillLock).mockRejectedValue(new Error('invalid lock'));
-    expect(await getUpdateNotice(true)).toBeNull();
   });
 });

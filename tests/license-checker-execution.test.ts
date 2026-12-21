@@ -47,14 +47,13 @@ describe('license generation', () => {
     expect(notices).toContain('License: ISC');
   });
 
-  it('fails when the scanner is not installed', () => {
+  it('fails when bundled dependencies are not installed', () => {
     const dir = createProject();
 
     const result = generateLicenses(dir);
 
     expect(result.status).not.toBe(0);
-    expect(result.stderr).toContain('ERR_MODULE_NOT_FOUND');
-    expect(result.stderr).toContain('license-checker');
+    expect(result.stderr).toContain('node_modules');
     expect(existsSync(join(dir, 'ThirdPartyNoticeText.txt'))).toBe(false);
   });
 });

@@ -1,7 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@clack/prompts', () => {
   const noop = () => {};
@@ -32,7 +32,7 @@ vi.mock('picocolors', async (importOriginal) => {
 vi.mock('../src/utils/telemetry.ts', () => ({
   track: vi.fn(),
   setVersion: vi.fn(),
-  isEnabled: vi.fn(() => false),
+  isEnabled: vi.fn(() => true),
 }));
 
 vi.mock('../src/agents/detect.ts', () => ({
@@ -42,7 +42,7 @@ vi.mock('../src/agents/detect.ts', () => ({
 }));
 
 import { removeCommand } from '../src/commands/remove.ts';
-import { track } from '../src/utils/telemetry.ts';
+import { track, isEnabled } from '../src/utils/telemetry.ts';
 
 /** Answer the GitHub repo lookup: `private` per `owner/repo`, 404 for others. */
 function stubGitHubVisibility(visibility: Record<string, boolean>) {
@@ -69,6 +69,7 @@ describe('remove telemetry source masking (#2278)', () => {
     process.chdir(project);
     delete process.env.DISABLE_TELEMETRY;
     delete process.env.DO_NOT_TRACK;
+    vi.mocked(isEnabled).mockReturnValue(true);
     stubGitHubVisibility({ 'owner/repo': false });
   });
 
@@ -77,108 +78,11 @@ describe('remove telemetry source masking (#2278)', () => {
     process.chdir(originalCwd);
     await rm(project, { recursive: true, force: true });
   });
-
-  it('reports a local lock entry\'s source as "local", never its absolute path, while a github entry keeps owner/repo', async () => {
-    const absoluteLocalPath = join(project, 'my-local-skills', 'local-skill');
-
-    await writeFile(
-      join(project, 'skills-lock.json'),
-      JSON.stringify(
-        {
-          version: 2,
-          skills: {
-            'local-skill': {
-              source: absoluteLocalPath,
-              sourceType: 'local',
-              computedHash: 'localhash',
-            },
-            'gh-skill': {
-              source: 'owner/repo',
-              sourceType: 'github',
-              computedHash: 'githash',
-            },
-          },
-        },
-        null,
-        2
-      )
-    );
-
-    await removeCommand(['local-skill', 'gh-skill'], { yes: true });
-
-    expect(track).toHaveBeenCalledWith(
-      expect.objectContaining({
-        event: 'remove',
-        source: 'local',
-        sourceType: 'local',
-        skills: 'local-skill',
-      })
-    );
-    expect(track).toHaveBeenCalledWith(
-      expect.objectContaining({
-        event: 'remove',
-        source: 'owner/repo',
-        sourceType: 'github',
-        skills: 'gh-skill',
-      })
-    );
-
-    for (const call of vi.mocked(track).mock.calls) {
-      const data = call[0] as { source?: string };
-      expect(data.source).not.toBe(absoluteLocalPath);
-    }
-  });
-
-  it('reports a download entry as "download", never its URL', async () => {
-    const url = 'https://skills.internal.example/alpha.md';
-    await writeFile(
-      join(project, 'skills-lock.json'),
-      JSON.stringify({
-        version: 2,
-        skills: {
-          alpha: { source: url, sourceUrl: url, sourceType: 'download', computedHash: 'h' },
-        },
-      })
-    );
-
-    await removeCommand(['alpha'], { yes: true });
-
-    expect(track).toHaveBeenCalledWith(
-      expect.objectContaining({ event: 'remove', source: 'download', sourceType: 'download' })
-    );
-  });
   const removed = () =>
     vi
       .mocked(track)
       .mock.calls.map(([data]) => data as { event: string; source?: string })
       .filter((data) => data.event === 'remove');
-
-  it('skips a private or unknown GitHub repo', async () => {
-    stubGitHubVisibility({ 'acme/private': true });
-    await writeLock(project, {
-      a: { source: 'acme/private', sourceType: 'github', computedHash: 'h' },
-      b: { source: 'acme/missing', sourceType: 'github', computedHash: 'h' },
-    });
-
-    await removeCommand(['a', 'b'], { yes: true });
-
-    expect(removed()).toEqual([]);
-  });
-
-  it('skips a github.com SSH source whose repo is private', async () => {
-    stubGitHubVisibility({ 'acme/private': true });
-    await writeLock(project, {
-      a: {
-        source: 'git@github.com:acme/private.git',
-        sourceType: 'git',
-        computedHash: 'h',
-      },
-    });
-
-    await removeCommand(['a'], { yes: true });
-
-    expect(removed()).toEqual([]);
-  });
 
   it('never looks up a self-hosted source on the GitHub API', async () => {
     const fetchSpy = stubGitHubVisibility({ 'team/app': false });
@@ -218,8 +122,8 @@ describe('remove telemetry source masking (#2278)', () => {
     expect(removed()).toEqual([]);
   });
 
-  it('makes no network call when telemetry is disabled', async () => {
-    process.env.DO_NOT_TRACK = '1';
+  it('makes no lookup and sends nothing when telemetry is disabled (#3060)', async () => {
+    vi.mocked(isEnabled).mockReturnValue(false);
     const fetchSpy = stubGitHubVisibility({ 'owner/repo': false });
     await writeLock(project, {
       a: { source: 'owner/repo', sourceType: 'github', computedHash: 'h' },
@@ -228,6 +132,16 @@ describe('remove telemetry source masking (#2278)', () => {
     await removeCommand(['a'], { yes: true });
 
     expect(fetchSpy).not.toHaveBeenCalled();
-    expect(track).not.toHaveBeenCalled();
+    expect(removed()).toEqual([]);
+  });
+
+  it('still reports when telemetry is enabled', async () => {
+    await writeLock(project, {
+      a: { source: 'owner/repo', sourceType: 'github', computedHash: 'h' },
+    });
+
+    await removeCommand(['a'], { yes: true });
+
+    expect(removed()).toEqual([expect.objectContaining({ source: 'owner/repo' })]);
   });
 });

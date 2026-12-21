@@ -1,6 +1,7 @@
 import { existsSync } from 'fs';
 import * as p from '@clack/prompts';
 import { pc } from '../ui/color.ts';
+import { isInClackFlow, withClackWarnings } from '../ui/prompts.ts';
 import {
   addSkillsToLocalLock,
   getLockedSkillState,
@@ -11,10 +12,12 @@ import {
   fetchSources,
   getSkillSourcePath,
   installFromSource,
+  projectPlacement,
   renameSkill,
   type ResolvedSkills,
 } from './add/pipeline.ts';
-import { runSync, parseSyncOptions } from './sync.ts';
+import { verifyCliArgs } from './args.ts';
+import { runSync } from './sync.ts';
 import {
   agents,
   detectInstalledAgents,
@@ -30,7 +33,26 @@ import { filterSkills } from '../skills/discovery.ts';
 import { isCI } from '../utils/ci.ts';
 import { getCanonicalPath, getInstallPath, installSkillForAgent } from '../agents/installer.ts';
 import { getLastSelectedAgents } from '../lock/global.ts';
+import { isAgentAllowed } from '../api/config.ts';
+import type { AgentsConfig, SkillsConfig } from '../api/types.ts';
 import type { AgentType, Skill } from '../types.ts';
+
+function formatSkillNames(names: string[]): string {
+  return names.map((name) => pc.cyan(name)).join(', ');
+}
+
+function formatSkillCount(count: number): string {
+  return `${pc.cyan(String(count))} skill${count === 1 ? '' : 's'}`;
+}
+
+export interface InstallFromLockOptions {
+  agent?: string[];
+  dryRun?: boolean;
+  frozenLockfile?: boolean;
+  force?: boolean;
+  noConfig?: boolean;
+  noTelemetry?: boolean;
+}
 
 interface SkillResolution {
   missing: string[];
@@ -38,25 +60,22 @@ interface SkillResolution {
   relocated: Array<{ name: string; from: string; to: string }>;
 }
 
-interface RestoreSourceGroup {
+interface SourceRestoreGroup {
   source: string;
-  /** Set when `source` is pinned to the locked commit: the ref the lock keeps tracking. */
   lockedRef?: { ref?: string };
   copy: boolean;
   download: boolean;
   wellKnown: boolean;
-  /** Lock keys: the installed names. */
+  subagents?: string[];
   skills: string[];
-  /** Lock entries keyed by installed name. */
   entries: Record<string, LocalSkillLockEntry>;
 }
 
 /**
  * Locked SKILL.md paths to read directly instead of walking the repository.
- * Avoids parsing (and warning about) unrelated broken skills. Only usable when
- * every entry in the group records its `skillPath`.
+ * Only usable when every entry in the group records its `skillPath`.
  */
-function lockedSkillPaths(group: RestoreSourceGroup): string[] | undefined {
+function lockedSkillPaths(group: SourceRestoreGroup): string[] | undefined {
   if (group.wellKnown) return undefined;
   const paths = Object.values(group.entries).map((entry) => entry.skillPath);
   if (paths.length === 0 || !paths.every((path): path is string => Boolean(path))) {
@@ -66,11 +85,9 @@ function lockedSkillPaths(group: RestoreSourceGroup): string[] | undefined {
 }
 
 /**
- * Select the locked skills a source should install.
- *
- * An exact locked path wins; a skill that moved is found by its unique source
- * name; a skill that is gone or ambiguous is reported instead of aborting the
- * rest of the group.
+ * Select the locked skills a source should install. Exact locked paths win;
+ * moved skills relocate by unique source name; missing or ambiguous entries
+ * are reported without aborting sibling skills in the same group.
  */
 function selectLockedSkills(
   skills: Skill[],
@@ -109,7 +126,7 @@ function selectLockedSkills(
     }
   }
 
-  // Entries without a recorded skillPath (local sources, well-known, older locks) match by name.
+  // Entries without a recorded skillPath (local, well-known, older locks) match by name.
   for (const [lockKey, entry] of Object.entries(entries)) {
     if (entry.skillPath) continue;
     const sourceName = entry.skillName ?? lockKey;
@@ -126,51 +143,83 @@ function selectLockedSkills(
   return { selected, resolution: { missing, ambiguous, relocated } };
 }
 
-/**
- * The agents a restore installs to, without prompting: `--agent` when given,
- * else the last selection saved by `skills add`, else the agents detected on
- * this machine. Universal agents are always included, so with nothing else the
- * restore only fills `.agents/skills/`.
- */
+const INSTALL_OPTIONS = {
+  agent: { type: 'list', short: 'a', value: 'an agent name' },
+  'dry-run': { type: 'boolean' },
+  'frozen-lockfile': { type: 'boolean' },
+  'no-frozen-lockfile': { type: 'boolean' },
+  force: { type: 'boolean' },
+  'no-config': { type: 'boolean' },
+  'no-telemetry': { type: 'boolean' },
+} as const;
+
+/** Non-interactive restore targets: `--agent` > `config.agents.default` > last `add` selection > detected agents (+ universal). */
 export async function resolveRestoreAgents(
   requested: string[] | undefined,
-  cwd: string
+  cwd: string,
+  agentsConfig?: AgentsConfig
 ): Promise<AgentType[]> {
-  const valid = Object.keys(agents) as AgentType[];
-  if (requested?.includes('*')) return valid;
+  const validAgents = Object.keys(agents) as AgentType[];
+  const filterAllowed = (list: AgentType[]): AgentType[] =>
+    agentsConfig ? list.filter((agent) => isAgentAllowed(agent, agentsConfig)) : list;
+
+  if (requested?.includes('*')) return filterAllowed(validAgents);
+
   let chosen: AgentType[];
   if (requested && requested.length > 0) {
-    const invalid = requested.filter((a) => !valid.includes(a as AgentType));
-    if (invalid.length > 0) throw diagnostics.SKILLS_INVALID_AGENTS({ invalid, valid });
+    const invalid = requested.filter((agent) => !validAgents.includes(agent as AgentType));
+    if (invalid.length > 0)
+      throw diagnostics.SKILLS_INVALID_AGENTS({ invalid, valid: validAgents });
+    if (agentsConfig) {
+      const disallowed = requested.filter((agent) => !isAgentAllowed(agent, agentsConfig));
+      if (disallowed.length > 0) {
+        throw diagnostics.SKILLS_AGENT_NOT_ALLOWED({ agents: disallowed });
+      }
+    }
     chosen = requested as AgentType[];
+  } else if (agentsConfig?.default && agentsConfig.default.length > 0) {
+    chosen = filterAllowed(agentsConfig.default as AgentType[]);
   } else {
-    const last = (await getLastSelectedAgents().catch(() => undefined))?.filter((a) =>
-      valid.includes(a as AgentType)
+    const lastSelected = (await getLastSelectedAgents().catch(() => undefined))?.filter((agent) =>
+      validAgents.includes(agent as AgentType)
     ) as AgentType[] | undefined;
-    chosen = last && last.length > 0 ? last : await detectInstalledAgents(cwd);
+    const candidates =
+      lastSelected && lastSelected.length > 0 ? lastSelected : await detectInstalledAgents(cwd);
+    chosen = filterAllowed(candidates);
   }
-  return [...new Set([...chosen, ...getUniversalAgents()])];
+
+  return [...new Set([...chosen, ...filterAllowed(getUniversalAgents())])];
 }
 
-/**
- * Install the skills from the local skills-lock.json that are not already in
- * .agents/skills/ (all of them with --force) into the agents picked by
- * `resolveRestoreAgents`, honouring each entry's recorded `installMode`.
- * Skills already installed only get the agent links they are missing.
- * Groups skills by source and installs each group. A source that cannot be
- * fetched, or no longer has a locked skill, fails only its own entries: the
- * rest are restored, failed entries keep their lock entries unchanged, and the
- * command ends with a summary and exit code 1.
- *
- * node_modules skills are handled via sync.
- */
-export async function runInstallFromLock(args: string[]): Promise<void> {
+export function parseInstallOptions(args: string[]): { options: InstallFromLockOptions } {
+  const { values } = verifyCliArgs(args, INSTALL_OPTIONS);
+  const options: InstallFromLockOptions = {};
+  if (values.agent) options.agent = values.agent;
+  if (values['dry-run']) options.dryRun = true;
+  if (values['frozen-lockfile']) options.frozenLockfile = true;
+  if (values['no-frozen-lockfile']) options.frozenLockfile = false;
+  if (values.force) options.force = true;
+  if (values['no-config']) options.noConfig = true;
+  if (values['no-telemetry']) options.noTelemetry = true;
+  return { options };
+}
+
+/** Restore project skills from `skills-lock.json` grouped by source; source failures isolate to their entries and exit 1. `node_modules` entries delegate to sync. */
+export async function runInstallFromLock(
+  args: string[],
+  config?: SkillsConfig,
+  parsedOptions?: InstallFromLockOptions
+): Promise<void> {
+  if (!isInClackFlow()) {
+    return withClackWarnings(() => runInstallFromLock(args, config, parsedOptions));
+  }
   const cwd = process.cwd();
-  const { options: syncOptions } = parseSyncOptions(args);
-  const frozen = syncOptions.frozenLockfile ?? isCI();
-  const force = args.includes('--force');
-  // A v1 lock is rewritten as v2 unless this run must not write the lock
-  const lock = await readLocalLock(cwd, { persistMigration: !frozen && !syncOptions.dryRun });
+  const installOptions = parsedOptions ?? parseInstallOptions(args).options;
+  const frozen = installOptions.frozenLockfile ?? isCI();
+  const dryRun = Boolean(installOptions.dryRun);
+  const force = Boolean(installOptions.force);
+
+  const lock = await readLocalLock(cwd, { persistMigration: !frozen && !dryRun });
   const skillEntries = Object.entries(lock.skills);
 
   if (skillEntries.length === 0) {
@@ -190,7 +239,7 @@ export async function runInstallFromLock(args: string[]): Promise<void> {
 
   let targetAgents: AgentType[];
   try {
-    targetAgents = await resolveRestoreAgents(syncOptions.agent, cwd);
+    targetAgents = await resolveRestoreAgents(installOptions.agent, cwd, config?.agents);
   } catch (error) {
     p.log.error(formatError(error));
     process.exitCode = 1;
@@ -198,16 +247,11 @@ export async function runInstallFromLock(args: string[]): Promise<void> {
   }
   const linkedAgents = targetAgents.filter((agent) => !isUniversalAgent(agent));
 
-  // Separate node_modules skills from remote skills
   const nodeModuleSkills: string[] = [];
   const alreadyInstalled: string[] = [];
-  // Installed, but the files no longer match the lock; restored over
   const modifiedSkills: string[] = [];
-  // Lock entries that could not be restored; their lock entries are left untouched
   const failedSkills: string[] = [];
-  // Keyed by repository/URL, ref/commit, source type, and install mode so every
-  // skill from the same repository shares one clone and discovery pass.
-  const bySource = new Map<string, RestoreSourceGroup>();
+  const sourceGroups = new Map<string, SourceRestoreGroup>();
 
   for (const [skillName, entry] of skillEntries) {
     if (entry.sourceType === 'node_modules') {
@@ -224,12 +268,11 @@ export async function runInstallFromLock(args: string[]): Promise<void> {
       if (state === 'modified') modifiedSkills.push(skillName);
     }
 
-    // A download is fetched again from its URL as-is; it has no folder or ref to append.
-    // A Git source is grouped by repository and fetched at its locked commit (or ref),
-    // so multiple skills from one repo share a single clone.
+    // Fetch downloads by URL as-is; group Git sources by repository at their locked commit/ref.
     const download = entry.sourceType === 'download';
     const wellKnown = entry.sourceType === 'well-known';
-    const pinned = !download && !!entry.commit;
+    const copy = entry.installMode === 'copy';
+    const pinned = !download && Boolean(entry.commit);
     let installSource: string | null;
     if (download) {
       installSource = entry.sourceUrl ?? null;
@@ -239,6 +282,7 @@ export async function runInstallFromLock(args: string[]): Promise<void> {
         ? formatSourceInput(cloneSource, entry.commit ?? entry.ref)
         : null;
     }
+
     if (!installSource) {
       p.log.error(
         formatError(diagnostics.SKILLS_LOCK_MISSING_SOURCE_URL({ skill: pc.cyan(skillName) }))
@@ -246,157 +290,165 @@ export async function runInstallFromLock(args: string[]): Promise<void> {
       failedSkills.push(skillName);
       continue;
     }
-    const copy = entry.installMode === 'copy';
-    const key = `${copy ? 'copy' : 'symlink'}:${entry.sourceType}:${installSource}\n${pinned ? (entry.ref ?? '') : ''}`;
-    const group = bySource.get(key) ?? {
-      source: installSource,
-      ...(pinned && { lockedRef: { ref: entry.ref } }),
+
+    const groupKey = JSON.stringify([
       copy,
-      download,
-      wellKnown,
-      skills: [] as string[],
-      entries: Object.create(null) as Record<string, LocalSkillLockEntry>,
-    };
+      entry.sourceType,
+      installSource,
+      pinned && entry.ref,
+      entry.subagents,
+    ]);
+    let group = sourceGroups.get(groupKey);
+    if (!group) {
+      group = {
+        source: installSource,
+        ...(pinned && { lockedRef: { ref: entry.ref } }),
+        copy,
+        download,
+        wellKnown,
+        subagents: entry.subagents,
+        skills: [],
+        entries: Object.create(null) as Record<string, LocalSkillLockEntry>,
+      };
+      sourceGroups.set(groupKey, group);
+    }
+
     group.skills.push(skillName);
     group.entries[skillName] = entry;
-    bySource.set(key, group);
   }
 
   if (alreadyInstalled.length > 0) {
     p.log.info(
-      `${pc.cyan(String(alreadyInstalled.length))} skill${alreadyInstalled.length !== 1 ? 's' : ''} already installed ${pc.dim('(use --force to reinstall)')}`
+      `${formatSkillCount(alreadyInstalled.length)} already installed ${pc.dim('(use --force to reinstall)')}`
     );
   }
 
   if (modifiedSkills.length > 0) {
+    const verb = modifiedSkills.length === 1 ? 'does' : 'do';
+    const action = dryRun ? 'would restore' : 'restoring';
     p.log.warn(
-      `${modifiedSkills.map((name) => pc.cyan(name)).join(', ')} ${modifiedSkills.length === 1 ? 'does' : 'do'} not match skills-lock.json; ${syncOptions.dryRun ? 'would restore' : 'restoring'} the locked version`
+      `${formatSkillNames(modifiedSkills)} ${verb} not match skills-lock.json; ${action} the locked version`
     );
   }
 
   const remoteCount = skillEntries.length - nodeModuleSkills.length - alreadyInstalled.length;
   if (remoteCount > 0) {
     p.log.info(
-      `${syncOptions.dryRun ? 'Would restore' : 'Restoring'} ${pc.cyan(String(remoteCount))} skill${remoteCount !== 1 ? 's' : ''} from skills-lock.json into ${pc.dim('.agents/skills/')}`
+      `${dryRun ? 'Would restore' : 'Restoring'} ${formatSkillCount(remoteCount)} from skills-lock.json into ${pc.dim('.agents/skills/')}`
     );
   }
+
   if (linkedAgents.length > 0 && (remoteCount > 0 || alreadyInstalled.length > 0)) {
-    p.log.info(
-      `${syncOptions.dryRun ? 'Would link' : 'Linking'} to ${linkedAgents.map((a) => agents[a].displayName).join(', ')}`
-    );
+    const agentNames = linkedAgents.map((agent) => agents[agent].displayName).join(', ');
+    p.log.info(`${dryRun ? 'Would link' : 'Linking'} to ${agentNames}`);
   }
-  if (syncOptions.dryRun) {
-    for (const { source, copy, skills } of bySource.values()) {
+
+  if (dryRun) {
+    for (const { source, copy, skills } of sourceGroups.values()) {
       p.log.message(
-        `${skills.map((name) => pc.cyan(name)).join(', ')} ${pc.dim(`from ${source}${copy ? ' (copy)' : ''}`)}`
+        `${formatSkillNames(skills)} ${pc.dim(`from ${source}${copy ? ' (copy)' : ''}`)}`
       );
     }
-    // Nothing is fetched or installed; node_modules entries below are reported by sync's own dry run.
-    bySource.clear();
+    sourceGroups.clear();
   } else {
     await linkInstalledSkills(alreadyInstalled, lock, linkedAgents, cwd);
   }
 
-  // Download every source at once, then install them in order
-  const requests = [...bySource.values()].map((group) => {
+  const requests = [...sourceGroups.values()].map((group) => {
     const skillPaths = lockedSkillPaths(group);
     return {
       group,
       parsed: group.download
         ? { type: 'download' as const, url: group.source }
         : parseSource(group.source),
-      // Fetch renamed skills by the name their source uses
       skills: group.skills.map((name) => group.entries[name]?.skillName ?? name),
       includeInternal: true,
       ...(skillPaths && { skillPaths }),
-      // A pack or archive without locked paths can hold its skills at any depth.
       ...(group.download && !skillPaths && { fullDepth: true }),
     };
   });
+
   const fetched = await fetchSources(requests);
   let restoredCount = 0;
-  const pendingLockUpdates = new Map<string, LocalSkillLockEntry>();
+  const pendingLockUpdates: Array<{ name: string; entry: LocalSkillLockEntry }> = [];
+
   for (const [index, { group }] of requests.entries()) {
-    const { source, lockedRef, copy, skills, entries } = group;
     const fetchedSource = fetched[index]!;
+    const installTarget = group.lockedRef
+      ? { ...fetchedSource, parsed: { ...fetchedSource.parsed, ref: group.lockedRef.ref } }
+      : fetchedSource;
+
     let resolution: SkillResolution = { missing: [], ambiguous: [], relocated: [] };
-    // Fetched at the locked commit; the lock keeps tracking the branch or tag it came from.
-    const result = await installFromSource(
-      lockedRef
-        ? { ...fetchedSource, parsed: { ...fetchedSource.parsed, ref: lockedRef.ref } }
-        : fetchedSource,
-      {
-        skills: [],
-        select: async (found: Skill[], resolved: ResolvedSkills) => {
-          const selection = selectLockedSkills(found, resolved, entries);
-          resolution = selection.resolution;
-          return selection.selected;
-        },
-        agents: targetAgents,
-        recordLock: false,
-        ...(copy && { installMode: 'copy' as const }),
-        ...(frozen && { frozenLock: lock }),
-      }
-    );
+    const result = await installFromSource(installTarget, {
+      skills: [],
+      select: async (found, resolved) => {
+        const selection = selectLockedSkills(found, resolved, group.entries);
+        resolution = selection.resolution;
+        return selection.selected;
+      },
+      agents: targetAgents,
+      subagents: group.subagents,
+      resolveVia: (name) => lock.skills[name]?.via,
+      recordLock: false,
+      ...(group.copy && { installMode: 'copy' as const }),
+      ...(frozen && { frozenLock: lock }),
+    });
+
     if (result.error) {
       p.log.error(
-        `Failed to restore ${skills.map((name) => pc.cyan(name)).join(', ')} from ${pc.cyan(source)}: ${result.error}`
+        `Failed to restore ${formatSkillNames(group.skills)} from ${pc.cyan(group.source)}: ${result.error}`
       );
-      failedSkills.push(...skills);
+      failedSkills.push(...group.skills);
       continue;
     }
+
     if (result.lockEntries) {
-      for (const [name, entry] of Object.entries(result.lockEntries)) {
-        pendingLockUpdates.set(name, entry);
-      }
+      pendingLockUpdates.push(...result.lockEntries);
     }
+
     for (const item of resolution.relocated) {
       p.log.info(`${pc.cyan(item.name)} moved to ${pc.dim(item.to)}`);
     }
+
     restoredCount += result.installed.length;
     if (result.installed.length > 0) {
-      p.log.success(`Restored ${result.installed.map((name) => pc.cyan(name)).join(', ')}`);
+      p.log.success(`Restored ${formatSkillNames(result.installed)}`);
     }
-    // A skill renamed or removed upstream is missing from the source
-    const installedNames = new Set(result.installed.map((name) => name.toLowerCase()));
-    const reported = new Set([...resolution.missing, ...resolution.ambiguous]);
-    const notFound = [
-      ...resolution.missing,
-      ...skills.filter((name) => !installedNames.has(name.toLowerCase()) && !reported.has(name)),
-    ];
-    if (notFound.length > 0) {
-      p.log.error(
-        `${notFound.map((name) => pc.cyan(name)).join(', ')} not found in ${pc.cyan(source)}`
-      );
-      failedSkills.push(...notFound);
+
+    if (resolution.missing.length > 0) {
+      p.log.error(`${formatSkillNames(resolution.missing)} not found in ${pc.cyan(group.source)}`);
+      failedSkills.push(...resolution.missing);
     }
+
     for (const name of resolution.ambiguous) {
       p.log.error(
-        `Cannot restore ${pc.cyan(name)} from ${pc.cyan(source)}: more than one skill in the source has that name`
+        `Cannot restore ${pc.cyan(name)} from ${pc.cyan(group.source)}: more than one skill in the source has that name`
       );
       failedSkills.push(name);
     }
-    for (const failure of result.failed) p.log.error(failure);
+
+    for (const failure of result.failed) {
+      p.log.error(failure);
+    }
     if (result.failed.length > 0) process.exitCode = 1;
   }
 
   // One lock write for the whole restore; a frozen lock is never touched.
-  if (!frozen && !syncOptions.dryRun && pendingLockUpdates.size > 0) {
+  if (!frozen && !dryRun && pendingLockUpdates.length > 0) {
     try {
-      await addSkillsToLocalLock(Object.fromEntries(pendingLockUpdates), cwd);
+      await addSkillsToLocalLock(pendingLockUpdates, cwd);
     } catch (error) {
       p.log.error(`Failed to update skills-lock.json: ${formatError(error)}`);
       process.exitCode = 1;
     }
   }
 
-  // Restored skills record their commit; also pin installed Git skills an older lock left unpinned
-  if (!frozen && !syncOptions.dryRun) {
+  if (!frozen && !dryRun) {
     try {
-      const pinned = await pinProjectSkillCommits(alreadyInstalled, cwd);
-      if (pinned > 0) {
+      const pinnedCount = await pinProjectSkillCommits(alreadyInstalled, cwd);
+      if (pinnedCount > 0) {
         p.log.info(
-          `Recorded the installed commit for ${pc.cyan(String(pinned))} skill${pinned !== 1 ? 's' : ''} in skills-lock.json`
+          `Recorded the installed commit for ${formatSkillCount(pinnedCount)} in skills-lock.json`
         );
       }
     } catch (error) {
@@ -404,17 +456,15 @@ export async function runInstallFromLock(args: string[]): Promise<void> {
     }
   }
 
-  // Handle node_modules skills via sync
   if (nodeModuleSkills.length > 0) {
-    p.log.info(
-      `${pc.cyan(String(nodeModuleSkills.length))} skill${nodeModuleSkills.length !== 1 ? 's' : ''} from node_modules`
-    );
+    p.log.info(`${formatSkillCount(nodeModuleSkills.length)} from node_modules`);
     try {
       await runSync(args, {
-        ...syncOptions,
+        dryRun,
         frozenLockfile: frozen,
         yes: true,
         agent: targetAgents,
+        ...(config && { config }),
       });
     } catch (error) {
       p.log.error(
@@ -425,22 +475,18 @@ export async function runInstallFromLock(args: string[]): Promise<void> {
   }
 
   if (failedSkills.length > 0) {
-    const restored =
+    const prefix =
       restoredCount > 0
-        ? `Restored ${restoredCount} skill${restoredCount !== 1 ? 's' : ''}; failed`
+        ? `Restored ${restoredCount} skill${restoredCount === 1 ? '' : 's'}; failed`
         : 'Failed';
     p.log.error(
-      `${restored} to restore ${failedSkills.length} skill${failedSkills.length !== 1 ? 's' : ''} from skills-lock.json: ${failedSkills.map((name) => pc.cyan(name)).join(', ')}`
+      `${prefix} to restore ${failedSkills.length} skill${failedSkills.length === 1 ? '' : 's'} from skills-lock.json: ${formatSkillNames(failedSkills)}`
     );
     process.exitCode = 1;
   }
 }
 
-/**
- * Give already installed skills the agent links they lack: a symlink to the
- * canonical copy, or a copy when the entry was installed with `--copy`. Agent
- * dirs that already hold the skill are left as they are.
- */
+/** Add missing agent symlinks/copies for already-installed skills without touching existing agent dirs. */
 async function linkInstalledSkills(
   skillNames: string[],
   lock: Awaited<ReturnType<typeof readLocalLock>>,
@@ -450,10 +496,12 @@ async function linkInstalledSkills(
   for (const name of skillNames) {
     const path = getCanonicalPath(name, { cwd });
     const mode = lock.skills[name]?.installMode === 'copy' ? 'copy' : 'symlink';
-    for (const agent of targetAgents) {
-      if (existsSync(getInstallPath(name, agent, { cwd }))) continue;
+    const { targets } = projectPlacement(targetAgents, mode, lock.skills[name]?.subagents);
+    for (const { agent, subagent } of targets) {
+      if (existsSync(getInstallPath(name, agent, { cwd, subagent }))) continue;
       const result = await installSkillForAgent({ name, description: '', path }, agent, {
         cwd,
+        subagent,
         mode,
         createMissingAgentRoot: true,
       });

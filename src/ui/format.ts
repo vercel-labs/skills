@@ -1,10 +1,8 @@
 import { homedir } from 'os';
 import { sep } from 'path';
+import { sanitizeMetadata } from '../skills/sanitize.ts';
 
-/**
- * Shortens a path for display: replaces homedir with ~ and cwd with .
- * Only whole path segments match, so /Users/alex is not shortened under HOME=/Users/al.
- */
+/** Replace homedir with `~` and cwd with `.` on whole path-segment boundaries. */
 export function shortenPath(fullPath: string, cwd: string): string {
   const home = homedir();
   if (fullPath === home || fullPath.startsWith(home + sep)) {
@@ -16,20 +14,17 @@ export function shortenPath(fullPath: string, cwd: string): string {
   return fullPath;
 }
 
-/** Formats a list of items, truncating if too many. */
 export function formatList(items: string[], maxShow: number = 5): string {
   if (items.length <= maxShow) {
     return items.join(', ');
   }
-  const shown = items.slice(0, maxShow);
-  const remaining = items.length - maxShow;
-  return `${shown.join(', ')} +${remaining} more`;
+  return `${items.slice(0, maxShow).join(', ')} +${items.length - maxShow} more`;
 }
 
-/** "kebab-case" -> "Kebab Case", for plugin group headers. */
+/** Title-case plugin header name with terminal escapes stripped. */
 export function kebabToTitle(name: string): string {
-  return name
+  return sanitizeMetadata(name)
     .split('-')
-    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
     .join(' ');
 }

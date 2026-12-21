@@ -7,6 +7,7 @@ export function getSupportedAgents() {}
 export async function installSkills(_, _) {}
 export function isDiagnostic(_, ..._) {}
 export function listSkills(_) {}
+export async function loadConfig(_) {}
 export function removeSkills(_, _) {}
 export async function resolveSource(_, _) {}
 export async function searchSkills(_, _) {}

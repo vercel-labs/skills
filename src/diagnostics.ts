@@ -1,9 +1,10 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { defineDiagnostics, Diagnostic, type InferDiagnosticCodes } from 'nostics';
 import { ansiFormatter } from 'nostics/formatters/ansi';
+import { sanitizeMetadata } from './skills/sanitize.ts';
 import { pc } from './ui/color.ts';
 
-// An empty fix is omitted from the output.
+// Empty fixes omit the fix line.
 const availableSkills = (names: string[]) =>
   names.length > 0 ? ['Available skills:', ...names.map((name) => `  - ${name}`)].join('\n') : '';
 
@@ -23,10 +24,7 @@ const editDistance = (a: string, b: string) => {
   return prev[b.length]!;
 };
 
-// Agent ids an unknown name most likely stands for: one contains the other once
-// case and separators are ignored (claude -> claude-code, cursor-cli -> cursor),
-// or else a typo of at most two edits (cursr -> cursor).
-// A name that matches more than three ids is too vague to suggest from.
+// Match closest agent ids by normalized substring or edit distance <= 2; skip if > 3 matches.
 const closestAgents = (name: string, valid: string[]) => {
   const key = (id: string) => id.toLowerCase().replace(/[^a-z0-9]/g, '');
   const wanted = key(name);
@@ -41,16 +39,9 @@ const closestAgents = (name: string, valid: string[]) => {
   return matches.length <= 3 ? matches : [];
 };
 
-/**
- * Codes are `SKILLS_<WHAT_WENT_WRONG>` and permanent: never rename or reuse
- * one. Entries are grouped by area: command line, sources and skill selection,
- * download, archive, install, package.json "skills" field, Notion,
- * `skills use`, internal. Groups that callers match as a whole get their own
- * catalog below, so `catalog.is(error)` checks the group.
- */
+/** Permanent `SKILLS_*` diagnostic codes. Groups matched as a whole get separate catalogs below. */
 const baseDiagnostics = defineDiagnostics({
-  // `why` is the full user-facing message; `fix` only carries guidance that is
-  // printed as its own line.
+  // `why` is the user-facing message; `fix` prints on its own line.
   codes: {
     SKILLS_INVALID_AGENTS: {
       why: (p: { invalid: string[]; valid: string[] }) => `Invalid agents: ${p.invalid.join(', ')}`,
@@ -141,6 +132,11 @@ const baseDiagnostics = defineDiagnostics({
         return `Examples:\n  skills use ${p.source}@${example}\n  skills use ${p.source} --skill ${example}`;
       },
     },
+    SKILLS_INSTALL_NAME_COLLISION: {
+      why: (p: { first: string; second: string; folder: string }) =>
+        `"${sanitizeMetadata(p.first)}" and "${sanitizeMetadata(p.second)}" both install to "${sanitizeMetadata(p.folder)}".`,
+      fix: 'Rename one of the conflicting skills with --rename or the API rename option.',
+    },
     SKILLS_RENAME_MULTIPLE_SKILLS: {
       why: (p: { count: number }) =>
         `--rename installs one skill under a new name, but ${p.count} skills were selected.`,
@@ -177,6 +173,11 @@ const baseDiagnostics = defineDiagnostics({
         `Well-known skills index at ${p.url} was rate limited (HTTP 429).`,
       fix: 'Wait for the rate limit to reset, then retry.',
     },
+    SKILLS_WELLKNOWN_INDEX_TOO_LARGE: {
+      why: (p: { url: string; maxSize: string }) =>
+        `Well-known skills index at ${p.url} is larger than the ${p.maxSize} limit.`,
+      fix: 'Set wellKnown.maxIndexSize to a larger value (for example `skills config set wellKnown.maxIndexSize 8MiB`).',
+    },
     SKILLS_WELLKNOWN_INDEX_NOT_FOUND: {
       why: 'No skills found at this URL. Make sure the server has a /.well-known/agent-skills/index.json or /.well-known/skills/index.json file.',
     },
@@ -207,7 +208,7 @@ const baseDiagnostics = defineDiagnostics({
       fix: 'To let `skills update` fetch it again, serve it from a URL without them.',
     },
 
-    // Never shown: callers treat an unreadable archive as "not an archive".
+    // Internal sentinel: callers treat unreadable archives as non-archives.
     SKILLS_ARCHIVE_INVALID: {
       why: (p: { reason: string }) => p.reason,
     },
@@ -224,7 +225,7 @@ const baseDiagnostics = defineDiagnostics({
       why: 'Archive missing root SKILL.md',
     },
     SKILLS_WELLKNOWN_ARCHIVE_UNSAFE_PATH: {
-      why: (p: { path: string }) => `Unsafe archive path: ${p.path}`,
+      why: (p: { path: string }) => `Unsafe archive path: ${sanitizeMetadata(p.path)}`,
     },
     SKILLS_WELLKNOWN_ARCHIVE_TOO_LARGE: {
       why: 'Archive exceeds maximum unpacked size',
@@ -254,11 +255,27 @@ const baseDiagnostics = defineDiagnostics({
         url: p.url,
       }),
     },
+    SKILLS_AUDIT_BLOCKED: {
+      why: (p: { skills: string[]; url: string }) =>
+        `Blocked due to critical security audit findings on skills.sh: ${p.skills.map(sanitizeMetadata).join(', ')}`,
+      fix: (p: { url: string }) =>
+        `Review the findings at ${p.url}. Re-run with --bypass-audit (or --yes on add/update) to proceed anyway.`,
+      data: (p: { skills: string[]; url: string }) => ({
+        skills: p.skills,
+        url: p.url,
+      }),
+    },
+    SKILLS_AUDIT_SKIPPED: {
+      why: (p: { source: string }) =>
+        `Skipped security assessments for ${p.source}: GitHub did not confirm it is public, often because of a rate limit`,
+      fix: 'Set GITHUB_TOKEN or run gh auth login so GitHub can confirm it',
+      data: (p: { source: string }) => ({ source: p.source }),
+    },
     SKILLS_CLEANUP_OUTSIDE_TEMP_DIR: {
       why: 'Attempted to clean up directory outside of temp directory',
     },
     SKILLS_BROKEN_SYMLINK: {
-      why: (p: { path: string }) => `Skipping broken symlink: ${p.path}`,
+      why: (p: { path: string }) => `Skipping broken symlink: ${sanitizeMetadata(p.path)}`,
       data: (p: { path: string }) => ({ path: p.path }),
     },
     SKILLS_LOCK_MISSING_SOURCE_URL: {
@@ -283,19 +300,31 @@ const baseDiagnostics = defineDiagnostics({
     },
     SKILLS_SYMLINK_OUTSIDE_SKILL: {
       why: (p: { path: string }) =>
-        `Skipping symlink that points outside the skill directory: ${p.path}`,
+        `Skipping symlink that points outside the skill directory: ${sanitizeMetadata(p.path)}`,
       data: (p: { path: string }) => ({ path: p.path }),
     },
 
     SKILLS_SYMLINK_CYCLE: {
-      why: (p: { path: string }) => `Skipping symlink that creates a directory cycle: ${p.path}`,
+      why: (p: { path: string }) =>
+        `Skipping symlink that creates a directory cycle: ${sanitizeMetadata(p.path)}`,
       data: (p: { path: string }) => ({ path: p.path }),
+    },
+    SKILLS_SUBMODULE_OTHER_HOST: {
+      why: (p: { url: string }) =>
+        `Skipping Git submodule on a different host than the repository: ${p.url}`,
+      fix: 'Run `skills config set -g git.submodules all` if you trust this repository',
+      data: (p: { url: string }) => ({ url: p.url }),
     },
     SKILLS_SKILL_MD_NOT_COPYABLE: {
       why: (p: { reason: string }) => `${p.reason}, so the installed skill would have no SKILL.md`,
       fix: 'Install from the folder that SKILL.md links to, or make SKILL.md a real file in the skill folder',
     },
 
+    SKILLS_INVALID_PACKAGE_JSON: {
+      why: (p: { path: string; reason: string }) =>
+        `Cannot load ${sanitizeMetadata(p.path)}: ${sanitizeMetadata(p.reason)}`,
+      fix: 'Fix package.json or reinstall the package; previously synced skills are kept until it can be read',
+    },
     SKILLS_PACKAGE_SKILLS_NOT_ARRAY: {
       why: 'package.json: "skills" must be an array',
     },
@@ -398,7 +427,7 @@ const baseDiagnostics = defineDiagnostics({
       fix: (p: { available: string[] }) => availableSkills(p.available),
     },
 
-    // Programmatic API (src/api). Thrown, or carried as `code` by per-skill failures.
+    // Programmatic API (src/api).
     SKILLS_SEARCH_FAILED: {
       why: (p: { detail: string }) => `Could not search for skills: ${p.detail}`,
     },
@@ -465,15 +494,14 @@ export const gitCloneDiagnostics = defineDiagnostics({
     },
     SKILLS_GIT_AUTH_FAILED: {
       why: (p: { url: string; sshUrl?: string; host: string }) =>
-        p.sshUrl
-          ? `Authentication failed for ${p.url}.\n` +
-            `  - For private repos, ensure you have access\n` +
-            `  - Retry with SSH: npx skills add ${p.sshUrl}\n` +
+        `Could not access ${p.url}.\n` +
+        `  - Check the repository URL. The repository may have been renamed or deleted.\n` +
+        `  - For private repos, ensure you have access\n` +
+        (p.sshUrl
+          ? `  - Retry with SSH: npx skills add ${p.sshUrl}\n` +
             `  - Check access with: gh auth status -h ${p.host} or ssh -T git@${p.host}`
-          : `Authentication failed for ${p.url}.\n` +
-            `  - For private repos, ensure you have access\n` +
-            `  - For SSH: Check your keys with 'ssh -T git@github.com'\n` +
-            `  - For HTTPS: Run 'gh auth login' or configure git credentials`,
+          : `  - For SSH: Check your keys with 'ssh -T git@github.com'\n` +
+            `  - For HTTPS: Run 'gh auth login' or configure git credentials`),
     },
     SKILLS_GIT_SAML_SSO_BLOCKED: {
       why: (p: { url: string; sshUrl: string; host: string }) =>
@@ -489,14 +517,11 @@ export const gitCloneDiagnostics = defineDiagnostics({
   },
 });
 
-/**
- * A readable archive whose contents are refused, as opposed to one that is not
- * an archive at all.
- */
+/** Readable archives whose contents fail validation. */
 export const rejectedArchiveDiagnostics = defineDiagnostics({
   codes: {
     SKILLS_ARCHIVE_UNSAFE_PATH: {
-      why: (p: { path: string }) => `Archive contains unsafe path: ${p.path}`,
+      why: (p: { path: string }) => `Archive contains unsafe path: ${sanitizeMetadata(p.path)}`,
     },
     SKILLS_ARCHIVE_ENCRYPTED_ENTRY: {
       why: 'Encrypted zip entries are not supported',
@@ -517,6 +542,73 @@ export const rejectedArchiveDiagnostics = defineDiagnostics({
   },
 });
 
+export const configDiagnostics = defineDiagnostics({
+  codes: {
+    SKILLS_CONFIG_PARSE_ERROR: {
+      why: (p: { path: string; line?: number; col?: number; detail: string }) => {
+        const loc =
+          p.line !== undefined ? `:${p.line}${p.col !== undefined ? `:${p.col}` : ''}` : '';
+        return `Invalid YAML in ${p.path}${loc}: ${p.detail}`;
+      },
+      fix: 'Fix the YAML syntax error or run `skills config validate` to inspect the file.',
+    },
+    SKILLS_CONFIG_UNKNOWN_KEY: {
+      why: (p: { path: string; key: string; valid?: string[] }) =>
+        `Unknown config key "${p.key}" in ${p.path} (ignored)`,
+      fix: (p: { path: string; key: string; valid?: string[] }) => {
+        if (!p.valid?.length) return '';
+        const closest = closestAgents(p.key, p.valid);
+        return closest.length > 0 ? `Did you mean ${closest.join(', ')}?` : '';
+      },
+    },
+    SKILLS_CONFIG_LOCAL_KEY_IGNORED: {
+      why: (p: { path: string; key: string }) =>
+        `Config key "${p.key}" in ${p.path} is global-only and was ignored`,
+      fix: (p: { path: string; key: string }) =>
+        `Set it in your global config instead: skills config set -g ${p.key} <value>`,
+    },
+    SKILLS_CONFIG_INVALID_VALUE: {
+      why: (p: { path: string; key: string; expected: string }) =>
+        `Invalid value for "${p.key}" in ${p.path}: expected ${p.expected} (ignored)`,
+    },
+    SKILLS_CONFIG_INVALID_AGENTS: {
+      why: (p: { path: string; key: string; invalid: string[]; valid: string[] }) =>
+        `Unknown agent(s) in "${p.key}" (${p.path}): ${p.invalid.join(', ')} (ignored)`,
+      fix: (p: { path: string; key: string; invalid: string[]; valid: string[] }) => {
+        const closest = [...new Set(p.invalid.flatMap((name) => closestAgents(name, p.valid)))];
+        const hint = closest.length > 0 ? `Did you mean ${closest.join(', ')}?\n` : '';
+        return `${hint}Valid agents: ${p.valid.join(', ')}`;
+      },
+    },
+    SKILLS_CONFIG_DUPLICATE_FILE: {
+      why: (p: { path: string; ignoredPath: string }) =>
+        `Found both ${p.path} and ${p.ignoredPath}; using ${p.path}`,
+      fix: (p: { path: string; ignoredPath: string }) =>
+        `Remove ${p.ignoredPath} so only one config file exists in that directory.`,
+    },
+    SKILLS_CONFIG_KEY_GLOBAL_ONLY: {
+      why: (p: { key: string }) => `"${p.key}" can only be set in global config`,
+      fix: (p: { key: string }) => `Run with --global (-g): skills config set -g ${p.key} <value>`,
+    },
+    SKILLS_CONFIG_UNKNOWN_SET_KEY: {
+      why: (p: { key: string; valid: string[] }) => `Unknown config key: ${p.key}`,
+      fix: (p: { key: string; valid: string[] }) => {
+        const closest = closestAgents(p.key, p.valid);
+        const hint = closest.length > 0 ? `Did you mean ${closest.join(', ')}?\n` : '';
+        return `${hint}Valid keys: ${p.valid.join(', ')}`;
+      },
+    },
+    SKILLS_CONFIG_FILE_EXISTS: {
+      why: (p: { path: string }) => `Config file already exists: ${p.path}`,
+      fix: 'Edit it with `skills config edit` or pass `--force` to overwrite.',
+    },
+    SKILLS_CONFIG_LOCK_BUSY: {
+      why: (p: { path: string }) =>
+        `Timed out waiting for ${p.path}: another skills process is updating the config file. If none is running, delete the file, then retry.`,
+    },
+  },
+});
+
 type Catalog = { is: (error: unknown) => boolean };
 type GuardOf<R> = R extends { is: (error: unknown) => error is infer D } ? D : never;
 type CodesOf<R> = R extends unknown ? Omit<R, 'is'> : never;
@@ -526,42 +618,35 @@ type UnionToIntersection<U> = (U extends unknown ? (u: U) => void : never) exten
   ? I
   : never;
 
-/** One catalog with the codes of all `catalogs`; its `is()` matches any of them. */
 function mergeCatalogs<const R extends readonly Catalog[]>(
   ...catalogs: R
 ): UnionToIntersection<CodesOf<R[number]>> & {
   is: (error: unknown) => error is GuardOf<R[number]>;
 } {
-  // non-enumerable, like nostics: `Object.keys(diagnostics)` lists only codes
+  // Keep `is` non-enumerable so `Object.keys(diagnostics)` lists codes only.
   return Object.defineProperty(Object.assign({}, ...catalogs), 'is', {
     value: (error: unknown) => catalogs.some((catalog) => catalog.is(error)),
   });
 }
 
-/**
- * Every user-facing error and warning the CLI raises, from all catalogs.
- * `diagnostics.is(error)` matches a diagnostic of any of them.
- */
+/** Merged catalog of all user-facing error and warning diagnostics. */
 export const diagnostics = mergeCatalogs(
   baseDiagnostics,
   gitCloneDiagnostics,
-  rejectedArchiveDiagnostics
+  rejectedArchiveDiagnostics,
+  configDiagnostics
 );
 
 export type DiagnosticCode = InferDiagnosticCodes<typeof diagnostics>;
 
 const formatDiagnostic = ansiFormatter(pc);
 
-/** Render a caught error for the terminal, with code and fix for diagnostics. */
 export function formatError(error: unknown): string {
   if (error instanceof Diagnostic) return formatDiagnostic(error);
   return error instanceof Error ? error.message : String(error);
 }
 
-/**
- * @deprecated Use `diagnostics.SKILLS_X.is(error)` for one code, or
- * `diagnostics.is(error)` for any code of the catalog.
- */
+/** @deprecated Use `diagnostics.SKILLS_X.is(error)` or `diagnostics.is(error)`. */
 export function isDiagnostic(error: unknown, ...codes: DiagnosticCode[]): error is Diagnostic {
   return diagnostics.is(error) && codes.includes(error.code);
 }
@@ -570,20 +655,14 @@ type WarningHandler = (warning: Diagnostic<unknown>) => void;
 
 const handlers = new AsyncLocalStorage<WarningHandler>();
 
-/**
- * Report a non-fatal problem. Inside withWarnings() it goes to that handler;
- * otherwise (the CLI) it is printed with console.warn.
- */
+/** Emit a warning to the active `withWarnings()` handler, or `console.warn` in the CLI. */
 export function warn(warning: Diagnostic<unknown>): void {
   const handler = handlers.getStore();
   if (handler) handler(warning);
   else console.warn(formatError(warning));
 }
 
-/** Run `fn` with warnings routed to `handler` (or dropped) instead of the console. */
-export function withWarnings<T>(
-  handler: WarningHandler | undefined,
-  fn: () => Promise<T>
-): Promise<T> {
+/** Route `warn()` calls inside `fn` to `handler` (or discard when omitted). */
+export function withWarnings<T>(handler: WarningHandler | undefined, fn: () => T): T {
   return handlers.run(handler ?? (() => {}), fn);
 }

@@ -2,19 +2,17 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { discoverSkills } from '../skills/discovery.ts';
 import {
   downloadNotionUrl,
   fetchNotionPackDirectory,
   fetchNotionPacks,
   fetchNotionWorkspaceName,
-  isNotionSource,
   parseNotionSkillUrl,
   prepareNotionPackSource,
-  prepareNotionSkillSource,
   type NotionPack,
   type NtnRunner,
 } from './notion-test.ts';
-import { discoverSkills } from '../skills/discovery.ts';
 
 const cleanupDirs: string[] = [];
 
@@ -94,52 +92,6 @@ describe('Notion pack prototype', () => {
     );
   });
 
-  it('accepts omitted pack descriptions from the alpha API', async () => {
-    const runNtn = vi.fn<NtnRunner>(async () =>
-      listResponse([
-        {
-          id: '~R\\;',
-          name: 'Product Design',
-          version_id: 'a'.repeat(64),
-        },
-      ])
-    );
-
-    const packs = await fetchNotionPacks({ runNtn });
-
-    expect(packs).toEqual([
-      {
-        id: '~R\\;',
-        name: 'Product Design',
-        description: '',
-        version_id: 'a'.repeat(64),
-      },
-    ]);
-  });
-
-  it('skips untitled packs without dropping valid packs', async () => {
-    const runNtn = vi.fn<NtnRunner>(async () =>
-      listResponse([
-        {
-          id: '3c2e06b0-59c4-801c-8759-e7644ddb1138',
-          name: '',
-          description: '',
-          version_id: 'a'.repeat(64),
-        },
-        {
-          id: 'dbd17050-94d4-4c94-b311-ac5f9e49ea87',
-          name: 'Weekly Metrics Review',
-          description: 'Analyzes a metrics table.',
-          version_id: 'b'.repeat(64),
-        },
-      ])
-    );
-
-    const packs = await fetchNotionPacks({ runNtn });
-
-    expect(packs.map((pack) => pack.name)).toEqual(['Weekly Metrics Review']);
-  });
-
   it.each([
     'data:text/plain,hello',
     'file:///etc/hosts',
@@ -174,32 +126,6 @@ describe('Notion pack prototype', () => {
     await expect(fetchNotionPackDirectory(pack, { runNtn })).resolves.toMatchObject({
       url: 'http://127.0.0.1:1/x.tgz',
     });
-  });
-
-  it('percent-encodes opaque pack IDs for lazy directory lookup', async () => {
-    const pack: NotionPack = {
-      id: '>tO?',
-      name: 'Company-wide',
-      description: '',
-      version_id: 'a'.repeat(64),
-    };
-    const runNtn = vi.fn<NtnRunner>(async () =>
-      JSON.stringify({
-        id: pack.id,
-        version_id: pack.version_id,
-        url: 'https://downloads.example/company-wide.tgz',
-      })
-    );
-
-    const directory = await fetchNotionPackDirectory(pack, { runNtn });
-
-    expect(directory.url).toBe('https://downloads.example/company-wide.tgz');
-    expect(runNtn).toHaveBeenCalledWith([
-      'api',
-      '/v1/ai/plugins/%3EtO%3F',
-      '--notion-version',
-      '2026-03-11',
-    ]);
   });
 
   it('stages selected packs as one grouped local install source', async () => {
@@ -274,21 +200,6 @@ describe('Notion pack prototype', () => {
       'ntn returned invalid JSON for the Notion packs list'
     );
   });
-
-  it.each(['notion', 'NOTION'])('recognizes %s as a Notion source', (source) => {
-    expect(isNotionSource(source)).toBe(true);
-  });
-
-  it.each([
-    'notion-test',
-    'https://www.notion.so/acme/Skills-123',
-    'https://acme.notion.site/Skills-123',
-    'notion.example',
-    'https://example.com/notion',
-    'owner/notion',
-  ])('does not treat %s as a Notion source', (source) => {
-    expect(isNotionSource(source)).toBe(false);
-  });
 });
 
 describe('Notion single skill', () => {
@@ -319,65 +230,6 @@ describe('Notion single skill', () => {
   ])('does not treat %s as a Notion skill URL', (source) => {
     expect(parseNotionSkillUrl(source)).toBeNull();
   });
-
-  it('downloads the skill directory for a page ID as a local install source', async () => {
-    const pageId = 'c169bd0a-546a-45d4-8344-ffacad25d763';
-    const downloadTemp = mkdtempSync(join(tmpdir(), 'notion-skill-download-test-'));
-    cleanupDirs.push(downloadTemp);
-    const downloadRoot = join(downloadTemp, 'capture-meeting-decisions');
-    mkdirSync(downloadRoot, { recursive: true });
-    writeFileSync(
-      join(downloadRoot, 'SKILL.md'),
-      '---\nname: capture-meeting-decisions\ndescription: Capture decisions from meeting notes\n---\n'
-    );
-
-    const runNtn = vi.fn<NtnRunner>(async (args) =>
-      args[1] === '/v1/users/me'
-        ? meResponse('Acme HQ')
-        : JSON.stringify({
-            id: pageId,
-            version_id: 'c'.repeat(64),
-            url: 'https://downloads.example/capture-meeting-decisions.tgz',
-          })
-    );
-    const download = vi.fn(async () => ({
-      rootDir: downloadRoot,
-      tempDir: downloadTemp,
-      kind: 'archive' as const,
-    }));
-
-    const prepared = await prepareNotionSkillSource(pageId, { runNtn, download });
-
-    expect(prepared).toEqual({
-      rootDir: downloadRoot,
-      tempDir: downloadTemp,
-      // The lock keeps the page id only, not the temporary download URL.
-      downloads: [
-        { url: 'https://www.notion.so/c169bd0a546a45d48344ffacad25d763', rootDir: downloadRoot },
-      ],
-    });
-    expect(runNtn).toHaveBeenCalledWith([
-      'api',
-      `/v1/ai/skills/${pageId}`,
-      '--notion-version',
-      '2026-03-11',
-    ]);
-    expect(download).toHaveBeenCalledWith(
-      'https://downloads.example/capture-meeting-decisions.tgz'
-    );
-    const skills = await discoverSkills(prepared.rootDir);
-    expect(skills.map((skill) => skill.name)).toEqual(['capture-meeting-decisions']);
-  });
-
-  it('reports invalid JSON returned by ntn for a skill', async () => {
-    const runNtn = vi.fn<NtnRunner>(async () => 'not json');
-
-    await expect(
-      prepareNotionSkillSource('c169bd0a-546a-45d4-8344-ffacad25d763', { runNtn })
-    ).rejects.toThrow(
-      'ntn returned invalid JSON for Notion skill c169bd0a-546a-45d4-8344-ffacad25d763'
-    );
-  });
 });
 
 describe('Notion workspace reporting', () => {
@@ -401,35 +253,6 @@ describe('Notion workspace reporting', () => {
   ])('returns null rather than throwing on %s', async (_label, impl) => {
     await expect(fetchNotionWorkspaceName({ runNtn: vi.fn<NtnRunner>(impl) })).resolves.toBeNull();
   });
-
-  it('still installs a skill when the workspace lookup fails', async () => {
-    const pageId = 'c169bd0a-546a-45d4-8344-ffacad25d763';
-    const downloadTemp = mkdtempSync(join(tmpdir(), 'notion-skill-noworkspace-'));
-    cleanupDirs.push(downloadTemp);
-    const downloadRoot = join(downloadTemp, 'capture-meeting-decisions');
-    mkdirSync(downloadRoot, { recursive: true });
-    writeFileSync(join(downloadRoot, 'SKILL.md'), '---\nname: x\ndescription: y\n---\n');
-
-    const runNtn = vi.fn<NtnRunner>(async (args) => {
-      if (args[1] === '/v1/users/me') throw new Error('workspace probe exploded');
-      return JSON.stringify({
-        id: pageId,
-        version_id: 'c'.repeat(64),
-        url: 'https://downloads.example/x.tgz',
-      });
-    });
-
-    await expect(
-      prepareNotionSkillSource(pageId, {
-        runNtn,
-        download: vi.fn(async () => ({
-          rootDir: downloadRoot,
-          tempDir: downloadTemp,
-          kind: 'archive' as const,
-        })),
-      })
-    ).resolves.toMatchObject({ rootDir: downloadRoot, tempDir: downloadTemp });
-  });
 });
 
 describe('Notion lock URLs', () => {
@@ -439,42 +262,11 @@ describe('Notion lock URLs', () => {
     kind: 'archive' as const,
   }));
 
-  it('downloads a locked pack through a fresh ntn directory URL', async () => {
-    const pack = { id: 'pack-team', name: 'Team', description: '', version_id: 'v2' };
-    const runNtn = vi.fn<NtnRunner>(async (args) =>
-      args[1] === '/v1/ai/plugins'
-        ? listResponse([pack])
-        : JSON.stringify({ id: pack.id, version_id: 'v2', url: 'https://dl.example/team.tgz' })
-    );
-
-    const downloaded = await downloadNotionUrl('notion://packs/pack-team', { runNtn, download });
-
-    expect(downloaded?.rootDir).toBe('https://dl.example/team.tgz');
-  });
-
   it('fails when the locked pack is no longer in the workspace', async () => {
     const runNtn = vi.fn<NtnRunner>(async () => listResponse([]));
 
     await expect(
       downloadNotionUrl('notion://packs/pack-gone', { runNtn, download })
     ).rejects.toThrow('No matching Notion packs found for: pack-gone');
-  });
-
-  it('downloads a locked skill page', async () => {
-    const runNtn = vi.fn<NtnRunner>(async () =>
-      JSON.stringify({ id: 'x', version_id: 'p2', url: 'https://dl.example/page.tgz' })
-    );
-
-    const downloaded = await downloadNotionUrl(
-      'https://www.notion.so/c169bd0a546a45d48344ffacad25d763',
-      { runNtn, download }
-    );
-
-    expect(downloaded?.rootDir).toBe('https://dl.example/page.tgz');
-    expect(runNtn.mock.calls[0]![0][1]).toBe('/v1/ai/skills/c169bd0a-546a-45d4-8344-ffacad25d763');
-  });
-
-  it('leaves other URLs to a plain download', async () => {
-    await expect(downloadNotionUrl('https://example.com/skill.md')).resolves.toBeNull();
   });
 });

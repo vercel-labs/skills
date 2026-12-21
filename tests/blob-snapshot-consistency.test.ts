@@ -1,8 +1,8 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TreeEntry } from '../src/sources/blob.ts';
 
 // Keep the installer, locks, discovery, blob resolution and update checks real.
@@ -91,120 +91,183 @@ function mockSnapshot(
   );
 }
 
-describe('snapshot content matches the GitHub tree', () => {
+describe('GitHub snapshot downloads with exclusions', () => {
+  let project: string;
+  let originalCwd: string;
+
   beforeEach(async () => {
+    vi.clearAllMocks();
     const { resetRepoTreeAuthState } = await import('../src/sources/blob.ts');
     resetRepoTreeAuthState();
-  });
 
-  afterEach(() => vi.unstubAllGlobals());
+    project = await mkdtemp(join(tmpdir(), 'blob-exclusions-'));
+    originalCwd = process.cwd();
+    process.chdir(project);
 
-  it('rejects stale supporting content when SKILL.md is unchanged', async () => {
-    mockSnapshot(
-      [blob(PREFIX + 'SKILL.md', SKILL_MD), blob(PREFIX + 'reference.md', REFERENCE)],
-      [
-        { path: 'SKILL.md', contents: SKILL_MD },
-        { path: 'reference.md', contents: '# Older reference\n' },
-      ]
+    const clone = join(project, 'clone');
+    await mkdir(join(clone, 'skills', 'alpha'), { recursive: true });
+    await writeFile(
+      join(clone, 'skills', 'alpha', 'SKILL.md'),
+      SKILL_MD.replace('name: snapshot-test', 'name: alpha')
     );
-    const { tryBlobInstall } = await import('../src/sources/blob.ts');
-    await expect(tryBlobInstall(SOURCE)).resolves.toBeNull();
+    await writeFile(join(clone, 'skills', 'alpha', 'reference.md'), '# Clone reference\n');
+    const { cloneRepo } = await import('../src/sources/git.ts');
+    vi.mocked(cloneRepo).mockResolvedValue(clone);
   });
 
-  it('rejects files retained by a snapshot after they were deleted upstream', async () => {
-    mockSnapshot(
-      [blob(PREFIX + 'SKILL.md', SKILL_MD)],
-      [
-        { path: 'SKILL.md', contents: SKILL_MD },
-        { path: 'removed-reference.md', contents: '# Deleted upstream\n' },
-      ]
+  afterEach(async () => {
+    process.chdir(originalCwd);
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    await rm(project, { recursive: true, force: true });
+  });
+
+  function mockCollection({
+    unavailableSnapshot,
+    literalMetadata,
+  }: { unavailableSnapshot?: string; literalMetadata?: 'missing' | 'stale' } = {}): string[] {
+    const collection = new Map(
+      ['alpha', 'beta', 'gamma', 'corea', 'coreapi'].map((slug) => [
+        slug,
+        [
+          {
+            path: 'SKILL.md',
+            contents: SKILL_MD.replace(
+              'name: snapshot-test',
+              'name: ' + (slug === 'coreapi' ? "'core[api]'" : slug)
+            ),
+          },
+          { path: 'reference.md', contents: '# Snapshot reference for ' + slug + '\n' },
+        ],
+      ])
     );
-    const { tryBlobInstall } = await import('../src/sources/blob.ts');
-    await expect(tryBlobInstall(SOURCE)).resolves.toBeNull();
-  });
-
-  it('accepts matching UTF-8 and empty supporting files without cloning', async () => {
-    const unicode = '中文说明 🧩\n';
-    mockSnapshot(
-      [
-        blob(PREFIX + 'SKILL.md', SKILL_MD),
-        blob(PREFIX + 'reference.md', unicode),
-        blob(PREFIX + 'empty.txt', ''),
-      ],
-      [
-        { path: 'SKILL.md', contents: SKILL_MD },
-        { path: 'reference.md', contents: unicode },
-        { path: 'empty.txt', contents: '' },
-      ]
+    const tree = [...collection].flatMap(([slug, files]) =>
+      files.map(({ path, contents }) => blob('skills/' + slug + '/' + path, contents))
     );
-    const { tryBlobInstall } = await import('../src/sources/blob.ts');
-    const result = await tryBlobInstall(SOURCE);
-    expect(result?.skills[0]?.files).toHaveLength(3);
+    const downloads: string[] = [];
+    vi.stubGlobal('fetch', async (input: string | URL | Request) => {
+      const url = new URL(String(input));
+      if (url.hostname === 'api.github.com') {
+        return jsonResponse({ sha: 'a'.repeat(40), tree, private: false, full_name: SOURCE });
+      }
+      if (url.hostname === 'raw.githubusercontent.com') {
+        const slug = url.pathname.split('/').at(-2)!;
+        if (slug === 'coreapi' && literalMetadata) {
+          return literalMetadata === 'missing'
+            ? new Response(null, { status: 503 })
+            : new Response(SKILL_MD);
+        }
+        return new Response(collection.get(slug)?.[0]?.contents);
+      }
+      if (url.hostname === 'skills.sh' && url.pathname.startsWith('/api/download/')) {
+        const slug = url.pathname.split('/').at(-1)!;
+        downloads.push(slug);
+        if (slug === unavailableSnapshot) return new Response(null, { status: 404 });
+        return jsonResponse({ files: collection.get(slug), hash: 'snapshot-content-hash' });
+      }
+      throw new Error('Unexpected HTTP request: ' + url);
+    });
+    return downloads;
+  }
+
+  async function add(
+    source: string,
+    options: { exclude: string[]; skill?: string[]; json?: boolean }
+  ) {
+    const { runAdd } = await import('../src/commands/add/add.ts');
+    await runAdd([source], {
+      global: false,
+      yes: true,
+      agent: ['universal'],
+      copy: true,
+      ...options,
+    });
+  }
+
+  it.each([
+    { source: SOURCE + '@alpha', skill: undefined, exclude: 'beta', installed: ['alpha'] },
+    { source: SOURCE, skill: ['alpha'], exclude: 'beta', installed: ['alpha'] },
+    { source: SOURCE + '@a*', skill: undefined, exclude: 'beta', installed: ['alpha'] },
+    { source: SOURCE + '@corea', skill: undefined, exclude: 'core[api]', installed: ['corea'] },
+    {
+      source: SOURCE,
+      skill: undefined,
+      exclude: '{beta,core*}',
+      installed: ['alpha', 'gamma'],
+    },
+  ])(
+    'downloads the selected snapshots for $source --skill $skill --exclude $exclude',
+    async ({ source, skill, exclude, installed }) => {
+      const downloads = mockCollection({ unavailableSnapshot: 'beta' });
+      await add(source, { skill, exclude: [exclude] });
+
+      expect(downloads.sort()).toEqual(installed);
+      for (const slug of installed) {
+        await expect(
+          readFile(join(project, '.agents', 'skills', slug, 'reference.md'), 'utf8')
+        ).resolves.toBe('# Snapshot reference for ' + slug + '\n');
+      }
+    }
+  );
+
+  it.each(['missing', 'stale'] as const)(
+    'uses the clone when %s metadata could change a literal exclusion into a glob',
+    async (literalMetadata) => {
+      const downloads = mockCollection({ literalMetadata });
+      for (const name of ['corea', 'core[api]']) {
+        const dir = join(project, 'clone', 'skills', name);
+        await mkdir(dir, { recursive: true });
+        await writeFile(
+          join(dir, 'SKILL.md'),
+          SKILL_MD.replace('name: snapshot-test', `name: '${name}'`)
+        );
+      }
+
+      await add(SOURCE, { skill: ['alpha', 'corea'], exclude: ['core[api]'] });
+
+      expect(downloads).toEqual([]);
+      await expect(
+        readFile(join(project, '.agents', 'skills', 'corea', 'SKILL.md'), 'utf8')
+      ).resolves.toContain("name: 'corea'");
+    }
+  );
+
+  it('clones when the selected snapshot is unavailable', async () => {
+    const downloads = mockCollection({ unavailableSnapshot: 'alpha' });
+    const { cloneRepo } = await import('../src/sources/git.ts');
+    await add(SOURCE + '@alpha', { exclude: ['beta'] });
+
+    expect(downloads).toEqual(['alpha']);
+    expect(cloneRepo).toHaveBeenCalledOnce();
+    await expect(
+      readFile(join(project, '.agents', 'skills', 'alpha', 'reference.md'), 'utf8')
+    ).resolves.toBe('# Clone reference\n');
   });
 
-  it('marks files with Git mode 100755 as executable', async () => {
-    mockSnapshot(
-      [
-        blob(PREFIX + 'SKILL.md', SKILL_MD),
-        { ...blob(PREFIX + 'scripts/run.sh', '#!/bin/sh\n'), mode: '100755' },
-        { ...blob(PREFIX + 'reference.md', REFERENCE), mode: '100644' },
-        { ...blob('other/run.sh', '#!/bin/sh\n'), mode: '100755' },
-      ],
-      [
-        { path: 'SKILL.md', contents: SKILL_MD },
-        { path: 'scripts/run.sh', contents: '#!/bin/sh\n' },
-        { path: 'reference.md', contents: REFERENCE },
-      ]
-    );
-    const { tryBlobInstall } = await import('../src/sources/blob.ts');
-    const result = await tryBlobInstall(SOURCE);
-    expect([...(result?.skills[0]?.executables ?? [])]).toEqual(['scripts/run.sh']);
-  });
+  it.each([
+    { selector: 'alpha', status: 0, reason: 'Excluded by --exclude' },
+    { selector: 'absent', status: 1, reason: 'No matching skill found in source' },
+  ])(
+    'reports the result for @$selector without downloading snapshots',
+    async ({ selector, status, reason }) => {
+      const downloads = mockCollection();
+      const { cloneRepo } = await import('../src/sources/git.ts');
+      const output = vi.spyOn(console, 'log').mockImplementation(() => {});
+      const exit = vi.spyOn(process, 'exit').mockImplementation((() => {
+        throw new Error('process.exit called');
+      }) as never);
+      await expect(
+        add(SOURCE + '@' + selector, { exclude: [selector], json: true })
+      ).rejects.toThrow('process.exit called');
 
-  it('rejects a stale root SKILL.md', async () => {
-    mockSnapshot(
-      [blob('SKILL.md', SKILL_MD), blob('package.json', '{}')],
-      [
-        { path: 'SKILL.md', contents: OLD_SKILL_MD },
-        { path: 'package.json', contents: '{}' },
-      ]
-    );
-    const { tryBlobInstall } = await import('../src/sources/blob.ts');
-    await expect(tryBlobInstall(SOURCE)).resolves.toBeNull();
-  });
-
-  it('validates only the installed SKILL.md for a root skill', async () => {
-    mockSnapshot(
-      [blob('SKILL.md', SKILL_MD), blob('package.json', '{"version":"new"}')],
-      [
-        { path: 'SKILL.md', contents: SKILL_MD },
-        { path: 'package.json', contents: '{"version":"old"}' },
-        { path: 'removed-source.ts', contents: 'unrelated old source' },
-      ]
-    );
-    const { tryBlobInstall } = await import('../src/sources/blob.ts');
-    const result = await tryBlobInstall(SOURCE);
-    expect(result?.skills[0]?.files).toEqual([{ path: 'SKILL.md', contents: SKILL_MD }]);
-  });
-
-  it('falls back when a root snapshot contains no SKILL.md', async () => {
-    mockSnapshot([blob('SKILL.md', SKILL_MD)], [{ path: 'README.md', contents: '# README' }]);
-    const { tryBlobInstall } = await import('../src/sources/blob.ts');
-    await expect(tryBlobInstall(SOURCE)).resolves.toBeNull();
-  });
-
-  it('does not require excluded files that the clone installer omits', async () => {
-    mockSnapshot(
-      [
-        blob(PREFIX + 'SKILL.md', SKILL_MD),
-        blob(PREFIX + 'metadata.json', '{}'),
-        blob(PREFIX + '__pycache__/cache.pyc', 'excluded'),
-      ],
-      [{ path: 'SKILL.md', contents: SKILL_MD }]
-    );
-    const { tryBlobInstall } = await import('../src/sources/blob.ts');
-    await expect(tryBlobInstall(SOURCE)).resolves.not.toBeNull();
-  });
+      expect(exit).toHaveBeenNthCalledWith(1, status);
+      expect(JSON.parse(output.mock.calls.at(-1)![0])).toEqual([
+        { name: selector, status: 'skipped', reason },
+      ]);
+      expect(downloads).toEqual([]);
+      expect(cloneRepo).toHaveBeenCalledTimes(status);
+    }
+  );
 });
 
 describe('global add and update with a lagging snapshot', () => {

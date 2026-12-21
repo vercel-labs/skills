@@ -10,6 +10,7 @@ export default defineConfig({
   test: {
     testTimeout: isWindows ? 30_000 : 15_000,
     hookTimeout: isWindows ? 60_000 : 10_000,
+    globalSetup: ['./vitest.global-setup.ts'],
     setupFiles: ['./vitest.setup.ts'],
   },
 });

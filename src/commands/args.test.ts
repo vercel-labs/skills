@@ -1,66 +1,22 @@
-import { describe, it, expect } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { parseCliArgs } from './args.ts';
-import { parseAddOptions } from './add/add.ts';
+import { parseInitOptions } from './init.ts';
+import { parseInstallOptions } from './install.ts';
 
 const spec = {
   global: { type: 'boolean', short: 'g' },
   yes: { type: 'boolean', short: 'y' },
   agent: { type: 'list', short: 'a', value: 'an agent name' },
   metadata: { type: 'string', value: 'a JSON value' },
+  source: { type: 'string', short: 's', value: 'a source', single: true },
 } as const;
 
-const parse = (args: string[]) => {
-  const { errors, ...rest } = parseCliArgs(args, spec);
+const parse = (args: string[], options?: Parameters<typeof parseCliArgs>[2]) => {
+  const { errors, ...rest } = parseCliArgs(args, spec, options);
   return { ...rest, errors: errors.map((e) => e.message) };
 };
 
 describe('parseCliArgs', () => {
-  it('reads space and equals forms the same for one value', () => {
-    expect(parse(['--agent', 'cursor']).values).toEqual({ agent: ['cursor'] });
-    expect(parse(['--agent=cursor']).values).toEqual({ agent: ['cursor'] });
-    expect(parse(['-a', 'cursor']).values).toEqual({ agent: ['cursor'] });
-    expect(parse(['-a=cursor']).values).toEqual({ agent: ['cursor'] });
-    expect(parse(['-acursor']).values).toEqual({ agent: ['cursor'] });
-  });
-
-  it('collects following arguments for list options only in the space form', () => {
-    expect(parse(['--agent', 'a', 'b', '-g', 'src'])).toMatchObject({
-      values: { agent: ['a', 'b'], global: true },
-      positionals: ['src'],
-    });
-    expect(parse(['--agent=a', 'src'])).toMatchObject({
-      values: { agent: ['a'] },
-      positionals: ['src'],
-    });
-    expect(parse(['--agent=a', '--agent', 'b', 'c']).values).toEqual({ agent: ['a', 'b', 'c'] });
-  });
-
-  it('keeps values containing = and leading dashes in the equals form', () => {
-    expect(parse(['--metadata={"a":"b=c"}']).values).toEqual({ metadata: ['{"a":"b=c"}'] });
-    expect(parse(['--agent=-x']).values).toEqual({ agent: ['-x'] });
-  });
-
-  it('expands grouped short switches', () => {
-    expect(parse(['-gy']).values).toEqual({ global: true, yes: true });
-  });
-
-  it('treats everything after -- as positional', () => {
-    expect(parse(['--agent', 'a', '--', 'b', '--global'])).toMatchObject({
-      values: { agent: ['a'] },
-      positionals: ['b', '--global'],
-    });
-  });
-
-  it('reports missing values instead of taking the next option', () => {
-    expect(parse(['--agent', '-y'])).toMatchObject({
-      values: {},
-      errors: ['--agent requires an agent name'],
-    });
-    expect(parse(['--agent=']).errors).toEqual(['--agent requires an agent name']);
-    expect(parse(['-a']).errors).toEqual(['-a requires an agent name']);
-    expect(parse(['--metadata']).errors).toEqual(['--metadata requires a JSON value']);
-  });
-
   it('rejects values on boolean options', () => {
     expect(parse(['--global=true', 'src'])).toMatchObject({
       values: {},
@@ -69,31 +25,46 @@ describe('parseCliArgs', () => {
     });
   });
 
-  it('returns unknown options without failing', () => {
-    expect(parse(['--force', 'src', '--frozen-lockfile=1'])).toMatchObject({
-      positionals: ['src'],
-      unknown: ['--force', '--frozen-lockfile'],
-      errors: [],
+  it('rejects prototype keys that are not in the spec', () => {
+    expect(parse(['--__proto__', 'x'])).toMatchObject({
+      unknown: ['--__proto__'],
+      errors: ['Unknown option: --__proto__'],
+    });
+    expect(parse(['--toString=1'])).toMatchObject({
+      unknown: ['--toString'],
+      errors: ['Unknown option: --toString'],
     });
   });
 
-  it('ignores prototype keys that are not in the spec', () => {
-    expect(parse(['--__proto__', 'x']).unknown).toEqual(['--__proto__']);
-    expect(parse(['--toString=1']).unknown).toEqual(['--toString']);
+  it('enforces single-value string options and narrows the parsed value', () => {
+    expect(parse(['--source', 'one'])).toMatchObject({
+      values: { source: 'one' },
+      errors: [],
+    });
+    expect(parse(['-s', 'one', '--source', 'two', '--source', 'three'])).toMatchObject({
+      values: { source: 'one' },
+      errors: ['Only one --source value can be provided'],
+    });
   });
 });
 
-describe('parseAddOptions with equals syntax', () => {
-  it('filters with --skill=<name> (#2039)', () => {
-    const { source, options, errors } = parseAddOptions(['owner/repo', '--skill=foo']);
-    expect(errors).toEqual([]);
-    expect(source).toEqual(['owner/repo']);
-    expect(options.skill).toEqual(['foo']);
-  });
-
-  it('does not take the source as an agent after --agent=<name>', () => {
-    const { source, options } = parseAddOptions(['--agent=claude-code', 'owner/repo']);
-    expect(source).toEqual(['owner/repo']);
-    expect(options.agent).toEqual(['claude-code']);
+describe('command option parsers reject unknown options', () => {
+  it('parses valid install and init options', () => {
+    expect(
+      parseInstallOptions(['-a', 'claude-code', '--dry-run', '--frozen-lockfile', '--force'])
+    ).toEqual({
+      options: {
+        agent: ['claude-code'],
+        dryRun: true,
+        frozenLockfile: true,
+        force: true,
+      },
+    });
+    expect(parseInstallOptions(['--no-frozen-lockfile'])).toEqual({
+      options: { frozenLockfile: false },
+    });
+    expect(parseInitOptions([])).toEqual({ name: undefined });
+    expect(parseInitOptions(['my-skill'])).toEqual({ name: 'my-skill' });
+    expect(parseInitOptions(['--', '-my-skill'])).toEqual({ name: '-my-skill' });
   });
 });

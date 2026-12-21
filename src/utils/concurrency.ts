@@ -1,12 +1,20 @@
 const DEFAULT_FETCH_CONCURRENCY = 4;
+const DEFAULT_HTTP_CONCURRENCY = 10;
 
-/** How many sources may clone or download at once; override with SKILLS_CLONE_CONCURRENCY. */
-export function fetchConcurrency(): number {
+function parseConcurrencyEnv(): number | null {
   const parsed = Number.parseInt(process.env.SKILLS_CLONE_CONCURRENCY ?? '', 10);
-  return Number.isInteger(parsed) && parsed > 0 ? parsed : DEFAULT_FETCH_CONCURRENCY;
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
 }
 
-/** Map `items` through `fn` with at most `limit` in flight; results keep input order. */
+/** Parallel clone/download limit (override: `SKILLS_CLONE_CONCURRENCY`). */
+export function fetchConcurrency(): number {
+  return parseConcurrencyEnv() ?? DEFAULT_FETCH_CONCURRENCY;
+}
+
+export function httpConcurrency(): number {
+  return parseConcurrencyEnv() ?? DEFAULT_HTTP_CONCURRENCY;
+}
+
 export async function mapConcurrent<T, R>(
   items: readonly T[],
   fn: (item: T) => Promise<R>,

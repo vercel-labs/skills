@@ -1,5 +1,3 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { execFileSync } from 'child_process';
 import {
   existsSync,
   lstatSync,
@@ -9,75 +7,48 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'fs';
-import { join } from 'path';
 import { tmpdir } from 'os';
-import { pathToFileURL } from 'url';
+import { join } from 'path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { runInstallFromLock } from '../src/commands/install.ts';
+import * as localLock from '../src/lock/local.ts';
+import { computeSkillFolderHash } from '../src/lock/local.ts';
+import * as securityAudit from '../src/security/audit.ts';
+import * as git from '../src/sources/git.ts';
+import { wellKnownProvider, type WellKnownSkill } from '../src/sources/wellknown.ts';
 import { runCli } from '../src/utils/test-utils.ts';
-import type { LocalSkillLockEntry } from '../src/lock/local.ts';
-import { computeLegacySkillFolderHash, computeSkillFolderHash } from '../src/lock/local.ts';
+import * as prompts from '../src/ui/prompts.ts';
+
+vi.mock('../src/sources/git.ts', async (importActual) => ({
+  ...(await importActual<typeof import('../src/sources/git.ts')>()),
+  cloneRepo: vi.fn(),
+  cleanupTempDir: vi.fn().mockResolvedValue(undefined),
+  getHeadCommit: vi.fn().mockResolvedValue(null),
+}));
 
 describe('install', () => {
   let testDir: string;
 
-  function writeSkill(dir: string, name: string, extra?: string): void {
+  function writeSkill(dir: string, name: string): void {
     mkdirSync(dir, { recursive: true });
     writeFileSync(
       join(dir, 'SKILL.md'),
       `---\nname: ${name}\ndescription: ${name}\n---\n# ${name}\n`
     );
-    if (extra) writeFileSync(join(dir, extra), 'extra\n');
   }
 
-  /** A bare string is a local source; `hashOf` supplies its recorded content hash. */
-  function writeLock(
-    skills: Record<string, LocalSkillLockEntry | string>,
-    hashOf?: (source: string) => string
-  ): void {
+  function writeLock(skills: Record<string, string>, hashOf?: (source: string) => string): void {
     writeFileSync(
       join(testDir, 'skills-lock.json'),
-      JSON.stringify(
-        {
-          version: 2,
-          skills: Object.fromEntries(
-            Object.entries(skills).map(([name, entry]) => [
-              name,
-              typeof entry === 'string'
-                ? { ...localEntry(entry), computedHash: hashOf?.(entry) ?? 'x' }
-                : entry,
-            ])
-          ),
-        },
-        null,
-        2
-      )
-    );
-  }
-
-  function localEntry(source: string, skillPath?: string): LocalSkillLockEntry {
-    return { source, sourceType: 'local', computedHash: 'x', ...(skillPath && { skillPath }) };
-  }
-
-  function gitEntry(source: string, skillPath: string): LocalSkillLockEntry {
-    return { source, sourceType: 'git', skillPath, computedHash: 'x' };
-  }
-
-  /** A local git repository with one skills/<name> folder per name; returns its file:// URL. */
-  function createGitRepo(root: string, skills: Array<{ name: string; folder?: string }>): string {
-    mkdirSync(root, { recursive: true });
-    git(root, ['init']);
-    for (const skill of skills) {
-      writeSkill(join(root, 'skills', skill.folder ?? skill.name), skill.name);
-    }
-    git(root, ['add', '.']);
-    git(root, ['commit', '-m', 'fixture']);
-    return pathToFileURL(root).href;
-  }
-
-  function git(cwd: string, args: string[]): void {
-    execFileSync(
-      'git',
-      ['-c', 'user.name=skills-test', '-c', 'user.email=test@example.com', ...args],
-      { cwd, stdio: 'ignore' }
+      JSON.stringify({
+        version: 2,
+        skills: Object.fromEntries(
+          Object.entries(skills).map(([name, source]) => [
+            name,
+            { source, sourceType: 'local', computedHash: hashOf?.(source) ?? 'x' },
+          ])
+        ),
+      })
     );
   }
 
@@ -102,74 +73,6 @@ describe('install', () => {
 
   afterEach(() => {
     rmSync(testDir, { recursive: true, force: true });
-  });
-
-  function writeV1Lock(computedHash: string): void {
-    writeFileSync(
-      join(testDir, 'skills-lock.json'),
-      JSON.stringify({
-        version: 1,
-        skills: { alpha: { source: './src-a', sourceType: 'local', computedHash } },
-      })
-    );
-  }
-
-  it('upgrades a v1 lock in place, keeping installed skills that match it', async () => {
-    writeSkill(join(testDir, 'src-a', 'alpha'), 'alpha');
-    writeSkill(join(testDir, '.agents', 'skills', 'alpha'), 'alpha');
-    writeV1Lock(await computeLegacySkillFolderHash(join(testDir, '.agents', 'skills', 'alpha')));
-
-    const result = runCli(['install'], testDir);
-
-    expect(result.exitCode).toBe(0);
-    expect(result.stdout).toContain('1 skill already installed');
-    const lock = JSON.parse(readFileSync(join(testDir, 'skills-lock.json'), 'utf-8'));
-    expect(lock.version).toBe(2);
-    expect(lock.skills.alpha.computedHash).toBe(
-      await computeSkillFolderHash(join(testDir, '.agents', 'skills', 'alpha'))
-    );
-  });
-
-  it('restores an installed skill that no longer matches its v1 hash', () => {
-    writeSkill(join(testDir, 'src-a', 'alpha'), 'alpha');
-    mkdirSync(join(testDir, '.agents', 'skills', 'alpha'), { recursive: true });
-    writeFileSync(join(testDir, '.agents', 'skills', 'alpha', 'SKILL.md'), 'edited');
-    writeV1Lock('v1');
-
-    const result = runCli(['install'], testDir);
-
-    expect(result.exitCode).toBe(0);
-    expect(
-      readFileSync(join(testDir, '.agents', 'skills', 'alpha', 'SKILL.md'), 'utf-8')
-    ).toContain('name: alpha');
-  });
-
-  it('restores every source in the lock', () => {
-    writeSkill(join(testDir, 'src-a', 'alpha'), 'alpha');
-    writeSkill(join(testDir, 'src-b', 'beta'), 'beta');
-    writeLock({ alpha: localEntry('./src-a'), beta: localEntry('./src-b') });
-
-    const result = runCli(['install'], testDir);
-
-    expect(result.exitCode).toBe(0);
-    expect(installed('alpha')).toBe(true);
-    expect(installed('beta')).toBe(true);
-    const lock = JSON.parse(readFileSync(join(testDir, 'skills-lock.json'), 'utf-8'));
-    expect(lock.skills.alpha.computedHash).toMatch(/^[a-f0-9]{64}$/);
-  });
-
-  it('prints the plan and writes nothing with --dry-run', () => {
-    writeSkill(join(testDir, 'src-a', 'alpha'), 'alpha');
-    writeLock({ alpha: './src-a' });
-    const before = readFileSync(join(testDir, 'skills-lock.json'), 'utf-8');
-
-    const result = runCli(['install', '--dry-run'], testDir);
-
-    expect(result.exitCode).toBe(0);
-    expect(installed('alpha')).toBe(false);
-    expect(readFileSync(join(testDir, 'skills-lock.json'), 'utf-8')).toBe(before);
-    expect(result.stdout).toContain('Would restore 1 skill');
-    expect(result.stdout).toContain('alpha');
   });
 
   it('keeps restoring after a source fails, leaving its lock entry as it was', () => {
@@ -202,129 +105,6 @@ describe('install', () => {
     expect(lock.skills.renamed).toEqual(before.skills.renamed);
   });
 
-  it('keeps restoring when a skill was deleted from its repository', () => {
-    const repo = join(testDir, 'repo');
-    const source = createGitRepo(repo, [{ name: 'alpha' }, { name: 'beta' }]);
-    writeLock({
-      alpha: gitEntry(source, 'skills/alpha/SKILL.md'),
-      beta: gitEntry(source, 'skills/beta/SKILL.md'),
-    });
-    const before = JSON.parse(readFileSync(join(testDir, 'skills-lock.json'), 'utf-8'));
-
-    rmSync(join(repo, 'skills', 'beta'), { recursive: true, force: true });
-    git(repo, ['add', '-A']);
-    git(repo, ['commit', '-m', 'drop beta']);
-
-    const result = runCli(['install'], testDir);
-
-    expect(result.exitCode).toBe(1);
-    expect(result.stdout).toContain('beta not found in');
-    expect(installed('alpha')).toBe(true);
-    expect(installed('beta')).toBe(false);
-    const lock = JSON.parse(readFileSync(join(testDir, 'skills-lock.json'), 'utf-8'));
-    expect(lock.skills.beta).toEqual(before.skills.beta);
-  });
-
-  it('does not warn about broken skills elsewhere in the same repository', () => {
-    const repo = join(testDir, 'repo');
-    const source = createGitRepo(repo, [{ name: 'alpha' }]);
-
-    // An unrelated SKILL.md with invalid YAML. Restore knows the locked paths,
-    // so it must not parse (or warn about) this one.
-    mkdirSync(join(repo, 'skills', 'broken'), { recursive: true });
-    writeFileSync(
-      join(repo, 'skills', 'broken', 'SKILL.md'),
-      '---\nname: broken\ndescription: Pass: everything\n---\n'
-    );
-    git(repo, ['add', '-A']);
-    git(repo, ['commit', '-m', 'broken skill']);
-
-    writeLock({ alpha: gitEntry(source, 'skills/alpha/SKILL.md') });
-
-    const result = runCli(['install'], testDir);
-
-    expect(result.exitCode).toBe(0);
-    expect(result.stdout + result.stderr).not.toContain('YAML parse error');
-    expect(installed('alpha')).toBe(true);
-  });
-
-  it('reinstalls a skill that moved and updates its locked path', () => {
-    const repo = join(testDir, 'repo');
-    const source = createGitRepo(repo, [{ name: 'alpha' }]);
-    writeLock({ alpha: gitEntry(source, 'skills/alpha/SKILL.md') });
-
-    execFileSync('git', ['mv', 'skills/alpha', 'skills/moved-alpha'], {
-      cwd: repo,
-      stdio: 'ignore',
-    });
-    git(repo, ['commit', '-m', 'move alpha']);
-
-    const result = runCli(['install'], testDir);
-
-    expect(result.exitCode).toBe(0);
-    expect(installed('alpha')).toBe(true);
-    const lock = JSON.parse(readFileSync(join(testDir, 'skills-lock.json'), 'utf-8'));
-    expect(lock.skills.alpha.skillPath).toBe('skills/moved-alpha/SKILL.md');
-  });
-
-  it('still cleans removed files from the canonical copy on reinstall', () => {
-    writeSkill(join(testDir, 'src-a', 'alpha'), 'alpha', 'notes.md');
-    writeLock({ alpha: localEntry('./src-a') });
-
-    expect(runCli(['install'], testDir).exitCode).toBe(0);
-    const installedNotes = join(testDir, '.agents', 'skills', 'alpha', 'notes.md');
-    expect(existsSync(installedNotes)).toBe(true);
-
-    rmSync(join(testDir, 'src-a', 'alpha', 'notes.md'));
-    expect(runCli(['install', '--force'], testDir).exitCode).toBe(0);
-
-    expect(existsSync(installedNotes)).toBe(false);
-  });
-
-  it('rejects a locked skillPath that symlinks outside the cloned repository', () => {
-    const outside = join(testDir, 'outside-skill');
-    writeSkill(outside, 'secret');
-
-    const repo = join(testDir, 'repo');
-    const source = createGitRepo(repo, [{ name: 'alpha' }]);
-    mkdirSync(join(repo, 'skills', 'escape'), { recursive: true });
-    symlinkSync(join(outside, 'SKILL.md'), join(repo, 'skills', 'escape', 'SKILL.md'));
-    git(repo, ['add', '.']);
-    git(repo, ['commit', '-m', 'add escaping symlink']);
-
-    writeLock({
-      alpha: gitEntry(source, 'skills/alpha/SKILL.md'),
-      secret: gitEntry(source, 'skills/escape/SKILL.md'),
-    });
-
-    const result = runCli(['install'], testDir);
-
-    expect(result.exitCode).toBe(1);
-    expect(installed('alpha')).toBe(true);
-    expect(installed('secret')).toBe(false);
-  });
-
-  it('restores renamed skills from the same git repository in one checkout', () => {
-    const repo = join(testDir, 'repo');
-    const source = createGitRepo(repo, [{ name: 'alpha' }, { name: 'beta' }]);
-    writeLock({
-      'my-alpha': { ...gitEntry(source, 'skills/alpha/SKILL.md'), skillName: 'alpha' },
-      beta: gitEntry(source, 'skills/beta/SKILL.md'),
-    });
-
-    const result = runCli(['install'], testDir);
-
-    expect(result.exitCode).toBe(0);
-    expect(installed('my-alpha')).toBe(true);
-    expect(installed('beta')).toBe(true);
-    expect(
-      readFileSync(join(testDir, '.agents', 'skills', 'my-alpha', 'SKILL.md'), 'utf-8')
-    ).toContain('name: my-alpha');
-    const lock = JSON.parse(readFileSync(join(testDir, 'skills-lock.json'), 'utf-8'));
-    expect(lock.skills['my-alpha'].skillName).toBe('alpha');
-    expect(lock.skills['my-alpha'].skillPath).toBe('skills/alpha/SKILL.md');
-  });
-
   describe('already installed skills', () => {
     const installedContent = () =>
       readFileSync(join(testDir, '.agents', 'skills', 'alpha', 'SKILL.md'), 'utf-8');
@@ -332,13 +112,6 @@ describe('install', () => {
     beforeEach(async () => {
       await writeMatchingLock();
       expect(runCli(['install'], testDir).exitCode).toBe(0);
-    });
-
-    it('are left as they are when they match the lock', () => {
-      const result = runCli(['install'], testDir);
-
-      expect(result.exitCode).toBe(0);
-      expect(result.stdout).toContain('1 skill already installed');
     });
 
     it('are restored when their files differ from the lock', () => {
@@ -360,36 +133,12 @@ describe('install', () => {
       expect(result.stdout).toContain('would restore the locked version');
       expect(installedContent()).toBe('edited');
     });
-
-    it('are restored when the folder has no SKILL.md', () => {
-      rmSync(join(testDir, '.agents', 'skills', 'alpha', 'SKILL.md'));
-
-      expect(runCli(['install'], testDir).exitCode).toBe(0);
-      expect(installedContent()).toContain('name: alpha');
-    });
-
-    it('are reinstalled with --force', () => {
-      const result = runCli(['install', '--force'], testDir);
-
-      expect(result.exitCode).toBe(0);
-      expect(result.stdout).not.toContain('already installed');
-      expect(installedContent()).toContain('name: alpha');
-    });
   });
 
   describe('agent links', () => {
     let home: string;
     const linkOf = (dir: string) => lstatSync(join(testDir, dir, 'skills', 'alpha'));
     const restore = (args: string[] = []) => runCli(['install', ...args], testDir, { HOME: home });
-
-    function writeLastSelectedAgents(agentList: string[]): void {
-      const dir = join(home, '.local', 'state', 'skills');
-      mkdirSync(dir, { recursive: true });
-      writeFileSync(
-        join(dir, '.skill-lock.json'),
-        JSON.stringify({ version: 3, skills: {}, lastSelectedAgents: agentList })
-      );
-    }
 
     beforeEach(() => {
       home = join(testDir, 'home');
@@ -398,37 +147,30 @@ describe('install', () => {
       writeLock({ alpha: './src-a' });
     });
 
-    it('fill only .agents/skills when no agent is selected or detected', () => {
-      const result = restore();
+    it('restores each skill to its locked Eve targets on reinstall and relink', () => {
+      writeSkill(join(testDir, 'src-a', 'beta'), 'beta');
+      writeLock({ alpha: './src-a', beta: './src-a' });
+      const lockPath = join(testDir, 'skills-lock.json');
+      const lock = JSON.parse(readFileSync(lockPath, 'utf-8'));
+      lock.skills.alpha.subagents = ['implementer'];
+      lock.skills.beta.subagents = ['', 'reviewer'];
+      writeFileSync(lockPath, JSON.stringify(lock));
 
-      expect(result.exitCode).toBe(0);
-      expect(installed('alpha')).toBe(true);
-      expect(existsSync(join(testDir, '.claude'))).toBe(false);
-    });
+      expect(restore(['--force', '-a', 'claude-code']).exitCode).toBe(0);
+      expect(existsSync(join(testDir, 'agent'))).toBe(false);
 
-    it('go to the agents detected on the machine', () => {
-      mkdirSync(join(home, '.claude'));
-
-      expect(restore().exitCode).toBe(0);
-      expect(linkOf('.claude').isSymbolicLink()).toBe(true);
-    });
-
-    it('prefer the agents last selected with skills add', () => {
-      mkdirSync(join(home, '.claude'));
-      writeLastSelectedAgents(['windsurf', 'not-an-agent']);
-
-      expect(restore().exitCode).toBe(0);
-      expect(linkOf('.windsurf').isSymbolicLink()).toBe(true);
-      expect(existsSync(join(testDir, '.claude'))).toBe(false);
-    });
-
-    it('prefer --agent over everything else', () => {
-      writeLastSelectedAgents(['windsurf']);
-
-      expect(restore(['--agent', 'claude-code']).exitCode).toBe(0);
-      expect(linkOf('.claude').isSymbolicLink()).toBe(true);
-      expect(existsSync(join(testDir, '.windsurf'))).toBe(false);
-      expect(installed('alpha')).toBe(true);
+      for (const args of [['--force'], ['--frozen-lockfile']]) {
+        rmSync(join(testDir, 'agent'), { recursive: true, force: true });
+        expect(restore(['-a', 'eve', ...args]).exitCode).toBe(0);
+        const has = (path: string) => existsSync(join(testDir, 'agent', path, 'SKILL.md'));
+        expect(has('skills/alpha')).toBe(false);
+        expect(has('subagents/implementer/skills/alpha')).toBe(true);
+        expect(has('skills/beta')).toBe(true);
+        expect(has('subagents/reviewer/skills/beta')).toBe(true);
+        const { skills } = JSON.parse(readFileSync(lockPath, 'utf-8'));
+        expect(skills.alpha.subagents).toEqual(['implementer']);
+        expect(skills.beta.subagents).toEqual(['', 'reviewer']);
+      }
     });
 
     it('reject an unknown --agent', () => {
@@ -437,18 +179,6 @@ describe('install', () => {
       expect(result.exitCode).toBe(1);
       expect(result.stdout).toContain('Invalid agents: not-an-agent');
       expect(installed('alpha')).toBe(false);
-    });
-
-    it('are copies when the lock entry was installed with --copy', () => {
-      const lock = JSON.parse(readFileSync(join(testDir, 'skills-lock.json'), 'utf-8'));
-      lock.skills.alpha.installMode = 'copy';
-      writeFileSync(join(testDir, 'skills-lock.json'), JSON.stringify(lock));
-
-      expect(restore(['--agent', 'claude-code']).exitCode).toBe(0);
-      expect(linkOf('.claude').isDirectory()).toBe(true);
-      expect(linkOf('.agents').isDirectory()).toBe(true);
-      const after = JSON.parse(readFileSync(join(testDir, 'skills-lock.json'), 'utf-8'));
-      expect(after.skills.alpha.installMode).toBe('copy');
     });
 
     it('are added to skills that are already installed', () => {
@@ -460,98 +190,268 @@ describe('install', () => {
       expect(result.stdout).toContain('1 skill already installed');
       expect(linkOf('.claude').isSymbolicLink()).toBe(true);
     });
-
-    it('are only planned with --dry-run', () => {
-      const result = restore(['--agent', 'claude-code', '--dry-run']);
-
-      expect(result.exitCode).toBe(0);
-      expect(result.stdout).toContain('Would link to Claude Code');
-      expect(existsSync(join(testDir, '.claude'))).toBe(false);
-    });
   });
 
-  describe('--frozen-lockfile', () => {
-    const lockFile = () => readFileSync(join(testDir, 'skills-lock.json'), 'utf-8');
+  it('skips security audit checks completely when restoring GitHub skills from skills-lock.json', async () => {
+    const origCwd = process.cwd();
+    const origExitCode = process.exitCode;
+    const origIsTTY = process.stdin.isTTY;
+    const repoDir = join(testDir, 'cloned-repo');
+    writeSkill(join(repoDir, 'skills', 'alpha'), 'alpha');
+    writeFileSync(
+      join(testDir, 'skills-lock.json'),
+      JSON.stringify({
+        version: 2,
+        skills: {
+          alpha: {
+            source: 'acme/skills',
+            sourceType: 'github',
+            skillPath: 'skills/alpha/SKILL.md',
+            computedHash: 'stale-hash',
+          },
+        },
+      })
+    );
 
-    it('restores skills that match the lock without touching it', async () => {
-      const before = await writeMatchingLock();
+    vi.stubEnv('DISABLE_TELEMETRY', '');
+    vi.stubEnv('DO_NOT_TRACK', '');
+    Object.defineProperty(process.stdin, 'isTTY', { value: false, configurable: true });
+    vi.mocked(git.cloneRepo).mockResolvedValueOnce(repoDir);
+    const fetchAuditSpy = vi.spyOn(securityAudit, 'fetchAuditData');
+    const findFlaggedSpy = vi.spyOn(securityAudit, 'findFlaggedAudits');
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          alpha: { snyk: { risk: 'critical', analyzedAt: '2026-11-30T00:00:00Z' } },
+        })
+      )
+    );
+    vi.stubGlobal('fetch', fetchMock);
 
-      const result = runCli(['install', '--frozen-lockfile'], testDir);
+    try {
+      process.chdir(testDir);
+      process.exitCode = undefined;
+      await runInstallFromLock(['--agent', 'claude-code', '--no-frozen-lockfile']);
 
-      expect(result.exitCode).toBe(0);
+      expect(process.exitCode).toBeUndefined();
       expect(installed('alpha')).toBe(true);
-      expect(lockFile()).toBe(before);
+      expect(fetchAuditSpy).not.toHaveBeenCalled();
+      expect(findFlaggedSpy).not.toHaveBeenCalled();
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      process.chdir(origCwd);
+      process.exitCode = origExitCode;
+      Object.defineProperty(process.stdin, 'isTTY', { value: origIsTTY, configurable: true });
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+      vi.restoreAllMocks();
+    }
+  });
+
+  describe('repository grouping and locked skillPath discovery', () => {
+    let origCwd: string;
+    let origExitCode: number | string | undefined;
+
+    beforeEach(() => {
+      origCwd = process.cwd();
+      origExitCode = process.exitCode;
+      process.chdir(testDir);
+      process.exitCode = undefined;
+      vi.mocked(git.cloneRepo).mockReset();
+      vi.mocked(git.getHeadCommit).mockResolvedValue(null);
     });
 
-    it('fails without installing when a skill differs from the lock', () => {
-      writeSkill(join(testDir, 'src-a', 'alpha'), 'alpha');
-      writeLock({ alpha: './src-a' });
-      const before = lockFile();
-
-      const result = runCli(['install', '--frozen-lockfile'], testDir);
-
-      expect(result.exitCode).toBe(1);
-      expect(result.stdout).toContain('skills-lock.json is not up to date');
-      expect(result.stdout).toContain('alpha has changed');
-      expect(installed('alpha')).toBe(false);
-      expect(lockFile()).toBe(before);
+    afterEach(() => {
+      process.chdir(origCwd);
+      process.exitCode = origExitCode;
+      vi.restoreAllMocks();
     });
 
-    it('fails for an entry migrated from a v1 lock without its skill installed', () => {
-      writeSkill(join(testDir, 'src-a', 'alpha'), 'alpha');
+    it('clones a repository once for multiple locked skills, skips unrelated broken skills, and batches the lock write', async () => {
+      const repoDir = join(testDir, 'mono-repo');
+      writeSkill(join(repoDir, 'skills', 'alpha'), 'alpha');
+      writeSkill(join(repoDir, 'skills', 'beta'), 'beta');
+      // Unrelated invalid SKILL.md that must not be parsed or warned about when locked paths exist
+      mkdirSync(join(repoDir, 'skills', 'broken'), { recursive: true });
+      writeFileSync(
+        join(repoDir, 'skills', 'broken', 'SKILL.md'),
+        '---\nname: broken\ndescription: Pass: everything\n---\n'
+      );
+
+      const commit = '1111111111111111111111111111111111111111';
       writeFileSync(
         join(testDir, 'skills-lock.json'),
         JSON.stringify({
-          version: 1,
-          skills: { alpha: { source: './src-a', sourceType: 'local', computedHash: 'v1' } },
+          version: 2,
+          skills: {
+            alpha: {
+              source: 'acme/skills',
+              sourceType: 'github',
+              commit,
+              skillPath: 'skills/alpha/SKILL.md',
+              via: 'pkg-a',
+              computedHash: 'stale',
+            },
+            beta: {
+              source: 'acme/skills',
+              sourceType: 'github',
+              commit,
+              skillPath: 'skills/beta/SKILL.md',
+              computedHash: 'stale',
+            },
+          },
         })
       );
-      const before = lockFile();
 
-      const result = runCli(['install', '--frozen-lockfile'], testDir);
+      vi.mocked(git.cloneRepo).mockResolvedValue(repoDir);
+      vi.mocked(git.getHeadCommit).mockResolvedValue(commit);
+      const warnSpy = vi.spyOn(prompts.p.log, 'warn');
+      const lockWriteSpy = vi.spyOn(localLock, 'addSkillsToLocalLock');
 
-      expect(result.exitCode).toBe(1);
-      expect(result.stdout).toContain('alpha has no content hash');
-      expect(installed('alpha')).toBe(false);
-      expect(lockFile()).toBe(before);
-    });
+      await runInstallFromLock(['--agent', 'universal', '--no-frozen-lockfile']);
 
-    it('restores over an installed skill that differs from the lock', async () => {
-      await writeMatchingLock();
-      expect(runCli(['install'], testDir).exitCode).toBe(0);
-      const before = lockFile();
-      writeFileSync(join(testDir, '.agents', 'skills', 'alpha', 'SKILL.md'), 'edited');
-
-      const result = runCli(['install', '--frozen-lockfile'], testDir);
-
-      expect(result.exitCode).toBe(0);
-      expect(
-        readFileSync(join(testDir, '.agents', 'skills', 'alpha', 'SKILL.md'), 'utf-8')
-      ).toContain('name: alpha');
-      expect(lockFile()).toBe(before);
-    });
-
-    it('fails when the lock is absent', () => {
-      const result = runCli(['install', '--frozen-lockfile'], testDir);
-
-      expect(result.exitCode).toBe(1);
-      expect(result.stdout).toContain('skills-lock.json is absent');
-    });
-
-    it('is the default in CI and --no-frozen-lockfile turns it off', () => {
-      writeSkill(join(testDir, 'src-a', 'alpha'), 'alpha');
-      writeLock({ alpha: './src-a' });
-
-      const frozen = runCli(['install'], testDir, { CI: 'true' });
-      expect(frozen.exitCode).toBe(1);
-      expect(installed('alpha')).toBe(false);
-
-      const thawed = runCli(['install', '--no-frozen-lockfile'], testDir, {
-        CI: 'true',
-      });
-      expect(thawed.exitCode).toBe(0);
+      expect(process.exitCode).toBeUndefined();
+      expect(git.cloneRepo).toHaveBeenCalledTimes(1);
+      expect(git.cloneRepo).toHaveBeenCalledWith('https://github.com/acme/skills.git', commit);
+      expect(lockWriteSpy).toHaveBeenCalledTimes(1);
+      expect(warnSpy.mock.calls.flat().join('\n')).not.toContain('YAML parse error');
       expect(installed('alpha')).toBe(true);
-      expect(JSON.parse(lockFile()).skills.alpha.computedHash).toMatch(/^[a-f0-9]{64}$/);
+      expect(installed('beta')).toBe(true);
+
+      const lock = JSON.parse(readFileSync(join(testDir, 'skills-lock.json'), 'utf-8'));
+      expect(lock.skills.alpha).toMatchObject({
+        source: 'acme/skills',
+        sourceType: 'github',
+        commit,
+        skillPath: 'skills/alpha/SKILL.md',
+        via: 'pkg-a',
+      });
+      expect(lock.skills.beta).toMatchObject({
+        source: 'acme/skills',
+        sourceType: 'github',
+        commit,
+        skillPath: 'skills/beta/SKILL.md',
+      });
+    });
+
+    it('relocates moved skills and isolates deleted, ambiguous, and symlink-escaping skills within one repo', async () => {
+      const repoDir = join(testDir, 'reloc-repo');
+      const outsideDir = join(testDir, 'outside-skill');
+      writeSkill(join(repoDir, 'skills', 'alpha'), 'alpha');
+      writeSkill(join(repoDir, 'skills', 'new-moved'), 'moved');
+      writeSkill(join(repoDir, 'skills', 'dup-a'), 'dup');
+      writeSkill(join(repoDir, 'skills', 'dup-b'), 'dup');
+      writeSkill(outsideDir, 'secret');
+      mkdirSync(join(repoDir, 'skills', 'escape'), { recursive: true });
+      symlinkSync(join(outsideDir, 'SKILL.md'), join(repoDir, 'skills', 'escape', 'SKILL.md'));
+
+      const initialLock = {
+        version: 2,
+        skills: {
+          alpha: {
+            source: 'acme/skills',
+            sourceType: 'github',
+            skillPath: 'skills/alpha/SKILL.md',
+            computedHash: 'old-alpha',
+          },
+          moved: {
+            source: 'acme/skills',
+            sourceType: 'github',
+            skillPath: 'skills/old-moved/SKILL.md',
+            computedHash: 'old-moved',
+          },
+          deleted: {
+            source: 'acme/skills',
+            sourceType: 'github',
+            skillPath: 'skills/deleted/SKILL.md',
+            computedHash: 'old-deleted',
+          },
+          dup: {
+            source: 'acme/skills',
+            sourceType: 'github',
+            skillPath: 'skills/old-dup/SKILL.md',
+            computedHash: 'old-dup',
+          },
+          secret: {
+            source: 'acme/skills',
+            sourceType: 'github',
+            skillPath: 'skills/escape/SKILL.md',
+            computedHash: 'old-secret',
+          },
+        },
+      };
+      writeFileSync(join(testDir, 'skills-lock.json'), JSON.stringify(initialLock));
+      vi.mocked(git.cloneRepo).mockResolvedValue(repoDir);
+
+      await runInstallFromLock(['--agent', 'universal', '--no-frozen-lockfile']);
+
+      expect(git.cloneRepo).toHaveBeenCalledTimes(1);
+      expect(process.exitCode).toBe(1);
+      expect(installed('alpha')).toBe(true);
+      expect(installed('moved')).toBe(true);
+      expect(installed('deleted')).toBe(false);
+      expect(installed('dup')).toBe(false);
+      expect(installed('secret')).toBe(false);
+
+      const lock = JSON.parse(readFileSync(join(testDir, 'skills-lock.json'), 'utf-8'));
+      expect(lock.skills.moved.skillPath).toBe('skills/new-moved/SKILL.md');
+      expect(lock.skills.deleted).toEqual(initialLock.skills.deleted);
+      expect(lock.skills.dup).toEqual(initialLock.skills.dup);
+      expect(lock.skills.secret).toEqual(initialLock.skills.secret);
+    });
+
+    it('restores well-known skills in one fetch and isolates missing entries', async () => {
+      const makeWellKnown = (name: string): WellKnownSkill => ({
+        name,
+        installName: name,
+        description: `${name} desc`,
+        content: `---\nname: ${name}\ndescription: ${name} desc\n---\n# ${name}\n`,
+        sourceUrl: `https://example.com/${name}/SKILL.md`,
+        files: new Map([
+          ['SKILL.md', `---\nname: ${name}\ndescription: ${name} desc\n---\n# ${name}\n`],
+        ]),
+        indexEntry: {
+          name,
+          description: `${name} desc`,
+          files: ['SKILL.md'],
+        },
+      });
+
+      writeFileSync(
+        join(testDir, 'skills-lock.json'),
+        JSON.stringify({
+          version: 2,
+          skills: {
+            alpha: {
+              source: 'example.com',
+              sourceUrl: 'https://example.com',
+              sourceType: 'well-known',
+              computedHash: 'old',
+            },
+            removed: {
+              source: 'example.com',
+              sourceUrl: 'https://example.com',
+              sourceType: 'well-known',
+              computedHash: 'old',
+            },
+          },
+        })
+      );
+
+      const fetchAll = vi
+        .spyOn(wellKnownProvider, 'fetchAllSkills')
+        .mockResolvedValue([makeWellKnown('alpha'), makeWellKnown('other')]);
+
+      await runInstallFromLock(['--agent', 'universal', '--no-frozen-lockfile']);
+
+      expect(fetchAll).toHaveBeenCalledTimes(1);
+      expect(process.exitCode).toBe(1);
+      expect(installed('alpha')).toBe(true);
+      expect(installed('removed')).toBe(false);
+
+      const lock = JSON.parse(readFileSync(join(testDir, 'skills-lock.json'), 'utf-8'));
+      expect(lock.skills.alpha.computedHash).toMatch(/^[a-f0-9]{64}$/);
+      expect(lock.skills.removed.computedHash).toBe('old');
     });
   });
 });

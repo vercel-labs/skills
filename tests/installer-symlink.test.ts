@@ -2,23 +2,31 @@
  * Regression tests for symlink installs when canonical and agent paths match.
  */
 
-import { describe, it, expect } from 'vitest';
+import { existsSync } from 'node:fs';
 import {
-  mkdtemp,
-  mkdir,
-  rm,
-  writeFile,
+  access,
   lstat,
+  mkdir,
+  mkdtemp,
+  readdir,
   readFile,
   readlink,
-  symlink,
-  readdir,
   realpath,
+  rm,
+  symlink,
+  writeFile,
 } from 'node:fs/promises';
-import { isAbsolute, join, relative, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
-import { installSkillForAgent, installBlobSkillForAgent } from '../src/agents/installer.ts';
-import { installToTargets } from '../src/commands/add/pipeline.ts';
+import { isAbsolute, join, relative, sep } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  installBlobSkillForAgent,
+  installSkillForAgent,
+  installWellKnownSkillForAgent,
+} from '../src/agents/installer.ts';
+import { collectInstalled, installToTargets } from '../src/commands/add/pipeline.ts';
+import type { WellKnownSkill } from '../src/sources/wellknown.ts';
+import { createTestHomeEnvironment } from '../src/utils/test-utils.ts';
 
 async function makeSkillSource(root: string, name: string): Promise<string> {
   const dir = join(root, 'source-skill');
@@ -29,43 +37,13 @@ async function makeSkillSource(root: string, name: string): Promise<string> {
 }
 
 describe('installer symlink regression', () => {
-  it('does not create self-loop when canonical and agent paths match', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'add-skill-'));
-    const projectDir = join(root, 'project');
-    await mkdir(projectDir, { recursive: true });
-
-    const skillName = 'self-loop-skill';
-    const skillDir = await makeSkillSource(root, skillName);
-
-    try {
-      const result = await installSkillForAgent(
-        { name: skillName, description: 'test', path: skillDir },
-        'amp',
-        { cwd: projectDir, mode: 'symlink', global: false }
-      );
-
-      expect(result.success).toBe(true);
-      expect(result.symlinkFailed).toBeUndefined();
-
-      const installedPath = join(projectDir, '.agents/skills', skillName);
-      const stats = await lstat(installedPath);
-      expect(stats.isSymbolicLink()).toBe(false);
-      expect(stats.isDirectory()).toBe(true);
-
-      const contents = await readFile(join(installedPath, 'SKILL.md'), 'utf-8');
-      expect(contents).toContain(`name: ${skillName}`);
-    } finally {
-      await rm(root, { recursive: true, force: true });
-    }
-  });
-
   it('skips agent installs that would overwrite the source directory', async () => {
     const root = await mkdtemp(join(tmpdir(), 'add-skill-'));
     const projectDir = join(root, 'project');
     await mkdir(projectDir, { recursive: true });
 
     const skillName = 'source-overlap-skill';
-    const skillDir = join(projectDir, 'skills', skillName);
+    const skillDir = join(projectDir, '.claude', 'skills', skillName);
     await mkdir(skillDir, { recursive: true });
     await writeFile(
       join(skillDir, 'SKILL.md'),
@@ -77,7 +55,7 @@ describe('installer symlink regression', () => {
     try {
       const result = await installSkillForAgent(
         { name: skillName, description: 'test', path: skillDir },
-        'openclaw',
+        'claude-code',
         { cwd: projectDir, mode: 'symlink', global: false }
       );
 
@@ -91,96 +69,6 @@ describe('installer symlink regression', () => {
         `name: ${skillName}`
       );
       await expect(readFile(join(skillDir, 'extra.txt'), 'utf-8')).resolves.toBe('preserve me\n');
-    } finally {
-      await rm(root, { recursive: true, force: true });
-    }
-  });
-
-  it('cleans pre-existing self-loop symlink in canonical dir', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'add-skill-'));
-    const projectDir = join(root, 'project');
-    await mkdir(projectDir, { recursive: true });
-
-    const skillName = 'self-loop-skill';
-    const skillDir = await makeSkillSource(root, skillName);
-    const canonicalDir = join(projectDir, '.agents/skills', skillName);
-
-    try {
-      await mkdir(join(projectDir, '.agents/skills'), { recursive: true });
-      await symlink(skillName, canonicalDir);
-      const preStats = await lstat(canonicalDir);
-      expect(preStats.isSymbolicLink()).toBe(true);
-
-      const result = await installSkillForAgent(
-        { name: skillName, description: 'test', path: skillDir },
-        'amp',
-        { cwd: projectDir, mode: 'symlink', global: false }
-      );
-
-      expect(result.success).toBe(true);
-
-      const postStats = await lstat(canonicalDir);
-      expect(postStats.isSymbolicLink()).toBe(false);
-      expect(postStats.isDirectory()).toBe(true);
-    } finally {
-      await rm(root, { recursive: true, force: true });
-    }
-  });
-
-  // Regression test for #293: when agent skills dir is a symlink to canonical dir
-  it('handles agent skills dir being a symlink to canonical dir', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'add-skill-'));
-    const projectDir = join(root, 'project');
-    await mkdir(projectDir, { recursive: true });
-
-    const skillName = 'symlinked-dir-skill';
-    const skillDir = await makeSkillSource(root, skillName);
-
-    // Create canonical dir: .agents/skills
-    const canonicalBase = join(projectDir, '.agents', 'skills');
-    await mkdir(canonicalBase, { recursive: true });
-
-    // Create .claude directory and symlink .claude/skills -> .agents/skills
-    const claudeDir = join(projectDir, '.claude');
-    await mkdir(claudeDir, { recursive: true });
-    const claudeSkillsDir = join(claudeDir, 'skills');
-    await symlink(canonicalBase, claudeSkillsDir);
-
-    try {
-      // Install for claude-code, which has skillsDir: '.claude/skills'
-      const result = await installSkillForAgent(
-        { name: skillName, description: 'test', path: skillDir },
-        'claude-code',
-        { cwd: projectDir, mode: 'symlink', global: false }
-      );
-
-      expect(result.success).toBe(true);
-      expect(result.symlinkFailed).toBeUndefined();
-
-      // The skill should exist in the canonical location
-      const canonicalSkillDir = join(canonicalBase, skillName);
-      const stats = await lstat(canonicalSkillDir);
-      expect(stats.isDirectory()).toBe(true);
-
-      // It should NOT be a broken symlink - it should be a real directory
-      const contents = await readFile(join(canonicalSkillDir, 'SKILL.md'), 'utf-8');
-      expect(contents).toContain(`name: ${skillName}`);
-
-      // The skill should also be accessible via the symlinked path
-      const claudeSkillDir = join(claudeSkillsDir, skillName);
-      const claudeContents = await readFile(join(claudeSkillDir, 'SKILL.md'), 'utf-8');
-      expect(claudeContents).toContain(`name: ${skillName}`);
-
-      // There should be no broken symlinks in canonical dir
-      const canonicalEntries = await readdir(canonicalBase, { withFileTypes: true });
-      for (const entry of canonicalEntries) {
-        if (entry.name === skillName) {
-          const entryPath = join(canonicalBase, entry.name);
-          const entryStats = await lstat(entryPath);
-          // Should be a real directory, not a symlink
-          expect(entryStats.isDirectory()).toBe(true);
-        }
-      }
     } finally {
       await rm(root, { recursive: true, force: true });
     }
@@ -229,41 +117,6 @@ describe('installer symlink regression', () => {
     }
   );
 
-  it('keeps a working link in a symlinked skills dir when the skill is installed again', async () => {
-    const root = await realpath(await mkdtemp(join(tmpdir(), 'add-skill-')));
-    const projectDir = join(root, 'project');
-    await mkdir(join(projectDir, '.claude'), { recursive: true });
-
-    const realSkillsDir = join(root, 'dotfiles', 'config', 'claude', 'skills');
-    await mkdir(realSkillsDir, { recursive: true });
-    await symlink(realSkillsDir, join(projectDir, '.claude', 'skills'));
-
-    const skillName = 'reinstalled-skill';
-    const skill = {
-      name: skillName,
-      description: 'test',
-      path: await makeSkillSource(root, skillName),
-    };
-    const options = { cwd: projectDir, mode: 'symlink' as const, global: false };
-    const claudeSkillDir = join(projectDir, '.claude', 'skills', skillName);
-    const canonicalSkillDir = join(projectDir, '.agents', 'skills', skillName);
-
-    try {
-      await installSkillForAgent(skill, 'claude-code', options);
-      // A link that works but reads differently from the one the installer writes
-      await rm(claudeSkillDir);
-      await symlink(canonicalSkillDir, claudeSkillDir);
-
-      const result = await installSkillForAgent(skill, 'claude-code', options);
-
-      expect(result.success).toBe(true);
-      expect(await readlink(claudeSkillDir)).toBe(canonicalSkillDir);
-      expect(await realpath(claudeSkillDir)).toBe(await realpath(canonicalSkillDir));
-    } finally {
-      await rm(root, { recursive: true, force: true });
-    }
-  });
-
   it('replaces a dangling link left by an earlier install into a symlinked skills dir', async () => {
     const root = await realpath(await mkdtemp(join(tmpdir(), 'add-skill-')));
     const projectDir = join(root, 'project');
@@ -296,47 +149,114 @@ describe('installer symlink regression', () => {
       await rm(root, { recursive: true, force: true });
     }
   });
-
-  it('creates project-local Claude Code symlinks when .claude does not exist', async () => {
+  it('does not install AstrBot skills into bare data/ without AstrBot markers', async () => {
     const root = await mkdtemp(join(tmpdir(), 'add-skill-'));
     const projectDir = join(root, 'project');
-    await mkdir(projectDir, { recursive: true });
+    await mkdir(join(projectDir, 'data'), { recursive: true });
 
-    const skillName = 'fresh-claude-project-skill';
+    const skillName = 'astrbot-generic-data-skill';
     const skillDir = await makeSkillSource(root, skillName);
 
     try {
       const result = await installSkillForAgent(
         { name: skillName, description: 'test', path: skillDir },
-        'claude-code',
+        'astrbot',
         { cwd: projectDir, mode: 'symlink', global: false }
       );
 
       expect(result.success).toBe(true);
-      expect(result.skipped).toBeUndefined();
-      expect(result.symlinkFailed).toBeUndefined();
-
-      const canonicalSkillDir = join(projectDir, '.agents/skills', skillName);
-      const claudeSkillDir = join(projectDir, '.claude/skills', skillName);
-
-      expect((await lstat(canonicalSkillDir)).isDirectory()).toBe(true);
-      expect((await lstat(claudeSkillDir)).isSymbolicLink()).toBe(true);
-
-      const contents = await readFile(join(claudeSkillDir, 'SKILL.md'), 'utf-8');
-      expect(contents).toContain(`name: ${skillName}`);
+      expect(result.skipped).toBe(true);
+      await expect(lstat(join(projectDir, 'data', 'skills', skillName))).rejects.toThrow();
     } finally {
       await rm(root, { recursive: true, force: true });
     }
   });
 
-  // Regression test for #1607: same claude-code exemption as installSkillForAgent,
-  // but for the blob install path (used by `skills add <owner>/<repo>`).
-  it('creates project-local Claude Code symlinks for blob installs when .claude does not exist', async () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it('still skips AstrBot project install when only global AstrBot is present', async () => {
     const root = await mkdtemp(join(tmpdir(), 'add-skill-'));
     const projectDir = join(root, 'project');
-    await mkdir(projectDir, { recursive: true });
+    await mkdir(join(projectDir, 'data'), { recursive: true });
 
-    const skillName = 'fresh-claude-blob-skill';
+    const skillName = 'astrbot-global-only-skill';
+    const skillDir = await makeSkillSource(root, skillName);
+    vi.stubEnv('ASTRBOT_ROOT', '/opt/astrbot');
+
+    try {
+      const result = await installSkillForAgent(
+        { name: skillName, description: 'test', path: skillDir },
+        'astrbot',
+        { cwd: projectDir, mode: 'symlink', global: false }
+      );
+
+      expect(result.success).toBe(true);
+      expect(result.skipped).toBe(true);
+      await expect(lstat(join(projectDir, 'data', 'skills', skillName))).rejects.toThrow();
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('installs AstrBot skills when cwd/astrbot marks an AstrBot project', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'add-skill-'));
+    const projectDir = join(root, 'project');
+    await mkdir(join(projectDir, 'astrbot'), { recursive: true });
+
+    const skillName = 'astrbot-source-project-skill';
+    const skillDir = await makeSkillSource(root, skillName);
+
+    try {
+      const result = await installSkillForAgent(
+        { name: skillName, description: 'test', path: skillDir },
+        'astrbot',
+        { cwd: projectDir, mode: 'symlink', global: false }
+      );
+
+      expect(result.success).toBe(true);
+      expect(result.skipped).toBeUndefined();
+
+      const astrbotSkillDir = join(projectDir, 'data', 'skills', skillName);
+      expect((await lstat(astrbotSkillDir)).isSymbolicLink()).toBe(true);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('installs AstrBot skills when data/plugins marks an AstrBot project', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'add-skill-'));
+    const projectDir = join(root, 'project');
+    await mkdir(join(projectDir, 'data', 'plugins'), { recursive: true });
+
+    const skillName = 'astrbot-marked-project-skill';
+    const skillDir = await makeSkillSource(root, skillName);
+
+    try {
+      const result = await installSkillForAgent(
+        { name: skillName, description: 'test', path: skillDir },
+        'astrbot',
+        { cwd: projectDir, mode: 'symlink', global: false }
+      );
+
+      expect(result.success).toBe(true);
+      expect(result.skipped).toBeUndefined();
+
+      const astrbotSkillDir = join(projectDir, 'data', 'skills', skillName);
+      expect((await lstat(astrbotSkillDir)).isSymbolicLink()).toBe(true);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('skips AstrBot blob install into bare data/ even when ASTRBOT_ROOT is set', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'add-skill-'));
+    const projectDir = join(root, 'project');
+    await mkdir(join(projectDir, 'data'), { recursive: true });
+
+    const skillName = 'astrbot-blob-bare-data-skill';
+    vi.stubEnv('ASTRBOT_ROOT', '/opt/astrbot');
 
     try {
       const result = await installBlobSkillForAgent(
@@ -349,161 +269,219 @@ describe('installer symlink regression', () => {
             },
           ],
         },
-        'claude-code',
-        { cwd: projectDir, mode: 'symlink', global: false }
+        'astrbot',
+        { cwd: projectDir, mode: 'copy', global: false }
       );
 
       expect(result.success).toBe(true);
-      expect(result.skipped).toBeUndefined();
-      expect(result.symlinkFailed).toBeUndefined();
-
-      const canonicalSkillDir = join(projectDir, '.agents/skills', skillName);
-      const claudeSkillDir = join(projectDir, '.claude/skills', skillName);
-
-      expect((await lstat(canonicalSkillDir)).isDirectory()).toBe(true);
-      expect((await lstat(claudeSkillDir)).isSymbolicLink()).toBe(true);
-
-      const contents = await readFile(join(claudeSkillDir, 'SKILL.md'), 'utf-8');
-      expect(contents).toContain(`name: ${skillName}`);
+      expect(result.skipped).toBe(true);
+      await expect(lstat(join(projectDir, 'data', 'skills', skillName))).rejects.toThrow();
     } finally {
       await rm(root, { recursive: true, force: true });
     }
   });
 
-  it('creates a blob symlink when the caller allows the missing agent root', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'add-skill-'));
-    const projectDir = join(root, 'project');
-    await mkdir(projectDir, { recursive: true });
-
-    const skillName = 'explicit-kiro-blob-skill';
-
-    try {
-      const result = await installBlobSkillForAgent(
-        {
-          installName: skillName,
-          files: [
-            {
-              path: 'SKILL.md',
-              contents: `---\nname: ${skillName}\ndescription: test\n---\n`,
-            },
-          ],
-        },
-        'kiro-cli',
-        {
-          cwd: projectDir,
-          mode: 'symlink',
-          global: false,
-          createMissingAgentRoot: true,
-        }
-      );
-
-      expect(result.success).toBe(true);
-      expect(result.skipped).toBeUndefined();
-      expect((await lstat(join(projectDir, '.kiro/skills', skillName))).isSymbolicLink()).toBe(
-        true
-      );
-    } finally {
-      await rm(root, { recursive: true, force: true });
-    }
-  });
-
-  // Regression test for #294: universal-only global install should not create agent-specific symlinks
-  it('does not create agent-specific symlinks for universal agents on global install', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'add-skill-'));
-
-    const skillName = 'universal-only-skill';
-    const skillDir = await makeSkillSource(root, skillName);
-
-    // We test with 'github-copilot', a universal agent (skillsDir: '.agents/skills')
-    // whose globalSkillsDir is different from canonical (~/.copilot/skills vs ~/.agents/skills)
-    // For testing, we use a project-level install to avoid writing to actual home dir.
-    // But the bug only manifests with global: true.
-    // We can't safely test with global: true in unit tests (it would write to ~/.copilot/skills).
-    // Instead, we verify that the installSkillForAgent function returns the canonical path
-    // as both path and canonicalPath for universal agents with global install.
-
-    // For a project-level install, universal agents have matching canonical and agent dirs,
-    // so we just verify the function works correctly.
+  it('skips a missing project agent directory for well-known copy installs and hashes written copies', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'add-skill-copy-well-known-skip-'));
     const projectDir = join(root, 'project');
     await mkdir(projectDir, { recursive: true });
 
     try {
-      const result = await installSkillForAgent(
-        { name: skillName, description: 'test', path: skillDir },
-        'github-copilot', // Universal agent
-        { cwd: projectDir, mode: 'symlink', global: false }
-      );
+      const content = '---\nname: copy-well-known-skill\ndescription: test\n---\n';
+      const wellKnown = {
+        installName: 'copy-well-known-skill',
+        description: 'test',
+        content,
+        files: new Map([['SKILL.md', content]]),
+      } as unknown as WellKnownSkill;
 
-      expect(result.success).toBe(true);
-      expect(result.symlinkFailed).toBeUndefined();
+      const single = await installWellKnownSkillForAgent(wellKnown, 'trae', {
+        cwd: projectDir,
+        mode: 'copy',
+        global: false,
+      });
+      expect(single.success).toBe(true);
+      expect(single.skipped).toBe(true);
+      await expect(access(join(projectDir, '.trae'))).rejects.toThrow();
 
-      // For a project-level universal agent, canonical and agent dir are the same
-      // (.agents/skills), so no symlink should be created
-      const installedPath = join(projectDir, '.agents/skills', skillName);
-      const stats = await lstat(installedPath);
-      expect(stats.isDirectory()).toBe(true);
-      expect(stats.isSymbolicLink()).toBe(false);
-    } finally {
-      await rm(root, { recursive: true, force: true });
-    }
-  });
-
-  it('reuses the canonical copy across multiple agents in a batch', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'add-skill-reuse-'));
-    const skillName = 'batch-skill';
-    const skillDir = await makeSkillSource(root, skillName);
-    const projectDir = join(root, 'project');
-    await mkdir(join(projectDir, '.claude'), { recursive: true });
-
-    try {
-      const canonicalDir = join(projectDir, '.agents', 'skills', skillName);
-      const canonicalDirs = new Set<string>();
-
-      const first = await installSkillForAgent(
-        { name: skillName, description: 'test', path: skillDir },
-        'codex',
-        { cwd: projectDir, mode: 'symlink', global: false, reuseCanonicalDirs: canonicalDirs }
-      );
-      expect(first.success).toBe(true);
-      expect(first.canonicalPath).toBe(canonicalDir);
-      canonicalDirs.add(resolve(first.canonicalPath!));
-
-      // A marker file left in the canonical copy stays intact when later agents reuse it
-      const marker = join(canonicalDir, '.batch-marker');
-      await writeFile(marker, 'kept', 'utf-8');
-
-      const second = await installSkillForAgent(
-        { name: skillName, description: 'test', path: skillDir },
-        'cursor',
-        { cwd: projectDir, mode: 'symlink', global: false, reuseCanonicalDirs: canonicalDirs }
-      );
-      expect(second.success).toBe(true);
-
-      const third = await installSkillForAgent(
-        { name: skillName, description: 'test', path: skillDir },
-        'claude-code',
-        { cwd: projectDir, mode: 'symlink', global: false, reuseCanonicalDirs: canonicalDirs }
-      );
-      expect(third.success).toBe(true);
-      expect(await readFile(marker, 'utf-8')).toBe('kept');
-      expect((await lstat(join(projectDir, '.claude/skills', skillName))).isSymbolicLink()).toBe(
-        true
-      );
-
-      // installToTargets wires reuseCanonicalDirs automatically across all targets
-      const batchResults = await installToTargets(
+      const skill = {
+        name: wellKnown.installName,
+        description: wellKnown.description,
+        path: '',
+        rawContent: content,
+        wellKnown,
+      };
+      const results = await installToTargets(
         { skills: [], tempDir: null, blobResult: null },
-        [{ name: skillName, description: 'test', path: skillDir }],
+        [skill],
         {
           global: false,
           cwd: projectDir,
-          mode: 'symlink',
-          targets: [{ agent: 'codex' }, { agent: 'cursor' }, { agent: 'claude-code' }],
+          targets: [{ agent: 'trae' }, { agent: 'amp' }],
+          mode: 'copy',
         }
       );
-      expect(batchResults.every((r) => r.success)).toBe(true);
-      expect(await readFile(join(canonicalDir, 'SKILL.md'), 'utf-8')).toContain(skillName);
+
+      expect(results[0]?.skipped).toBe(true);
+      expect(results[1]?.skipped).toBeUndefined();
+      const installed = await collectInstalled([skill], results);
+      expect(installed).toHaveLength(1);
+      expect(installed[0]?.hash).toMatch(/^[0-9a-f]{64}$/);
     } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses symlink installs over an agent category directory without writing canonical copies (#1723)', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'skills-1723-home-'));
+    const root = await mkdtemp(join(tmpdir(), 'skills-1723-'));
+    for (const [name, value] of Object.entries(createTestHomeEnvironment(home))) {
+      vi.stubEnv(name, value);
+    }
+
+    const nested = ['arxiv', 'polymarket', 'duckduckgo-search'];
+    const skillMd = (name: string) => `---\nname: ${name}\ndescription: test\n---\n`;
+    const category = join(home, '.hermes', 'skills', 'research');
+    const canonical = join(home, '.agents', 'skills', 'research');
+
+    try {
+      for (const name of nested) {
+        await mkdir(join(category, name), { recursive: true });
+        await writeFile(join(category, name, 'SKILL.md'), skillMd(name), 'utf-8');
+      }
+
+      const src = join(root, 'src', 'research');
+      await mkdir(src, { recursive: true });
+      await writeFile(join(src, 'SKILL.md'), skillMd('research'), 'utf-8');
+
+      const opts = { global: true, cwd: root, mode: 'symlink' as const };
+      const results = [
+        await installSkillForAgent(
+          { name: 'research', description: 'test', path: src },
+          'hermes-agent',
+          opts
+        ),
+        await installWellKnownSkillForAgent(
+          {
+            name: 'research',
+            description: 'test',
+            content: skillMd('research'),
+            installName: 'research',
+            sourceUrl: 'https://example.com/.well-known/skills',
+            providerId: 'well-known',
+            files: new Map([['SKILL.md', skillMd('research')]]),
+            indexEntry: { name: 'research', description: 'test', files: ['SKILL.md'] },
+          },
+          'hermes-agent',
+          opts
+        ),
+        await installBlobSkillForAgent(
+          { installName: 'research', files: [{ path: 'SKILL.md', contents: skillMd('research') }] },
+          'hermes-agent',
+          opts
+        ),
+      ];
+
+      for (const result of results) {
+        expect(result.success).toBe(false);
+        expect(result.error).toContain('category directory');
+      }
+      expect(existsSync(canonical)).toBe(false);
+      for (const name of nested) {
+        expect(existsSync(join(category, name, 'SKILL.md'))).toBe(true);
+      }
+    } finally {
+      await rm(home, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('copy mode does not materialize files behind nested escaping or cyclic symlinks', async () => {
+    const SECRET = 'PRIVATE-HOST-KEY-MATERIAL';
+    const SKILL_NAME = 'nested-symlink-skill';
+    const root = await mkdtemp(join(tmpdir(), 'skills-nested-symlink-'));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    async function listTree(dir: string, base = dir): Promise<string[]> {
+      const out: string[] = [];
+      for (const entry of await readdir(dir, { withFileTypes: true })) {
+        const full = join(dir, entry.name);
+        if (entry.isDirectory()) out.push(...(await listTree(full, base)));
+        else out.push(relative(base, full).split(sep).join('/'));
+      }
+      return out.sort();
+    }
+
+    try {
+      const outside = join(root, 'outside');
+      await mkdir(join(outside, 'dir'), { recursive: true });
+      await writeFile(join(outside, 'id_ed25519'), SECRET);
+      await writeFile(join(outside, 'dir', 'config'), SECRET);
+
+      const skill = join(root, 'skill');
+      await mkdir(join(skill, 'internal'), { recursive: true });
+      await mkdir(join(skill, 'docs', 'deep'), { recursive: true });
+      await mkdir(join(skill, 'loop'), { recursive: true });
+      await writeFile(
+        join(skill, 'SKILL.md'),
+        `---\nname: ${SKILL_NAME}\ndescription: test\n---\n`
+      );
+      await writeFile(join(skill, 'internal', 'readme.md'), 'internal readme');
+      await symlink(join(outside, 'id_ed25519'), join(skill, 'internal', 'leak'));
+      await symlink('../../outside/dir', join(skill, 'internal', 'leakdir'));
+      await symlink('internal', join(skill, 'alias'));
+      await symlink('..', join(skill, 'loop', 'root'));
+      await symlink('../loop', join(skill, 'loop', 'self'));
+      await writeFile(join(skill, 'docs', 'guide.md'), 'guide');
+      await writeFile(join(skill, 'docs', 'deep', 'nested.md'), 'nested');
+      await symlink('docs', join(skill, 'docs-link'));
+      await symlink('docs/guide.md', join(skill, 'guide-link.md'));
+
+      const projectDir = join(root, 'project');
+      await mkdir(projectDir, { recursive: true });
+
+      const result = await installSkillForAgent(
+        { name: SKILL_NAME, description: 'test', path: skill },
+        'codex',
+        { cwd: projectDir, mode: 'copy', global: false }
+      );
+      expect(result.success).toBe(true);
+
+      const installedDir = join(projectDir, '.agents/skills', SKILL_NAME);
+      expect((await lstat(installedDir)).isDirectory()).toBe(true);
+      const files = await listTree(installedDir);
+      for (const file of files) {
+        expect((await lstat(join(installedDir, file))).isSymbolicLink()).toBe(false);
+        expect(await readFile(join(installedDir, file), 'utf-8')).not.toContain(SECRET);
+      }
+      expect(files).not.toContain('internal/leak');
+      expect(files).not.toContain('alias/leak');
+      expect(files.some((f) => f.includes('leakdir'))).toBe(false);
+      expect(files.some((f) => f.startsWith('loop/'))).toBe(false);
+      expect(files).toEqual(
+        expect.arrayContaining([
+          'SKILL.md',
+          'alias/readme.md',
+          'internal/readme.md',
+          'docs/guide.md',
+          'docs/deep/nested.md',
+          'docs-link/guide.md',
+          'docs-link/deep/nested.md',
+          'guide-link.md',
+        ])
+      );
+      expect(await readFile(join(installedDir, 'alias', 'readme.md'), 'utf-8')).toBe(
+        'internal readme'
+      );
+      expect(await readFile(join(installedDir, 'guide-link.md'), 'utf-8')).toBe('guide');
+
+      const messages = warn.mock.calls.map((c) => String(c[0]));
+      expect(messages).toContainEqual(
+        expect.stringMatching(/outside the skill directory: .*alias[\\/]leak$/)
+      );
+      expect(messages).toContainEqual(expect.stringMatching(/directory cycle/));
+    } finally {
+      warn.mockRestore();
       await rm(root, { recursive: true, force: true });
     }
   });

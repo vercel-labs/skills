@@ -35,24 +35,31 @@ describe('skipAgentsWithoutGlobalDir', () => {
     expect(info).not.toHaveBeenCalled();
   });
 
-  it('keeps agents named with --agent, so their error stays visible', () => {
-    expect(skipAgentsWithoutGlobalDir(detected, { global: true, agent: detected })).toEqual(
-      detected
-    );
-    expect(info).not.toHaveBeenCalled();
-  });
-
-  it("skips them with --agent '*', which names no agent", () => {
-    expect(skipAgentsWithoutGlobalDir(detected, { global: true, agent: ['*'] })).toEqual([
-      'claude-code',
-    ]);
-    expect(info).toHaveBeenCalledTimes(1);
+  it('only skips the automatic unsupported agent in a mixed selection', () => {
+    expect(
+      skipAgentsWithoutGlobalDir([...detected, 'eve'], {
+        global: true,
+        explicitlySelected: new Set(['promptscript']),
+      })
+    ).toEqual(detected);
+    expect(info).toHaveBeenCalledExactlyOnceWith('Skipping Eve: no global skills directory');
   });
 
   it('keeps the selection when no agent supports a global install', () => {
     expect(skipAgentsWithoutGlobalDir(['promptscript'], { global: true })).toEqual([
       'promptscript',
     ]);
+    expect(info).not.toHaveBeenCalled();
+  });
+
+  it('keeps the all-unsupported fallback when only some targets were explicitly selected', () => {
+    const unsupported: AgentType[] = ['promptscript', 'eve'];
+    expect(
+      skipAgentsWithoutGlobalDir(unsupported, {
+        global: true,
+        explicitlySelected: new Set(['promptscript']),
+      })
+    ).toEqual(unsupported);
     expect(info).not.toHaveBeenCalled();
   });
 });
