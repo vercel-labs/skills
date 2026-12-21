@@ -592,6 +592,10 @@ export const configDiagnostics = defineDiagnostics({
       why: (p: { path: string }) => `Config file already exists: ${p.path}`,
       fix: 'Edit it with `skills config edit` or pass `--force` to overwrite.',
     },
+    SKILLS_CONFIG_LOCK_BUSY: {
+      why: (p: { path: string }) =>
+        `Timed out waiting for ${p.path}: another skills process is updating the config file. If none is running, delete the file, then retry.`,
+    },
   },
 });
 
