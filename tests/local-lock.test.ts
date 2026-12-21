@@ -8,6 +8,7 @@ import { installSkills } from '../src/index.ts';
 import { withFileLock } from '../src/lock/file.ts';
 import {
   addSkillToLocalLock,
+  addSkillsToLocalLock,
   computeSkillFolderHash,
   readLocalLock,
   removeSkillFromLocalLock,
@@ -242,6 +243,54 @@ describe('local-lock', () => {
       try {
         const removed = await removeSkillFromLocalLock('no-such-skill', dir);
         expect(removed).toBe(false);
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
+  });
+
+  describe('addSkillsToLocalLock', () => {
+    it('batches entries, preserves __proto__, and skips writing when unchanged', async () => {
+      const dir = await mkdtemp(join(tmpdir(), 'lock-test-'));
+      try {
+        const wrote = await addSkillsToLocalLock(
+          [
+            {
+              name: 'skill-a',
+              entry: { source: 'org/a', sourceType: 'github', computedHash: 'aaa' },
+            },
+            {
+              name: 'local-a',
+              entry: { source: './skills/a', sourceType: 'local', computedHash: 'bbb' },
+            },
+            {
+              name: '__proto__',
+              entry: { source: 'org/p', sourceType: 'github', computedHash: 'ppp' },
+            },
+          ],
+          dir
+        );
+        expect(wrote).toBe(true);
+        const lock = await readLocalLock(dir);
+        expect(Object.hasOwn(lock.skills, '__proto__')).toBe(true);
+        expect(lock.skills['__proto__']?.source).toBe('org/p');
+
+        const before = await readFile(join(dir, 'skills-lock.json'), 'utf-8');
+        const wroteAgain = await addSkillsToLocalLock(
+          [
+            {
+              name: 'skill-a',
+              entry: { source: 'org/a', ref: undefined, sourceType: 'github', computedHash: 'aaa' },
+            },
+            {
+              name: 'local-a',
+              entry: { source: join(dir, 'skills', 'a'), sourceType: 'local', computedHash: 'bbb' },
+            },
+          ],
+          dir
+        );
+        expect(wroteAgain).toBe(false);
+        expect(await readFile(join(dir, 'skills-lock.json'), 'utf-8')).toBe(before);
       } finally {
         await rm(dir, { recursive: true, force: true });
       }

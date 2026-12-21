@@ -210,6 +210,38 @@ async function sourceLockedSkillNames(
   }
 }
 
+function isWithinDir(realBase: string | null, realTarget: string): boolean {
+  if (realBase === null) return false;
+  if (realTarget === realBase) return true;
+  const prefix = realBase.endsWith(sep) ? realBase : realBase + sep;
+  return realTarget.startsWith(prefix);
+}
+
+function assignPluginNames(skill: Skill, pluginGroupings: Map<string, string[]>): Skill {
+  const pluginNames = pluginGroupings.get(resolve(skill.path));
+  if (pluginNames) skill.pluginNames = [...pluginNames];
+  return skill;
+}
+
+function isSourceInstalledProjectSkill(
+  skill: Skill,
+  basePath: string,
+  lockedSkillNames: ReadonlySet<string>
+): boolean {
+  if (lockedSkillNames.size === 0) return false;
+
+  const relativeDir = normalizeRelativePath(relative(basePath, skill.path));
+  const isAgentSkillPath = AGENT_PROJECT_SKILL_DIRS.some(
+    (dir) => relativeDir === dir || relativeDir.startsWith(`${dir}/`)
+  );
+  if (!isAgentSkillPath) return false;
+
+  return (
+    lockedSkillNames.has(normalizeSkillName(skill.name)) ||
+    lockedSkillNames.has(normalizeSkillName(basename(skill.path)))
+  );
+}
+
 export async function discoverSkills(
   basePath: string,
   subpath?: string,
@@ -225,12 +257,7 @@ export async function discoverSkills(
   const parsedSkillPaths = new Set<string>();
 
   const realBase = await realpath(basePath).catch(() => null);
-  const isWithinRealBase = (realTarget: string): boolean => {
-    if (realBase === null) return false;
-    if (realTarget === realBase) return true;
-    const prefix = realBase.endsWith(sep) ? realBase : realBase + sep;
-    return realTarget.startsWith(prefix);
-  };
+  const isWithinRealBase = (realTarget: string): boolean => isWithinDir(realBase, realTarget);
 
   const searchPath = subpath ? join(basePath, subpath) : basePath;
 
@@ -243,8 +270,7 @@ export async function discoverSkills(
   const lockedSkillNames = new Set(lockedNamesList.map(normalizeSkillName));
 
   const addSkill = (skill: Skill): void => {
-    const pluginNames = pluginGroupings.get(resolve(skill.path));
-    if (pluginNames) skill.pluginNames = [...pluginNames];
+    assignPluginNames(skill, pluginGroupings);
     skills.push(skill);
     keptByName.set(skill.name, skill);
   };
@@ -260,20 +286,8 @@ export async function discoverSkills(
     return true;
   };
 
-  const isInstalledProjectSkill = (skill: Skill): boolean => {
-    if (lockedSkillNames.size === 0) return false;
-
-    const relativeDir = normalizeRelativePath(relative(basePath, skill.path));
-    const isAgentSkillPath = AGENT_PROJECT_SKILL_DIRS.some(
-      (dir) => relativeDir === dir || relativeDir.startsWith(`${dir}/`)
-    );
-    if (!isAgentSkillPath) return false;
-
-    return (
-      lockedSkillNames.has(normalizeSkillName(skill.name)) ||
-      lockedSkillNames.has(normalizeSkillName(basename(skill.path)))
-    );
-  };
+  const isInstalledProjectSkill = (skill: Skill): boolean =>
+    isSourceInstalledProjectSkill(skill, basePath, lockedSkillNames);
 
   // Resolve realpath before reading to block out-of-root symlink leaks and dedupe internal symlink aliases.
   const parseSkillAt = async (skillMdFilePath: string): Promise<Skill | null> => {
@@ -477,6 +491,77 @@ export async function discoverSkills(
   }
 
   return skills;
+}
+
+/**
+ * Parse only the SKILL.md files at `skillPaths` (relative to `basePath`).
+ * Never walks or warns about unrelated skills; paths that escape `basePath`
+ * (lexically or via symlinks) or no longer exist are returned in `missingPaths`
+ * so callers can fall back to a full walk for relocated skills.
+ */
+export async function discoverSkillsAtPaths(
+  basePath: string,
+  skillPaths: string[],
+  options?: { includeInternal?: boolean }
+): Promise<{ skills: Skill[]; missingPaths: string[] }> {
+  const realBase = await realpath(basePath).catch(() => null);
+  const isWithinRealBase = (realTarget: string): boolean => isWithinDir(realBase, realTarget);
+  const [lockedNamesList, pluginGroupings] = await Promise.all([
+    sourceLockedSkillNames(basePath, isWithinRealBase),
+    getPluginGroupings(basePath),
+  ]);
+  const lockedSkillNames = new Set(lockedNamesList.map(normalizeSkillName));
+
+  const uniquePaths: Array<{ raw: string; normalized: string }> = [];
+  const seenPaths = new Set<string>();
+  for (const skillPath of skillPaths) {
+    const normalized = skillPath.replace(/\\/g, '/').replace(/\/+/g, '/');
+    if (seenPaths.has(normalized)) continue;
+    seenPaths.add(normalized);
+    uniquePaths.push({ raw: skillPath, normalized });
+  }
+
+  const results = await Promise.all(
+    uniquePaths.map(
+      async ({ raw: skillPath, normalized }): Promise<{ skill: Skill } | { missing: string }> => {
+        if (!realBase || !isSubpathSafe(basePath, normalized)) {
+          return { missing: skillPath };
+        }
+        const skillMdPath = resolve(basePath, normalized);
+        if (basename(skillMdPath).toLowerCase() !== 'skill.md') {
+          return { missing: skillPath };
+        }
+        const skillDir = dirname(skillMdPath);
+        const [realDir, realSkillMd, fileStat] = await Promise.all([
+          realpath(skillDir).catch(() => null),
+          realpath(skillMdPath).catch(() => null),
+          stat(skillMdPath).catch(() => null),
+        ]);
+        if (
+          !realDir ||
+          !realSkillMd ||
+          !fileStat?.isFile() ||
+          !isWithinRealBase(realDir) ||
+          !isWithinRealBase(realSkillMd)
+        ) {
+          return { missing: skillPath };
+        }
+        const skill = await parseSkillMd(skillMdPath, options);
+        if (!skill || isSourceInstalledProjectSkill(skill, basePath, lockedSkillNames)) {
+          return { missing: skillPath };
+        }
+        return { skill: assignPluginNames(skill, pluginGroupings) };
+      }
+    )
+  );
+
+  const skills: Skill[] = [];
+  const missingPaths: string[] = [];
+  for (const result of results) {
+    if ('skill' in result) skills.push(result.skill);
+    else missingPaths.push(result.missing);
+  }
+  return { skills, missingPaths };
 }
 
 function matchSkillName<T>(skills: T[], input: string, namesOf: (skill: T) => string[]): T[] {

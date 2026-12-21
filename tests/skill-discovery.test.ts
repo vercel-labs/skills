@@ -1,11 +1,12 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { installSkillForAgent, setInstalledSkillName } from '../src/agents/installer.ts';
 import { getSkillRepoPaths, sourceSkillHash } from '../src/commands/add/pipeline.ts';
+import { withWarnings } from '../src/diagnostics.ts';
 import { getLockedSkillState } from '../src/lock/local.ts';
-import { discoverSkills, isSubpathSafe } from '../src/skills/discovery.ts';
+import { discoverSkills, discoverSkillsAtPaths, isSubpathSafe } from '../src/skills/discovery.ts';
 import { findSkillMdPaths, type RepoTree } from '../src/sources/blob.ts';
 
 function writeSkill(dir: string, name: string, filename = 'SKILL.md'): void {
@@ -190,5 +191,60 @@ describe('skill discovery', () => {
       result.canonicalPath ?? result.path
     );
     expect(state).toBe('tracked');
+  });
+
+  it('discoverSkillsAtPaths reads only requested paths, skips warnings elsewhere, and blocks traversal/symlinks', async () => {
+    const repo = join(testDir, 'repo');
+    const outside = join(testDir, 'outside');
+    writeSkill(join(repo, 'skills', 'alpha'), 'alpha');
+    writeSkill(outside, 'secret');
+
+    // Unrelated broken SKILL.md that a full walk would warn about
+    mkdirSync(join(repo, 'skills', 'broken'), { recursive: true });
+    writeFileSync(
+      join(repo, 'skills', 'broken', 'SKILL.md'),
+      '---\nname: broken\ndescription: Pass: everything\n---\n'
+    );
+    // Symlink escaping the repository root
+    mkdirSync(join(repo, 'skills', 'escape'), { recursive: true });
+    symlinkSync(join(outside, 'SKILL.md'), join(repo, 'skills', 'escape', 'SKILL.md'));
+    // Non-SKILL.md file
+    writeFileSync(join(repo, 'README.md'), '---\nname: fake\ndescription: fake\n---\n');
+    // Source-installed project skill tracked in repo's own skills-lock.json
+    writeSkill(join(repo, '.agents', 'skills', 'installed-dep'), 'installed-dep');
+    writeFileSync(
+      join(repo, 'skills-lock.json'),
+      JSON.stringify({
+        version: 2,
+        skills: {
+          'installed-dep': { source: 'other/repo', sourceType: 'github', computedHash: 'x' },
+        },
+      })
+    );
+
+    const warnings: string[] = [];
+    const result = await withWarnings(
+      (d) => warnings.push(d.message),
+      () =>
+        discoverSkillsAtPaths(repo, [
+          'skills/alpha/SKILL.md',
+          'skills\\alpha\\SKILL.md',
+          'skills/missing/SKILL.md',
+          '../outside/SKILL.md',
+          'skills/escape/SKILL.md',
+          'README.md',
+          '.agents/skills/installed-dep/SKILL.md',
+        ])
+    );
+
+    expect(warnings).toEqual([]);
+    expect(result.skills.map((s) => s.name)).toEqual(['alpha']);
+    expect(result.missingPaths).toEqual([
+      'skills/missing/SKILL.md',
+      '../outside/SKILL.md',
+      'skills/escape/SKILL.md',
+      'README.md',
+      '.agents/skills/installed-dep/SKILL.md',
+    ]);
   });
 });
