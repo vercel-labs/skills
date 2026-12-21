@@ -35,8 +35,10 @@ npx skills config set wellKnown.maxIndexSize 8MiB
 | `SKILLS_NO_CONFIG` | Set to `1` or `true` to ignore all YAML config files |
 | `DISABLE_TELEMETRY` | Disable anonymous usage telemetry and security audits |
 | `DO_NOT_TRACK` | Alternative flag to disable telemetry and security audits |
-| `GITHUB_TOKEN` | Optional token for authenticated GitHub API requests |
-| `GH_TOKEN` | Fallback token for authenticated GitHub API requests |
+| `GITHUB_TOKEN` | Optional token for authenticated GitHub API requests and HTTPS clones |
+| `GH_TOKEN` | Fallback token for authenticated GitHub API requests and HTTPS clones |
+| `GITLAB_TOKEN` | Optional token for authenticated GitLab HTTPS clones (`gitlab.com` or `CI_SERVER_URL`) |
+| `CI_JOB_TOKEN` | Fallback GitLab CI job token for authenticated HTTPS clones (`gitlab.com` or `CI_SERVER_URL`) |
 
 ```bash
 INSTALL_INTERNAL_SKILLS=1 npx skills add vercel-labs/agent-skills --list
