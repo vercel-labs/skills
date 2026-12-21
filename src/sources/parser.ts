@@ -486,7 +486,7 @@ export function parseSource(
   const githubHost = options.githubHost ?? getGitHubHost();
   const shorthandType = githubHost === 'github.com' ? 'github' : 'git';
   if (!input.includes(':') && !/^[./]/.test(input)) {
-    const atSkillMatch = input.match(/^([^/]+)\/([^/@]+)@(.+)$/);
+    const atSkillMatch = input.match(/^([^/]+)\/([^/@]+?)(?:\.git)?@(.+)$/);
     if (atSkillMatch) {
       const [, owner, repo, skillOrPin] = atSkillMatch;
       const url = `https://${githubHost}/${owner}/${repo}.git`;
@@ -502,7 +502,7 @@ export function parseSource(
       );
     }
 
-    const shorthandMatch = input.match(/^([^/]+)\/([^/]+)(?:\/(.+?))?\/?$/);
+    const shorthandMatch = input.match(/^([^/]+)\/([^/]+?)(?:\.git)?(?:\/(.+?))?\/?$/);
     if (shorthandMatch) {
       const [, owner, repo, subpath] = shorthandMatch;
       return {
