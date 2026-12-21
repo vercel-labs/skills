@@ -10,9 +10,19 @@ Verify the repository contains `SKILL.md` files with both `name` and `descriptio
 
 ### Skill not loading in agent
 
-- Verify the installed path matches the agent's skill directory.
-- Check the agent's skill-loading documentation.
-- Validate the `SKILL.md` YAML frontmatter.
+`skills add -a` selects the installation target. The agent loads and invokes the skill.
+
+1. From your project directory, check both scopes for your agent. For Claude Code, run:
+
+   ```bash
+   npx skills list -p -a claude-code  # Project
+   npx skills list -g -a claude-code  # Global
+   ```
+
+2. Check the listed path and the `name` and `description` in the YAML frontmatter of `SKILL.md`. Only rerun `skills add` with `-a claude-code` if the skill is missing from the intended scope. Include `-g` for a global install.
+3. Once the files are in place, see [how Claude Code loads skills and how to invoke them](https://code.claude.com/docs/en/skills).
+
+For one-time use without installing, see [`skills use`](commands.md#skills-use).
 
 ### Permission errors
 
