@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
-import { lstat, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { lstat, mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
@@ -74,7 +74,9 @@ import { isEnabled, track } from '../src/utils/telemetry.ts';
 
 const DISCOVERY_SCHEMA_V2 = 'https://schemas.agentskills.io/discovery/0.2.0/schema.json';
 
-function mockLegacyPack({ internal = false, extra = false } = {}) {
+const alphaSkill = '---\nname: alpha\ndescription: Demo\n---\n# Alpha';
+
+function mockLegacyPack({ internal = false, extra = false, alpha = false } = {}) {
   const installUrl = 'https://registry.example.com/p/example-pack';
   const baseUrl = `${installUrl}/.well-known/agent-skills`;
   const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
@@ -82,6 +84,7 @@ function mockLegacyPack({ internal = false, extra = false } = {}) {
     if (href === `${baseUrl}/index.json`) {
       return Response.json({
         skills: [
+          ...(alpha ? [{ name: 'alpha', description: 'Demo', files: ['SKILL.md'] }] : []),
           { name: 'healthy', description: 'Healthy skill.', files: ['SKILL.md', 'reference.txt'] },
           {
             name: 'incomplete',
@@ -94,6 +97,7 @@ function mockLegacyPack({ internal = false, extra = false } = {}) {
         ],
       });
     }
+    if (href === `${baseUrl}/alpha/SKILL.md`) return new Response(alphaSkill);
     if (href === `${baseUrl}/healthy/SKILL.md`) {
       return new Response('---\nname: Friendly Skill\ndescription: Healthy skill.\n---\n# Healthy');
     }
@@ -237,6 +241,39 @@ describe('direct download add', () => {
       code: 'ENOENT',
     });
   });
+
+  it.each([
+    { mode: 'symlink', agent: ['claude-code'], options: { symlink: true } },
+    {
+      mode: 'copy',
+      agent: ['universal', 'claude-code'],
+      options: { config: { mode: 'copy' as const } },
+    },
+  ])(
+    'installs well-known skills like local skills in $mode mode',
+    async ({ mode, agent, options }) => {
+      const { installUrl } = mockLegacyPack({ alpha: true });
+      const local = join(project, 'source', 'alpha');
+      mkdirSync(local, { recursive: true });
+      writeFileSync(join(local, 'SKILL.md'), alphaSkill);
+
+      for (const source of [local, installUrl]) {
+        process.chdir(await mkdtemp(join(project, 'install-')));
+        await runAdd([source], { yes: true, skill: ['alpha'], agent, ...options });
+
+        const shared = '.agents/skills/alpha';
+        const claude = '.claude/skills/alpha';
+        expect((await lstat(shared)).isDirectory()).toBe(true);
+        expect((await lstat(claude)).isSymbolicLink()).toBe(mode === 'symlink');
+        if (mode === 'symlink') expect(await realpath(claude)).toBe(await realpath(shared));
+        for (const dir of [shared, claude]) {
+          expect(await readFile(join(dir, 'SKILL.md'), 'utf8')).toBe(alphaSkill);
+        }
+        const lock = JSON.parse(await readFile('skills-lock.json', 'utf8'));
+        expect(lock.skills.alpha.installMode).toBe(mode === 'copy' ? 'copy' : undefined);
+      }
+    }
+  );
 
   it('rejects a well-known install when agent limits leave no targets', async () => {
     const { installUrl } = mockLegacyPack();
