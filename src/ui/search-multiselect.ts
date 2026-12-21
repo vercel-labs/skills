@@ -239,6 +239,13 @@ export function toggleSearchEntry<T>(selected: Set<T>, entry: SearchEntry<T> | u
     }
   }
 }
+
+/** Items with one entry per value; an item shown under several groups counts once. */
+function distinctItems<T>(items: SearchItem<T>[]): SearchItem<T>[] {
+  const seen = new Set<T>();
+  return items.filter((item) => !seen.has(item.value) && seen.add(item.value));
+}
+
 export type SelectAllState = 'none' | 'partial' | 'all';
 
 export function getSelectAllState<T>(
@@ -299,6 +306,7 @@ export async function searchMultiselect<T>(
     let lastRenderHeight = 0;
 
     const lockedValues = lockedSection ? lockedSection.items.map((i) => i.value) : [];
+    const uniqueItems = distinctItems(items);
 
     const getFiltered = (): SearchItem<T>[] => filterSearchItems(items, query);
 
@@ -351,8 +359,8 @@ export async function searchMultiselect<T>(
         }
 
         if (hasSelectAll) {
-          const selectedCount = items.filter((item) => selected.has(item.value)).length;
-          const selectAllState = getSelectAllState(selected, items);
+          const selectedCount = uniqueItems.filter((item) => selected.has(item.value)).length;
+          const selectAllState = getSelectAllState(selected, uniqueItems);
           const radio =
             selectAllState === 'all'
               ? S_RADIO_ACTIVE
@@ -363,7 +371,7 @@ export async function searchMultiselect<T>(
           const prefix = isCursor ? pc.cyan('❯') : ' ';
           const label = isCursor ? pc.underline(pc.bold('Select All')) : pc.bold('Select All');
           lines.push(
-            `${S_BAR} ${prefix} ${radio} ${label} ${pc.dim(`(${selectedCount}/${items.length})`)}`
+            `${S_BAR} ${prefix} ${radio} ${label} ${pc.dim(`(${selectedCount}/${uniqueItems.length})`)}`
           );
           lines.push(`${S_BAR}   ${S_BAR_H.repeat(36)}`);
         }
@@ -381,7 +389,7 @@ export async function searchMultiselect<T>(
             const entry = entries[entryCursor];
             const detail =
               hasSelectAll && cursor === 0
-                ? `Select or clear all ${items.length} skills.`
+                ? `Select or clear all ${uniqueItems.length} skills.`
                 : entry?.type === 'group'
                   ? `Select all ${entry.items.length} skills in ${entry.group}.`
                   : entry?.item.detail;
@@ -397,7 +405,7 @@ export async function searchMultiselect<T>(
             footerLines.push(`${S_BAR}`);
             const allSelectedLabels = [
               ...(lockedSection ? lockedSection.items.map((i) => i.label) : []),
-              ...items.filter((item) => selected.has(item.value)).map((item) => item.label),
+              ...uniqueItems.filter((item) => selected.has(item.value)).map((item) => item.label),
             ];
             if (allSelectedLabels.length === 0) {
               footerLines.push(`${S_BAR}  ${pc.dim('Selected: (none)')}`);
@@ -527,7 +535,7 @@ export async function searchMultiselect<T>(
       } else if (state === 'submit') {
         const allSelectedLabels = [
           ...(lockedSection ? lockedSection.items.map((i) => i.label) : []),
-          ...items.filter((item) => selected.has(item.value)).map((item) => item.label),
+          ...uniqueItems.filter((item) => selected.has(item.value)).map((item) => item.label),
         ];
         lines.push(`${S_BAR}  ${pc.dim(allSelectedLabels.join(', '))}`);
       } else if (state === 'cancel') {
@@ -605,7 +613,7 @@ export async function searchMultiselect<T>(
       }
 
       if (key.name === 'down' || (key.ctrl && key.name === 'n')) {
-        cursor = Math.min(entries.length + cursorOffset - 1, cursor + 1);
+        cursor = Math.max(0, Math.min(entries.length + cursorOffset - 1, cursor + 1));
         render();
         return;
       }
@@ -653,13 +661,21 @@ export async function searchMultiselect<T>(
       }
 
       if (key.name === 'backspace') {
-        query = query.slice(0, -1);
+        // Remove a whole code point: an astral character takes two UTF-16
+        // units, and slicing a single pair in half corrupts the query.
+        query = [...query].slice(0, -1).join('');
         cursor = 0;
         render();
         return;
       }
 
-      if (searchable && key.sequence && !key.ctrl && !key.meta && key.sequence.length === 1) {
+      if (
+        searchable &&
+        key.sequence &&
+        !key.ctrl &&
+        !key.meta &&
+        !/[\p{Cc}\p{Cs}\p{Zl}\p{Zp}]/u.test(key.sequence)
+      ) {
         query += key.sequence;
         cursor = 0;
         render();

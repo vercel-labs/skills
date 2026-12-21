@@ -109,6 +109,51 @@ describe('searchMultiselect with groups and search', () => {
     await expect(prompt).resolves.toBe(cancelSymbol);
     write.mockRestore();
   });
+
+  it('clamps cursor at 0 when pressing down on an empty filter result', async () => {
+    const write = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    const prompt = startPrompt({ selectAll: false });
+
+    typeText('zzzz');
+    press('down');
+    press('down');
+    // Clearing the filter keeps the cursor at row 0 (Engineering group) rather than -1.
+    for (let i = 0; i < 4; i++) press('backspace');
+    press('space');
+    press('return');
+
+    await expect(prompt).resolves.toEqual(['ask-matt', 'tdd']);
+    write.mockRestore();
+  });
+
+  it('accepts astral characters, ignores non-printable sequences, and backspaces whole code points', async () => {
+    const write = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    const prompt = startPrompt();
+
+    // Node readline delivers an astral character (emoji, 𠮷) as one keypress
+    // whose sequence is the full surrogate pair.
+    for (const char of ['😀', '𠮷']) {
+      process.stdin.emit('keypress', char, { name: char, sequence: char });
+    }
+    expect(lastFrame(write)).toContain('Search: 😀𠮷');
+
+    // Control characters (C0/DEL/C1), escape sequences, line/paragraph separators, and lone surrogates are ignored.
+    for (const sequence of ['\x1b[A', '\x7f', '\u009b', '\u2028', '\u2029', '\uD83D']) {
+      process.stdin.emit('keypress', sequence, { sequence });
+    }
+    expect(lastFrame(write)).toContain('Search: 😀𠮷');
+
+    press('backspace');
+    expect(lastFrame(write)).toContain('Search: 😀');
+    expect(lastFrame(write)).not.toContain('𠮷');
+
+    press('backspace');
+    expect(lastFrame(write)).not.toContain('😀');
+
+    press('escape');
+    await expect(prompt).resolves.toBe(cancelSymbol);
+    write.mockRestore();
+  });
 });
 
 describe('searchMultiselect keyboard navigation', () => {
@@ -235,6 +280,34 @@ describe('searchMultiselect keyboard navigation', () => {
 
       process.stdin.emit('keypress', '', { name: 'escape' });
       await expect(selectAllPrompt).resolves.toBe(cancelSymbol);
+
+      // Value shown under two groups counts once in totals and summaries
+      const multiGroupPrompt = searchMultiselect({
+        message: 'Select skills',
+        items: [
+          { value: 'shared', label: 'shared', group: 'Alpha' },
+          { value: 'one', label: 'one', group: 'Alpha' },
+          { value: 'shared', label: 'shared', group: 'Beta' },
+        ],
+        selectAll: true,
+        searchable: false,
+        showDetail: true,
+        showSelectedSummary: true,
+      });
+      const multiInitial = stripVTControlCharacters(String(write.mock.calls.at(-1)?.[0]));
+      expect(multiInitial).toContain('Select All (0/2)');
+      expect(multiInitial).toContain('Select or clear all 2 skills.');
+
+      process.stdin.emit('keypress', '', { name: 'space' });
+      const multiSelected = stripVTControlCharacters(String(write.mock.calls.at(-1)?.[0]));
+      expect(multiSelected).toContain('Select All (2/2)');
+      expect(multiSelected).toContain('Selected: shared, one');
+
+      process.stdin.emit('keypress', '', { name: 'return' });
+      await expect(multiGroupPrompt).resolves.toEqual(['shared', 'one']);
+      expect(stripVTControlCharacters(String(write.mock.calls.at(-1)?.[0]))).toContain(
+        '│  shared, one\n'
+      );
     } finally {
       write.mockRestore();
     }

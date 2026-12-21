@@ -1,4 +1,11 @@
-import { p, isQuiet, logInfo, diagnosticDetail, confirmationNote } from '../../ui/prompts.ts';
+import {
+  p,
+  isQuiet,
+  isInClackFlow,
+  logInfo,
+  diagnosticDetail,
+  confirmationNote,
+} from '../../ui/prompts.ts';
 import { pc } from '../../ui/color.ts';
 import { basename } from 'path';
 import { formatList, kebabToTitle, shortenPath } from '../../ui/format.ts';
@@ -125,7 +132,7 @@ export function categoryConflictLine(targetName: string, conflict: CategoryConfl
 export function warnCategoryConflicts(conflictsBySkill: CategoryConflictMap): void {
   const allConflicts = [...conflictsBySkill.values()].flatMap((map) => [...map.values()]);
   if (allConflicts.length === 0) return;
-  logInfo();
+  if (!isInClackFlow()) logInfo();
   const uniqueByPath = new Map(allConflicts.map((conflict) => [conflict.path, conflict]));
   for (const conflict of uniqueByPath.values()) {
     warn(diagnostics.SKILLS_CATEGORY_DIR_CONFLICT(conflict));
@@ -293,7 +300,7 @@ export interface SkillListEntry {
   label: string;
   description: string;
   extra?: string;
-  pluginName?: string;
+  pluginNames?: string[];
 }
 
 export function showSkillList(entries: SkillListEntry[], outroMessage: string): void {
@@ -340,14 +347,21 @@ export async function printUpdateNotice(pendingNotice: Promise<string | null>): 
   if (notice) p.log.info(notice);
 }
 
-export function groupByPlugin<T extends { pluginName?: string }>(
+export function groupByPlugin<T extends { pluginName?: string; pluginNames?: string[] }>(
   items: T[]
 ): { groups: Array<[string, T[]]>; ungrouped: T[] } {
   const grouped: Record<string, T[]> = {};
   const ungrouped: T[] = [];
   for (const item of items) {
-    if (item.pluginName) {
-      (grouped[item.pluginName] ??= []).push(item);
+    const names = item.pluginNames?.length
+      ? item.pluginNames
+      : item.pluginName
+        ? [item.pluginName]
+        : [];
+    if (names.length > 0) {
+      for (const pluginName of names) {
+        (grouped[pluginName] ??= []).push(item);
+      }
     } else {
       ungrouped.push(item);
     }

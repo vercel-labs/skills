@@ -18,8 +18,9 @@ const NETWORK_GIT_PROTOCOLS = 'https:http:ssh:git';
 // Block `file` in `.gitmodules` unless the caller opted in, and never allow it in `gh`.
 const TOP_LEVEL_GIT_PROTOCOLS = `${NETWORK_GIT_PROTOCOLS}:file`;
 const CLONE_TIMEOUT_MS = (() => {
-  const parsed = Number.parseInt(process.env.SKILLS_CLONE_TIMEOUT_MS ?? '', 10);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_CLONE_TIMEOUT_MS;
+  const raw = process.env.SKILLS_CLONE_TIMEOUT_MS;
+  const parsed = raw !== undefined && /^[0-9]+$/.test(raw) ? Number(raw) : NaN;
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : DEFAULT_CLONE_TIMEOUT_MS;
 })();
 const execFileAsync = promisify(execFile);
 
@@ -722,8 +723,9 @@ async function cloneIntoTempDir(
     );
     await initializeSubmodules(tempDir, url, options?.submodules);
     return tempDir;
-  } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : String(error);
+  } catch (cloneError) {
+    let error = cloneError;
+    let errorMessage = error instanceof Error ? error.message : String(error);
 
     // Retry with bare-SHA fetch when `--branch` rejects a 40-char commit SHA.
     if (refCanBeSha && isMissingRefError(errorMessage)) {
@@ -732,8 +734,10 @@ async function cloneIntoTempDir(
         await cloneAtSha(url, ref!, tempDir);
         await initializeSubmodules(tempDir, url, options?.submodules);
         return tempDir;
-      } catch {
-        // Fall through to standard error handling below.
+      } catch (shaError) {
+        // The missing-ref error is expected for a SHA; report why the fetch itself failed.
+        error = shaError;
+        errorMessage = shaError instanceof Error ? shaError.message : String(shaError);
       }
     }
 

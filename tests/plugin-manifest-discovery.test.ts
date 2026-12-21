@@ -286,13 +286,69 @@ description: Standard location
     const groupings = await getPluginGroupings(testDir);
     const elapsedMs = performance.now() - start;
 
-    const pluginName = groupings.get(resolve(testDir, 'skills/x'));
-    const longPluginName = groupings.get(resolve(testDir, 'skills/z'));
-    expect(pluginName).not.toContain('\x1b');
-    expect(pluginName).toBe('evilplugin');
+    const pluginNames = groupings.get(resolve(testDir, 'skills/x'));
+    const longPluginNames = groupings.get(resolve(testDir, 'skills/z'));
+    expect(pluginNames?.[0]).not.toContain('\x1b');
+    expect(pluginNames).toEqual(['evilplugin']);
     expect(groupings.has(resolve(testDir, 'skills/y'))).toBe(false);
-    expect(longPluginName).not.toContain('\x1b');
-    expect(longPluginName).toBe('long--plugin');
+    expect(longPluginNames?.[0]).not.toContain('\x1b');
+    expect(longPluginNames).toEqual(['long--plugin']);
     expect(elapsedMs).toBeLessThan(500);
+  });
+
+  it('preserves all plugin groups for a skill listed under multiple plugins and merges same-name duplicates', async () => {
+    mkdirSync(join(testDir, '.claude-plugin'), { recursive: true });
+    mkdirSync(join(testDir, 'skills/xlsx'), { recursive: true });
+    mkdirSync(join(testDir, 'skills/docx'), { recursive: true });
+    mkdirSync(join(testDir, 'plugins/nested/skills/deep'), { recursive: true });
+    writeFileSync(
+      join(testDir, 'skills/xlsx/SKILL.md'),
+      '---\nname: xlsx\ndescription: Spreadsheet skill\n---\n'
+    );
+    writeFileSync(
+      join(testDir, 'skills/docx/SKILL.md'),
+      '---\nname: docx\ndescription: Document skill\n---\n'
+    );
+    writeFileSync(
+      join(testDir, 'plugins/nested/skills/deep/SKILL.md'),
+      '---\nname: xlsx\ndescription: Duplicate xlsx in another plugin\n---\n'
+    );
+    writeFileSync(
+      join(testDir, '.claude-plugin/marketplace.json'),
+      JSON.stringify({
+        plugins: [
+          {
+            name: 'document-skills',
+            source: './',
+            skills: ['./skills/xlsx', './skills/docx', './skills/xlsx'],
+          },
+          {
+            name: 'office-tools',
+            source: './',
+            skills: ['./skills/xlsx'],
+          },
+          {
+            name: 'nested-plugin',
+            source: './plugins/nested',
+            skills: ['./skills/deep'],
+          },
+        ],
+      })
+    );
+
+    const groupings = await getPluginGroupings(testDir);
+    expect(groupings.get(resolve(testDir, 'skills/xlsx'))).toEqual([
+      'document-skills',
+      'office-tools',
+    ]);
+    expect(groupings.get(resolve(testDir, 'skills/docx'))).toEqual(['document-skills']);
+    expect(groupings.get(resolve(testDir, 'plugins/nested/skills/deep'))).toEqual([
+      'nested-plugin',
+    ]);
+
+    const skills = await discoverSkills(testDir);
+    const byName = new Map(skills.map((skill) => [skill.name, skill.pluginNames]));
+    expect(byName.get('docx')).toEqual(['document-skills']);
+    expect(byName.get('xlsx')).toEqual(['document-skills', 'office-tools', 'nested-plugin']);
   });
 });

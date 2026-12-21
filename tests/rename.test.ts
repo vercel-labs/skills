@@ -58,11 +58,20 @@ describe('add --rename', { timeout: 30000 }, () => {
   const claudeSkill = (name: string) => join(project, '.claude', 'skills', name, 'SKILL.md');
   // Restore re-fetches git sources by URL + subpath, which file:// repos do not
   // support, so restore tests install from the local path instead.
-  const addLocalRenamed = () =>
-    cli(['add', repo, '--skill', 'alpha', '--rename', 'beta', '-a', 'claude-code', '-y']);
-
-  it('restores with --frozen-lockfile', () => {
-    expect(addLocalRenamed().exitCode).toBe(0);
+  it.each(['alpha', 'Beta'])('restores %s renamed to beta with --frozen-lockfile', (source) => {
+    writeUpstream(source, '# source');
+    const added = cli([
+      'add',
+      repo,
+      '--skill',
+      source,
+      '--rename',
+      'beta',
+      '-a',
+      'claude-code',
+      '-y',
+    ]);
+    expect(added.exitCode).toBe(0);
     rmSync(join(project, '.claude', 'skills'), { recursive: true });
 
     const result = cli(['experimental_install', '--agent', 'claude-code', '--frozen-lockfile']);

@@ -14,8 +14,25 @@ import type { ParsedSource, Skill } from '../types.ts';
 import { resolveConfig, type ResolvedConfig } from './config.ts';
 import type { ResolveOptions, SkillInfo, SkillSource } from './types.ts';
 
+interface HandleState {
+  fetched: FetchedSource;
+  disposed: boolean;
+  activeUses: number;
+  releasePromise: Promise<void> | null;
+  releaseWaiters: Array<() => void>;
+}
+
 const GIT_SOURCE_TYPES: ReadonlySet<ParsedSource['type']> = new Set(['github', 'gitlab', 'git']);
-const handleStates = new WeakMap<SkillSource, { fetched: FetchedSource; disposed: boolean }>();
+const handleStates = new WeakMap<SkillSource, HandleState>();
+
+function finalizeHandleRelease(state: HandleState): Promise<void> {
+  if (!state.releasePromise) {
+    state.releasePromise = releaseSource(state.fetched).finally(() => {
+      for (const resolveWaiter of state.releaseWaiters.splice(0)) resolveWaiter();
+    });
+  }
+  return state.releasePromise;
+}
 
 function invalidOptionError(option: string, expected: string) {
   return diagnostics.SKILLS_INVALID_OPTION_VALUE({ option, expected });
@@ -125,7 +142,7 @@ export async function openSource(
       description: skill.description,
       ...(skillRelPath !== undefined && { path: skillRelPath }),
       ...(duplicates && { duplicates: Object.freeze(duplicates) }),
-      ...(skill.pluginName && { pluginName: skill.pluginName }),
+      ...(skill.pluginNames?.[0] && { pluginName: skill.pluginNames[0] }),
       ...(skill.metadata && { metadata: Object.freeze({ ...skill.metadata }) }),
     });
   });
@@ -136,7 +153,13 @@ export async function openSource(
       ? ((await getHeadCommit(resolved!.tempDir)) ?? undefined)
       : undefined;
 
-  const state = { fetched, disposed: false };
+  const state: HandleState = {
+    fetched,
+    disposed: false,
+    activeUses: 0,
+    releasePromise: null,
+    releaseWaiters: [],
+  };
   const handle: SkillSource = Object.freeze({
     source: Object.freeze({
       input,
@@ -148,9 +171,18 @@ export async function openSource(
     }),
     skills: Object.freeze(skillInfos),
     async dispose() {
-      if (state.disposed) return;
       state.disposed = true;
-      await releaseSource(fetched);
+      if (state.activeUses === 0) {
+        await finalizeHandleRelease(state);
+        return;
+      }
+      if (state.releasePromise) {
+        await state.releasePromise;
+        return;
+      }
+      await new Promise<void>((resolveWaiter) => {
+        state.releaseWaiters.push(resolveWaiter);
+      });
     },
   });
   handleStates.set(handle, state);
@@ -172,7 +204,10 @@ export async function openSource(
   return handle;
 }
 
-export function getFetchedSource(handle: SkillSource): FetchedSource {
+export function acquireFetchedSource(handle: SkillSource): {
+  fetched: FetchedSource;
+  release: () => Promise<void>;
+} {
   const state = handleStates.get(handle);
   if (!state) {
     throw invalidOptionError(
@@ -183,5 +218,17 @@ export function getFetchedSource(handle: SkillSource): FetchedSource {
   if (state.disposed) {
     throw diagnostics.SKILLS_SOURCE_DISPOSED();
   }
-  return state.fetched;
+  state.activeUses += 1;
+  let released = false;
+  return {
+    fetched: state.fetched,
+    async release() {
+      if (released) return;
+      released = true;
+      state.activeUses -= 1;
+      if (state.disposed && state.activeUses === 0) {
+        await finalizeHandleRelease(state);
+      }
+    },
+  };
 }

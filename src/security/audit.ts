@@ -1,4 +1,3 @@
-import * as p from '@clack/prompts';
 import type { Diagnostic } from 'nostics';
 import { isAuditExcluded } from '../config/schema.ts';
 import { diagnostics, warn } from '../diagnostics.ts';
@@ -7,6 +6,7 @@ import { sanitizeMetadata, stripTerminalEscapes } from '../skills/sanitize.ts';
 import { getOwnerRepo, lookupGitHubRepo } from '../sources/parser.ts';
 import type { ParsedSource, Skill } from '../types.ts';
 import { pc } from '../ui/color.ts';
+import { clackWarnDetail, isInClackFlow, p, withClackWarnings } from '../ui/prompts.ts';
 import { httpConcurrency, mapConcurrent } from '../utils/concurrency.ts';
 import { isEnabled as isTelemetryEnabled } from '../utils/telemetry.ts';
 import { getAuditPolicy, setAuditPolicy, type AuditPolicy } from './audit-policy.ts';
@@ -82,6 +82,7 @@ export interface JsonSecurityInfo {
 
 export interface ConfirmFlaggedOptions {
   prompt: boolean;
+  explicitYes?: boolean;
   message: (skillName: string) => string;
   onDecline?: (skillName: string) => void;
 }
@@ -101,7 +102,7 @@ function encodeSourcePath(source: string): string {
   return source.split('/').map(encodeURIComponent).join('/');
 }
 
-function sourceAuditBaseUrl(source: string): string {
+export function sourceAuditBaseUrl(source: string): string {
   return `https://skills.sh/${encodeSourcePath(source)}`;
 }
 
@@ -129,13 +130,19 @@ export function isAuditEnabled(): boolean {
   return isTelemetryEnabled();
 }
 
+export function isCriticalAudit(audit: PartnerAudit | undefined): boolean {
+  if (!audit) return false;
+  return audit.risk === 'critical' || audit.riskLevel?.toLowerCase() === 'critical';
+}
+
 export function isFlaggedAudit(audit: PartnerAudit | undefined): audit is PartnerAudit {
   if (!audit) return false;
   return (
     audit.status === 'warn' ||
     audit.status === 'fail' ||
     (audit.alerts ?? 0) > 0 ||
-    FLAGGED_RISKS.has(audit.risk)
+    FLAGGED_RISKS.has(audit.risk) ||
+    isCriticalAudit(audit)
   );
 }
 
@@ -153,6 +160,16 @@ export function hasFlaggedAudits(data: AuditResponse | null, slugs: readonly str
   );
 }
 
+export function hasCriticalAudits(data: AuditResponse | null, slugs: readonly string[]): boolean {
+  return Boolean(
+    data && slugs.some((slug) => Object.values(data[slug] ?? {}).some(isCriticalAudit))
+  );
+}
+
+export function hasCriticalFindings(findings: readonly Pick<AuditFinding, 'severity'>[]): boolean {
+  return findings.some((finding) => finding.severity.toLowerCase() === 'critical');
+}
+
 export function extractSkillFindings(
   data: SkillAuditData | undefined,
   source: string | null,
@@ -167,7 +184,10 @@ export function extractSkillFindings(
     const alertCount = partnerAudit.alerts ?? 0;
     const status = sanitizeMetadata((partnerAudit.status ?? 'warn').toLowerCase()) || 'warn';
     const severity =
-      sanitizeMetadata((partnerAudit.riskLevel ?? partnerAudit.risk).toLowerCase()) || 'unknown';
+      partnerAudit.risk === 'critical'
+        ? 'critical'
+        : sanitizeMetadata((partnerAudit.riskLevel ?? partnerAudit.risk).toLowerCase()) ||
+          'unknown';
     const upperStatus = status.toUpperCase();
     const upperSeverity = severity.toUpperCase();
 
@@ -442,7 +462,9 @@ export function reportFlaggedAudit(flaggedAudit: FlaggedSkillAudit): void {
   const lines = formatFlaggedFindings([
     { displayName: auditSkillDisplayName(flaggedAudit.skill), findings: flaggedAudit.findings },
   ]);
-  if (lines.length > 0) console.warn(lines.join('\n'));
+  if (lines.length === 0) return;
+  if (isInClackFlow()) clackWarnDetail(lines.join('\n'));
+  else console.warn(lines.join('\n'));
 }
 
 export async function confirmFlaggedSkill(
@@ -450,15 +472,26 @@ export async function confirmFlaggedSkill(
   options: ConfirmFlaggedOptions
 ): Promise<boolean> {
   if (!flaggedAudit) return true;
-  reportFlaggedAudit(flaggedAudit);
-  if (!options.prompt) return true;
-
   const skillName = sanitizeMetadata(auditSkillDisplayName(flaggedAudit.skill));
-  const confirmed = await p.confirm({
-    message: options.message(skillName),
-    initialValue: false,
-  });
-  if (confirmed === true) return true;
-  options.onDecline?.(skillName);
-  return false;
+
+  if (options.prompt) {
+    withClackWarnings(() => reportFlaggedAudit(flaggedAudit));
+    const confirmed = await p.confirm({
+      message: options.message(skillName),
+      initialValue: false,
+    });
+    if (confirmed === true) return true;
+    options.onDecline?.(skillName);
+    return false;
+  }
+
+  reportFlaggedAudit(flaggedAudit);
+  if (!options.explicitYes && hasCriticalFindings(flaggedAudit.findings)) {
+    throw diagnostics.SKILLS_AUDIT_BLOCKED({
+      skills: [skillName],
+      url: flaggedAudit.url,
+    });
+  }
+
+  return true;
 }
