@@ -6,22 +6,21 @@ import { mkdtemp, mkdir, rm } from 'fs/promises';
 import { tmpdir } from 'os';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
-import { diagnostics } from '../diagnostics.ts';
+import { diagnostics, warn } from '../diagnostics.ts';
+import { sanitizeMetadata } from '../skills/sanitize.ts';
 import { isGitHubHost } from './github-host.ts';
 import { markClone, unmarkClone } from './clone-marker.ts';
 import { gitEnvForOtherRepo, NO_REPO_EXECUTABLES, parseGitConfigParameters } from './git-env.ts';
 
 const DEFAULT_CLONE_TIMEOUT_MS = 300_000; // 5 minutes
 const NETWORK_GIT_PROTOCOLS = 'https:http:ssh:git';
-// Top-level clones keep `file` so explicit local sources and user Git config
-// (e.g. `url.<base>.insteadOf` pointing at a local mirror) keep working.
-// Submodules get it only on explicit caller opt-in and `gh` never does: an
-// untrusted repository must not be able to clone local repositories through
-// `.gitmodules`.
+// Allow `file` for top-level clones (local sources and `url.*.insteadOf` mirrors).
+// Block `file` in `.gitmodules` unless the caller opted in, and never allow it in `gh`.
 const TOP_LEVEL_GIT_PROTOCOLS = `${NETWORK_GIT_PROTOCOLS}:file`;
 const CLONE_TIMEOUT_MS = (() => {
-  const parsed = Number.parseInt(process.env.SKILLS_CLONE_TIMEOUT_MS ?? '', 10);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_CLONE_TIMEOUT_MS;
+  const raw = process.env.SKILLS_CLONE_TIMEOUT_MS;
+  const parsed = raw !== undefined && /^[0-9]+$/.test(raw) ? Number(raw) : NaN;
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : DEFAULT_CLONE_TIMEOUT_MS;
 })();
 const execFileAsync = promisify(execFile);
 
@@ -31,6 +30,7 @@ const GIT_CONFIG_OVERRIDES = [
   'filter.lfs.clean=',
   'filter.lfs.process=',
   'core.longpaths=true',
+  'submodule.recurse=false',
   ...NO_REPO_EXECUTABLES,
 ] as const;
 
@@ -73,26 +73,12 @@ function execGitInRepo(
   });
 }
 
-/**
- * Whether a ref is a full 40-character Git commit SHA.
- *
- * Used only to decide whether the commit-SHA fetch fallback is worth attempting
- * after a `--branch` clone fails. `--branch` is always tried first, so any real
- * branch or tag (even a hex-looking name) resolves before this fallback runs.
- */
+/** True for a 40-char commit SHA (used as fallback after `--branch` fails). */
 export function isCommitSha(ref: string): boolean {
   return /^[0-9a-f]{40}$/i.test(ref);
 }
 
-/**
- * Whether a clone or fetch error means the requested ref does not exist as a
- * branch or tag (`git clone --branch <sha>` fails this way).
- *
- * Covers the git client and `upload-pack` messages across hosts:
- *   - `clone --branch <ref>`            -> "Remote branch <ref> not found in upstream origin"
- *   - GitHub shorthand fetch path       -> "couldn't find remote ref <ref>"
- *   - server-side fetch by SHA rejected -> "upload-pack: not our ref <ref>"
- */
+/** True when git reports a missing branch/tag ref across client and upload-pack errors. */
 export function isMissingRefError(message: string): boolean {
   return /Remote branch .* not found in upstream origin|couldn't find remote ref|upload-pack: not our ref/i.test(
     message
@@ -113,11 +99,7 @@ function isAuthFailure(message: string): boolean {
   );
 }
 
-/**
- * Reject clone URLs and refs that Git could parse as options or that carry
- * control characters. Clone arguments also get a `--` separator; this check is
- * the second layer and fails early with a clear error.
- */
+/** Reject option-like (`-`) or control-char Git URLs/refs (defense-in-depth alongside `--`). */
 function assertSafeGitArg(value: string, label: 'URL' | 'ref', url: string): void {
   if (!value || value.startsWith('-') || /[\u0000-\u001f\u007f]/.test(value)) {
     throw diagnostics.SKILLS_GIT_CLONE_FAILED({ url, detail: `Refusing unsafe git ${label}` });
@@ -166,11 +148,9 @@ function createGitClient(extraEnv?: NodeJS.ProcessEnv) {
     ...gitEnvForOtherRepo(),
     GIT_TERMINAL_PROMPT: '0',
     GIT_ALLOW_PROTOCOL: NETWORK_GIT_PROTOCOLS,
-    // When git-lfs IS installed, tell it not to download LFS content during checkout (#952).
+    // Skip LFS smudge downloads when git-lfs is installed (#952).
     GIT_LFS_SKIP_SMUDGE: '1',
-    // isMissingRefError and isAuthFailure match git's English messages. A translated git
-    // (e.g. LANG=de_DE.UTF-8) would skip the commit-SHA and auth fallbacks, so force
-    // untranslated output. LC_ALL=C also overrides LANGUAGE and LC_MESSAGES (#2505).
+    // Force English git output so error regexes match under non-English locales (#2505).
     LC_ALL: 'C',
     ...extraEnv,
   };
@@ -179,40 +159,18 @@ function createGitClient(extraEnv?: NodeJS.ProcessEnv) {
 
   return simpleGit({
     timeout: { block: CLONE_TIMEOUT_MS },
-    // 1. When git-lfs is NOT installed, GIT_LFS_SKIP_SMUDGE has no effect: git sees
-    //    `filter=lfs` in .gitattributes, tries to run `git-lfs filter-process`, and aborts
-    //    checkout. Overriding filter.lfs.* disables the filter for this clone (skills are
-    //    plain text, never LFS-tracked). See heygen-com/hyperframes#407.
-    // 2. Windows checks paths against MAX_PATH (260 chars) unless `core.longpaths=true`
-    //    reaches every command writing the working tree (both clone and FETCH_HEAD checkout).
-    //    See vercel-labs/skills#2613.
+    // Disable LFS filters when git-lfs is absent (heygen-com/hyperframes#407) and enable Windows longpaths (#2613).
     config: [...GIT_CONFIG_OVERRIDES],
-    // simple-git v4.1+ emits SIMPLE_GIT_UNLISTED_CONFIG warnings for config keys outside
-    // SAFE_CONFIG_KEYS unless listed in allowConfig or covered by an unsafe flag.
-    // Allow our hard-coded `filter.lfs.required` override and any concrete config keys
-    // inherited from the caller's own sanitized environment (GIT_CONFIG_KEY_*).
+    // Allowlist our hard-coded config overrides and caller GIT_CONFIG_KEY_* keys for simple-git v4.1+.
     allowConfig: [
       'filter.lfs.required',
+      'submodule.recurse',
       ...parsedEnv.config.write.map(({ key }) => key).filter((key) => !key.includes('*')),
     ],
-    // simple-git v4 strips/rejects Git-related env vars (GIT_*, PAGER, SSH_ASKPASS, ...)
-    // unless listed in allowEnvironment. Allow every variable we pass so the caller's
-    // inherited environment (credentials, proxies, SSH, config) reaches git unchanged.
+    // Forward sanitized caller env vars past simple-git v4's env allowlist.
     allowEnvironment: Object.keys(env),
-    // simple-git rejects Git options and env vars that can run commands. Only the flags
-    // below are enabled, and each is needed for a value that is hard-coded here or
-    // inherited from the caller's own environment; clone URLs and refs are validated and
-    // follow `--`, so they can never reach these options:
-    //   Filter: the hard-coded `filter.lfs.*` overrides above.
-    //   HooksPath, FsMonitor: the hard-coded `NO_REPO_EXECUTABLES` overrides above.
-    //   SshCommand: the hard-coded GIT_SSH_COMMAND SSH fallback.
-    //   AskPass, Editor, Pager, GitProxy, CredentialHelper, ConfigEnvCount, ConfigPaths:
-    //     inherited environment (credentials, proxies, etc.).
-    //   UrlRewrite, ProtocolOverride: caller-controlled GIT_CONFIG_* values such as
-    //     `url.<base>.insteadOf` and `protocol.file.allow`.
-    //   parseEnv(env, process.env): enables any additional flag required by the caller's
-    //     own sanitized environment (e.g. Exec, TemplateDir) while leaving them disabled
-    //     when unset.
+    // Enable only simple-git unsafe flags needed by our hard-coded overrides or sanitized caller env;
+    // untrusted URLs/refs are validated and placed after `--`.
     unsafe: {
       allowUnsafeAskPass: true,
       allowUnsafeConfigEnvCount: true,
@@ -232,11 +190,7 @@ function createGitClient(extraEnv?: NodeJS.ProcessEnv) {
   }).env(env);
 }
 
-/**
- * Clone a repository pinned to a specific commit SHA.
- * `git clone --branch` cannot target a bare SHA, so init an empty repo,
- * shallow-fetch the requested SHA, and check out FETCH_HEAD.
- */
+/** Shallow-fetch and check out a bare commit SHA (`git clone --branch` cannot target SHAs). */
 async function cloneAtSha(
   url: string,
   sha: string,
@@ -250,17 +204,13 @@ async function cloneAtSha(
   const git = createGitClient({ ...extraEnv, GIT_ALLOW_PROTOCOL: TOP_LEVEL_GIT_PROTOCOLS });
   await git.cwd(tempDir);
   await git.init();
-  // `--` keeps the URL from being read as an option; `addRemote` cannot add it.
+  // Use raw `--` so the URL cannot parse as an option (`addRemote` lacks `--`).
   await git.raw(['remote', 'add', '--', 'origin', url]);
   await git.fetch(['--depth', '1', 'origin', sha]);
   await git.checkout('FETCH_HEAD');
 }
 
-/**
- * Whether the caller's own environment opts in to `file:` transport with
- * `protocol.file.allow=always` (via GIT_CONFIG_COUNT/KEY/VALUE or
- * GIT_CONFIG_PARAMETERS). Only that exact opt-in counts.
- */
+/** True when caller env sets `protocol.file.allow=always`. */
 function hasExplicitFileProtocolOptIn(env: NodeJS.ProcessEnv): boolean {
   const count = Number.parseInt(env.GIT_CONFIG_COUNT ?? '', 10);
   if (Number.isFinite(count)) {
@@ -283,23 +233,296 @@ function hasExplicitFileProtocolOptIn(env: NodeJS.ProcessEnv): boolean {
   );
 }
 
-async function initializeSubmodules(repoDir: string, extraEnv?: NodeJS.ProcessEnv): Promise<void> {
-  // Real clones always create `.git`; skip spawning `git submodule update` when
-  // the cloned repository declares no `.gitmodules`.
+const MAX_SUBMODULE_DEPTH = 8;
+
+const MAX_SUBMODULE_WARNING_URL_LENGTH = 512;
+
+function isRemoteHelperName(url: string, start: number, end: number): boolean {
+  for (let i = start; i < end; i++) {
+    const code = url.charCodeAt(i);
+    const ok =
+      (code >= 0x61 && code <= 0x7a) || // a-z
+      (code >= 0x41 && code <= 0x5a) || // A-Z
+      (code >= 0x30 && code <= 0x39) || // 0-9
+      code === 0x2e || // .
+      code === 0x5f || // _
+      code === 0x2b || // +
+      code === 0x2d; // -
+    if (!ok) return false;
+  }
+  return end > start;
+}
+
+function isValidSchemePrefix(url: string, start: number, end: number): boolean {
+  for (let i = start; i < end; i++) {
+    const code = url.charCodeAt(i);
+    if (
+      code === 0x2f /* / */ ||
+      code === 0x3f /* ? */ ||
+      code === 0x23 /* # */ ||
+      code === 0x3a /* : */ ||
+      code === 0x40 /* @ */
+    ) {
+      return false;
+    }
+  }
+  return end > start;
+}
+
+function isLocalPath(url: string, start: number): boolean {
+  const len = url.length - start;
+  if (len <= 0) return false;
+  const c0 = url.charCodeAt(start);
+  if (c0 === 0x2f /* / */) return true;
+  if (c0 === 0x2e /* . */) {
+    if (len === 1) return true;
+    const c1 = url.charCodeAt(start + 1);
+    if (c1 === 0x2f || c1 === 0x5c /* \ */) return true;
+    if (c1 === 0x2e) {
+      if (len === 2) return true;
+      const c2 = url.charCodeAt(start + 2);
+      if (c2 === 0x2f || c2 === 0x5c) return true;
+    }
+  }
+  if (
+    len >= 3 &&
+    ((c0 >= 0x41 && c0 <= 0x5a) || (c0 >= 0x61 && c0 <= 0x7a)) &&
+    url.charCodeAt(start + 1) === 0x3a /* : */ &&
+    (url.charCodeAt(start + 2) === 0x2f || url.charCodeAt(start + 2) === 0x5c)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/** Strip `user[:pass]@` from URLs/remotes in O(n) time, even when `new URL()` fails. */
+function redactUrlUserinfo(url: string): string {
+  // Skip Git remote-helper prefix (`helper::address`).
+  let start = 0;
+  while (start < url.length) {
+    const helperSep = url.indexOf('::', start);
+    if (helperSep <= start || !isRemoteHelperName(url, start, helperSep)) break;
+    start = helperSep + 2;
+  }
+
+  const schemeSep = url.indexOf('://', start);
+  if (schemeSep > start && isValidSchemePrefix(url, start, schemeSep)) {
+    const authorityStart = schemeSep + 3;
+    let authorityEnd = url.length;
+    for (let i = authorityStart; i < url.length; i++) {
+      const code = url.charCodeAt(i);
+      if (code === 0x2f /* / */ || code === 0x3f /* ? */ || code === 0x23 /* # */) {
+        authorityEnd = i;
+        break;
+      }
+    }
+    if (authorityEnd > authorityStart) {
+      const atIndex = url.lastIndexOf('@', authorityEnd - 1);
+      if (atIndex >= authorityStart) {
+        return url.slice(0, authorityStart) + url.slice(atIndex + 1);
+      }
+    }
+    return url;
+  }
+
+  if (isLocalPath(url, start)) {
+    return url;
+  }
+
+  const firstSlash = url.indexOf('/', start);
+  const headEnd = firstSlash === -1 ? url.length : firstSlash;
+  if (headEnd > start) {
+    const lastColon = url.lastIndexOf(':', headEnd - 1);
+    if (lastColon > start) {
+      const atIndex = url.lastIndexOf('@', lastColon - 1);
+      if (atIndex >= start) {
+        return url.slice(0, start) + url.slice(atIndex + 1);
+      }
+    }
+  }
+
+  return url;
+}
+
+/** Redact credentials, cap length, and sanitize an untrusted submodule URL for warnings. */
+export function formatSubmoduleWarningUrl(url: string): string {
+  const redacted = redactUrlUserinfo(url);
+  if (redacted.length <= MAX_SUBMODULE_WARNING_URL_LENGTH) {
+    return redactUrlUserinfo(sanitizeMetadata(redacted));
+  }
+  const lastCode = redacted.charCodeAt(MAX_SUBMODULE_WARNING_URL_LENGTH - 1);
+  const end =
+    lastCode >= 0xd800 && lastCode <= 0xdbff
+      ? MAX_SUBMODULE_WARNING_URL_LENGTH - 1
+      : MAX_SUBMODULE_WARNING_URL_LENGTH;
+  return `${redactUrlUserinfo(sanitizeMetadata(redacted.slice(0, end)))}...`;
+}
+
+/** Chars WHATWG URL drops or rewrites to `/` while Git/curl keep them (host-confusion guard). */
+const AMBIGUOUS_URL_CHARS = /[\\\s\u0000-\u001f\u007f]/;
+
+/** Lowercase host of a Git remote URL (`''` for local/file, `null` if ambiguous). */
+export function gitRemoteHost(url: string): string | null {
+  if (!url.trim()) return null;
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(url)) {
+    if (AMBIGUOUS_URL_CHARS.test(url)) return null;
+    try {
+      const parsed = new URL(url);
+      if (parsed.protocol === 'file:') {
+        return parsed.hostname === '' ? '' : null;
+      }
+      const host = parsed.hostname.toLowerCase().replace(/\.$/, '');
+      return host || null;
+    } catch {
+      return null;
+    }
+  }
+  if (/^(?:\/|\.{1,2}(?:[\\/]|$)|[a-z]:[\\/])/i.test(url)) return '';
+  // Remote helpers (`helper::address`) hide the target host.
+  if (/^[a-z0-9._+-]+::/i.test(url)) return null;
+  const scp = url.match(/^(?:[^@/]+@)?(\[[^\]/]+\]|[^:/]+):/);
+  if (scp) {
+    const rawHost = scp[1]!;
+    if (
+      url.startsWith('-') ||
+      AMBIGUOUS_URL_CHARS.test(scp[0]) ||
+      rawHost.includes('@') ||
+      /[\u0000-\u001f\u007f]/.test(url)
+    ) {
+      return null;
+    }
+    if (rawHost.startsWith('[')) {
+      try {
+        return new URL(`http://${rawHost}`).hostname;
+      } catch {
+        return null;
+      }
+    }
+    return rawHost.toLowerCase().replace(/\.$/, '');
+  }
+  return '';
+}
+
+export function isSameHostSubmoduleUrl(submoduleUrl: string, repoHost: string | null): boolean {
+  return repoHost !== null && gitRemoteHost(submoduleUrl) === repoHost;
+}
+
+type GitClient = ReturnType<typeof createGitClient>;
+
+/** Read `submodule.*.<field>` via `git config -z` (exit 1 -> empty map). */
+async function readSubmoduleConfig(
+  git: GitClient,
+  sourceArgs: string[],
+  field: 'url' | 'path'
+): Promise<Map<string, string>> {
+  let output: string;
+  try {
+    output = await git.raw([
+      'config',
+      ...sourceArgs,
+      '-z',
+      '--get-regexp',
+      `^submodule\\..*\\.${field}$`,
+    ]);
+  } catch {
+    return new Map();
+  }
+  const suffix = `.${field}`;
+  const values = new Map<string, string>();
+  for (const entry of output.split('\0')) {
+    const newline = entry.indexOf('\n');
+    if (newline < 0) continue;
+    const key = entry.slice(0, newline);
+    if (!key.startsWith('submodule.') || !key.endsWith(suffix)) continue;
+    values.set(key.slice('submodule.'.length, -suffix.length), entry.slice(newline + 1));
+  }
+  return values;
+}
+
+/** Init submodules on `repoHost` recursively; deregister and warn on cross-host URLs to protect SSH/Git credentials. */
+async function updateSameHostSubmodules(
+  git: GitClient,
+  repoDir: string,
+  repoHost: string | null,
+  depth: number
+): Promise<void> {
+  if (depth > MAX_SUBMODULE_DEPTH || !existsSync(join(repoDir, '.gitmodules'))) return;
+
+  await git.cwd(repoDir);
+  // `init` resolves relative URLs into .git/config offline.
+  await git.raw(['submodule', 'init']);
+  const urls = await readSubmoduleConfig(git, ['--local'], 'url');
+  if (urls.size === 0) return;
+
+  const paths = await readSubmoduleConfig(git, ['-f', '.gitmodules'], 'path');
+  let declaredUrls: Map<string, string> | undefined;
+
+  const allowedPaths: string[] = [];
+  for (const [name, url] of urls) {
+    const path = paths.get(name);
+    if (path && isSameHostSubmoduleUrl(url, repoHost)) {
+      allowedPaths.push(path);
+      continue;
+    }
+    await git.raw(['config', '--local', '--remove-section', `submodule.${name}`]);
+    await git.raw(['config', '--local', `submodule.${name}.active`, 'false']);
+    if (path) {
+      declaredUrls ??= await readSubmoduleConfig(git, ['-f', '.gitmodules'], 'url');
+      warn(
+        diagnostics.SKILLS_SUBMODULE_OTHER_HOST({
+          url: formatSubmoduleWarningUrl(declaredUrls.get(name) ?? url),
+        })
+      );
+    }
+  }
+  if (allowedPaths.length === 0) return;
+
+  await git.submoduleUpdate(['--depth', '1', '--', ...allowedPaths]);
+
+  const repoPrefix = resolve(repoDir) + sep;
+  for (const path of allowedPaths) {
+    const submoduleDir = resolve(repoDir, path);
+    if (!submoduleDir.startsWith(repoPrefix)) continue;
+    await updateSameHostSubmodules(git, submoduleDir, repoHost, depth + 1);
+  }
+}
+
+export type SubmodulesPolicy = 'same-host' | 'all';
+
+let defaultSubmodulesPolicy: SubmodulesPolicy = 'same-host';
+
+export function getSubmodulesPolicy(): SubmodulesPolicy {
+  return defaultSubmodulesPolicy;
+}
+
+export function setSubmodulesPolicy(policy: SubmodulesPolicy | undefined): void {
+  defaultSubmodulesPolicy = policy ?? 'same-host';
+}
+
+async function initializeSubmodules(
+  repoDir: string,
+  repoUrl: string,
+  submodules?: SubmodulesPolicy,
+  extraEnv?: NodeJS.ProcessEnv
+): Promise<void> {
+  // Skip spawning `git submodule update` when `.gitmodules` is absent.
   if (existsSync(join(repoDir, '.git')) && !existsSync(join(repoDir, '.gitmodules'))) {
     return;
   }
   try {
-    // An untrusted repository's .gitmodules must not clone local repositories,
-    // so `file` is allowed only when the caller explicitly opted in with
-    // `protocol.file.allow=always`. Other transports (ext, fd) stay blocked.
+    // Allow `file` in submodules only when caller set `protocol.file.allow=always`; block ext/fd.
     const allowFile = hasExplicitFileProtocolOptIn({ ...process.env, ...extraEnv });
     const git = createGitClient({
       ...extraEnv,
       GIT_ALLOW_PROTOCOL: allowFile ? TOP_LEVEL_GIT_PROTOCOLS : NETWORK_GIT_PROTOCOLS,
+      GIT_LITERAL_PATHSPECS: '1',
     });
     await git.cwd(repoDir);
-    await git.submoduleUpdate(['--init', '--recursive', '--depth', '1']);
+    if ((submodules ?? defaultSubmodulesPolicy) === 'all') {
+      await git.submoduleUpdate(['--init', '--recursive', '--depth', '1']);
+      return;
+    }
+    await updateSameHostSubmodules(git, repoDir, gitRemoteHost(repoUrl), 0);
   } catch {
     console.warn(
       'Warning: failed to initialize Git submodules; installed skills may be incomplete.'
@@ -374,12 +597,7 @@ export function normalizeSparseSubpath(subpath: string | undefined): string | nu
   return trimmed;
 }
 
-/**
- * Attempt a partial sparse clone for a remote repo when only `subpath` is needed,
- * downloading blobs for root metadata + `subpath` instead of the entire repo.
- * Falls back to `false` (after cleaning `tempDir`) on any server/auth/ref failure
- * so `cloneIntoTempDir` can run its full clone + SHA + gh + SSH fallback chain.
- */
+/** Try a partial sparse clone for `subpath`; returns `false` (cleaning `tempDir`) to trigger the full fallback chain. */
 async function trySparseClone(
   url: string,
   tempDir: string,
@@ -414,16 +632,33 @@ async function trySparseClone(
 
   try {
     await execFileAsync('git', cloneArgs, gitOpts);
-    // Check if the subpath (or any ancestor segment of it) contains symlinks;
-    // if so, disable sparse-checkout so sibling symlink targets resolve cleanly.
+    // Disable sparse-checkout if `subpath` or its ancestors contain symlinks.
+    const lsTreeOpts = { ...gitOpts, env: { ...env, GIT_OPTIONAL_LOCKS: '0' } };
     const segments = subpath.split('/');
-    const pathSpecs = segments.map((_, index) => segments.slice(0, index + 1).join('/'));
-    const { stdout: treeOut } = await execFileAsync(
-      'git',
-      ['-C', tempDir, '--literal-pathspecs', 'ls-tree', '-r', '-z', 'HEAD', '--', ...pathSpecs],
-      { ...gitOpts, env: { ...env, GIT_OPTIONAL_LOCKS: '0' } }
-    );
-    const hasSymlink = treeOut.split('\0').some((entry) => entry.startsWith('120000 '));
+    const ancestors = segments
+      .slice(0, -1)
+      .map((_, index) => segments.slice(0, index + 1).join('/'));
+    let hasSymlink = false;
+    if (ancestors.length > 0) {
+      // Check ancestors without `-r` so large sibling subtrees are never walked.
+      const { stdout: ancestorTree } = await execFileAsync(
+        'git',
+        ['-C', tempDir, '--literal-pathspecs', 'ls-tree', '-z', 'HEAD', '--', ...ancestors],
+        lsTreeOpts
+      );
+      hasSymlink = ancestorTree.split('\0').some((entry) => {
+        if (!entry.startsWith('120000 ')) return false;
+        return ancestors.includes(entry.slice(entry.indexOf('\t') + 1));
+      });
+    }
+    if (!hasSymlink) {
+      const { stdout: subpathTree } = await execFileAsync(
+        'git',
+        ['-C', tempDir, '--literal-pathspecs', 'ls-tree', '-r', '-z', 'HEAD', '--', subpath],
+        lsTreeOpts
+      );
+      hasSymlink = subpathTree.split('\0').some((entry) => entry.startsWith('120000 '));
+    }
 
     if (hasSymlink) {
       await execFileAsync(
@@ -437,8 +672,9 @@ async function trySparseClone(
         [...SAFE_GIT_CONFIG_ARGS, '-C', tempDir, 'sparse-checkout', 'set', '--cone', '--', subpath],
         gitOpts
       );
-      await execFileAsync('git', [...SAFE_GIT_CONFIG_ARGS, '-C', tempDir, 'checkout'], gitOpts);
     }
+    // The clone used --no-checkout, even when sparse checkout was disabled.
+    await execFileAsync('git', [...SAFE_GIT_CONFIG_ARGS, '-C', tempDir, 'checkout'], gitOpts);
     return true;
   } catch {
     await resetTempDir(tempDir);
@@ -449,7 +685,7 @@ async function trySparseClone(
 export async function cloneRepo(
   url: string,
   ref?: string,
-  options?: { subpath?: string }
+  options?: { subpath?: string; submodules?: SubmodulesPolicy }
 ): Promise<string> {
   const tempDir = await cloneIntoTempDir(url, ref, options);
   await markClone(tempDir);
@@ -459,7 +695,7 @@ export async function cloneRepo(
 async function cloneIntoTempDir(
   url: string,
   ref?: string,
-  options?: { subpath?: string }
+  options?: { subpath?: string; submodules?: SubmodulesPolicy }
 ): Promise<string> {
   if (/^ext::/i.test(url)) {
     throw diagnostics.SKILLS_UNSUPPORTED_GIT_TRANSPORT({ transport: 'ext' });
@@ -471,11 +707,10 @@ async function cloneIntoTempDir(
   const tempDir = await mkdtemp(join(tmpdir(), 'skills-'));
   const sparseSubpath = normalizeSparseSubpath(options?.subpath);
   if (sparseSubpath && (await trySparseClone(url, tempDir, sparseSubpath, ref))) {
-    await initializeSubmodules(tempDir);
+    await initializeSubmodules(tempDir, url, options?.submodules);
     return tempDir;
   }
 
-  // The trailing `--` ends options so the URL is never parsed as one.
   const cloneOptions = ref ? ['--depth', '1', '--branch', ref, '--'] : ['--depth', '1', '--'];
   const refCanBeSha = !!ref && isCommitSha(ref);
   const repo = parseGitHubRepoUrl(url);
@@ -486,22 +721,23 @@ async function cloneIntoTempDir(
       tempDir,
       cloneOptions
     );
-    await initializeSubmodules(tempDir);
+    await initializeSubmodules(tempDir, url, options?.submodules);
     return tempDir;
-  } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : String(error);
+  } catch (cloneError) {
+    let error = cloneError;
+    let errorMessage = error instanceof Error ? error.message : String(error);
 
-    // `--branch` cannot target a bare commit SHA. If the ref is a full SHA and
-    // the clone failed because the ref was not a branch or tag, retry by
-    // fetching the commit directly.
+    // Retry with bare-SHA fetch when `--branch` rejects a 40-char commit SHA.
     if (refCanBeSha && isMissingRefError(errorMessage)) {
       try {
         await resetTempDir(tempDir);
         await cloneAtSha(url, ref!, tempDir);
-        await initializeSubmodules(tempDir);
+        await initializeSubmodules(tempDir, url, options?.submodules);
         return tempDir;
-      } catch {
-        // Fall through to standard error handling below.
+      } catch (shaError) {
+        // The missing-ref error is expected for a SHA; report why the fetch itself failed.
+        error = shaError;
+        errorMessage = shaError instanceof Error ? shaError.message : String(shaError);
       }
     }
 
@@ -518,7 +754,7 @@ async function cloneIntoTempDir(
       try {
         await resetTempDir(tempDir);
         if (await tryGhClone(repo, tempDir, ref)) {
-          await initializeSubmodules(tempDir);
+          await initializeSubmodules(tempDir, url, options?.submodules);
           return tempDir;
         }
       } catch {
@@ -538,7 +774,7 @@ async function cloneIntoTempDir(
           await resetTempDir(tempDir);
           await cloneAtSha(repo.sshUrl, ref!, tempDir, sshEnv);
         }
-        await initializeSubmodules(tempDir, sshEnv);
+        await initializeSubmodules(tempDir, repo.sshUrl, options?.submodules, sshEnv);
         return tempDir;
       } catch {
         // Fall through to the targeted auth error below.
@@ -553,33 +789,53 @@ async function cloneIntoTempDir(
   }
 }
 
-/**
- * Resolve the Git tree object for a locked skill path in a cloned repository.
- * This matches the folder SHA returned by GitHub's Trees API.
- */
-export function getGitTreeHash(repoDir: string, skillPath: string): Promise<string | null> {
-  const folderPath = skillPath.replace(/\\/g, '/').split('/').slice(0, -1).join('/');
-  return revParse(repoDir, folderPath ? `HEAD:${folderPath}` : 'HEAD^{tree}');
+/** Git tree SHA for a skill folder, following initialized submodules at their pinned commits. */
+export async function getGitTreeHash(repoDir: string, skillPath: string): Promise<string | null> {
+  const parts = skillPath.replace(/\\/g, '/').split('/').slice(0, -1);
+  if (parts.some((part) => part === '' || part === '.' || part === '..')) return null;
+
+  let revision = 'HEAD';
+  for (let depth = 0; depth <= MAX_SUBMODULE_DEPTH + 1; depth++) {
+    if (parts.length === 0) return revParse(repoDir, `${revision}^{tree}`);
+
+    const folder = parts.join('/');
+    // Include ancestors so a gitlink is visible even if the skill is deeper inside it.
+    const prefixes = parts.map((_, index) => parts.slice(0, index + 1).join('/'));
+    const entries = await listTreePaths(repoDir, revision, prefixes, ['-d']);
+    if (!entries) return null;
+    const tree = entries.find((entry) => entry.path === folder && entry.mode === '040000');
+    if (tree) return tree.sha;
+
+    const gitlink = entries.find(
+      (entry) =>
+        entry.mode === '160000' && (folder === entry.path || folder.startsWith(`${entry.path}/`))
+    );
+    // Without a gitlink, keep the plain rev-parse result (for example a symlinked skill folder).
+    if (!gitlink) return revParse(repoDir, `${revision}:${folder}`);
+
+    repoDir = join(repoDir, gitlink.path);
+    // An uninitialized submodule must not resolve Git commands against the parent checkout.
+    if (!existsSync(join(repoDir, '.git')) || (await getHeadCommit(repoDir)) !== gitlink.sha) {
+      return null;
+    }
+    revision = gitlink.sha;
+    parts.splice(0, gitlink.path.split('/').length);
+  }
+  return null;
 }
 
-/** The commit checked out in a cloned repository, or null when it cannot be read. */
 export function getHeadCommit(repoDir: string): Promise<string | null> {
   return revParse(repoDir, 'HEAD^{commit}');
 }
 
-/**
- * Resolve the commit SHA at the tip of `ref` (or `HEAD` when omitted) via
- * `git ls-remote` without cloning the repository. Returns `null` when the
- * remote cannot be reached, requires interactive auth, or the ref is ambiguous,
- * so callers can fall back cleanly to `cloneRepo()`.
- */
+/** Resolve tip commit SHA via `git ls-remote` without cloning; returns `null` to fall back to `cloneRepo()`. */
 export async function getRemoteHeadCommit(url: string, ref?: string): Promise<string | null> {
   if (/^ext::/i.test(url)) return null;
   try {
     assertSafeGitArg(url, 'URL', url);
     if (ref !== undefined) {
       assertSafeGitArg(ref, 'ref', url);
-      // `git ls-remote` interprets pattern arguments as fnmatch globs; reject glob metacharacters.
+      // Reject fnmatch globs passed to `git ls-remote`.
       if (/[*?[\]]/.test(ref)) return null;
     }
   } catch {
@@ -620,9 +876,36 @@ export async function getRemoteHeadCommit(url: string, ref?: string): Promise<st
     const peeledTag = entries.find((entry) => entry.name === `refs/tags/${ref}^{}`);
     const tag = entries.find((entry) => entry.name === `refs/tags/${ref}`);
     const tagSha = peeledTag?.sha ?? tag?.sha;
-    // If a branch and a tag share the same name with different commits, let git clone decide.
+    // Defer to git clone when a branch and tag share a name with different commits.
     if (branch && tagSha && branch.sha !== tagSha) return null;
     return branch?.sha ?? tagSha ?? null;
+  } catch {
+    return null;
+  }
+}
+
+async function listTreePaths(
+  repoDir: string,
+  revision: string,
+  paths: string[],
+  flags: string[] = []
+): Promise<Array<{ mode: string; sha: string; path: string }> | null> {
+  try {
+    const stdout = await execGitInRepo(repoDir, [
+      '--literal-pathspecs',
+      'ls-tree',
+      '-z',
+      '--full-tree',
+      ...flags,
+      revision,
+      '--',
+      ...paths,
+    ]);
+    return stdout.split('\0').flatMap((entry) => {
+      const tab = entry.indexOf('\t');
+      const [mode, , sha] = entry.slice(0, tab).split(' ');
+      return tab >= 0 && mode && sha ? [{ mode, sha, path: entry.slice(tab + 1) }] : [];
+    });
   } catch {
     return null;
   }
@@ -632,28 +915,15 @@ export async function getRemoteHeadCommit(url: string, ref?: string): Promise<st
 export async function isGitPathMissing(repoDir: string, path: string): Promise<boolean> {
   const parts = path.split('/');
   const prefixes = parts.map((_, index) => parts.slice(0, index + 1).join('/'));
-  try {
-    const stdout = await execGitInRepo(repoDir, [
-      '--literal-pathspecs',
-      'ls-tree',
-      '-z',
-      '--full-tree',
-      'HEAD',
-      '--',
-      ...prefixes,
-    ]);
-    return !stdout.split('\0').some((entry) => {
-      const entryPath = entry.slice(entry.indexOf('\t') + 1);
-      // Treat submodule (160000) or symlink (120000) ancestors as potentially containing `path`.
-      return (
-        entryPath === path ||
-        ((entry.startsWith('160000 ') || entry.startsWith('120000 ')) &&
-          path.startsWith(`${entryPath}/`))
-      );
-    });
-  } catch {
-    return false;
-  }
+  const entries = await listTreePaths(repoDir, 'HEAD', prefixes);
+  // Treat submodule (160000) or symlink (120000) ancestors as potentially containing `path`.
+  return (
+    entries?.every(
+      (entry) =>
+        entry.path !== path &&
+        !((entry.mode === '160000' || entry.mode === '120000') && path.startsWith(`${entry.path}/`))
+    ) ?? false
+  );
 }
 
 async function revParse(repoDir: string, revision: string): Promise<string | null> {
@@ -671,7 +941,7 @@ async function revParse(repoDir: string, revision: string): Promise<string | nul
 }
 
 export async function cleanupTempDir(dir: string): Promise<void> {
-  // Validate that the directory path is within tmpdir to prevent deletion of arbitrary paths.
+  // Guard against deleting paths outside tmpdir.
   const normalizedDir = normalize(resolve(dir));
   const normalizedTmpDir = normalize(resolve(tmpdir()));
   if (!normalizedDir.startsWith(normalizedTmpDir + sep) && normalizedDir !== normalizedTmpDir) {

@@ -59,9 +59,11 @@ ${BOLD}Keys:${RESET}
   exclude                   <skill | glob>...
   duplicates                'first' | 'error'
   symlinks                  'follow' | 'reject'
+  git.submodules            'same-host' | 'all' (global only)
   agents.include            <agent>...
   agents.exclude            <agent>...
   agents.default            <agent>...
+  wellKnown.maxIndexSize    <size> (e.g. '8MiB', '512KiB', or bytes; max 64MiB)
 
 ${BOLD}Examples:${RESET}
   ${DIM}$${RESET} skills config
@@ -115,7 +117,7 @@ function resolveTargetScope(values: { local?: true; global?: true }): 'local' | 
 
 function resolveTargetWritePath(scope: 'local' | 'global', cwd: string): string {
   const canonical = scope === 'global' ? getGlobalConfigPath() : getLocalConfigPath(cwd);
-  // If user already has a `.yml` file (and no `.yaml`), edit it in place rather than creating a duplicate.
+  // Edit existing `.yml` in place instead of creating a duplicate `.yaml`.
   const discovered = discoverConfigFile(canonical);
   return discovered?.path ?? canonical;
 }
@@ -133,9 +135,11 @@ const DISPLAY_KEYS = [
   'exclude',
   'duplicates',
   'symlinks',
+  'git.submodules',
   'agents.include',
   'agents.exclude',
   'agents.default',
+  'wellKnown.maxIndexSize',
 ] as const;
 
 async function handleList(options: {
@@ -510,7 +514,6 @@ async function handleEdit(options: { local?: true; global?: true; cwd: string })
     return;
   }
 
-  // Validate immediately on editor close so mistakes surface right away.
   await handleValidate({
     cwd: options.cwd,
     ...(scope === 'global' ? { global: true } : { local: true }),

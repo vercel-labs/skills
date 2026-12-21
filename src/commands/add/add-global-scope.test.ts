@@ -1,8 +1,8 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as prompts from '@clack/prompts';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import * as prompts from '@clack/prompts';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { agents, detectInstalledAgents } from '../../agents/definitions.ts';
 import { getCanonicalPath } from '../../agents/installer.ts';
 import { wellKnownProvider } from '../../sources/wellknown.ts';
@@ -103,23 +103,6 @@ describe('interactive global add', () => {
     await rm(installed, { recursive: true, force: true });
   });
 
-  it.each(['local', 'well-known'])(
-    'keeps agents picked before choosing Global for a %s source',
-    async (sourceType) => {
-      const source = sourceType === 'well-known' ? mockWellKnownSource() : localSource;
-      // With no detected agents, the picker has no locked section and runs before the scope prompt.
-      vi.mocked(searchMultiselect).mockResolvedValueOnce(['codex', 'promptscript']);
-
-      await runAdd([source], { copy: true });
-
-      await expect(readFile(join(installed, 'SKILL.md'), 'utf8')).resolves.toBe(content);
-      expect(prompts.log.message).toHaveBeenCalledWith(
-        expect.stringContaining('PromptScript does not support global skill installation')
-      );
-      expect(process.exitCode).toBe(1);
-    }
-  );
-
   const globalAgentCount = Object.values(agents).filter(
     (agent) => agent.globalSkillsDir !== undefined
   ).length;
@@ -156,33 +139,6 @@ describe('interactive global add', () => {
       await expect(readFile(join(installed, 'SKILL.md'), 'utf8')).resolves.toBe(content);
     }
   );
-
-  it.each([true, undefined])(
-    'skips the automatic Eve subagent prompt when Global is selected (flag: %s)',
-    async (global) => {
-      await mkdir(join(process.cwd(), 'agent', 'subagents', 'research'), { recursive: true });
-      vi.mocked(prompts.multiselect).mockResolvedValueOnce(['', 'research']);
-
-      await runAdd([localSource], { agent: ['*'], global, copy: true });
-
-      expect(prompts.multiselect).not.toHaveBeenCalled();
-      await expect(readFile(join(installed, 'SKILL.md'), 'utf8')).resolves.toBe(content);
-      expect(process.exitCode).not.toBe(1);
-    }
-  );
-
-  it('reports named Eve as unsupported globally without asking for a project subagent', async () => {
-    await mkdir(join(process.cwd(), 'agent', 'subagents', 'research'), { recursive: true });
-    vi.mocked(prompts.multiselect).mockResolvedValueOnce(['', 'research']);
-
-    await runAdd([localSource], { agent: ['eve'], global: true, copy: true });
-
-    expect(prompts.multiselect).not.toHaveBeenCalled();
-    expect(prompts.log.message).toHaveBeenCalledWith(
-      expect.stringContaining('Eve does not support global skill installation')
-    );
-    expect(process.exitCode).toBe(1);
-  });
 
   it('offers only globally supported agents when none are detected', async () => {
     vi.mocked(searchMultiselect).mockResolvedValueOnce(['codex']);

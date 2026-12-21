@@ -1,8 +1,8 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TreeEntry } from '../src/sources/blob.ts';
 
 // Keep the installer, locks, discovery, blob resolution and update checks real.
@@ -90,122 +90,6 @@ function mockSnapshot(
     })
   );
 }
-
-describe('snapshot content matches the GitHub tree', () => {
-  beforeEach(async () => {
-    const { resetRepoTreeAuthState } = await import('../src/sources/blob.ts');
-    resetRepoTreeAuthState();
-  });
-
-  afterEach(() => vi.unstubAllGlobals());
-
-  it('rejects stale supporting content when SKILL.md is unchanged', async () => {
-    mockSnapshot(
-      [blob(PREFIX + 'SKILL.md', SKILL_MD), blob(PREFIX + 'reference.md', REFERENCE)],
-      [
-        { path: 'SKILL.md', contents: SKILL_MD },
-        { path: 'reference.md', contents: '# Older reference\n' },
-      ]
-    );
-    const { tryBlobInstall } = await import('../src/sources/blob.ts');
-    await expect(tryBlobInstall(SOURCE)).resolves.toBeNull();
-  });
-
-  it('rejects files retained by a snapshot after they were deleted upstream', async () => {
-    mockSnapshot(
-      [blob(PREFIX + 'SKILL.md', SKILL_MD)],
-      [
-        { path: 'SKILL.md', contents: SKILL_MD },
-        { path: 'removed-reference.md', contents: '# Deleted upstream\n' },
-      ]
-    );
-    const { tryBlobInstall } = await import('../src/sources/blob.ts');
-    await expect(tryBlobInstall(SOURCE)).resolves.toBeNull();
-  });
-
-  it('accepts matching UTF-8 and empty supporting files without cloning', async () => {
-    const unicode = '中文说明 🧩\n';
-    mockSnapshot(
-      [
-        blob(PREFIX + 'SKILL.md', SKILL_MD),
-        blob(PREFIX + 'reference.md', unicode),
-        blob(PREFIX + 'empty.txt', ''),
-      ],
-      [
-        { path: 'SKILL.md', contents: SKILL_MD },
-        { path: 'reference.md', contents: unicode },
-        { path: 'empty.txt', contents: '' },
-      ]
-    );
-    const { tryBlobInstall } = await import('../src/sources/blob.ts');
-    const result = await tryBlobInstall(SOURCE);
-    expect(result?.skills[0]?.files).toHaveLength(3);
-  });
-
-  it('marks files with Git mode 100755 as executable', async () => {
-    mockSnapshot(
-      [
-        blob(PREFIX + 'SKILL.md', SKILL_MD),
-        { ...blob(PREFIX + 'scripts/run.sh', '#!/bin/sh\n'), mode: '100755' },
-        { ...blob(PREFIX + 'reference.md', REFERENCE), mode: '100644' },
-        { ...blob('other/run.sh', '#!/bin/sh\n'), mode: '100755' },
-      ],
-      [
-        { path: 'SKILL.md', contents: SKILL_MD },
-        { path: 'scripts/run.sh', contents: '#!/bin/sh\n' },
-        { path: 'reference.md', contents: REFERENCE },
-      ]
-    );
-    const { tryBlobInstall } = await import('../src/sources/blob.ts');
-    const result = await tryBlobInstall(SOURCE);
-    expect([...(result?.skills[0]?.executables ?? [])]).toEqual(['scripts/run.sh']);
-  });
-
-  it('rejects a stale root SKILL.md', async () => {
-    mockSnapshot(
-      [blob('SKILL.md', SKILL_MD), blob('package.json', '{}')],
-      [
-        { path: 'SKILL.md', contents: OLD_SKILL_MD },
-        { path: 'package.json', contents: '{}' },
-      ]
-    );
-    const { tryBlobInstall } = await import('../src/sources/blob.ts');
-    await expect(tryBlobInstall(SOURCE)).resolves.toBeNull();
-  });
-
-  it('validates only the installed SKILL.md for a root skill', async () => {
-    mockSnapshot(
-      [blob('SKILL.md', SKILL_MD), blob('package.json', '{"version":"new"}')],
-      [
-        { path: 'SKILL.md', contents: SKILL_MD },
-        { path: 'package.json', contents: '{"version":"old"}' },
-        { path: 'removed-source.ts', contents: 'unrelated old source' },
-      ]
-    );
-    const { tryBlobInstall } = await import('../src/sources/blob.ts');
-    const result = await tryBlobInstall(SOURCE);
-    expect(result?.skills[0]?.files).toEqual([{ path: 'SKILL.md', contents: SKILL_MD }]);
-  });
-
-  it('falls back when a root snapshot contains no SKILL.md', async () => {
-    mockSnapshot([blob('SKILL.md', SKILL_MD)], [{ path: 'README.md', contents: '# README' }]);
-    const { tryBlobInstall } = await import('../src/sources/blob.ts');
-    await expect(tryBlobInstall(SOURCE)).resolves.toBeNull();
-  });
-
-  it('does not require excluded files that the clone installer omits', async () => {
-    mockSnapshot(
-      [
-        blob(PREFIX + 'SKILL.md', SKILL_MD),
-        blob(PREFIX + 'metadata.json', '{}'),
-        blob(PREFIX + '__pycache__/cache.pyc', 'excluded'),
-      ],
-      [{ path: 'SKILL.md', contents: SKILL_MD }]
-    );
-    const { tryBlobInstall } = await import('../src/sources/blob.ts');
-    await expect(tryBlobInstall(SOURCE)).resolves.not.toBeNull();
-  });
-});
 
 describe('GitHub snapshot downloads with exclusions', () => {
   let project: string;

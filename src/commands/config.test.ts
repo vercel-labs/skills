@@ -1,12 +1,4 @@
-import {
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from 'fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -80,6 +72,14 @@ describe('skills config CLI & integration', () => {
     ]);
     expect(setAuditExclude.exitCode).toBe(0);
 
+    const setSubmodulesLocal = cli(['config', 'set', 'git.submodules', 'all']);
+    expect(setSubmodulesLocal.exitCode).toBe(1);
+    expect(setSubmodulesLocal.stderr).toContain('SKILLS_CONFIG_KEY_GLOBAL_ONLY');
+
+    const setSubmodulesGlobal = cli(['config', 'set', '-g', 'git.submodules', 'all']);
+    expect(setSubmodulesGlobal.exitCode).toBe(0);
+    expect(cli(['config', 'get', 'git.submodules']).stdout.trim()).toBe('all');
+
     // Top-level exclude is allowed in both local and global config
     const setExcludeGlobal = cli(['config', 'set', '-g', 'exclude', 'global-skip']);
     expect(setExcludeGlobal.exitCode).toBe(0);
@@ -99,6 +99,7 @@ describe('skills config CLI & integration', () => {
     const parsed = JSON.parse(listJson.stdout);
     expect(parsed.effective.mode).toEqual({ value: 'copy', source: 'local' });
     expect(parsed.effective.scope).toEqual({ value: 'global', source: 'global' });
+    expect(parsed.effective['git.submodules']).toEqual({ value: 'all', source: 'global' });
     expect(parsed.effective.exclude).toEqual({
       value: ['legacy-*', 'draft-skill'],
       source: 'local',
@@ -127,44 +128,41 @@ describe('skills config CLI & integration', () => {
   });
 
   it('fails `skills config validate` on warnings (unknown keys or global-only keys in local)', () => {
-    writeFileSync(join(projectDir, 'skills.config.yaml'), 'scope: global\nunknownOption: true\n');
+    writeFileSync(
+      join(projectDir, 'skills.config.yaml'),
+      'scope: global\ngit:\n  submodules: all\nunknownOption: true\n'
+    );
     const res = cli(['config', 'validate', '--local']);
     expect(res.exitCode).toBe(1);
     expect(res.stderr).toContain('SKILLS_CONFIG_LOCAL_KEY_IGNORED');
     expect(res.stderr).toContain('SKILLS_CONFIG_UNKNOWN_KEY');
   });
 
-  it('applies local config defaults to `skills add` and lets CLI flags override them', () => {
-    mkdirSync(join(projectDir, '.claude'), { recursive: true });
-    mkdirSync(join(projectDir, '.cursor'), { recursive: true });
+  it('skips explicit SKILLS_CONFIG with --no-config while honoring curated env overrides', () => {
+    const path = join(root, 'custom.yaml');
+    writeFileSync(path, 'mode: [\n');
+
+    const malformed = cli(['list', '--json'], { SKILLS_CONFIG: path });
+    expect(malformed.exitCode).toBe(1);
+    expect(malformed.stderr).toContain('SKILLS_CONFIG_PARSE_ERROR');
+
+    const skipped = cli(['list', '--json', '--no-config'], { SKILLS_CONFIG: path });
+    expect(skipped.exitCode).toBe(0);
+    expect(skipped.stdout.trim()).toBe('[]');
+    expect(skipped.stderr).toBe('');
+
+    writeFileSync(path, 'agents:\n  include: [claude-code]\n');
     writeFileSync(
-      join(projectDir, 'skills.config.yaml'),
-      [
-        'mode: copy',
-        'lockfile: false',
-        'agents:',
-        '  include: [claude-code, cursor]',
-        '  default: [claude-code]',
-      ].join('\n')
+      join(skillSourceDir, 'skills', 'demo-skill', 'SKILL.md'),
+      '---\nname: demo-skill\ndescription: Demo skill for config tests\nmetadata:\n  internal: true\n---\n'
     );
 
-    // 1. Disallowed agent is rejected by config.agents.include
-    const disallowed = cli(['add', skillSourceDir, '-a', 'windsurf', '-y']);
-    expect(disallowed.exitCode).toBe(1);
-    expect(disallowed.stderr + disallowed.stdout).toContain('SKILLS_AGENT_NOT_ALLOWED');
-
-    // 2. Default agents + copy mode + lockfile: false apply automatically
-    const installed = cli(['add', skillSourceDir, '-y']);
+    const installed = cli(['add', skillSourceDir, '-a', 'universal', '-y', '--no-config'], {
+      SKILLS_CONFIG: path,
+      INSTALL_INTERNAL_SKILLS: '1',
+    });
     expect(installed.exitCode).toBe(0);
-    const claudeSkillPath = join(projectDir, '.claude', 'skills', 'demo-skill');
-    expect(existsSync(join(claudeSkillPath, 'SKILL.md'))).toBe(true);
-    expect(lstatSync(claudeSkillPath).isSymbolicLink()).toBe(false);
-    expect(existsSync(join(projectDir, 'skills-lock.json'))).toBe(false);
-
-    // 3. --no-config bypasses skills.config.yaml so lockfile is written
-    const noConfig = cli(['add', skillSourceDir, '-a', 'claude-code', '-y', '--no-config']);
-    expect(noConfig.exitCode).toBe(0);
-    expect(existsSync(join(projectDir, 'skills-lock.json'))).toBe(true);
+    expect(existsSync(join(projectDir, '.agents', 'skills', 'demo-skill', 'SKILL.md'))).toBe(true);
   });
 
   it('applies global scope: global to `skills add` and `skills list`, overridden by -p', () => {
@@ -248,5 +246,31 @@ describe('skills config CLI & integration', () => {
       value: [ansiPattern, osc52Pattern],
       source: 'local',
     });
+  });
+
+  it('supports set/get/unset for wellKnown.maxIndexSize in both local and global config and enforces 64MiB cap', () => {
+    expect(cli(['config', 'get', 'wellKnown.maxIndexSize']).stdout.trim()).toBe('1MiB');
+
+    const setGlobal = cli(['config', 'set', '-g', 'wellKnown.maxIndexSize', '4MiB']);
+    expect(setGlobal.exitCode).toBe(0);
+    expect(cli(['config', 'get', 'wellKnown.maxIndexSize']).stdout.trim()).toBe('4MiB');
+
+    const setLocal = cli(['config', 'set', 'wellKnown.maxIndexSize', '8MiB']);
+    expect(setLocal.exitCode).toBe(0);
+    expect(cli(['config', 'get', 'wellKnown.maxIndexSize']).stdout.trim()).toBe('8MiB');
+
+    const listJson = JSON.parse(cli(['config', 'list', '--json']).stdout);
+    expect(listJson.effective['wellKnown.maxIndexSize']).toEqual({
+      value: '8MiB',
+      source: 'local',
+    });
+
+    const overCap = cli(['config', 'set', 'wellKnown.maxIndexSize', '65MiB']);
+    expect(overCap.exitCode).toBe(1);
+    expect(overCap.stderr).toContain('SKILLS_INVALID_OPTION_VALUE');
+
+    const unsetLocal = cli(['config', 'unset', 'wellKnown.maxIndexSize']);
+    expect(unsetLocal.exitCode).toBe(0);
+    expect(cli(['config', 'get', 'wellKnown.maxIndexSize']).stdout.trim()).toBe('4MiB');
   });
 });

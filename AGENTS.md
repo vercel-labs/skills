@@ -85,20 +85,16 @@ src/
 Unit tests sit next to their module as `*.test.ts`.
 
 tests/
-├── cross-platform-paths.test.ts # Path normalization across platforms
-├── full-depth-discovery.test.ts # --full-depth skill discovery tests
-├── openclaw-paths.test.ts       # OpenClaw-specific path tests
-├── plugin-manifest-discovery.test.ts # Plugin manifest skill discovery
-├── sanitize-name.test.ts     # Tests for sanitizeName (path traversal prevention)
-├── skill-matching.test.ts    # Tests for filterSkills (multi-word skill name matching)
-├── source-parser.test.ts     # Tests for URL/path parsing
-├── installer-symlink.test.ts # Tests for symlink installation
-├── list-installed.test.ts    # Tests for listing installed skills
-├── skill-path.test.ts        # Tests for skill path handling
-├── wellknown-provider.test.ts # Tests for well-known provider
-├── xdg-config-paths.test.ts   # XDG global path handling tests
-├── api.test.ts                # Programmatic API tests
-└── dist.test.ts               # Tests for built distribution
+├── skill-discovery.test.ts      # Skill discovery, depth bounds, casing, and subpath safety
+├── plugin-manifest-discovery.test.ts # Plugin manifest skill discovery and groupings
+├── sanitize-terminal.test.ts    # Terminal escape and skill name sanitization
+├── skill-matching.test.ts       # Tests for filterSkills (multi-word skill name matching)
+├── source-parser.test.ts        # Tests for URL/path parsing
+├── installer-symlink.test.ts    # Skill installation (symlink/copy, category & symlink safety)
+├── list-installed.test.ts       # Tests for listing installed skills
+├── wellknown-provider.test.ts   # Well-known provider, archive, integrity, and pack pointers
+├── api.test.ts                  # Programmatic API tests
+└── dist.test.ts                 # Tests for built distribution
 
 e2e/                 # Production e2e: packed tarball vs. live sources (`pnpm test:e2e`)
 ├── setup.ts         # globalSetup: build, `pnpm pack`, `npm install` into a clean prefix
@@ -216,10 +212,66 @@ pnpm format
 # Check formatting
 pnpm format:check
 
+# CLI preview (live render, snapshots, PNG/SVG export, before/after comparison)
+pnpm cli:preview
+pnpm cli:preview:check
+pnpm cli:preview:update
+pnpm cli:preview:images --out .cli-preview-out/preview
+pnpm cli:preview:compare .cli-preview-out/before .cli-preview-out/after
+
 # Validate and sync agent metadata/docs
 pnpm run -C scripts validate-agents.ts
 pnpm run -C scripts sync-agents.ts
 ```
+
+## CLI Preview Snapshots & PR Screenshots
+
+`cli-preview/` renders real CLI states from `src/` with deterministic ANSI/text snapshots (`cli-preview/__snapshots__/`) and headless SVG/PNG image export via `@resvg/resvg-js`.
+
+When changing CLI output, interactive prompts, banners, help text, or diagnostics:
+
+1. Add or update scenes in `cli-preview/scenes/` and run `pnpm cli:preview:update` to refresh committed snapshots.
+2. Generate before/after screenshots to attach to the PR description:
+
+```bash
+# On main (before)
+pnpm cli:preview:images --out .cli-preview-out/before
+
+# On the PR branch (after)
+pnpm cli:preview:images --out .cli-preview-out/after
+
+# Generate side-by-side Before | After PNG/SVG cards for changed scenes
+pnpm cli:preview:compare .cli-preview-out/before .cli-preview-out/after
+```
+
+Attach the generated `.cli-preview-out/compare/*__compare.png` images (or `.cli-preview-out/after/*.png` for new scenes) in the PR description.
+
+## Testing
+
+Keep the test suite fast, minimal, and high-signal so every test catches a real fault no other test already catches.
+
+### When to write tests
+
+- **Write a test for every behavioral change or bug fix:** Each new feature, option, edge case, or bug fix should add or update a test that fails without the change and passes with it.
+- **Check existing coverage first:** Before adding a new test, inspect neighboring `src/**/*.test.ts` and `tests/*.test.ts` files. Do not add duplicate cases that exercise the same branch or fault as an existing test.
+- **Skip tests when no runtime behavior changes:** Documentation, formatting, and pure type-only changes do not need new tests.
+- **Adding an agent:** Rely on `scripts/validate-agents.ts` for static agent table metadata; only add unit tests for custom `detectInstalled` or path-resolution logic.
+
+### Where to put tests
+
+- **`src/**/*.test.ts` (colocated):** Fast unit tests for pure logic, parsers, option parsing, diagnostics, lock file helpers, and single-module behavior.
+- **`tests/*.test.ts`:** Cross-module integration tests, CLI behavior tests, security/path-traversal regressions, and concurrency/performance invariants.
+- **`e2e/*.e2e.ts`:** Live-source and packed-tarball smoke tests (`pnpm test:e2e`).
+- **Add to existing suites instead of spawning one-off files:** Put regression tests in the existing test file for that module or command rather than creating a new file per PR or issue. Every test file spawns its own isolated Vitest worker, so many 1–2 test files add unnecessary startup overhead.
+
+### How to write tests
+
+- **Import and test real production code:** Always import directly from `src/`. Never copy-paste or simulate production helpers inside a test file.
+- **Prefer in-process tests over `runCli` subprocesses:** `runCli` / `runCliAsync` spawns Node (~150–400ms each) and dominates total runtime. Reserve `runCli` for CLI wiring (flag parsing, exit codes, stdout/stderr formatting, env isolation, end-to-end command flows) and test branching edge cases directly in-process in milliseconds.
+- **Assert observable behavior, not internals:** Assert return values, installed files/symlinks, lock file contents, exit codes, or `diagnostics.SKILLS_*` codes. Avoid mocking the unit under test or asserting private state or internal helper call counts.
+- **Merge overly small or specific tests:** Rather than writing a separate `it(...)` block (or repeating expensive fixture/git/CLI setup) for every minor assertion or narrow edge case, combine closely related checks that share the same scenario into a single cohesive test to keep the overall test count and runtime down. Avoid large `it.each` tables or near-duplicate cases that exercise the same code path; when testing a boundary, security, concurrency, or linear-time/ReDoS invariant, assert that invariant directly.
+- **Keep every test isolated and order-independent:** Create fresh temp directories in `beforeEach`/`afterEach`, restore env stubs (`vi.unstubAllEnvs()`), and reset mocks and module caches (`vi.restoreAllMocks()`, `vi.resetModules()`) so every test passes both alone (`pnpm test <file> -t "<name>"`) and in random order (`pnpm vitest run --sequence.shuffle`).
+- **Remove dead test artifacts:** When pruning or updating tests, delete any fixtures, mocks, imports, or helpers that only the removed tests used.
 
 ## Code Style
 
@@ -242,6 +294,7 @@ CI will fail if code is not properly formatted.
 - **Conventional Commits**: Use [Conventional Commits](https://www.conventionalcommits.org/) for commit messages and PR titles (for example, `feat(scope): ...`, `fix(scope): ...`, `refactor(scope): ...`, `docs: ...`, `test: ...`, `chore: ...`).
 - **Atomic commits**: Use atomic commits where each commit represents a single, self-contained logical change.
 - **Minimal, atomic PRs**: Keep each PR focused on atomic features or fixes with the minimal changes possible, avoiding unrelated changes.
+- **Attach before/after CLI screenshots for UI changes**: When a PR changes CLI output, prompts, banners, help text, or diagnostics, update `cli-preview/scenes/` + `pnpm cli:preview:update` and attach before/after images from `pnpm cli:preview:compare` in the PR description.
 - **Verify and self-review before sending a PR**: Run the relevant checks (build, type-check, formatting, and tests) and self-review the diff before opening a PR.
 
 ## Publishing

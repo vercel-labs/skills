@@ -2,18 +2,45 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Key } from 'node:readline';
 import type { Readable } from 'node:stream';
 import * as prompts from '@clack/prompts';
+import { formatError, withWarnings } from '../diagnostics.ts';
 import { pc } from './color.ts';
 
 const quietMode = new AsyncLocalStorage<boolean>();
+const clackMode = new AsyncLocalStorage<boolean>();
 const noop = () => {};
 
-/** Run one CLI command with informational output disabled, without changing API calls. */
 export function withQuietOutput<T>(fn: () => Promise<T>): Promise<T> {
   return quietMode.run(true, fn);
 }
 
 export function isQuiet(): boolean {
   return quietMode.getStore() === true;
+}
+
+export function isInClackFlow(): boolean {
+  return clackMode.getStore() === true;
+}
+
+/** Route `warn()` diagnostics and multiline warning details into Clack's `│` rail on stderr. */
+export function withClackWarnings<T>(fn: () => T): T {
+  if (isInClackFlow()) return fn();
+  return clackMode.run(true, () =>
+    withWarnings((warning) => {
+      prompts.log.warn(formatError(warning), { output: process.stderr });
+    }, fn)
+  );
+}
+
+export function clackWarnDetail(message: string): void {
+  prompts.log.message(message, { output: process.stderr });
+}
+
+function indentOutro(message: string, withGuide?: boolean): string {
+  if (withGuide === false || !message.includes('\n')) return message;
+  return message
+    .split('\n')
+    .map((line, index) => (index === 0 || line.length === 0 ? line : `   ${line}`))
+    .join('\n');
 }
 
 export const silentSpinner = {
@@ -46,11 +73,14 @@ function stderrWhenQuiet<Fn extends (...args: any[]) => void>(
   };
 }
 
-/** Informational output is suppressed in quiet mode; prompts and diagnostics remain visible. */
+/** Suppressed in quiet mode; prompts and diagnostics stay visible. */
 export const p = {
   ...prompts,
   intro: suppressWhenQuiet(() => prompts.intro),
-  outro: suppressWhenQuiet(() => prompts.outro),
+  outro: suppressWhenQuiet(
+    () => (message?: string, opts?: prompts.CommonOptions) =>
+      prompts.outro(message === undefined ? undefined : indentOutro(message, opts?.withGuide), opts)
+  ),
   cancel: stderrWhenQuiet(() => prompts.cancel),
   note: suppressWhenQuiet(() => prompts.note),
   spinner: (...args: Parameters<typeof prompts.spinner>) =>
@@ -76,11 +106,10 @@ export function errorOutro(message: string): void {
   if (isQuiet()) {
     console.error(message);
   } else {
-    prompts.outro(message);
+    prompts.outro(indentOutro(message));
   }
 }
 
-/** Print follow-up detail for an error or warning; routed to stderr in quiet mode. */
 export function diagnosticDetail(message: string): void {
   if (isQuiet()) {
     prompts.log.message(message, { output: process.stderr });
@@ -89,14 +118,12 @@ export function diagnosticDetail(message: string): void {
   }
 }
 
-/** Show safety-relevant context when quiet mode still requires confirmation. */
 export function confirmationNote(message: string, title: string, required: boolean): void {
   if (!isQuiet() || required) {
     prompts.note(message, title);
   }
 }
 
-/** Audit results remain visible in quiet mode because they may include risks. */
 export function securityNote(message: string, title: string): void {
   if (isQuiet()) {
     prompts.note(message, title, { output: process.stderr });
@@ -105,7 +132,6 @@ export function securityNote(message: string, title: string): void {
   }
 }
 
-/** Preserve removal targets before asking for confirmation in quiet mode. */
 export function confirmationLines(title: string, lines: string[]): void {
   if (isQuiet()) {
     console.error([title, ...lines].join('\n'));
@@ -117,20 +143,17 @@ export function confirmationLines(title: string, lines: string[]): void {
   }
 }
 
-/** Tell the user an AI agent was detected, so the command runs without prompts. */
 export function agentDetectedNote(agentName: string, action: 'installing' | 'removing'): void {
   p.log.info(
     `${pc.bgCyan(pc.black(pc.bold(` ${agentName} `)))} Agent detected — ${action} non-interactively`
   );
 }
 
-/** Normalize Ctrl+P/Ctrl+N before prompts handle input, including Clack prompts. */
 export function configurePromptKeybindings(input: Readable = process.stdin): () => void {
   const normalize = (_text: string | undefined, key: Key | undefined): void => {
     if (!key?.ctrl || key.meta || key.shift || (key.name !== 'n' && key.name !== 'p')) return;
 
-    // Clack's aliases only match key names, so they cannot distinguish Ctrl+N
-    // from plain n, which must remain available for search and yes/no answers.
+    // Rewrite Ctrl+N/Ctrl+P to down/up because Clack aliases cannot distinguish Ctrl+N from plain `n`.
     key.name = key.name === 'n' ? 'down' : 'up';
     delete key.sequence;
     key.ctrl = false;

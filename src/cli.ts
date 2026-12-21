@@ -67,6 +67,9 @@ function showBanner(): void {
   console.log(
     `  ${DIM}$${RESET} ${TEXT}npx skills update${RESET}               ${DIM}Update installed skills${RESET}`
   );
+  console.log(
+    `  ${DIM}$${RESET} ${TEXT}npx skills migrate${RESET}              ${DIM}Migrate legacy agent skills to .agents/skills${RESET}`
+  );
   console.log();
   console.log(
     `  ${DIM}$${RESET} ${TEXT}npx skills install${RESET}              ${DIM}Restore from skills-lock.json${RESET}`
@@ -109,6 +112,8 @@ function showHelp(): void {
     ['skills update'],
     ['skills update my-skill', 'update a single skill'],
     ['skills update -g', 'update global skills only'],
+    ['skills migrate --dry-run', 'preview legacy skill migration'],
+    ['skills migrate -g -y', 'migrate global legacy skills'],
     ['skills install', 'restore from skills-lock.json'],
     ['skills init my-skill'],
     ['skills sync', 'sync from node_modules'],
@@ -147,6 +152,14 @@ ${BOLD}Find Options:${RESET}
 
 ${BOLD}Updates:${RESET}
   update [skills...]   Update skills to latest versions (alias: upgrade)
+  migrate              Copy legacy agent skills into .agents/skills
+
+${BOLD}Migrate Options:${RESET}
+  -g, --global           Migrate global skills into ~/.agents/skills
+  --dry-run              Show planned copies and symlink cleanups without changing files
+  -y, --yes              Skip confirmation prompts
+  --all                  Include untracked legacy skills alongside locked skills
+  --json                 Output results as JSON (machine-readable, no ANSI codes)
 
 ${BOLD}Update Options:${RESET}
   -g, --global           Update global skills only
@@ -189,7 +202,7 @@ ${BOLD}Add Options:${RESET}
   --no-full-depth        Disable full-depth discovery (overrides fullDepth: true)
   --no-lockfile          Skip writing skills-lock.json or the global lock file
   --no-telemetry         Disable telemetry for this invocation
-  --no-config            Ignore local and global YAML config files
+  --no-config            Ignore YAML config files
   --json                 Output results as JSON (machine-readable, no ANSI codes)
   -q, --quiet            Suppress informational output
   --audit                Run skills.sh security audit checks (overrides audit: false)
@@ -274,10 +287,6 @@ Discover more skills at ${TEXT}https://skills.sh/${RESET}
 `);
 }
 
-// ============================================
-// Main
-// ============================================
-
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
 
@@ -302,10 +311,7 @@ async function main(): Promise<void> {
     return;
   }
 
-  // Subcommand --help / -h must short-circuit before dispatch so that running
-  // e.g. `skills update --help` prints help instead of executing the update
-  // flow. Without this pre-check, every subcommand handler that doesn't
-  // inspect `--help` itself ends up running its side-effecting work.
+  // Short-circuit --help/-h before dispatch so handlers never run side effects.
   if (restArgs.includes('--help') || restArgs.includes('-h')) {
     if (command === 'remove' || command === 'rm' || command === 'r') {
       showRemoveHelp();
@@ -360,14 +366,12 @@ async function runCommand(command: string, restArgs: string[], inAgent: boolean)
         import('./config/cli.ts'),
       ]);
       const parsedFind = parseFindOptions(restArgs);
-      if (parsedFind.errors.length === 0) {
-        await loadCliConfig(restArgs);
-        if (!inAgent) {
-          showLogo();
-          console.log();
-        }
+      const loaded = parsedFind.errors.length === 0 ? await loadCliConfig(restArgs) : undefined;
+      if (loaded && !inAgent) {
+        showLogo();
+        console.log();
       }
-      await runFind(restArgs, parsedFind);
+      await runFind(restArgs, parsedFind, loaded?.config);
       break;
     }
     case 'init': {
@@ -378,7 +382,7 @@ async function runCommand(command: string, restArgs: string[], inAgent: boolean)
       runInit(restArgs, initOptions);
       break;
     }
-    // Pre-1.9 name, kept as a compatibility alias
+    // Pre-1.9 alias
     case 'experimental_install': {
       const [{ runInstallFromLock, parseInstallOptions }, { loadCliConfig }] = await Promise.all([
         import('./commands/install.ts'),
@@ -402,7 +406,7 @@ async function runCommand(command: string, restArgs: string[], inAgent: boolean)
         import('./config/cli.ts'),
       ]);
       const { source: addSource, options: addOpts, errors } = parseAddOptions(restArgs);
-      // `skills install` with no source restores skills-lock.json, like `npm install`
+      // `skills install` with no source restores skills-lock.json.
       if ((command === 'i' || command === 'install') && addSource.length === 0) {
         const { runInstallFromLock, parseInstallOptions } = await import('./commands/install.ts');
         const { options: installOptions } = parseInstallOptions(restArgs);
@@ -417,12 +421,12 @@ async function runCommand(command: string, restArgs: string[], inAgent: boolean)
       if (errors.length > 0) {
         const { formatError } = await import('./diagnostics.ts');
         for (const error of errors) console.error(`Error: ${formatError(error)}`);
-        // JSON mode promises exactly one JSON value on stdout, even here
+        // Keep stdout a single JSON value.
         if (addOpts.json) console.log('[]');
         process.exitCode = 1;
         break;
       }
-      // JSON mode must keep stdout parseable — no logo
+      // Keep stdout valid JSON (no logo).
       if (!inAgent && !addOpts.json && !addOpts.quiet) showLogo();
       const { config } = await loadCliConfig(restArgs, {
         noConfig: addOpts.noConfig,
@@ -465,7 +469,7 @@ async function runCommand(command: string, restArgs: string[], inAgent: boolean)
       break;
     }
     case 'sync':
-    // Pre-1.9 name, kept as a compatibility alias
+    // Pre-1.9 alias
     case 'experimental_sync': {
       const [{ runSync, parseSyncOptions }, { loadCliConfig }] = await Promise.all([
         import('./commands/sync.ts'),
@@ -496,6 +500,15 @@ async function runCommand(command: string, restArgs: string[], inAgent: boolean)
       await runUpdate(restArgs, command === 'check' ? 'check' : 'update', config);
       break;
     }
+    case 'migrate': {
+      const [{ runMigrate }, { loadCliConfig }] = await Promise.all([
+        import('./commands/migrate.ts'),
+        import('./config/cli.ts'),
+      ]);
+      const { config } = await loadCliConfig(restArgs);
+      await runMigrate(restArgs, config);
+      break;
+    }
 
     default: {
       const { diagnostics, formatError } = await import('./diagnostics.ts');
@@ -505,9 +518,7 @@ async function runCommand(command: string, restArgs: string[], inAgent: boolean)
   }
 }
 
-// Exit by draining the event loop rather than process.exit(): on Windows,
-// forcing exit while a telemetry fetch's socket teardown is still in flight
-// aborts the process with a libuv UV_HANDLE_CLOSING assertion.
+// Drain the event loop instead of process.exit() to avoid Windows libuv UV_HANDLE_CLOSING aborts during telemetry socket teardown.
 main()
   .catch(async (error: unknown) => {
     const { diagnostics, formatError } = await import('./diagnostics.ts');

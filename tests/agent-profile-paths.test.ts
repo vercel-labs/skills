@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { installSkills, listSkills, removeSkills } from '../src/index.ts';
+import { detectAgents, installSkills, listSkills, removeSkills } from '../src/index.ts';
 
 const skillName = 'profile-probe';
 const manifest = `---\nname: ${skillName}\ndescription: Active profile test\n---\nTest skill.\n`;
@@ -22,7 +22,6 @@ const cases = [
     profileDir: isWin ? 'AppData/Local/hermes-work' : '.hermes-work',
     envKey: 'HERMES_DATA_DIR_SUFFIX',
   },
-  { agent: 'qwen-code', defaultDir: '.qwen', profileDir: 'work/qwen', envKey: 'QWEN_HOME' },
 ] as const;
 
 describe('global skills in active agent profiles', () => {
@@ -71,4 +70,26 @@ describe('global skills in active agent profiles', () => {
       expect(readFileSync(join(inactiveDir, 'SKILL.md'), 'utf-8')).toBe(inactiveManifest);
     }
   );
+
+  it('qwen-code detects QWEN_HOME and installs globally into ~/.agents/skills without touching ~/.qwen', async () => {
+    const activeHome = join(home, 'work', 'qwen');
+    const inactiveDir = join(home, '.qwen', 'skills', skillName);
+    const universalDir = join(home, '.agents', 'skills', skillName);
+    mkdirSync(inactiveDir, { recursive: true });
+    writeFileSync(join(inactiveDir, 'SKILL.md'), inactiveManifest);
+    vi.stubEnv('QWEN_HOME', activeHome);
+
+    expect((await detectAgents({ cwd: root })).agents.map((a) => a.id)).not.toContain('qwen-code');
+    mkdirSync(activeHome, { recursive: true });
+    expect((await detectAgents({ cwd: root })).agents.map((a) => a.id)).toContain('qwen-code');
+
+    const opts = { cwd: root, scope: 'global' as const, agents: ['qwen-code'] };
+    expect((await installSkills(source, opts)).failed).toEqual([]);
+    expect(readFileSync(join(universalDir, 'SKILL.md'), 'utf-8')).toBe(manifest);
+    expect(readFileSync(join(inactiveDir, 'SKILL.md'), 'utf-8')).toBe(inactiveManifest);
+
+    expect((await removeSkills([skillName], opts)).failed).toEqual([]);
+    expect(existsSync(universalDir)).toBe(false);
+    expect(readFileSync(join(inactiveDir, 'SKILL.md'), 'utf-8')).toBe(inactiveManifest);
+  });
 });
