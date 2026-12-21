@@ -12,6 +12,7 @@ import {
 import { pc } from '../ui/color.ts';
 import { realpathSync } from 'fs';
 import { readdir, readlink, rm, lstat, realpath, stat } from 'fs/promises';
+import { homedir } from 'os';
 import { basename, dirname, isAbsolute, join, relative, sep } from 'path';
 import {
   agents,
@@ -43,6 +44,7 @@ import {
   getCanonicalPath,
   getCanonicalSkillsDir,
   isDirEntryOrSymlinkToDir,
+  checkInstallNames,
   pathsOverlap,
   resolveParentSymlinks,
   sanitizeName,
@@ -131,6 +133,7 @@ export function resolveSkillsToRemove(
       matched.add(hit);
     }
   }
+
   return Array.from(matched);
 }
 
@@ -248,6 +251,9 @@ export async function removeCommand(skillNames: string[], options: RemoveOptions
     if (p.isCancel(selected)) cancel();
     selectedSkills = resolveSkillsToRemove(selected as string[], installedSkills, lockKeys);
   }
+
+  checkInstallNames(selectedSkills, lockKeys);
+  await checkOtherScopeNames(selectedSkills, { global: isGlobal, cwd });
 
   // Block project remove when cwd === home would delete a globally locked skill (#2469).
   if (!isGlobal) {
@@ -368,19 +374,44 @@ export async function scanInstalledSkillNames(
   return Array.from(skillNames).sort();
 }
 
+function isSamePath(a: string, b: string): boolean {
+  try {
+    return realpathSync(a) === realpathSync(b);
+  } catch {
+    return false;
+  }
+}
+
+/** Project and global installs share folders when cwd === home. */
+function sharesGlobalDirs(cwd: string): boolean {
+  return (
+    isSamePath(cwd, homedir()) ||
+    isSamePath(getCanonicalSkillsDir(false, cwd), getCanonicalSkillsDir(true))
+  );
+}
+
+/** Refuse locked skills whose folder also belongs to a differently named skill in the other scope's lock. */
+export async function checkOtherScopeNames(
+  selected: string[],
+  { global: isGlobal, cwd }: { global: boolean; cwd: string }
+): Promise<void> {
+  if (!isGlobal && !sharesGlobalDirs(cwd)) return;
+
+  const projectNames = Object.keys((await readLocalLock(isGlobal ? homedir() : cwd)).skills);
+  const globalNames = Object.keys((await readSkillLock()).skills);
+  const [own, other] = isGlobal ? [globalNames, projectNames] : [projectNames, globalNames];
+  checkInstallNames(
+    selected.filter((skill) => own.includes(skill)),
+    other
+  );
+}
+
 /** Skills refused for project remove when cwd === home overlaps the global lock (#2469). */
 export async function findGloballyTrackedSkills(
   selected: string[],
   cwd: string
 ): Promise<string[]> {
-  let isSameCanonicalDir = false;
-  try {
-    isSameCanonicalDir =
-      realpathSync(getCanonicalSkillsDir(false, cwd)) === realpathSync(getCanonicalSkillsDir(true));
-  } catch {
-    isSameCanonicalDir = false;
-  }
-  if (!isSameCanonicalDir) return [];
+  if (!sharesGlobalDirs(cwd)) return [];
 
   const localSkills = (await readLocalLock(cwd)).skills;
   const globalNames = new Set(Object.keys((await readSkillLock()).skills).map(sanitizeName));
