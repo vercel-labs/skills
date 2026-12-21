@@ -25,7 +25,10 @@ The Skills CLI (`npx skills`) is the package manager for the open agent skills e
 
 - `npx skills find [query] [--owner <owner>]` - Search for skills interactively or by keyword, optionally scoped to a GitHub owner
 - `npx skills add <package>` - Install a skill from GitHub or other sources
-- `npx skills update` - Update all installed skills
+- `npx skills check` - List available updates without installing them. Only project skills are checked for local edits
+- `npx skills update <skill>` - Update the named skill in both scopes by default. Use `-p` for project skills only or `-g` for global skills only
+
+When upstream changes, updating a skill replaces local edits. In non-interactive shells, `npx skills update` without a name defaults to updating all project skills, or all global skills if no project skills are detected.
 
 **Browse skills at:** https://skills.sh/
 
