@@ -407,7 +407,9 @@ describe('submodules of a cloned source', () => {
         const traceLog = existsSync(trace) ? readFileSync(trace, 'utf-8') : '';
         const fetchedSubmodules = [...traceLog.matchAll(/--path (\S+) /g)].map((m) => m[1]);
         outcomes.push({
-          stdout: result.stdout.replaceAll(pathToFileURL(probing).href, '<source>'),
+          stdout: result.stdout
+            .replaceAll(pathToFileURL(probing).href, '<source>')
+            .replace(/^(?:[◒◐◓◑]\s+[^\n◇]*)+/gm, ''),
           fetchedSubmodules,
         });
       }
