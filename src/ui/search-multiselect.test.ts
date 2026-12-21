@@ -126,18 +126,29 @@ describe('searchMultiselect with groups and search', () => {
     write.mockRestore();
   });
 
-  it('accepts a surrogate-pair character and removes it whole with backspace', async () => {
+  it('accepts astral characters, ignores non-printable sequences, and backspaces whole code points', async () => {
     const write = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
     const prompt = startPrompt();
 
     // Node readline delivers an astral character (emoji, 𠮷) as one keypress
     // whose sequence is the full surrogate pair.
-    const emoji = '😀';
-    process.stdin.emit('keypress', emoji, { name: emoji, sequence: emoji });
-    expect(lastFrame(write)).toContain(emoji);
+    for (const char of ['😀', '𠮷']) {
+      process.stdin.emit('keypress', char, { name: char, sequence: char });
+    }
+    expect(lastFrame(write)).toContain('Search: 😀𠮷');
+
+    // Control characters (C0/DEL/C1), escape sequences, line/paragraph separators, and lone surrogates are ignored.
+    for (const sequence of ['\x1b[A', '\x7f', '\u009b', '\u2028', '\u2029', '\uD83D']) {
+      process.stdin.emit('keypress', sequence, { sequence });
+    }
+    expect(lastFrame(write)).toContain('Search: 😀𠮷');
 
     press('backspace');
-    expect(lastFrame(write)).not.toContain(emoji);
+    expect(lastFrame(write)).toContain('Search: 😀');
+    expect(lastFrame(write)).not.toContain('𠮷');
+
+    press('backspace');
+    expect(lastFrame(write)).not.toContain('😀');
 
     press('escape');
     await expect(prompt).resolves.toBe(cancelSymbol);

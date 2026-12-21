@@ -661,20 +661,17 @@ export async function searchMultiselect<T>(
         return;
       }
 
-      if (searchable && key.sequence && !key.ctrl && !key.meta) {
-        // Accept any printable sequence. Node readline hands over an astral
-        // character (emoji, 𠮷) as one keypress whose sequence is a surrogate
-        // pair, so the old `length === 1` check silently dropped it; escape
-        // sequences (arrows, home, ...) and control characters are still kept
-        // out (#3184).
-        const sequence = key.sequence;
-        const isPrintable = !sequence.includes('\x1b') && ![...sequence].some((char) => char < ' ');
-        if (isPrintable) {
-          query += sequence;
-          cursor = 0;
-          render();
-          return;
-        }
+      if (
+        searchable &&
+        key.sequence &&
+        !key.ctrl &&
+        !key.meta &&
+        !/[\p{Cc}\p{Cs}\p{Zl}\p{Zp}]/u.test(key.sequence)
+      ) {
+        query += key.sequence;
+        cursor = 0;
+        render();
+        return;
       }
     };
 
