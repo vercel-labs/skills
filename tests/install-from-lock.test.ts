@@ -201,20 +201,22 @@ describe('install', () => {
         JSON.parse(readFileSync(lockPath(), 'utf-8')).skills.alpha.installMode;
       const copy = (...args: string[]) => restore(['--copy', '-a', 'claude-code', ...args]);
 
-      it('copies restored skills and records the mode in the lock', () => {
+      it('copies restored skills without mutating the lock', async () => {
+        const before = await writeMatchingLock();
         const result = copy();
 
         expect(result.exitCode).toBe(0);
         expect(result.stdout).toContain('Copying to Claude Code');
         expect(linkOf('.claude').isDirectory()).toBe(true);
         expect(installed('alpha')).toBe(true);
-        expect(lockedMode()).toBe('copy');
+        expect(lockedMode()).toBeUndefined();
+        expect(readFileSync(lockPath(), 'utf-8')).toBe(before);
       });
 
-      it('replaces links of already installed skills with copies', () => {
+      it('replaces links of already installed skills with copies without mutating the lock', () => {
         expect(restore(['-a', 'claude-code']).exitCode).toBe(0);
         expect(linkOf('.claude').isSymbolicLink()).toBe(true);
-        expect(lockedMode()).toBeUndefined();
+        const before = readFileSync(lockPath(), 'utf-8');
 
         const result = copy();
 
@@ -223,7 +225,38 @@ describe('install', () => {
         expect(linkOf('.claude').isDirectory()).toBe(true);
         expect(existsSync(join(testDir, '.claude', 'skills', 'alpha', 'SKILL.md'))).toBe(true);
         expect(installed('alpha')).toBe(true);
+        expect(readFileSync(lockPath(), 'utf-8')).toBe(before);
+        expect(lockedMode()).toBeUndefined();
+      });
+
+      it('honors --copy > config.mode > locked installMode without mutating the lock', async () => {
+        const before = await writeMatchingLock();
+        const configPath = join(testDir, 'skills.config.yaml');
+
+        writeFileSync(configPath, 'mode: copy\n');
+        const fromConfig = restore(['-a', 'claude-code']);
+        expect(fromConfig.exitCode).toBe(0);
+        expect(fromConfig.stdout).toContain('Copying to Claude Code');
+        expect(linkOf('.claude').isDirectory()).toBe(true);
+        expect(readFileSync(lockPath(), 'utf-8')).toBe(before);
+
+        // config.mode: symlink overrides locked installMode: copy without erasing it from the lock.
+        const locked = JSON.parse(before);
+        locked.skills.alpha.installMode = 'copy';
+        writeFileSync(lockPath(), JSON.stringify(locked));
+        writeFileSync(configPath, 'mode: symlink\n');
+        rmSync(join(testDir, '.claude'), { recursive: true, force: true });
+
+        expect(restore(['-a', 'claude-code', '--force']).exitCode).toBe(0);
+        expect(linkOf('.claude').isSymbolicLink()).toBe(true);
         expect(lockedMode()).toBe('copy');
+
+        // --copy overrides config.mode: symlink without mutating the lock.
+        delete locked.skills.alpha.installMode;
+        writeFileSync(lockPath(), JSON.stringify(locked));
+        expect(copy().exitCode).toBe(0);
+        expect(linkOf('.claude').isDirectory()).toBe(true);
+        expect(lockedMode()).toBeUndefined();
       });
 
       it('leaves a frozen lock untouched', () => {
@@ -324,7 +357,7 @@ describe('install', () => {
         expect(copy().exitCode).toBe(0);
         expect(installed('alpha')).toBe(true);
         expect(linkOf('.claude').isDirectory()).toBe(true);
-        expect(lockedMode()).toBe('copy');
+        expect(lockedMode()).toBeUndefined();
       });
     });
   });

@@ -794,6 +794,20 @@ describe('sync command', () => {
       expect(result.stdout).toContain('installed with `skills add`');
       expect(existsSync(join(canonical('remote-a'), 'mine.md'))).toBe(true);
     });
+
+    it('copies remote skills with --copy and config.mode without recording installMode', () => {
+      const repo = createSkillsRepo('repo', ['remote-a']);
+      declareProject([], [repo]);
+
+      expect(sync('--copy').exitCode).toBe(0);
+      expect(lstatSync(join(testDir, '.claude', 'skills', 'remote-a')).isDirectory()).toBe(true);
+      expect(readLock().skills['remote-a'].installMode).toBeUndefined();
+
+      writeFileSync(join(testDir, 'skills.config.yaml'), 'mode: copy\n');
+      expect(runCli(['sync', '-y', '-a', 'trae'], testDir).exitCode).toBe(0);
+      expect(lstatSync(join(testDir, '.trae', 'skills', 'remote-a')).isDirectory()).toBe(true);
+      expect(readLock().skills['remote-a'].installMode).toBeUndefined();
+    });
   });
 
   describe('--recursive', () => {

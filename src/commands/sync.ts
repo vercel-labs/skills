@@ -1053,7 +1053,7 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
   for (const cached of cachedToInstall) {
     const agentNames = formatList(cached.agents.map((agent) => agents[agent].displayName));
     summaryLines.push(
-      `${pc.cyan(cached.skill.name)} ${pc.dim(`← ${cached.source} (cached), link to ${agentNames}`)}`
+      `${pc.cyan(cached.skill.name)} ${pc.dim(`← ${cached.source} (cached), ${useCopyMode ? 'copy' : 'link'} to ${agentNames}`)}`
     );
   }
 
@@ -1082,7 +1082,7 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
     for (const cached of cachedToInstall) {
       plannedSkillNames.add(sanitizeName(cached.skill.name));
       for (const agent of cached.agents) {
-        await recordPlannedDest(installPathFor(cached.skill.name, agent), false);
+        await recordPlannedDest(installPathFor(cached.skill.name, agent), useCopyMode);
       }
     }
 
@@ -1203,7 +1203,7 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
       await runAgentsByBaseDir(missingAgents, async (agent) => {
         const result = await installSkillForAgent(skill, agent, {
           cwd,
-          mode: 'symlink',
+          mode: useCopyMode ? 'copy' : 'symlink',
           createMissingAgentRoot: true,
         });
         recordInstallResult(skill.name, source, agent, result);
@@ -1398,6 +1398,7 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
       skills: toFetch.skills,
       agents: targetAgents,
       resolveVia: () => request.via,
+      ...(useCopyMode && { installMode: 'copy' as const }),
       ...(frozen && { frozenLock: localLock }),
       select,
     });

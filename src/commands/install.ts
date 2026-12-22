@@ -228,7 +228,11 @@ export async function runInstallFromLock(
   const frozen = installOptions.frozenLockfile ?? isCI();
   const dryRun = Boolean(installOptions.dryRun);
   const force = Boolean(installOptions.force);
-  const forceCopy = Boolean(installOptions.copy);
+  const overrideMode: 'copy' | 'symlink' | undefined = installOptions.copy
+    ? 'copy'
+    : config?.mode === 'copy' || config?.mode === 'symlink'
+      ? config.mode
+      : undefined;
 
   const lock = await readLocalLock(cwd, { persistMigration: !frozen && !dryRun });
   const skillEntries = Object.entries(lock.skills);
@@ -282,7 +286,7 @@ export async function runInstallFromLock(
     // Fetch downloads by URL as-is; group Git sources by repository at their locked commit/ref.
     const download = entry.sourceType === 'download';
     const wellKnown = entry.sourceType === 'well-known';
-    const copy = forceCopy || entry.installMode === 'copy';
+    const copy = overrideMode ? overrideMode === 'copy' : entry.installMode === 'copy';
     const pinned = !download && Boolean(entry.commit);
     let installSource: string | null;
     if (download) {
@@ -355,11 +359,11 @@ export async function runInstallFromLock(
 
   if (linkedAgents.length > 0 && (remoteCount > 0 || alreadyInstalled.length > 0)) {
     const agentNames = formatList(linkedAgents.map((agent) => agents[agent].displayName));
-    const [planned, active] = forceCopy ? ['Would copy', 'Copying'] : ['Would link', 'Linking'];
+    const [planned, active] =
+      overrideMode === 'copy' ? ['Would copy', 'Copying'] : ['Would link', 'Linking'];
     p.log.info(`${dryRun ? planned : active} to ${agentNames}`);
   }
 
-  const pendingLockUpdates: Array<{ name: string; entry: LocalSkillLockEntry }> = [];
   if (dryRun) {
     for (const { source, copy, skills } of sourceGroups.values()) {
       p.log.message(
@@ -368,12 +372,7 @@ export async function runInstallFromLock(
     }
     sourceGroups.clear();
   } else {
-    const placed = await linkInstalledSkills(alreadyInstalled, lock, linkedAgents, cwd, forceCopy);
-    if (forceCopy) {
-      for (const name of placed) {
-        pendingLockUpdates.push({ name, entry: { ...lock.skills[name]!, installMode: 'copy' } });
-      }
-    }
+    await linkInstalledSkills(alreadyInstalled, lock, linkedAgents, cwd, overrideMode);
   }
 
   const requests = [...sourceGroups.values()].map((group) => {
@@ -392,6 +391,7 @@ export async function runInstallFromLock(
 
   const fetched = await fetchSources(requests);
   let restoredCount = 0;
+  const pendingLockUpdates: Array<{ name: string; entry: LocalSkillLockEntry }> = [];
 
   for (const [index, { group }] of requests.entries()) {
     const fetchedSource = fetched[index]!;
@@ -424,7 +424,13 @@ export async function runInstallFromLock(
     }
 
     if (result.lockEntries) {
-      pendingLockUpdates.push(...result.lockEntries);
+      for (const { name, entry } of result.lockEntries) {
+        const lockedMode = group.entries[name]?.installMode;
+        pendingLockUpdates.push({
+          name,
+          entry: lockedMode ? { ...entry, installMode: lockedMode } : entry,
+        });
+      }
     }
 
     for (const item of resolution.relocated) {
@@ -489,10 +495,9 @@ export async function runInstallFromLock(
         frozenLockfile: frozen,
         yes: true,
         agent: targetAgents,
-        copy: forceCopy,
+        ...(installOptions.copy && { copy: true }),
         ...(config && { config }),
       });
-      if (forceCopy && !frozen && !dryRun) await copySyncedSkills(linkedAgents, cwd);
     } catch (error) {
       p.log.error(
         `Failed to sync node_modules skills: ${error instanceof Error ? formatError(error) : 'Unknown error'}`
@@ -525,37 +530,24 @@ async function linksToSharedCopy(installPath: string, sharedPath: string): Promi
   return installLocation !== sharedLocation && installTarget === sharedTarget;
 }
 
-async function copySyncedSkills(targetAgents: AgentType[], cwd: string): Promise<void> {
-  const lock = await readLocalLock(cwd);
-  const linked: string[] = [];
-  for (const [name, entry] of Object.entries(lock.skills)) {
-    if (entry.sourceType === 'node_modules' || entry.installMode === 'copy') continue;
-    if ((await getLockedSkillState(name, entry, cwd)) === 'tracked') linked.push(name);
-  }
-  const placed = await linkInstalledSkills(linked, lock, targetAgents, cwd, true);
-  await addSkillsToLocalLock(
-    placed.map((name) => ({ name, entry: { ...lock.skills[name]!, installMode: 'copy' } })),
-    cwd
-  );
-}
-
 /** Add missing agent symlinks/copies for already-installed skills. */
 async function linkInstalledSkills(
   skillNames: string[],
   lock: Awaited<ReturnType<typeof readLocalLock>>,
   targetAgents: AgentType[],
   cwd: string,
-  forceCopy: boolean
-): Promise<string[]> {
-  const placed: string[] = [];
+  overrideMode?: 'copy' | 'symlink'
+): Promise<void> {
   for (const name of skillNames) {
     const path = getCanonicalPath(name, { cwd });
-    const mode = forceCopy || lock.skills[name]?.installMode === 'copy' ? 'copy' : 'symlink';
-    let complete = true;
+    const mode = overrideMode ?? (lock.skills[name]?.installMode === 'copy' ? 'copy' : 'symlink');
     const { targets } = projectPlacement(targetAgents, mode, lock.skills[name]?.subagents);
     for (const { agent, subagent } of targets) {
       const installPath = getInstallPath(name, agent, { cwd, subagent });
-      if (existsSync(installPath) && !(forceCopy && (await linksToSharedCopy(installPath, path)))) {
+      if (
+        existsSync(installPath) &&
+        !(mode === 'copy' && (await linksToSharedCopy(installPath, path)))
+      ) {
         continue;
       }
       const result = await installSkillForAgent({ name, description: '', path }, agent, {
@@ -569,10 +561,7 @@ async function linkInstalledSkills(
           `Failed to link ${pc.cyan(sanitizeMetadata(name))} to ${agents[agent].displayName}: ${result.error}`
         );
         process.exitCode = 1;
-        complete = false;
       }
     }
-    if (complete) placed.push(name);
   }
-  return placed;
 }
