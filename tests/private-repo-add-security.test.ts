@@ -313,7 +313,9 @@ describe('private repository installs', () => {
 
     const existing = original.replace('acme/public-skills', 'acme/other-skills');
     await writeFile(lockPath, existing);
+    await writeFile(installed, 'stale');
     await runAdd([packUrl], { ...options, config: { lockfile: false }, copy: true });
+    await expect(readFile(installed, 'utf8')).resolves.toContain('private-skill');
     expect.soft(await readFile(lockPath, 'utf8')).toBe(existing);
 
     await runAdd([packUrl], { ...options, copy: true });
