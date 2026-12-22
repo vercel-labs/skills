@@ -1,0 +1,11 @@
+Checking for skill updates…
+
+Updating for: Universal, Claude Code
+Checking 2 skill(s)…
+
+Fetching 1 source…
+Checking skills from source: https://skills.example.com
+↑ demo has an update
+1 project skill(s) already up to date
+
+1 skill(s) can be updated; run npx skills update to install

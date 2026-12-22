@@ -2569,7 +2569,7 @@ async function updateScopeSkills(
       if (printedSourceNotice) console.log();
       const allUpToDate =
         upToDateCount === gitItems.length + downloadItems.length &&
-        wellKnownResult.successCount === 0 &&
+        !wellKnownResult.changed &&
         wellKnownResult.failCount === 0;
       if (allUpToDate) logText('✓ All project skills are up to date');
       else logDim(`${upToDateCount} project skill(s) already up to date`);
