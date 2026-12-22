@@ -187,7 +187,7 @@ async function runSearchPrompt(initialQuery = '', owner?: string): Promise<Searc
         return;
       }
       if (key.name === 'return') {
-        finish(results[selectedIndex] || null);
+        if (!loading) finish(results[selectedIndex] || null);
         return;
       }
       if (key.name === 'up' || (key.ctrl && key.name === 'p')) {

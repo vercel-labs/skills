@@ -222,6 +222,21 @@ it.each(['success', 'empty'])(
   }
 );
 
+it('ignores Enter while a new query is waiting to replace displayed results', async () => {
+  const install = mockSelection();
+  await withPrompt(async ({ stdin, queries }) => {
+    stdin.write('re');
+    await vi.advanceTimersByTimeAsync(300);
+    stdin.write('act');
+    stdin.write('\r');
+    await vi.advanceTimersByTimeAsync(300);
+    expect(install).not.toHaveBeenCalled();
+    expect(queries()).toEqual(['re', 'react']);
+    stdin.write('\r');
+  });
+  expect(install).toHaveBeenCalledTimes(1);
+});
+
 it('invalidates an earlier search even when the same query is retyped', async () => {
   await withPrompt(async ({ stdin, write, queries }) => {
     const first = Promise.withResolvers<Response>();
