@@ -77,6 +77,19 @@ metadata:
 - `.adal/skills/`
 <!-- skill-discovery:end -->
 
+If the repository root has no `SKILL.md`, `skills` checks both the top-level directories and the standard locations listed above. A `README` in the repository root doesn't affect discovery.
+
+```text
+sample/
+├── README
+├── skill-a/SKILL.md
+├── skill-b/SKILL.md
+├── .agents/skills/hello/SKILL.md
+└── examples/other/SKILL.md
+```
+
+In this example, `skills add ./sample --list` finds `skill-a`, `skill-b`, and `hello`, so it skips the recursive fallback. To include `examples/other`, pass `--full-depth`.
+
 ## Plugin Manifest Discovery
 
 `skills` reads skills declared in `.claude-plugin/marketplace.json` or `.claude-plugin/plugin.json` for [Claude Code plugin marketplace](https://code.claude.com/docs/en/plugin-marketplaces) compatibility. Manifest paths resolve at their declared depth without the 3-level container cap:

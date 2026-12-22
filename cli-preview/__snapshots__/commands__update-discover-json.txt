@@ -1,0 +1,16 @@
+[
+  {
+    "name": "alpha",
+    "scope": "project",
+    "source": "file:///demo/catalog",
+    "status": "up_to_date",
+    "hash": "946519f85631bbbdddc13f0a99c5c8d654c3dfac9ffb6b4154ae55b542d3bce9"
+  },
+  {
+    "name": "beta",
+    "scope": "project",
+    "source": "file:///demo/catalog",
+    "status": "updated",
+    "hash": "274923be6f42658803b8b7dae34d23aaa7eaae4d2eac9d728b727ed890dbfae7"
+  }
+]

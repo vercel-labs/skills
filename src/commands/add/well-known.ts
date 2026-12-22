@@ -364,7 +364,9 @@ export async function handleWellKnownSkills(
     installGlobally,
     {
       copy: options.copy,
+      symlink: options.symlink,
       yes: options.yes,
+      configMode: options.config?.mode,
     }
   );
 

@@ -424,7 +424,7 @@ async function handleInit(options: {
   cwd: string;
 }): Promise<void> {
   const scope = resolveTargetScope(options);
-  const targetPath = scope === 'global' ? getGlobalConfigPath() : getLocalConfigPath(options.cwd);
+  const targetPath = resolveTargetWritePath(scope, options.cwd);
   await initConfigFile(targetPath, { scope, force: options.force });
   console.log(`${pc.green('Created')} ${scope} config at ${CYAN}${targetPath}${RESET}`);
 }

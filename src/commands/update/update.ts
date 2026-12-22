@@ -507,7 +507,8 @@ function placementResolver(global: boolean, agentsConfig?: AgentsConfig): Placem
           global,
           targets: refreshTargets(targets),
           mode: 'symlink',
-          createMissingAgentRoot,
+          createMissingAgentRoot: (agent) =>
+            createMissingAgentRoot(agent) || Boolean(agents[agent].ownsCanonicalDir),
         };
       }
       // Refresh copy-mode installs in place.
@@ -516,7 +517,13 @@ function placementResolver(global: boolean, agentsConfig?: AgentsConfig): Placem
         : undefined;
       const targets = refreshTargets(existingCopies(name, global, subagentTargets, projectRoot));
       if (targets.length > 0) {
-        return { global, targets, mode: 'copy', createMissingAgentRoot };
+        return {
+          global,
+          targets,
+          mode: 'copy',
+          createMissingAgentRoot: (agent) =>
+            createMissingAgentRoot(agent) || Boolean(agents[agent].ownsCanonicalDir),
+        };
       }
     }
 
@@ -621,7 +628,8 @@ export type UpdateScope = 'project' | 'global' | 'both';
 type ReportResult = (
   name: string,
   status: 'updated' | 'failed' | 'skipped',
-  detail?: string
+  detail?: string,
+  source?: string
 ) => void;
 
 type UpdateReason = 'outdated' | 'missing';
@@ -757,6 +765,18 @@ export function matchesSkillFilter(name: string, filter?: string[]): boolean {
   if (!filter?.length) return true;
   const lower = name.toLowerCase();
   return filter.some((pattern) => pattern.toLowerCase() === lower);
+}
+
+/** Resolve installed folder names (`web-design`) to lock keys (`Web Design`); exact names win, shared folders never match. */
+function withLockedSkillNames(options: UpdateCheckOptions, locked: LockMap): UpdateCheckOptions {
+  const names = Object.keys(locked);
+  const skills = options.skills?.map((input) => {
+    if (names.some((name) => matchesSkillFilter(name, [input]))) return input;
+    const folder = input.toLowerCase().normalize('NFC');
+    const matches = names.filter((name) => sanitizeName(name) === folder);
+    return matches.length === 1 ? matches[0]! : input;
+  });
+  return { ...options, skills };
 }
 
 export interface SkippedSkill {
@@ -1543,6 +1563,12 @@ async function handleNewGitSkills(
       }
       if (!outcome.ok) {
         counts.failCount++;
+        options.reportResult?.(
+          skill.name,
+          'failed',
+          outcome.failed.join('; ') || 'Installation failed',
+          firstEntry.source
+        );
         continue;
       }
 
@@ -1571,12 +1597,12 @@ async function handleNewGitSkills(
       }
       console.log(`  ${TEXT}✓${RESET} Installed new skill ${sanitizeMetadata(skill.name)}`);
       counts.successCount++;
+      options.reportResult?.(skill.name, 'updated', undefined, firstEntry.source);
     } catch (error) {
-      warnSkillSkipped(
-        skill.name,
-        `installation or lock update failed: ${sanitizeMetadata(String(error))}`
-      );
+      const detail = `installation or lock update failed: ${sanitizeMetadata(String(error))}`;
+      warnSkillSkipped(skill.name, detail);
       counts.failCount++;
+      options.reportResult?.(skill.name, 'failed', detail, firstEntry.source);
     }
   }
 
@@ -1664,8 +1690,9 @@ async function findRestorableProjectSkill(
   if (restore.ref !== commit) return;
 
   const sourceName = sourceNameOf({ name, skillName: entry.skillName });
+  const subpath = lockedSubpathForUpdate(entry) ?? restore.subpath;
   const { resolved } = await fetchSource({
-    parsed: { type: 'local', url: tempDir, localPath: tempDir, subpath: restore.subpath },
+    parsed: { type: 'local', url: tempDir, localPath: tempDir, subpath },
     skills: [sourceName],
   });
   const selected = filterSkills(resolved?.skills ?? [], [sourceName]);
@@ -1709,7 +1736,9 @@ async function readLockedSkills(
     if (!isSkillWithin(realRoot, dirname(skillMdPath), basename(skillMdPath))) return null;
     validatedPaths.push(skillMdPath);
   }
-  const parsed = await Promise.all(validatedPaths.map((skillMdPath) => parseSkillMd(skillMdPath)));
+  const parsed = await Promise.all(
+    validatedPaths.map((skillMdPath) => parseSkillMd(skillMdPath, { includeInternal: true }))
+  );
   if (parsed.some((skill) => !skill)) return null;
   return parsed as Skill[];
 }
@@ -2079,6 +2108,7 @@ async function updateScopeSkills(
 ): Promise<{ successCount: number; failCount: number; count: number }> {
   if (!isInClackFlow()) return withClackWarnings(() => updateScopeSkills(isGlobal, options));
   const allLocked = await readScopeLock(isGlobal);
+  options = withLockedSkillNames(options, allLocked);
   const updatedNames = new Set<string>();
   const counts: UpdateCounts = { successCount: 0, failCount: 0, updatedNames };
 
@@ -2541,6 +2571,7 @@ async function findModifiedProjectSkills(
   options: UpdateCheckOptions,
   cwd = process.cwd()
 ): Promise<Array<[string, LocalSkillLockEntry]>> {
+  options = withLockedSkillNames(options, lockSkills);
   const entries = Object.entries(lockSkills).filter(
     ([name, entry]) =>
       matchesSkillFilter(name, options.skills) && matchesUpdateSource(entry, options.source)
@@ -2612,10 +2643,20 @@ async function runUpdateJson(options: UpdateCheckOptions, mode: 'update' | 'chec
 
     for (const isGlobal of scope === 'both' ? [true, false] : [scope === 'global']) {
       const initialLocks = await readScopeLock(isGlobal);
-      const selected = selectScopeSkills(isGlobal, initialLocks, runOptions);
+      const selected = selectScopeSkills(
+        isGlobal,
+        initialLocks,
+        withLockedSkillNames(runOptions, initialLocks)
+      );
       const reported = new Map<
         string,
-        { status: string; detail?: string; latestHash?: string; compareUrl?: string }
+        {
+          status: string;
+          detail?: string;
+          source?: string;
+          latestHash?: string;
+          compareUrl?: string;
+        }
       >();
       const { successCount, failCount } = await updateScopeSkills(isGlobal, {
         ...runOptions,
@@ -2631,9 +2672,10 @@ async function runUpdateJson(options: UpdateCheckOptions, mode: 'update' | 'chec
             }
           },
         }),
-        reportResult: (name, status, detail) => {
+        reportResult: (name, status, detail, source) => {
           // A failure stays failed even if a later step reports the skill again.
-          if (reported.get(name)?.status !== 'failed') reported.set(name, { status, detail });
+          if (reported.get(name)?.status !== 'failed')
+            reported.set(name, { status, detail, source });
         },
       });
       totalSuccess += successCount;
@@ -2678,7 +2720,8 @@ async function runUpdateJson(options: UpdateCheckOptions, mode: 'update' | 'chec
         const detail = outcome?.detail;
         const pruned = mode === 'update' && detail === 'Deleted upstream' && !locks[name];
         const hasHash = status !== 'failed' && status !== 'skipped';
-        const fallbackSource = locks[name]?.source ? sanitizeJsonSource(locks[name]!.source) : null;
+        const fallbackSourceRaw = outcome?.source ?? locks[name]?.source;
+        const fallbackSource = fallbackSourceRaw ? sanitizeJsonSource(fallbackSourceRaw) : null;
 
         if (mode === 'check' && (isModified || (status !== 'up_to_date' && status !== 'skipped'))) {
           hasCheckIssues = true;
