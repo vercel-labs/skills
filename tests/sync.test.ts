@@ -928,17 +928,21 @@ describe('sync command', () => {
       expect(JSON.parse(lock()).skills).toEqual({});
     });
 
-    it('reads pnpm workspace packages and their own node_modules', () => {
+    it('syncs and restores a pnpm workspace skill when another app lacks the optional package', () => {
       writeJson(join(testDir, 'package.json'), { name: 'root' });
       writeFileSync(
         join(testDir, 'pnpm-workspace.yaml'),
         "packages:\n  - 'apps/*'\n  - '!apps/legacy'\n"
       );
+      writeJson(join(testDir, 'apps', 'cli', 'package.json'), {
+        optionalDependencies: { 'lib-b': '*' },
+      });
       writeJson(join(testDir, 'apps', 'web', 'package.json'), {
         name: 'web',
         dependencies: { 'lib-b': '*' },
       });
-      createSkillPackage(join(testDir, 'apps', 'web', 'node_modules', 'lib-b'), 'lib-b', 'skill-b');
+      const lib = join(testDir, 'apps', 'web', 'node_modules', 'lib-b');
+      createSkillPackage(lib, 'lib-b', 'skill-b');
       writeJson(join(testDir, 'apps', 'legacy', 'package.json'), {
         name: 'legacy',
         dependencies: { 'lib-c': '*' },
@@ -953,6 +957,12 @@ describe('sync command', () => {
 
       expect(installed('skill-b')).toBe(true);
       expect(installed('skill-c')).toBe(false);
+
+      const link = join(testDir, '.agents', 'skills', 'skill-b');
+      rmSync(link);
+      const restored = runCli(['install', '--frozen-lockfile'], testDir);
+      expect(restored.exitCode, restored.stdout).toBe(0);
+      expect(realpathSync(link)).toBe(realpathSync(join(lib, 'skills', 'skill-b')));
     });
 
     it('installs neither when two workspaces ship different copies of a skill', () => {

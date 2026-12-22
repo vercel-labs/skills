@@ -563,18 +563,14 @@ async function discoverNodeModuleSkills(
 
     if (missing.size) {
       const sources = new Set(missing.values());
+      const unresolved = new Map<string, string>();
       const scanned = new Set<string>();
       for await (const project of findWorkspacePackages(cwd, rootPkg, invalidManifests)) {
         for (const name of dependencyNames(project.pkg)) {
           if (!sources.has(name)) continue;
           const dir = findInstalledPackage(project.dir, name);
           if (!dir) {
-            errors.push(
-              diagnostics.SKILLS_PACKAGE_SKILLS_UNRESOLVED_NPM({
-                declarer: project.name,
-                pkg: name,
-              })
-            );
+            unresolved.set(name, project.name);
             continue;
           }
           const realDir = await realpath(dir).catch(() => dir);
@@ -585,11 +581,17 @@ async function discoverNodeModuleSkills(
         }
       }
 
-      // Incomplete scans skip stale checks, so a frozen restore must surface unresolved entries here.
-      if (frozenLockfile && invalidManifests.size) {
-        for (const skill of skills) missing.delete(skill.name);
-        if (missing.size) errors.push(...invalidManifests.values());
+      // An optional dependency can be absent in one workspace and provide the locked skill in another.
+      for (const skill of skills) missing.delete(skill.name);
+      for (const pkg of new Set(missing.values())) {
+        const declarer = unresolved.get(pkg);
+        if (declarer !== undefined) {
+          errors.push(diagnostics.SKILLS_PACKAGE_SKILLS_UNRESOLVED_NPM({ declarer, pkg }));
+        }
       }
+
+      // Incomplete scans skip stale checks, so a frozen restore must surface unresolved entries here.
+      if (frozenLockfile && missing.size) errors.push(...invalidManifests.values());
     }
   }
 
