@@ -1,0 +1,10 @@
+│
+◇  Installation Summary
+│    .agents/skills
+│      vercel-react-best-practices  Vercel Web
+│      web-design-guidelines        Vercel Web
+│      composition-patterns         Vercel Web
+│      release-notes
+│
+│    universal (10): Codex, Cursor, OpenCode +7 more
+│    symlink: Claude Code, Continue, Trae

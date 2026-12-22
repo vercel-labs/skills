@@ -29,12 +29,13 @@ function deriveSkillFolder(skillPath: string): string {
     .replace(/\/$/, '');
 }
 
-/** True for GitHub/GitLab shorthand or HTTPS URLs that accept an appended subpath (false for SSH/`.git`/other hosts). */
-function supportsAppendedSubpath(source: string): boolean {
+/** Only append folders that the parser can distinguish from the repository and ref. */
+function supportsAppendedSubpath(source: string, skillPath: string): boolean {
+  if (skillPath.includes('#')) return false; // A literal # would start a Git ref fragment.
   if (/^(?:git@|ssh:\/\/)/.test(source) || source.endsWith('.git')) return false;
   if (/^https?:\/\//.test(source)) {
-    const hostname = URL.parse(source)?.hostname;
-    return hostname === 'github.com' || hostname === 'gitlab.com';
+    // GitLab interprets extra path segments as nested groups.
+    return URL.parse(source)?.hostname === 'github.com';
   }
   return true;
 }
@@ -138,7 +139,7 @@ function formatSourceWithPath(
   ref?: string
 ): string | null {
   if (!source) return null;
-  if (!skillPath || !supportsAppendedSubpath(source)) {
+  if (!skillPath || !supportsAppendedSubpath(source, skillPath)) {
     return formatSourceInput(source, ref);
   }
   const folder = deriveSkillFolder(skillPath);
@@ -157,10 +158,10 @@ export function buildLocalCloneSource(entry: LocalUpdateSourceEntry): string | n
 export function shouldUseFullDepthForUpdate(entry: LocalUpdateSourceEntry): boolean {
   if (!entry.skillPath) return false;
   const source = getSourceForEntry(entry);
-  return source !== null && !supportsAppendedSubpath(source);
+  return source !== null && !supportsAppendedSubpath(source, entry.skillPath);
 }
 
-/** Locked skill folder applied post-clone for generic Git/SSH sources that cannot embed a subpath. */
+/** Locked skill folder applied post-clone when the source cannot embed the subpath. */
 export function lockedSubpathForUpdate(entry: LocalUpdateSourceEntry): string | undefined {
   if (!entry.skillPath || !shouldUseFullDepthForUpdate(entry)) return undefined;
   return deriveSkillFolder(entry.skillPath) || undefined;

@@ -11,7 +11,7 @@ import type { InstallTarget } from '../../src/commands/add/targets.ts';
 import { diagnostics, formatError } from '../../src/diagnostics.ts';
 import { buildSecurityLines, type AuditResponse } from '../../src/security/audit.ts';
 import { pc } from '../../src/ui/color.ts';
-import { agentDetectedNote, p, securityNote } from '../../src/ui/prompts.ts';
+import { agentDetectedNote, diagnosticDetail, p, securityNote } from '../../src/ui/prompts.ts';
 import { captureConsole, normalizeOutput, withIsolatedWorkspace } from '../harness.ts';
 import type { PreviewScene } from '../types.ts';
 
@@ -45,6 +45,77 @@ export const addOutputScenes: readonly PreviewScene[] = [
             [
               { name: 'vercel-react-best-practices', pluginName: 'vercel-web' },
               { name: 'web-design-guidelines', pluginName: 'vercel-web' },
+              { name: 'release-notes' },
+            ],
+            targets,
+            'symlink',
+            false,
+            projectDir,
+            { interactive: true, byPlugin: true }
+          );
+        });
+        return normalizeOutput(raw, [
+          [projectDir, '~/project'],
+          [homeDir, '~'],
+        ]);
+      }),
+  },
+  {
+    id: 'add/summary-single-universal',
+    group: 'add',
+    title: 'Install Summary (Single Universal Agent)',
+    description:
+      'Minimal single-skill install targeting one universal agent without redundant boilerplate.',
+    columns: 100,
+    render: () =>
+      withIsolatedWorkspace(async ({ projectDir, homeDir }) => {
+        const targets: InstallTarget[] = [{ agent: 'codex' }];
+        const raw = await captureConsole(async () => {
+          await renderInstallSummary(
+            [{ name: 'vercel-react-best-practices' }],
+            targets,
+            'copy',
+            false,
+            projectDir,
+            { interactive: true }
+          );
+        });
+        return normalizeOutput(raw, [
+          [projectDir, '~/project'],
+          [homeDir, '~'],
+        ]);
+      }),
+  },
+  {
+    id: 'add/summary-many-agents',
+    group: 'add',
+    title: 'Install Summary (Many Agents)',
+    description:
+      'Multi-skill install targeting 12 mixed universal and non-universal agents with hoisted Targets.',
+    columns: 100,
+    render: () =>
+      withIsolatedWorkspace(async ({ projectDir, homeDir }) => {
+        const targets: InstallTarget[] = [
+          { agent: 'codex' },
+          { agent: 'cursor' },
+          { agent: 'opencode' },
+          { agent: 'gemini-cli' },
+          { agent: 'github-copilot' },
+          { agent: 'amp' },
+          { agent: 'kilo' },
+          { agent: 'claude-code' },
+          { agent: 'continue' },
+          { agent: 'junie' },
+          { agent: 'kiro-cli' },
+          { agent: 'augment' },
+          { agent: 'trae' },
+        ];
+        const raw = await captureConsole(async () => {
+          await renderInstallSummary(
+            [
+              { name: 'vercel-react-best-practices', pluginName: 'vercel-web' },
+              { name: 'web-design-guidelines', pluginName: 'vercel-web' },
+              { name: 'composition-patterns', pluginName: 'vercel-web' },
               { name: 'release-notes' },
             ],
             targets,
@@ -201,6 +272,82 @@ export const addOutputScenes: readonly PreviewScene[] = [
       }),
   },
   {
+    id: 'add/results-many-agents',
+    group: 'add',
+    title: 'Install Results (Many Agents)',
+    description:
+      'Clean multi-skill install results across 12 mixed universal and symlinked agents with hoisted Targets.',
+    columns: 100,
+    render: () =>
+      withIsolatedWorkspace(async ({ projectDir, homeDir }) => {
+        const targetAgents = [
+          'codex',
+          'cursor',
+          'opencode',
+          'gemini-cli',
+          'github-copilot',
+          'amp',
+          'kilo',
+          'claude-code',
+          'continue',
+          'junie',
+          'kiro-cli',
+          'augment',
+          'trae',
+        ] as const;
+        const skillNames = [
+          'vercel-react-best-practices',
+          'web-design-guidelines',
+          'composition-patterns',
+          'release-notes',
+        ];
+        const symlinkDisplayNames: Record<string, string> = {
+          claude: 'Claude Code',
+          continue: 'Continue',
+          junie: 'Junie',
+          kiro: 'Kiro CLI',
+          augment: 'Augment',
+          trae: 'Trae',
+        };
+        const results: InstallResultRow[] = skillNames.flatMap((skill) => {
+          const canonical = join(projectDir, '.agents', 'skills', skill);
+          return [
+            {
+              skill,
+              agent: 'Codex',
+              success: true,
+              path: canonical,
+              canonicalPath: canonical,
+              mode: 'symlink' as const,
+            },
+            ...Object.entries(symlinkDisplayNames).map(([dir, agent]) => ({
+              skill,
+              agent,
+              success: true,
+              path: join(projectDir, `.${dir}`, 'skills', skill),
+              canonicalPath: canonical,
+              mode: 'symlink' as const,
+            })),
+          ];
+        });
+
+        const raw = await captureConsole(async () => {
+          await finishAddInstall(
+            results,
+            [...targetAgents],
+            false,
+            projectDir,
+            new Map(),
+            Promise.resolve(null)
+          );
+        });
+        return normalizeOutput(raw, [
+          [projectDir, '~/project'],
+          [homeDir, '~'],
+        ]);
+      }),
+  },
+  {
     id: 'add/security-audit-note',
     group: 'add',
     title: 'Security Audit Note',
@@ -275,6 +422,27 @@ export const addOutputScenes: readonly PreviewScene[] = [
         );
 
         securityNote(lines.join('\n'), 'Security Risk Assessments');
+      }),
+  },
+  {
+    id: 'add/git-not-found',
+    group: 'add',
+    title: 'Git Not Found',
+    description: 'Clone failure when Git is missing from PATH.',
+    columns: 100,
+    render: () =>
+      captureConsole(() => {
+        const error = diagnostics.SKILLS_GIT_CLONE_FAILED({
+          url: 'https://example.org/demo.git',
+          detail: 'Error: spawn git ENOENT',
+        });
+        p.log.error(pc.red('Failed to clone repository'));
+        diagnosticDetail(
+          formatError(error)
+            .split('\n')
+            .map((line) => pc.dim(line))
+            .join('\n')
+        );
       }),
   },
   {

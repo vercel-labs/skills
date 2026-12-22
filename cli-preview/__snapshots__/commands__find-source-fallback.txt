@@ -1,4 +1,13 @@
-Install with npx skills add <owner/repo@skill>
+Install with npx skills add <source>
+
+owner/repo@demo 4 installs
+└ https://skills.sh/owner/repo/demo
+
+https://registry.example/catalog#@test 2 installs
+└ https://skills.sh/test
+
+https://vercel.com#@deploy-to-vercel 1 install
+└ https://skills.sh/vercel.com/deploy-to-vercel
 
 acme/team-skills@testing 1.2K installs
 └ https://skills.sh/acme/team-skills/testing

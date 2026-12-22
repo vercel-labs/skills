@@ -114,7 +114,7 @@ it('navigates search results with Ctrl+P/Ctrl+N while plain p/n still search', a
     ]) {
       write.mockClear();
       stdin.emit('keypress', '', { name, ctrl: true });
-      expect(output()).toContain(`> ${expected} `);
+      expect(output()).toContain(`❯ ${expected} `);
     }
     expect(queries()).toEqual(['pn']);
   });
@@ -132,11 +132,11 @@ it('keeps the selection visible past eight rows and installs the highlighted res
 
     write.mockClear();
     stdin.write('\x1b[B');
-    expect(output().match(/> \S+/g)).toEqual(['> demo10']);
+    expect(output().match(/❯ \S+/g)).toEqual(['❯ demo10']);
 
     write.mockClear();
     stdin.write('\x1b[A');
-    expect(output().match(/> \S+/g)).toEqual(['> demo9']);
+    expect(output().match(/❯ \S+/g)).toEqual(['❯ demo9']);
     stdin.write('\r');
   }, names);
 
@@ -208,7 +208,7 @@ it.each(['success', 'empty'])(
       stdin.write('\x1b[B');
       await vi.advanceTimersByTimeAsync(40);
       const freshFrame = output().split('Search skills: ').at(-1);
-      expect(freshFrame).toMatch(/^react_[\s\S]*> fresh-react /);
+      expect(freshFrame).toMatch(/^react_[\s\S]*❯ fresh-react /);
       first.resolve(outcome === 'empty' ? searchResponse() : searchResponse('stale-re'));
       await vi.advanceTimersByTimeAsync(10);
       const lastFrame = output().split('Search skills: ').at(-1);
@@ -221,6 +221,21 @@ it.each(['success', 'empty'])(
     );
   }
 );
+
+it('ignores Enter while a new query is waiting to replace displayed results', async () => {
+  const install = mockSelection();
+  await withPrompt(async ({ stdin, queries }) => {
+    stdin.write('re');
+    await vi.advanceTimersByTimeAsync(300);
+    stdin.write('act');
+    stdin.write('\r');
+    await vi.advanceTimersByTimeAsync(300);
+    expect(install).not.toHaveBeenCalled();
+    expect(queries()).toEqual(['re', 'react']);
+    stdin.write('\r');
+  });
+  expect(install).toHaveBeenCalledTimes(1);
+});
 
 it('invalidates an earlier search even when the same query is retyped', async () => {
   await withPrompt(async ({ stdin, write, queries }) => {
@@ -284,6 +299,56 @@ describe('searchSkills', () => {
     return fetchMock;
   }
 
+  it.each([
+    ['HTTP 503', () => Promise.resolve(new Response(null, { status: 503 }))],
+    ['network error', () => Promise.reject(new TypeError('fetch failed'))],
+    ['invalid JSON', () => Promise.resolve(new Response('<html>blocked</html>'))],
+  ] as const)('reports %s without starting fallback searches', async (_, fail) => {
+    const fetchMock = vi.fn(fail);
+    vi.stubGlobal('fetch', fetchMock);
+    vi.stubEnv('DISABLE_TELEMETRY', '1');
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const previous = process.exitCode;
+    try {
+      await runFind(['react native']);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(error).toHaveBeenCalledWith(expect.stringContaining('SKILLS_SEARCH_FAILED'));
+      expect(log).not.toHaveBeenCalled();
+      expect(process.exitCode).toBe(1);
+    } finally {
+      process.exitCode = previous;
+    }
+  });
+
+  it('keeps exact results when optional searches fail', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockResolvedValueOnce(Response.json({ skills: [skill('react-native')] }))
+        .mockRejectedValue(new Error('offline'))
+    );
+    const result = await searchSkills('react native');
+    expect(result.exactCount).toBe(1);
+    expect(result.skills.map((s) => s.name)).toEqual(['react-native']);
+  });
+
+  it('recovers from a failed search when the prompt query changes', async () => {
+    await withPrompt(async ({ stdin, output, write }) => {
+      vi.mocked(fetch).mockResolvedValueOnce(new Response(null, { status: 503 }));
+      stdin.write('re');
+      await vi.advanceTimersByTimeAsync(300);
+      expect(output()).toContain('HTTP 503');
+      expect(output()).not.toContain('No skills found');
+      write.mockClear();
+      stdin.write('a');
+      await vi.advanceTimersByTimeAsync(300);
+      expect(output()).not.toContain('HTTP 503');
+      expect(output()).toContain('owner/repo');
+    });
+  });
+
   it('appends partial matches when an extra term hides a relevant skill', async () => {
     const fetchMock = stubSearch({
       'next bundle analyzer': [skill('next-bundle-analyzer')],
@@ -301,6 +366,43 @@ describe('searchSkills', () => {
       'next-bundle-optimizer',
       'bundle-analyzer',
       'next-perf',
+    ]);
+  });
+
+  it('prints reusable add arguments for mixed repository and well-known results', async () => {
+    const url = 'https://registry.example/catalog';
+    stubSearch({
+      test: [
+        skill('demo', 4),
+        { id: 'test', source: url, name: 'test', installs: 2 },
+        {
+          id: 'vercel.com/deploy-to-vercel',
+          source: 'vercel.com',
+          name: 'deploy-to-vercel',
+          installs: 1,
+        },
+        { id: 'review', source: `${url}#overview`, name: 'Review %20', installs: 1 },
+      ],
+    });
+    vi.stubEnv('DISABLE_TELEMETRY', '1');
+    vi.stubEnv('SKILLS_API_URL', 'https://skills.sh');
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+    await runFind(['test']);
+
+    const output = stripVTControlCharacters(log.mock.calls.flat().join('\n'));
+    const args = Array.from(output.matchAll(/^(\S+) \d+ installs?$/gm), (match) => match[1]!);
+    expect(args).toEqual([
+      'owner/repo@demo',
+      'https://registry.example/catalog#@test',
+      'https://vercel.com#@deploy-to-vercel',
+      'https://registry.example/catalog#@Review%20%2520',
+    ]);
+    expect(args.map(parser.parseAddSource)).toMatchObject([
+      { skillFilter: 'demo' },
+      { type: 'well-known', url, skillFilter: 'test' },
+      { type: 'well-known', url: 'https://vercel.com', skillFilter: 'deploy-to-vercel' },
+      { type: 'well-known', url, skillFilter: 'Review %20' },
     ]);
   });
 

@@ -13,9 +13,12 @@ import {
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as pipeline from '../src/commands/add/pipeline.ts';
+import { runUpdate } from '../src/commands/update/update.ts';
+import * as localLock from '../src/lock/local.ts';
 import { computeSkillFolderHash } from '../src/skills/hash.ts';
-import { runCli } from '../src/utils/test-utils.ts';
+import { createTestHomeEnvironment, runCli } from '../src/utils/test-utils.ts';
 
 describe('update discovery for tracked Git sources', () => {
   let root: string;
@@ -75,6 +78,112 @@ describe('update discovery for tracked Git sources', () => {
       expect.objectContaining({ code: 'ENOENT' })
     );
   });
+
+  it.each(['project', 'global'] as const)(
+    'reports newly discovered %s skills in update JSON',
+    async (scope) => {
+      const flag = scope === 'global' ? '-g' : '-p';
+      expect(cli(['add', url, '--skill', 'alpha', '-a', 'codex', flag, '-y']).exitCode).toBe(0);
+      const globalLockPath = join(home, '.local', 'state', 'skills', '.skill-lock.json');
+      if (scope === 'global') {
+        // Seed the tracked Git entry as in the other global discovery fixtures.
+        mkdirSync(join(globalLockPath, '..'), { recursive: true });
+        writeFileSync(
+          globalLockPath,
+          JSON.stringify({
+            version: 3,
+            skills: {
+              alpha: {
+                source: url,
+                sourceUrl: url,
+                sourceType: 'git',
+                skillPath: 'skills/alpha/SKILL.md',
+                skillFolderHash: await computeSkillFolderHash(join(repo, 'skills', 'alpha')),
+                installedAt: '',
+                updatedAt: '',
+              },
+            },
+          })
+        );
+      }
+      skill('beta');
+      commit('beta');
+
+      const result = cli(['update', flag, '-y', '--discover', '--json']);
+      expect(result.exitCode, result.stderr).toBe(0);
+      const locked =
+        scope === 'global'
+          ? JSON.parse(readFileSync(globalLockPath, 'utf8')).skills
+          : projectLock();
+      expect(locked.beta).toBeDefined();
+      expect(JSON.parse(result.stdout)).toEqual([
+        {
+          name: 'alpha',
+          scope,
+          source: locked.alpha.source,
+          status: 'up_to_date',
+          hash: scope === 'global' ? locked.alpha.skillFolderHash : locked.alpha.computedHash,
+        },
+        {
+          name: 'beta',
+          scope,
+          source: locked.beta.source,
+          status: 'updated',
+          hash: scope === 'global' ? locked.beta.skillFolderHash : locked.beta.computedHash,
+        },
+      ]);
+    }
+  );
+
+  it.each(['install', 'lock'] as const)(
+    'reports a discovered skill whose %s operation fails in update JSON',
+    async (operation) => {
+      expect(cli(['add', url, '--skill', 'alpha', '-a', 'codex', '-y']).exitCode).toBe(0);
+      skill('beta');
+      commit('beta');
+
+      const originalCwd = process.cwd();
+      const originalExitCode = process.exitCode;
+      for (const [name, value] of Object.entries(createTestHomeEnvironment(home))) {
+        vi.stubEnv(name, value);
+      }
+      process.chdir(project);
+      const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+      try {
+        if (operation === 'install') {
+          vi.spyOn(pipeline, 'installToTargets').mockResolvedValueOnce([
+            {
+              skill: 'beta',
+              agent: 'codex',
+              agentType: 'codex',
+              success: false,
+              path: '',
+              mode: 'copy',
+              error: 'disk full',
+            },
+          ]);
+        } else {
+          vi.spyOn(localLock, 'addSkillToLocalLock').mockRejectedValueOnce(new Error('disk full'));
+        }
+        await runUpdate(['-p', '-y', '--discover', '--json']);
+        expect(process.exitCode).toBe(1);
+        expect(projectLock().beta).toBeUndefined();
+        expect(JSON.parse(String(log.mock.calls.at(-1)?.[0]))).toContainEqual({
+          name: 'beta',
+          scope: 'project',
+          source: projectLock().alpha.source,
+          status: 'failed',
+          hash: null,
+          error: expect.stringContaining('disk full'),
+        });
+      } finally {
+        process.chdir(originalCwd);
+        process.exitCode = originalExitCode;
+        vi.restoreAllMocks();
+        vi.unstubAllEnvs();
+      }
+    }
+  );
 
   it('restores and discovers for an allowed installed agent when the host is excluded', () => {
     mkdirSync(join(home, '.claude'));
