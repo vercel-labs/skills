@@ -116,7 +116,11 @@ describe('getUpdateNotice', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
-  it('stops near the rate limit and prints nothing rather than a partial count', async () => {
+  it.each([
+    ['low remaining quota', treeResponse({ a: sha('9'), b: sha('9') }, '3')],
+    ['HTTP 403', new Response(null, { status: 403 })],
+    ['HTTP 429', new Response(null, { status: 429 })],
+  ] as const)('stops checking other repos and skips the notice on %s', async (_, response) => {
     vi.mocked(skillLock.readSkillLock).mockResolvedValue({
       version: 3,
       skills: {
@@ -126,7 +130,7 @@ describe('getUpdateNotice', () => {
     });
     // One request at a time, so the low rate limit is seen before the second repo
     vi.stubEnv('SKILLS_CLONE_CONCURRENCY', '1');
-    fetchMock.mockResolvedValue(treeResponse({ a: sha('9'), b: sha('9') }, '3'));
+    fetchMock.mockResolvedValue(response);
 
     expect(await getUpdateNotice(true)).toBeNull();
     expect(fetchMock).toHaveBeenCalledTimes(1);
