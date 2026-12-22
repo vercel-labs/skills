@@ -722,7 +722,25 @@ describe('Update Cleanup Unit Tests', () => {
       ]);
       vi.mocked(git.getGitTreeHash).mockResolvedValue(treeHash);
       vi.mocked(localLock.computeSkillFolderHash).mockResolvedValue('b'.repeat(64));
-      if (!onDisk) vi.mocked(installer.listInstalledSkills).mockResolvedValue([]);
+      if (!onDisk) {
+        vi.mocked(installer.listInstalledSkills).mockResolvedValue([]);
+        const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+        try {
+          await runUpdate(['-g', '--json'], 'check');
+          expect(JSON.parse(String(log.mock.calls.at(-1)?.[0]))).toEqual([
+            {
+              name: 'skill-a',
+              scope: 'global',
+              source: 'owner/private-repo',
+              status: 'missing',
+              hash: treeHash,
+            },
+          ]);
+        } finally {
+          log.mockRestore();
+          process.exitCode = undefined;
+        }
+      }
 
       await updateGlobalSkills({ yes: true });
 
@@ -897,8 +915,7 @@ describe('Update Cleanup Unit Tests', () => {
           path.includes('skill-c') ? 'new' : 'same'
         );
 
-        // `output` serves this same object as the lock, so the update's writes show in the JSON.
-        const out = await output(lock, () => {
+        const mockTree = () => {
           vi.mocked(blob.fetchRepoTree).mockResolvedValue({
             sha: 'rootsha',
             branch: 'main',
@@ -908,12 +925,37 @@ describe('Update Cleanup Unit Tests', () => {
               sha: name,
             })),
           });
+        };
+
+        const checkOut = await output(lock, () => {
+          mockTree();
+          return runUpdate(['-g', '--json'], 'check');
+        });
+        const checkEntries = JSON.parse(checkOut.slice(checkOut.lastIndexOf('\n[') + 1));
+        const base = { scope: 'global', source: 'owner/repo' };
+        expect(checkEntries).toEqual([
+          { ...base, name: 'skill-a', status: 'up_to_date', hash: 'same' },
+          {
+            ...base,
+            name: 'skill-b',
+            source: 'other/repo',
+            status: 'skipped',
+            hash: null,
+            reason: 'No skill path recorded',
+          },
+          { ...base, name: 'skill-c', status: 'outdated', hash: 'same', latestHash: 'new' },
+        ]);
+        expect(process.exitCode).toBe(1);
+        process.exitCode = undefined;
+
+        // `output` serves this same object as the lock, so the update's writes show in the JSON.
+        const out = await output(lock, () => {
+          mockTree();
           return runUpdate(['-g', '-y', '--json']);
         });
 
         // The JSON array is the last thing printed; progress went to stderr.
         const entries = JSON.parse(out.slice(out.lastIndexOf('\n[') + 1));
-        const base = { scope: 'global', source: 'owner/repo' };
         expect(entries).toEqual([
           { ...base, name: 'skill-a', status: 'up_to_date', hash: 'same' },
           {
@@ -956,7 +998,7 @@ describe('Update Cleanup Unit Tests', () => {
         vi.mocked(blob.getSkillFolderHashFromTree).mockReset();
       });
 
-      it('reports failed skills and non-interactive errors in JSON, and keeps --json off check', async () => {
+      it('reports failed checks and updates in JSON and requires -y only for update', async () => {
         const log = vi.spyOn(console, 'log').mockImplementation(() => {});
         const err = vi.spyOn(console, 'error').mockImplementation(() => {});
         try {
@@ -993,9 +1035,49 @@ describe('Update Cleanup Unit Tests', () => {
           ]);
           expect(process.exitCode).toBe(1);
 
-          await expect(runUpdate(['--json', '-y'], 'check')).rejects.toThrow(
-            'Unknown option: --json'
-          );
+          process.exitCode = undefined;
+          vi.mocked(skillLock.readSkillLock).mockResolvedValue({
+            version: 3,
+            skills: {
+              'skill-a': checked,
+              'skill-b': unchecked,
+              unselected: checked,
+              private: {
+                ...checked,
+                source: 'https://user:secret@example.com/private.git',
+                sourceType: 'git',
+                sourceUrl: 'https://example.com/private.git',
+              },
+            },
+          });
+          await runUpdate(['-g', '--json', 'skill-a', 'skill-b', 'private'], 'check');
+          expect(JSON.parse(String(log.mock.calls.at(-1)?.[0]))).toEqual([
+            {
+              name: 'skill-a',
+              scope: 'global',
+              source: 'owner/repo',
+              status: 'failed',
+              hash: null,
+              error: 'Failed to check skills from owner/repo',
+            },
+            {
+              name: 'skill-b',
+              scope: 'global',
+              source: 'other/repo',
+              status: 'skipped',
+              hash: null,
+              reason: 'No skill path recorded',
+            },
+            {
+              name: 'private',
+              scope: 'global',
+              source: null,
+              status: 'failed',
+              hash: null,
+              error: 'Failed to check skill source',
+            },
+          ]);
+          expect(process.exitCode).toBe(1);
         } finally {
           log.mockRestore();
           err.mockRestore();

@@ -274,6 +274,28 @@ export const commandOutputScenes: readonly PreviewScene[] = [
       }),
   },
   {
+    id: 'commands/list-json',
+    group: 'commands',
+    title: 'skills list --json -a claude-code',
+    description: 'JSON output for a project skill installed in Claude Code.',
+    columns: 100,
+    render: () =>
+      withIsolatedWorkspace(async ({ homeDir, projectDir }) => {
+        createSkill(join(projectDir, '.claude', 'skills', 'demo'), 'demo', 'Demo skill');
+        const raw = await captureConsole(async () => {
+          await runList(['--json', '-a', 'claude-code']);
+        });
+        const rows: { path: string }[] = JSON.parse(raw);
+        for (const row of rows) {
+          row.path = normalizeOutput(row.path, [
+            [projectDir, '~/project'],
+            [homeDir, '~'],
+          ]);
+        }
+        return JSON.stringify(rows, null, 2) + '\n';
+      }),
+  },
+  {
     id: 'commands/list-shared-agent-dir',
     group: 'commands',
     title: 'skills list (Shared Agent Directory)',
