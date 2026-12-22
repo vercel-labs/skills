@@ -1,12 +1,13 @@
 Search skills: demo_
 
-    demo2 acme/skills 99 installs
-    demo3 acme/skills 98 installs
-    demo4 acme/skills 97 installs
-    demo5 acme/skills 96 installs
-    demo6 acme/skills 95 installs
-    demo7 acme/skills 94 installs
-    demo8 acme/skills 93 installs
-  > demo9 acme/skills 92 installs
+    demo2  acme/skills  99 installs
+    demo3  acme/skills  98 installs
+    demo4  acme/skills  97 installs
+    demo5  acme/skills  96 installs
+    demo6  acme/skills  95 installs
+    demo7  acme/skills  94 installs
+    demo8  acme/skills  93 installs
+  ❯ demo9  acme/skills  92 installs
+    ↑ 1 more  ↓ 1 more
 
-up/down navigate | enter select | esc cancel
+↑↓ navigate · enter select · esc cancel

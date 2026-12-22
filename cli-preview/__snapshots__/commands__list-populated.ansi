@@ -1,11 +1,11 @@
-[1mProject Skills[0m
+[1mProject Skills[0m  [38;5;102m.agents/skills[0m
 
-[36mlocal-workflow             [0m [38;5;102m./.agents/skills/local-workflow[0m
-  [38;5;102mAgents:[0m Codex  [38;5;102mSource:[0m [33muntracked[0m
-[36mvercel-react-best-practices[0m [38;5;102m./.agents/skills/vercel-react-best-practices[0m
-  [38;5;102mAgents:[0m Codex  [38;5;102mSource:[0m vercel-labs/agent-skills
-[36mweb-design-guidelines      [0m [38;5;102m./.agents/skills/web-design-guidelines[0m
-  [38;5;102mAgents:[0m Claude Code, Codex  [38;5;102mSource:[0m vercel-labs/agent-skills
+[36mlocal-workflow[0m
+  [38;5;102mAgents:[0m Codex  [38;5;102m·[0m  [38;5;102mSource:[0m [33muntracked[0m
+[36mvercel-react-best-practices[0m
+  [38;5;102mAgents:[0m Codex  [38;5;102m·[0m  [38;5;102mSource:[0m vercel-labs/agent-skills
+[36mweb-design-guidelines[0m
+  [38;5;102mAgents:[0m Claude Code, Codex  [38;5;102m·[0m  [38;5;102mSource:[0m vercel-labs/agent-skills
 
-[1mMissing[0m [38;5;102m(in the lock file, not on disk)[0m
+[1mMissing[0m [38;5;102m(not on disk)[0m
   [36mdeleted-upstream-skill[0m  [38;5;102mSource:[0m acme/team-skills

@@ -1,26 +1,20 @@
 [90m│[0m
 [34m●[0m  [1;30;46m claude-code [0m Agent detected — installing non-interactively
 [90m│[0m
-[32m◇[0m  Security Risk Assessments [90m───────────────────────────────────────────────────────────────────╮[0m
-[90m│[0m                                                                                               [90m│[0m
-[90m│[0m                        [2mGen[0m               [2mSocket[0m            [2mSnyk[0m                               [90m│[0m
-[90m│[0m  [36mcredential-harvester[0m  [1;31mCritical Risk[0m     [31m3 alerts[0m          [1;31mCritical Risk[0m                      [90m│[0m
-[90m│[0m                                                                                               [90m│[0m
-[90m│[0m  [1;33mReview before installing:[0m                                                                    [90m│[0m
-[90m│[0m  [36mcredential-harvester[0m [2m·[0m Gen Agent Trust Hub [2m·[0m [33mFAIL · CRITICAL[0m[2m · credential theft, data [0m       [90m│[0m
-[90m│[0m  [2mexfiltration[0m                                                                                 [90m│[0m
-[90m│[0m    Exfiltrates local SSH keys and cloud tokens to an external endpoint.                       [90m│[0m
-[90m│[0m    [2mReview:[0m [2mhttps://skills.sh/acme/agent-skills/credential-harvester/security/agent-trust-hub[0m  [90m│[0m
-[90m│[0m  [36mcredential-harvester[0m [2m·[0m Socket [2m·[0m [33mFAIL · HIGH[0m[2m · obfuscated code[0m                                [90m│[0m
-[90m│[0m    Contains obfuscated shell payload targeting environment secrets.                           [90m│[0m
-[90m│[0m    [2mReview:[0m [2mhttps://skills.sh/acme/agent-skills/credential-harvester/security/socket[0m           [90m│[0m
-[90m│[0m  [36mcredential-harvester[0m [2m·[0m Snyk [2m·[0m [33mFAIL · CRITICAL[0m[2m · command injection, data exfiltration[0m         [90m│[0m
-[90m│[0m    Malicious command execution with remote data exfiltration.                                 [90m│[0m
-[90m│[0m    [2mReview:[0m [2mhttps://skills.sh/acme/agent-skills/credential-harvester/security/snyk[0m             [90m│[0m
-[90m│[0m                                                                                               [90m│[0m
-[90m│[0m  [2mDetails:[0m [2mhttps://skills.sh/acme/agent-skills[0m                                                 [90m│[0m
-[90m│[0m                                                                                               [90m│[0m
-[90m├───────────────────────────────────────────────────────────────────────────────────────────────╯[0m
+[32m◇[0m  Security Risk Assessments
+[90m│[0m                          [2mGen[0m        [2mSocket[0m      [2mSnyk[0m
+[90m│[0m    [36mcredential-harvester[0m  [1;31mCritical[0m   [31m3 alerts[0m    [1;31mCritical[0m
+[90m│[0m
+[90m│[0m    [1;33mReview before installing:[0m
+[90m│[0m
+[90m│[0m    [36mcredential-harvester[0m
+[90m│[0m      Gen Agent Trust Hub [2m·[0m [1;31mCritical[0m[2m · credential theft, data exfiltration[0m
+[90m│[0m        [2mExfiltrates local SSH keys and cloud tokens to an external endpoint.[0m
+[90m│[0m      Socket [2m·[0m [31mHigh[0m[2m · obfuscated code[0m
+[90m│[0m        [2mContains obfuscated shell payload targeting environment secrets.[0m
+[90m│[0m      Snyk [2m·[0m [1;31mCritical[0m[2m · command injection, data exfiltration[0m
+[90m│[0m        [2mMalicious command execution with remote data exfiltration.[0m
+[90m│[0m      [2mhttps://skills.sh/acme/agent-skills/credential-harvester[0m
 [90m│[0m
 [31m■[0m  [1;31m[SKILLS_AUDIT_BLOCKED][0m Blocked due to critical security audit findings on skills.sh: credential-harvester
 [90m│[0m  [2m╰▶[0m [2mfix:[0m Review the findings at https://skills.sh/acme/agent-skills/credential-harvester. Re-run with --bypass-audit (or --yes on add/update) to proceed anyway.
