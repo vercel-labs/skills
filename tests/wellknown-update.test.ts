@@ -191,10 +191,14 @@ it('restores a missing v0.1 skill without overwriting local edits or leftover fi
   const project = join(root, 'project');
   mkdirSync(project);
   const env = createTestHomeEnvironment(join(root, 'home'));
-  const cli = (...args: string[]) => runCliAsync(args, project, env);
+  const cliJson = async (args: string[], expectedExitCode = 0) => {
+    const { exitCode, stdout, stderr } = await runCliAsync([...args, '--json'], project, env);
+    expect(exitCode, stderr).toBe(expectedExitCode);
+    return JSON.parse(stdout);
+  };
 
   await withWellKnownDemo(async (url) => {
-    const added = await cli('add', url, '-s', 'demo', '-a', 'codex', '-y');
+    const added = await runCliAsync(['add', url, '-s', 'demo', '-a', 'codex', '-y'], project, env);
     expect(added.exitCode, added.stderr).toBe(0);
     const dir = join(project, '.agents', 'skills', 'demo');
     const file = join(dir, 'SKILL.md');
@@ -203,19 +207,13 @@ it('restores a missing v0.1 skill without overwriting local edits or leftover fi
     const mtime = statSync(lock).mtimeMs;
     rmSync(dir, { recursive: true });
 
-    const check = await cli('check', '--json');
-    expect(JSON.parse(check.stdout)).toMatchObject([{ name: 'demo', status: 'missing' }]);
-    expect(check.exitCode).toBe(1);
+    expect(await cliJson(['check'], 1)).toMatchObject([{ name: 'demo', status: 'missing' }]);
     expect(existsSync(dir)).toBe(false);
     expect(statSync(lock).mtimeMs).toBe(mtime);
 
-    const update = await cli('update', '-y', '--json');
-    expect(update.exitCode, update.stderr).toBe(0);
-    expect(JSON.parse(update.stdout)).toMatchObject([{ name: 'demo', status: 'updated' }]);
+    expect(await cliJson(['update', '-y'])).toMatchObject([{ name: 'demo', status: 'updated' }]);
     expect(readFileSync(file, 'utf8')).toBe(original);
-    const current = await cli('check', '--json');
-    expect(current.exitCode, current.stderr).toBe(0);
-    expect(JSON.parse(current.stdout)).toMatchObject([{ status: 'up_to_date' }]);
+    expect(await cliJson(['check'])).toMatchObject([{ status: 'up_to_date' }]);
 
     const mtimeAfterRestore = statSync(lock).mtimeMs;
     const edited = '---\nname: demo\ndescription: [unfinished\n---\nLocal changes\n';
@@ -223,19 +221,13 @@ it('restores a missing v0.1 skill without overwriting local edits or leftover fi
     writeFileSync(file, edited);
     writeFileSync(notes, 'Keep me');
 
-    const modified = await cli('check', '--json');
-    expect(modified.exitCode).toBe(1);
-    expect(JSON.parse(modified.stdout)).toMatchObject([{ status: 'modified', modified: true }]);
-    const unchanged = await cli('update', '-y', '--json');
-    expect(unchanged.exitCode, unchanged.stderr).toBe(0);
-    expect(JSON.parse(unchanged.stdout)).toMatchObject([{ status: 'up_to_date' }]);
+    expect(await cliJson(['check'], 1)).toMatchObject([{ status: 'modified', modified: true }]);
+    expect(await cliJson(['update', '-y'])).toMatchObject([{ status: 'up_to_date' }]);
     expect(readFileSync(file, 'utf8')).toBe(edited);
     expect(readFileSync(notes, 'utf8')).toBe('Keep me');
 
     rmSync(file);
-    const conflict = await cli('update', '-y', '--json');
-    expect(conflict.exitCode, conflict.stderr).toBe(0);
-    expect(JSON.parse(conflict.stdout)).toMatchObject([
+    expect(await cliJson(['update', '-y'])).toMatchObject([
       { name: 'demo', status: 'skipped', reason: expect.stringContaining('not empty') },
     ]);
     expect(readFileSync(notes, 'utf8')).toBe('Keep me');
@@ -243,8 +235,7 @@ it('restores a missing v0.1 skill without overwriting local edits or leftover fi
     expect(statSync(lock).mtimeMs).toBe(mtimeAfterRestore);
 
     rmSync(notes);
-    const restored = await cli('update', '-y', '--json');
-    expect(restored.exitCode, restored.stderr).toBe(0);
+    expect(await cliJson(['update', '-y'])).toMatchObject([{ status: 'updated' }]);
     expect(readFileSync(file, 'utf8')).toBe(original);
   });
 });
