@@ -248,6 +248,9 @@ export declare const diagnostics: Omit<import("nostics").Diagnostics<{
       sshUrl?: string;
       host: string;
     }) => string;
+    readonly fix: (p: {
+      url: string;
+    }) => string;
   };
   readonly SKILLS_GIT_SAML_SSO_BLOCKED: {
     readonly why: (p: {
@@ -260,6 +263,9 @@ export declare const diagnostics: Omit<import("nostics").Diagnostics<{
     readonly why: (p: {
       url: string;
       detail: string;
+    }) => string;
+    readonly fix: (p: {
+      url: string;
     }) => string;
   };
 }, readonly import("nostics").AnyDiagnosticReporter[], import("nostics").InferCodesData>, "is"> & Omit<import("nostics").Diagnostics<{

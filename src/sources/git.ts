@@ -684,7 +684,7 @@ async function tryGhClone(repo: GitHubRepoInfo, tempDir: string, ref?: string): 
 }
 
 function authError(url: string, repo: GitHubRepoInfo | null, message: string, cause: unknown) {
-  const host = repo?.sshUrl.match(/^git@([^:]+):/)?.[1] || 'github.com';
+  const host = repo?.sshUrl.match(/^git@([^:]+):/)?.[1] || gitRemoteHost(url) || 'github.com';
   if (repo && isGitHubSsoAuthError(message)) {
     return diagnostics.SKILLS_GIT_SAML_SSO_BLOCKED({ url, sshUrl: repo.sshUrl, host, cause });
   }
