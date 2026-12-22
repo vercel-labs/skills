@@ -2,6 +2,7 @@ import * as readline from 'readline';
 import { stripVTControlCharacters } from 'node:util';
 import { Writable } from 'stream';
 import { pc } from './color.ts';
+import { formatList } from './format.ts';
 
 const silentOutput = new Writable({
   write(_chunk, _encoding, callback) {
@@ -46,13 +47,14 @@ export type SearchEntry<T> =
   | { type: 'item'; item: SearchItem<T> }
   | { type: 'group'; group: string; items: SearchItem<T>[]; collapsed: boolean };
 
-const S_STEP_ACTIVE = pc.green('◆');
+const S_STEP_ACTIVE = pc.cyan('◆');
 const S_STEP_CANCEL = pc.red('■');
 const S_STEP_SUBMIT = pc.green('◇');
 const S_RADIO_ACTIVE = pc.green('●');
 const S_RADIO_INACTIVE = pc.dim('○');
-const S_BULLET = pc.green('•');
 const S_BAR = pc.dim('│');
+const S_BAR_ACTIVE = pc.cyan('│');
+const S_BAR_END_ACTIVE = pc.cyan('└');
 const S_BAR_H = pc.dim('─');
 
 export const cancelSymbol = Symbol('cancel');
@@ -303,10 +305,31 @@ export async function searchMultiselect<T>(
     let cursor = 0;
     const selected = new Set<T>(initialSelected);
     const collapsedGroups = new Set<string>();
+    let validationError: string | null = null;
     let lastRenderHeight = 0;
 
     const lockedValues = lockedSection ? lockedSection.items.map((i) => i.value) : [];
     const uniqueItems = distinctItems(items);
+
+    const formatSelectionSummary = (maxExtra: number): string => {
+      const extraLabels = uniqueItems
+        .filter((item) => selected.has(item.value))
+        .map((item) => item.label);
+      if (lockedSection && lockedSection.items.length > 0) {
+        const lockedTotal = lockedSection.items.length + (lockedSection.hiddenCount ?? 0);
+        const lockedLabel =
+          lockedSection.hiddenCount && lockedSection.hiddenCount > 0
+            ? `${lockedSection.title.replace(/\s*\([^)]*\)\s*$/, '')} (${lockedTotal})`
+            : formatList(
+                lockedSection.items.map((i) => i.label),
+                3
+              );
+        return extraLabels.length > 0
+          ? `${lockedLabel} + ${formatList(extraLabels, maxExtra)}`
+          : lockedLabel;
+      }
+      return formatList(extraLabels, maxExtra);
+    };
 
     const getFiltered = (): SearchItem<T>[] => filterSearchItems(items, query);
 
@@ -325,37 +348,42 @@ export async function searchMultiselect<T>(
       const entryCursor = cursor - (hasSelectAll ? 1 : 0);
 
       const icon =
-        state === 'active' ? S_STEP_ACTIVE : state === 'cancel' ? S_STEP_CANCEL : S_STEP_SUBMIT;
+        state === 'active'
+          ? validationError
+            ? pc.yellow('▲')
+            : S_STEP_ACTIVE
+          : state === 'cancel'
+            ? S_STEP_CANCEL
+            : S_STEP_SUBMIT;
+      const activeBar = validationError ? pc.yellow('│') : S_BAR_ACTIVE;
+      const activeEnd = validationError ? pc.yellow('└') : S_BAR_END_ACTIVE;
       lines.push(`${icon}  ${pc.bold(message)}`);
 
       if (state === 'active') {
         if (lockedSection && lockedSection.items.length > 0) {
-          lines.push(`${S_BAR}`);
-          const lockedTitle = `${pc.bold(lockedSection.title)} ${pc.dim('── always included')}`;
-          lines.push(`${S_BAR}  ${S_BAR_H}${S_BAR_H} ${lockedTitle} ${S_BAR_H.repeat(12)}`);
-          for (const item of lockedSection.items) {
-            lines.push(`${S_BAR}    ${S_BULLET} ${pc.bold(item.label)}`);
-          }
-          if (lockedSection.hiddenCount && lockedSection.hiddenCount > 0) {
-            lines.push(`${S_BAR}    ${pc.dim(`…and ${lockedSection.hiddenCount} more`)}`);
-          }
-          lines.push(`${S_BAR}`);
+          const lockedLabels = lockedSection.items.map((i) => i.label);
+          const lockedList =
+            lockedSection.hiddenCount && lockedSection.hiddenCount > 0
+              ? `${lockedLabels.join(', ')} +${lockedSection.hiddenCount} more`
+              : formatList(lockedLabels, 4);
           lines.push(
-            `${S_BAR}  ${S_BAR_H}${S_BAR_H} ${pc.bold('Additional agents')} ${S_BAR_H.repeat(29)}`
+            `${activeBar}  ${S_RADIO_ACTIVE} ${pc.bold(lockedSection.title)} ${pc.dim('· always included')}`
           );
+          lines.push(`${activeBar}    ${pc.dim(lockedList)}`);
+          lines.push(`${activeBar}`);
         }
 
         if (searchable) {
-          const searchLine = `${S_BAR}  ${pc.dim('Search:')} ${query}${pc.inverse(' ')}`;
+          const searchLine = `${activeBar}  ${pc.dim('Search:')} ${query}${pc.inverse(' ')}`;
           lines.push(searchLine);
           lines.push(
-            `${S_BAR}  ${pc.dim(
+            `${activeBar}  ${pc.dim(
               canCollapse()
-                ? '↑↓ move, ←→ collapse/expand, space select, ctrl+a select all, enter confirm'
-                : '↑↓ move, space select, ctrl+a select all, enter confirm'
+                ? '↑↓ move · ←→ collapse/expand · space select · ctrl+a all · enter confirm'
+                : '↑↓ move · space select · ctrl+a all · enter confirm'
             )}`
           );
-          lines.push(`${S_BAR}`);
+          lines.push(`${activeBar}`);
         }
 
         if (hasSelectAll) {
@@ -371,9 +399,9 @@ export async function searchMultiselect<T>(
           const prefix = isCursor ? pc.cyan('❯') : ' ';
           const label = isCursor ? pc.underline(pc.bold('Select All')) : pc.bold('Select All');
           lines.push(
-            `${S_BAR} ${prefix} ${radio} ${label} ${pc.dim(`(${selectedCount}/${uniqueItems.length})`)}`
+            `${activeBar} ${prefix} ${radio} ${label} ${pc.dim(`(${selectedCount}/${uniqueItems.length})`)}`
           );
-          lines.push(`${S_BAR}   ${S_BAR_H.repeat(36)}`);
+          lines.push(`${activeBar}   ${S_BAR_H.repeat(36)}`);
         }
 
         const columns =
@@ -394,37 +422,35 @@ export async function searchMultiselect<T>(
                   ? `Select all ${entry.items.length} skills in ${entry.group}.`
                   : entry?.item.detail;
             const detailWidth = Math.max(1, columns - 5);
-            footerLines.push(`${S_BAR}`);
-            footerLines.push(`${S_BAR}  ${pc.dim('Description')}`);
+            footerLines.push(`${activeBar}`);
+            footerLines.push(`${activeBar}  ${pc.dim('Description')}`);
             for (const line of formatDetailLines(detail, detailWidth, detailLines)) {
-              footerLines.push(`${S_BAR}  ${pc.dim(line)}`);
+              footerLines.push(`${activeBar}  ${pc.dim(line)}`);
             }
           }
 
           if (includeSelectedSummary) {
-            footerLines.push(`${S_BAR}`);
-            const allSelectedLabels = [
-              ...(lockedSection ? lockedSection.items.map((i) => i.label) : []),
-              ...uniqueItems.filter((item) => selected.has(item.value)).map((item) => item.label),
-            ];
-            if (allSelectedLabels.length === 0) {
-              footerLines.push(`${S_BAR}  ${pc.dim('Selected: (none)')}`);
+            footerLines.push(`${activeBar}`);
+            const summary = formatSelectionSummary(3);
+            if (!summary) {
+              footerLines.push(`${activeBar}  ${pc.dim('Selected: (none)')}`);
             } else {
-              const summary =
-                allSelectedLabels.length <= 3
-                  ? allSelectedLabels.join(', ')
-                  : `${allSelectedLabels.slice(0, 3).join(', ')} +${allSelectedLabels.length - 3} more`;
-              footerLines.push(`${S_BAR}  ${pc.green('Selected:')} ${summary}`);
+              footerLines.push(`${activeBar}  ${pc.green('Selected:')} ${summary}`);
             }
           }
 
           if (!searchable) {
-            footerLines.push(`${S_BAR}`);
+            footerLines.push(`${activeBar}`);
             footerLines.push(
-              `${S_BAR}  ${pc.dim('↑↓ move, ←→ collapse/expand, space select, enter confirm')}`
+              `${activeBar}  ${pc.dim('↑↓ move · ←→ collapse/expand · space select · enter confirm')}`
             );
           }
-          footerLines.push(`${pc.dim('└')}`);
+
+          if (validationError) {
+            footerLines.push(`${activeEnd}  ${pc.yellow(validationError)}`);
+          } else {
+            footerLines.push(`${activeEnd}`);
+          }
           return footerLines;
         };
 
@@ -435,7 +461,7 @@ export async function searchMultiselect<T>(
             const emptyMessage = lockedMatches?.length
               ? `Already included: ${lockedMatches.map((item) => item.label).join(', ')}`
               : 'No matches found';
-            return [`${S_BAR}  ${pc.dim(emptyMessage)}`];
+            return [`${activeBar}  ${pc.dim(emptyMessage)}`];
           }
 
           const itemLines: string[] = [];
@@ -462,7 +488,7 @@ export async function searchMultiselect<T>(
               const label = isCursor ? pc.underline(pc.bold(entry.group)) : pc.bold(entry.group);
               const prefix = isCursor ? pc.cyan('❯') : ' ';
               const disclosure = pc.dim(entry.collapsed ? '▸' : '▾');
-              itemLines.push(`${S_BAR} ${prefix} ${disclosure} ${radio} ${label}`);
+              itemLines.push(`${activeBar} ${prefix} ${disclosure} ${radio} ${label}`);
               continue;
             }
 
@@ -477,7 +503,7 @@ export async function searchMultiselect<T>(
               selectGroups && item.group ? filtered.filter((i) => i.group === item.group) : [];
             const isLastInGroup = groupItems.at(-1) === item;
             const tree = groupItems.length > 0 ? `${pc.dim(isLastInGroup ? '└─' : '├─')} ` : '';
-            itemLines.push(`${S_BAR} ${prefix} ${tree}${radio} ${label}${hint}`);
+            itemLines.push(`${activeBar} ${prefix} ${tree}${radio} ${label}${hint}`);
           }
 
           const hiddenBefore = visibleStart;
@@ -486,7 +512,7 @@ export async function searchMultiselect<T>(
             const parts: string[] = [];
             if (hiddenBefore > 0) parts.push(`↑ ${hiddenBefore} more`);
             if (hiddenAfter > 0) parts.push(`↓ ${hiddenAfter} more`);
-            itemLines.push(`${S_BAR}  ${pc.dim(parts.join('  '))}`);
+            itemLines.push(`${activeBar}  ${pc.dim(parts.join('  '))}`);
           }
 
           return itemLines;
@@ -533,11 +559,7 @@ export async function searchMultiselect<T>(
 
         lines.push(...fitted.itemLines, ...fitted.footerLines);
       } else if (state === 'submit') {
-        const allSelectedLabels = [
-          ...(lockedSection ? lockedSection.items.map((i) => i.label) : []),
-          ...uniqueItems.filter((item) => selected.has(item.value)).map((item) => item.label),
-        ];
-        lines.push(`${S_BAR}  ${pc.dim(allSelectedLabels.join(', '))}`);
+        lines.push(`${S_BAR}  ${pc.dim(formatSelectionSummary(5))}`);
       } else if (state === 'cancel') {
         lines.push(`${S_BAR}  ${pc.strikethrough(pc.dim('Cancelled'))}`);
       }
@@ -563,8 +585,11 @@ export async function searchMultiselect<T>(
     const submit = (): void => {
       if (settled) return;
       if (required && selected.size === 0 && lockedValues.length === 0) {
+        validationError = 'Select at least one option';
+        render();
         return;
       }
+      validationError = null;
       settled = true;
       render('submit');
       cleanup();
@@ -600,6 +625,8 @@ export async function searchMultiselect<T>(
         submit();
         return;
       }
+
+      validationError = null;
 
       if (key.name === 'escape' || (key.ctrl && key.name === 'c')) {
         cancel();

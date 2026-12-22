@@ -21,6 +21,10 @@ export function formatList(items: string[], maxShow: number = 5): string {
   return `${items.slice(0, maxShow).join(', ')} +${items.length - maxShow} more`;
 }
 
+export function pluralize(count: number, singular: string, plural = `${singular}s`): string {
+  return `${count} ${count === 1 ? singular : plural}`;
+}
+
 /** Title-case plugin header name with terminal escapes stripped. */
 export function kebabToTitle(name: string): string {
   return sanitizeMetadata(name)
