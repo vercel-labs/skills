@@ -326,11 +326,12 @@ npx skills install
 
 To mix authored skills with installed ones in `.agents/skills/`, add external skills with `skills add <owner/repo> --gitignore` so Git ignores only the installed copies. Commit your authored skills, `.gitignore`, and `skills-lock.json`, then run `skills install` after cloning to restore the ignored skills.
 
-Restore never prompts. Target agent precedence: `--agent` > last `skills add` selection > detected agents > `.agents/skills/` only. Entries with `installMode: "copy"` copy into each agent directory instead of linking.
+Restore never prompts. Target agent precedence: `--agent` > last `skills add` selection > detected agents > `.agents/skills/` only. Entries with `installMode: "copy"` copy into each agent directory instead of linking. Pass `--copy` to copy every skill whatever its entry says: links to `.agents/skills/` become copies, and restored entries record `installMode: "copy"` so `skills update` refreshes those copies. A frozen lock is not changed, and npm entries never record a mode, so pass `--copy` again on the next run.
 
 | Option | Description |
 | --- | --- |
 | `-a, --agent <agents...>` | Link to named agents (use `'*'` for all) |
+| `--copy` | Copy into agent directories instead of linking, overriding the locked mode |
 | `--dry-run` | Show restore plan without installing |
 | `--frozen-lockfile` | Fail instead of modifying `skills-lock.json` (default in CI) |
 | `--no-frozen-lockfile` | Allow `skills-lock.json` updates in CI |

@@ -3,6 +3,7 @@ import {
   lstatSync,
   mkdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -189,6 +190,105 @@ describe('install', () => {
       expect(result.exitCode).toBe(0);
       expect(result.stdout).toContain('1 skill already installed');
       expect(linkOf('.claude').isSymbolicLink()).toBe(true);
+    });
+
+    describe('with --copy', () => {
+      const lockPath = () => join(testDir, 'skills-lock.json');
+      const lockedMode = () =>
+        JSON.parse(readFileSync(lockPath(), 'utf-8')).skills.alpha.installMode;
+      const copy = (...args: string[]) => restore(['--copy', '-a', 'claude-code', ...args]);
+
+      it('copies restored skills and records the mode in the lock', () => {
+        const result = copy();
+
+        expect(result.exitCode).toBe(0);
+        expect(result.stdout).toContain('Copying to Claude Code');
+        expect(linkOf('.claude').isDirectory()).toBe(true);
+        expect(installed('alpha')).toBe(true);
+        expect(lockedMode()).toBe('copy');
+      });
+
+      it('replaces links of already installed skills with copies', () => {
+        expect(restore(['-a', 'claude-code']).exitCode).toBe(0);
+        expect(linkOf('.claude').isSymbolicLink()).toBe(true);
+        expect(lockedMode()).toBeUndefined();
+
+        const result = copy();
+
+        expect(result.exitCode).toBe(0);
+        expect(result.stdout).toContain('1 skill already installed');
+        expect(linkOf('.claude').isDirectory()).toBe(true);
+        expect(existsSync(join(testDir, '.claude', 'skills', 'alpha', 'SKILL.md'))).toBe(true);
+        expect(installed('alpha')).toBe(true);
+        expect(lockedMode()).toBe('copy');
+      });
+
+      it('leaves a frozen lock untouched', () => {
+        expect(restore(['-a', 'claude-code']).exitCode).toBe(0);
+        const before = readFileSync(lockPath(), 'utf-8');
+
+        for (const args of [[], ['--force']]) {
+          rmSync(join(testDir, '.claude'), { recursive: true, force: true });
+          expect(copy('--frozen-lockfile', ...args).exitCode).toBe(0);
+          expect(linkOf('.claude').isDirectory()).toBe(true);
+          expect(readFileSync(lockPath(), 'utf-8')).toBe(before);
+        }
+      });
+
+      it('changes nothing with --dry-run', () => {
+        expect(restore(['-a', 'claude-code']).exitCode).toBe(0);
+        const before = readFileSync(lockPath(), 'utf-8');
+
+        expect(copy('--dry-run').stdout).toContain('Would copy to Claude Code');
+        expect(copy('--dry-run', '--force').stdout).toContain('(copy)');
+        expect(linkOf('.claude').isSymbolicLink()).toBe(true);
+        expect(readFileSync(lockPath(), 'utf-8')).toBe(before);
+      });
+
+      it('keeps links that do not point at the shared copy', () => {
+        expect(restore().exitCode).toBe(0);
+        writeSkill(join(testDir, 'own', 'alpha'), 'alpha');
+        mkdirSync(join(testDir, '.claude', 'skills'), { recursive: true });
+        symlinkSync(join(testDir, 'own', 'alpha'), join(testDir, '.claude', 'skills', 'alpha'));
+
+        expect(copy().exitCode).toBe(0);
+        expect(linkOf('.claude').isSymbolicLink()).toBe(true);
+      });
+
+      it('keeps the shared copy when the agent directory links to it', () => {
+        expect(restore().exitCode).toBe(0);
+        const shared = join(testDir, '.agents', 'skills', 'alpha');
+        renameSync(shared, join(testDir, 'authored'));
+        symlinkSync(join(testDir, 'authored'), shared);
+        mkdirSync(join(testDir, '.claude'), { recursive: true });
+        symlinkSync(join(testDir, '.agents', 'skills'), join(testDir, '.claude', 'skills'));
+
+        expect(copy().exitCode).toBe(0);
+        expect(linkOf('.agents').isSymbolicLink()).toBe(true);
+        expect(installed('alpha')).toBe(true);
+      });
+
+      it('copies node_modules skills through sync', () => {
+        const packageDir = join(testDir, 'node_modules', 'my-lib');
+        writeSkill(join(packageDir, 'skills', 'alpha'), 'alpha');
+        writeFileSync(
+          join(packageDir, 'package.json'),
+          JSON.stringify({ name: 'my-lib', version: '1.0.0' })
+        );
+        writeFileSync(
+          join(testDir, 'package.json'),
+          JSON.stringify({ dependencies: { 'my-lib': '1.0.0' } })
+        );
+        const entry = { source: 'my-lib', sourceType: 'node_modules', computedHash: 'x' };
+        writeFileSync(lockPath(), JSON.stringify({ version: 2, skills: { alpha: entry } }));
+
+        expect(restore(['-a', 'claude-code']).exitCode).toBe(0);
+        expect(linkOf('.claude').isSymbolicLink()).toBe(true);
+
+        expect(copy().exitCode).toBe(0);
+        expect(linkOf('.claude').isDirectory()).toBe(true);
+        expect(linkOf('.agents').isDirectory()).toBe(true);
+      });
     });
   });
 

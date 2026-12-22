@@ -1,4 +1,5 @@
 import { existsSync } from 'fs';
+import { lstat, realpath } from 'fs/promises';
 import * as p from '@clack/prompts';
 import { pc } from '../ui/color.ts';
 import { isInClackFlow, withClackWarnings } from '../ui/prompts.ts';
@@ -32,7 +33,12 @@ import { parseSource } from '../sources/parser.ts';
 import { filterSkills } from '../skills/discovery.ts';
 import { sanitizeMetadata } from '../skills/sanitize.ts';
 import { isCI } from '../utils/ci.ts';
-import { getCanonicalPath, getInstallPath, installSkillForAgent } from '../agents/installer.ts';
+import {
+  getCanonicalPath,
+  getInstallPath,
+  installSkillForAgent,
+  resolveParentSymlinks,
+} from '../agents/installer.ts';
 import { getLastSelectedAgents } from '../lock/global.ts';
 import { isAgentAllowed } from '../api/config.ts';
 import type { AgentsConfig, SkillsConfig } from '../api/types.ts';
@@ -48,6 +54,7 @@ function formatSkillCount(count: number): string {
 
 export interface InstallFromLockOptions {
   agent?: string[];
+  copy?: boolean;
   dryRun?: boolean;
   frozenLockfile?: boolean;
   force?: boolean;
@@ -145,6 +152,7 @@ function selectLockedSkills(
 
 const INSTALL_OPTIONS = {
   agent: { type: 'list', short: 'a', value: 'an agent name' },
+  copy: { type: 'boolean' },
   'dry-run': { type: 'boolean' },
   'frozen-lockfile': { type: 'boolean' },
   'no-frozen-lockfile': { type: 'boolean' },
@@ -195,6 +203,7 @@ export function parseInstallOptions(args: string[]): { options: InstallFromLockO
   const { values } = verifyCliArgs(args, INSTALL_OPTIONS);
   const options: InstallFromLockOptions = {};
   if (values.agent) options.agent = values.agent;
+  if (values.copy) options.copy = true;
   if (values['dry-run']) options.dryRun = true;
   if (values['frozen-lockfile']) options.frozenLockfile = true;
   if (values['no-frozen-lockfile']) options.frozenLockfile = false;
@@ -218,6 +227,7 @@ export async function runInstallFromLock(
   const frozen = installOptions.frozenLockfile ?? isCI();
   const dryRun = Boolean(installOptions.dryRun);
   const force = Boolean(installOptions.force);
+  const forceCopy = Boolean(installOptions.copy);
 
   const lock = await readLocalLock(cwd, { persistMigration: !frozen && !dryRun });
   const skillEntries = Object.entries(lock.skills);
@@ -271,7 +281,7 @@ export async function runInstallFromLock(
     // Fetch downloads by URL as-is; group Git sources by repository at their locked commit/ref.
     const download = entry.sourceType === 'download';
     const wellKnown = entry.sourceType === 'well-known';
-    const copy = entry.installMode === 'copy';
+    const copy = forceCopy || entry.installMode === 'copy';
     const pinned = !download && Boolean(entry.commit);
     let installSource: string | null;
     if (download) {
@@ -344,9 +354,11 @@ export async function runInstallFromLock(
 
   if (linkedAgents.length > 0 && (remoteCount > 0 || alreadyInstalled.length > 0)) {
     const agentNames = linkedAgents.map((agent) => agents[agent].displayName).join(', ');
-    p.log.info(`${dryRun ? 'Would link' : 'Linking'} to ${agentNames}`);
+    const [planned, active] = forceCopy ? ['Would copy', 'Copying'] : ['Would link', 'Linking'];
+    p.log.info(`${dryRun ? planned : active} to ${agentNames}`);
   }
 
+  const pendingLockUpdates: Array<{ name: string; entry: LocalSkillLockEntry }> = [];
   if (dryRun) {
     for (const { source, copy, skills } of sourceGroups.values()) {
       p.log.message(
@@ -355,7 +367,12 @@ export async function runInstallFromLock(
     }
     sourceGroups.clear();
   } else {
-    await linkInstalledSkills(alreadyInstalled, lock, linkedAgents, cwd);
+    const placed = await linkInstalledSkills(alreadyInstalled, lock, linkedAgents, cwd, forceCopy);
+    if (forceCopy) {
+      for (const name of placed) {
+        pendingLockUpdates.push({ name, entry: { ...lock.skills[name]!, installMode: 'copy' } });
+      }
+    }
   }
 
   const requests = [...sourceGroups.values()].map((group) => {
@@ -374,7 +391,6 @@ export async function runInstallFromLock(
 
   const fetched = await fetchSources(requests);
   let restoredCount = 0;
-  const pendingLockUpdates: Array<{ name: string; entry: LocalSkillLockEntry }> = [];
 
   for (const [index, { group }] of requests.entries()) {
     const fetchedSource = fetched[index]!;
@@ -472,6 +488,7 @@ export async function runInstallFromLock(
         frozenLockfile: frozen,
         yes: true,
         agent: targetAgents,
+        copy: forceCopy,
         ...(config && { config }),
       });
     } catch (error) {
@@ -494,19 +511,37 @@ export async function runInstallFromLock(
   }
 }
 
-/** Add missing agent symlinks/copies for already-installed skills without touching existing agent dirs. */
+async function linksToSharedCopy(installPath: string, sharedPath: string): Promise<boolean> {
+  const stats = await lstat(installPath).catch(() => undefined);
+  if (!stats?.isSymbolicLink()) return false;
+  const [installLocation, sharedLocation, installTarget, sharedTarget] = await Promise.all([
+    resolveParentSymlinks(installPath),
+    resolveParentSymlinks(sharedPath),
+    realpath(installPath),
+    realpath(sharedPath),
+  ]);
+  return installLocation !== sharedLocation && installTarget === sharedTarget;
+}
+
+/** Add missing agent symlinks/copies for already-installed skills. */
 async function linkInstalledSkills(
   skillNames: string[],
   lock: Awaited<ReturnType<typeof readLocalLock>>,
   targetAgents: AgentType[],
-  cwd: string
-): Promise<void> {
+  cwd: string,
+  forceCopy: boolean
+): Promise<string[]> {
+  const placed: string[] = [];
   for (const name of skillNames) {
     const path = getCanonicalPath(name, { cwd });
-    const mode = lock.skills[name]?.installMode === 'copy' ? 'copy' : 'symlink';
+    const mode = forceCopy || lock.skills[name]?.installMode === 'copy' ? 'copy' : 'symlink';
+    let complete = true;
     const { targets } = projectPlacement(targetAgents, mode, lock.skills[name]?.subagents);
     for (const { agent, subagent } of targets) {
-      if (existsSync(getInstallPath(name, agent, { cwd, subagent }))) continue;
+      const installPath = getInstallPath(name, agent, { cwd, subagent });
+      if (existsSync(installPath) && !(forceCopy && (await linksToSharedCopy(installPath, path)))) {
+        continue;
+      }
       const result = await installSkillForAgent({ name, description: '', path }, agent, {
         cwd,
         subagent,
@@ -518,7 +553,10 @@ async function linkInstalledSkills(
           `Failed to link ${pc.cyan(sanitizeMetadata(name))} to ${agents[agent].displayName}: ${result.error}`
         );
         process.exitCode = 1;
+        complete = false;
       }
     }
+    if (complete) placed.push(name);
   }
+  return placed;
 }
