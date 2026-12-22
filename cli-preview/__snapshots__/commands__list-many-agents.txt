@@ -1,9 +1,6 @@
-Project Skills
+Project Skills  ./.agents/skills
 
-vercel-react-best-practices  ./.agents/skills/vercel-react-best-practices
-  Agents: Claude Code, Codex, Continue, Cursor +5 more
-  Source: vercel-labs/agent-skills
-
-web-design-guidelines        ./.agents/skills/web-design-guidelines
-  Agents: Claude Code, Codex, Continue, Cursor +5 more
-  Source: vercel-labs/agent-skills  modified (differs from the lock)
+vercel-react-best-practices
+  Agents: Claude Code, Codex, Continue +6 more  ·  Source: vercel-labs/agent-skills
+web-design-guidelines  modified
+  Agents: Claude Code, Codex, Continue +6 more  ·  Source: vercel-labs/agent-skills

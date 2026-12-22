@@ -1,17 +1,12 @@
-
 │
-◇  Installation Summary ─────────────────────────────────────────────────────╮
-│                                                                            │
-│  Vercel Web                                                                │
-│    ./.agents/skills/vercel-react-best-practices                            │
-│    ./.agents/skills/web-design-guidelines                                  │
-│    ./.agents/skills/composition-patterns                                   │
-│                                                                            │
-│  General                                                                   │
-│    ./.agents/skills/release-notes                                          │
-│                                                                            │
-│  Targets                                                                   │
-│    universal: Codex, Cursor, OpenCode, Gemini CLI, GitHub Copilot +5 more  │
-│    symlink → Claude Code, Continue, Trae                                   │
-│                                                                            │
-├────────────────────────────────────────────────────────────────────────────╯
+◇  Installation Summary  ./.agents/skills
+│    Vercel Web
+│      vercel-react-best-practices
+│      web-design-guidelines
+│      composition-patterns
+│
+│    General
+│      release-notes
+│
+│    universal (10): Codex, Cursor, OpenCode +7 more
+│    symlink: Claude Code, Continue, Trae

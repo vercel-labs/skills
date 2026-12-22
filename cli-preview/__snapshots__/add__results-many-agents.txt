@@ -1,16 +1,11 @@
 │
-◇  Installed 4 skills ───────────────────────────────────────────────────────╮
-│                                                                            │
-│  ✓ ./.agents/skills/vercel-react-best-practices                            │
-│  ✓ ./.agents/skills/web-design-guidelines                                  │
-│  ✓ ./.agents/skills/composition-patterns                                   │
-│  ✓ ./.agents/skills/release-notes                                          │
-│                                                                            │
-│  Targets                                                                   │
-│    universal: Codex, Cursor, OpenCode, Gemini CLI, GitHub Copilot +5 more  │
-│    symlinked: Claude Code, Continue, Trae                                  │
-│                                                                            │
-├────────────────────────────────────────────────────────────────────────────╯
-
+◆  Installed 4 skills  ./.agents/skills
+│    ✓ vercel-react-best-practices
+│    ✓ web-design-guidelines
+│    ✓ composition-patterns
+│    ✓ release-notes
 │
-└  Done!  Review skills before use; they run with full agent permissions.
+│    universal (10): Codex, Cursor, OpenCode +7 more
+│    symlinked: Claude Code, Continue, Trae
+│
+└  Done! Review skills before use; they run with full agent permissions.

@@ -3,9 +3,7 @@
 [33m▲[0m  [1;31m[SKILLS_AUDIT_FLAGGED][0m Security audits on skills.sh flag agent-browser: Snyk: medium risk
 [90m│[0m  [2m╰▶[0m [2mfix:[0m Review the findings before an agent uses it: https://skills.sh/vercel-labs/agent-browser/agent-browser
 [90m│[0m
-[90m│[0m  [36magent-browser[0m [2m·[0m Snyk [2m·[0m [33mWARN · MEDIUM[0m
-[90m│[0m    Risk: MEDIUM · 2 issues
-[90m│[0m    [2mReview:[0m [2mhttps://skills.sh/vercel-labs/agent-browser/agent-browser/security/snyk[0m
+[90m│[0m  Snyk [2m·[0m [2m2 issues[0m
 [90m│[0m
 [36m◆[0m  Install the update for agent-browser anyway?
 [36m│[0m  [2m○[0m [2mYes[0m [2m/[0m [32m●[0m No
