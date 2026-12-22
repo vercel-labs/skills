@@ -26,6 +26,7 @@
 | Jazz | `jazz` | `.jazz/skills/` | `~/.agents/skills/` |
 | Kode | `kode` | `.kode/skills/` | `~/.kode/skills/` |
 | Lingma | `lingma` | `.lingma/skills/` | `~/.lingma/skills/` |
+| Minara | `minara` | `.minara/skills/` | `~/.minara/skills/` |
 | Moxby | `moxby` | `.moxby/skills/` | `~/.moxby/skills/` |
 | Ona | `ona` | `.agents/skills/` | `~/.ona/skills/` |
 | Replit, PromptScript | `replit`, `promptscript` | `.agents/skills/` | N/A (project-only) |

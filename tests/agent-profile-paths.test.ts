@@ -17,6 +17,12 @@ const cases = [
     envKey: 'OPENCLAW_STATE_DIR',
   },
   {
+    agent: 'minara',
+    defaultDir: '.minara',
+    profileDir: 'work/minara',
+    envKey: 'MINARA_DATA_DIR',
+  },
+  {
     agent: 'hermes-agent',
     defaultDir: isWin ? 'AppData/Local/hermes' : '.hermes',
     profileDir: isWin ? 'AppData/Local/hermes-work' : '.hermes-work',

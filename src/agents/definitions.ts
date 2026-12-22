@@ -618,6 +618,13 @@ const AGENT_SPECS: Record<AgentType, AgentSpec> = {
     showInUniversalPrompt: false,
     detect: '.mcpjam',
   },
+  minara: {
+    displayName: 'Minara',
+    skillsDir: '.minara/skills',
+    globalSkillsDir: ({ home }) => join(envHome('MINARA_DATA_DIR', '.minara', home), 'skills'),
+    ownsCanonicalDir: true,
+    detect: ({ home }) => existsSync(envHome('MINARA_DATA_DIR', '.minara', home)),
+  },
   'minimax-code': {
     displayName: 'MiniMax Code',
     skillsDir: '.agents/skills',

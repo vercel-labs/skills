@@ -69,6 +69,7 @@ metadata:
 - `.jazz/skills/`
 - `.kode/skills/`
 - `.lingma/skills/`
+- `.minara/skills/`
 - `.moxby/skills/`
 - `.terramind/skills/`
 - `.tinycloud/skills/`
