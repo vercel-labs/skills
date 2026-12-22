@@ -155,6 +155,18 @@ describe('skill discovery', () => {
     ]);
   });
 
+  it('only hides nested skills under the exact ancestor directory in a Git tree', () => {
+    const tree = makeTree([
+      'skills/Build/Skill.md',
+      'skills/Build/example/SKILL.md',
+      'skills/build/check/SKILL.md',
+    ]);
+    expect(findSkillMdPaths(tree)).toEqual([
+      'skills/Build/Skill.md',
+      'skills/build/check/SKILL.md',
+    ]);
+  });
+
   it('preserves lowercase skill.md paths and tracks renamed lock hashes (#1220)', async () => {
     const rootRepo = join(testDir, 'root-repo');
     writeSkill(rootRepo, 'logs-support', 'skill.md');
