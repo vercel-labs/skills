@@ -979,7 +979,7 @@ export type WellKnownCheckResult =
   | { status: 'current'; newSkills: string[] }
   | {
       status: 'changed';
-      changedSkills: Map<string, UpdateReason>;
+      changedSkills: Map<WellKnownUpdateItem, UpdateReason>;
       removedSkills: string[];
       newSkills: string[];
     };
@@ -1003,12 +1003,12 @@ export async function checkWellKnownForUpdates(
 
   const byName = new Map(indexResult.entries.map((entry) => [entry.name, entry]));
   const removedSkills: string[] = [];
-  const changedSkills = new Map<string, UpdateReason>();
+  const changedSkills = new Map<WellKnownUpdateItem, UpdateReason>();
   const compareDigest = (item: WellKnownUpdateItem, digest: string | undefined) => {
     if (!item.digest || digest !== item.digest) {
-      changedSkills.set(item.name, 'outdated');
+      changedSkills.set(item, 'outdated');
     } else if (isInstalled && !isInstalled(item)) {
-      changedSkills.set(item.name, 'missing');
+      changedSkills.set(item, 'missing');
     }
   };
   const needsContentCheck: WellKnownUpdateItem[] = [];
@@ -1138,8 +1138,7 @@ export async function processWellKnownUpdates(
 
   const pending: Array<{
     baseUrl: string;
-    itemByName: Map<string, WellKnownUpdateItem>;
-    changedSkills: string[];
+    changedSkills: Map<WellKnownUpdateItem, UpdateReason>;
   }> = [];
 
   for (const [index, [baseUrl, items]] of entries.entries()) {
@@ -1172,34 +1171,26 @@ export async function processWellKnownUpdates(
     if (result.changedSkills.size === 0) continue;
 
     if (options.reportOutdated) {
-      for (const [name, reason] of result.changedSkills) {
+      for (const [{ name }, reason] of result.changedSkills) {
         options.reportOutdated(name, { reason });
       }
     } else {
-      pending.push({
-        baseUrl,
-        itemByName: new Map(items.map((item) => [item.name, item])),
-        changedSkills: [...result.changedSkills.keys()],
-      });
+      pending.push({ baseUrl, changedSkills: result.changedSkills });
     }
   }
 
   const fetched = await fetchSources(
-    pending.map(({ baseUrl, itemByName, changedSkills }) => ({
+    pending.map(({ baseUrl, changedSkills }) => ({
       parsed: parseSource(baseUrl),
-      skills: changedSkills.map((name) => {
-        const item = itemByName.get(name);
-        return item ? sourceNameOf(item) : name;
-      }),
+      skills: [...changedSkills.keys()].map(sourceNameOf),
     }))
   );
   const placementFor = placementResolver(isGlobal, options.config?.agents);
 
-  for (const [index, { baseUrl, itemByName, changedSkills }] of pending.entries()) {
+  for (const [index, { baseUrl, changedSkills }] of pending.entries()) {
     const source = fetched[index]!;
     try {
-      for (const name of changedSkills) {
-        const item: WellKnownUpdateItem = itemByName.get(name) ?? { name, digest: '' };
+      for (const item of changedSkills.keys()) {
         const placement = await placementFor(
           item.name,
           isGlobal ? undefined : item.subagents,
@@ -1221,7 +1212,7 @@ export async function processWellKnownUpdates(
         }
         reportInstall(
           counts,
-          name,
+          item.name,
           { ok: outcome.installed.length > 0, ...outcome },
           options.reportResult
         );
