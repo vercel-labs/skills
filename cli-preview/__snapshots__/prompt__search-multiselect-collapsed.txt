@@ -1,6 +1,5 @@
 ◆  Select skills to install
-│  Search:  
-│  ↑↓ move, ←→ collapse/expand, space select, ctrl+a select all, enter confirm
+│  Search: Type to filter…
 │
 │ ❯ ▸ ◐ Engineering
 │   ▾ ○ Team Mobile
@@ -8,9 +7,8 @@
 │   └─ ○ kmp-test-seams
 │   ○ release-notes
 │
-│  Description
 │  Select all 2 skills in Engineering.
 │
 │
 │  Selected: ask-matt
-└
+└  ↑↓ move · ←→ collapse/expand · space toggle · ctrl+a all · enter confirm

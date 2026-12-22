@@ -111,19 +111,33 @@ async function runSearchPrompt(initialQuery = '', owner?: string): Promise<Searc
     } else {
       const maxRows = 8;
       const start = Math.max(0, selectedIndex - maxRows + 1);
-      for (const [index, skill] of results.slice(start, start + maxRows).entries()) {
+      const visible = results.slice(start, start + maxRows);
+      const nameWidth = Math.min(Math.max(...visible.map((s) => s.name.length)), 32);
+      const sourceWidth = Math.min(Math.max(...visible.map((s) => (s.source ?? '').length)), 32);
+      for (const [index, skill] of visible.entries()) {
         const isSelected = start + index === selectedIndex;
-        const arrow = isSelected ? `${BOLD}>${RESET}` : ' ';
-        const name = `${isSelected ? BOLD : TEXT}${skill.name}${RESET}`;
-        const source = skill.source ? ` ${DIM}${skill.source}${RESET}` : '';
+        const arrow = isSelected ? `${CYAN}❯${RESET}` : ' ';
+        const namePad = ' '.repeat(Math.max(0, nameWidth - skill.name.length));
+        const name = `${isSelected ? BOLD : TEXT}${skill.name}${RESET}${namePad}`;
+        const rawSource = skill.source ?? '';
+        const sourcePad = ' '.repeat(Math.max(0, sourceWidth - rawSource.length));
+        const source = sourceWidth > 0 ? `  ${DIM}${rawSource}${RESET}${sourcePad}` : '';
         const installs = formatInstalls(skill.installs);
-        const installsBadge = installs ? ` ${CYAN}${installs}${RESET}` : '';
+        const installsBadge = installs ? `  ${CYAN}${installs}${RESET}` : '';
         const loadingIndicator = loading && index === 0 ? ` ${DIM}…${RESET}` : '';
         lines.push(`  ${arrow} ${name}${source}${installsBadge}${loadingIndicator}`);
       }
+      const hiddenBefore = start;
+      const hiddenAfter = results.length - (start + visible.length);
+      if (hiddenBefore > 0 || hiddenAfter > 0) {
+        const parts: string[] = [];
+        if (hiddenBefore > 0) parts.push(`↑ ${hiddenBefore} more`);
+        if (hiddenAfter > 0) parts.push(`↓ ${hiddenAfter} more`);
+        lines.push(`    ${DIM}${parts.join('  ')}${RESET}`);
+      }
     }
 
-    lines.push('', `${DIM}up/down navigate | enter select | esc cancel${RESET}`);
+    lines.push('', `${DIM}↑↓ navigate · enter select · esc cancel${RESET}`);
     stdout.write(lines.join('\n') + '\n');
     lastRenderedLines = lines.length;
   }

@@ -112,7 +112,7 @@ describe('well-known Eve subagents', () => {
   it('skips the Eve subagent prompt on global interactive installs', async () => {
     await install({ yes: false, global: true });
     expect(prompts.multiselect).not.toHaveBeenCalled();
-    expect(prompts.log.message).toHaveBeenCalledWith(
+    expect(prompts.log.error).toHaveBeenCalledWith(
       expect.stringContaining('Eve does not support global skill installation')
     );
     expect(process.exitCode).toBe(1);

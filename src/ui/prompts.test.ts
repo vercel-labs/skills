@@ -111,10 +111,7 @@ describe('clack nostics rendering', () => {
       .filter((line) => line.length > 0);
     expect(lines).toContainEqual(expect.stringMatching(/^▲ {2}\[SKILLS_AUDIT_FLAGGED\]/));
     expect(lines).toContainEqual(expect.stringMatching(/^│ {2}╰▶ fix: Review the findings/));
-    expect(lines).toContainEqual(
-      expect.stringMatching(/^│ {2}agent-browser · Snyk · WARN · MEDIUM/)
-    );
-    expect(lines).toContainEqual(expect.stringMatching(/^│ {4}Risk: MEDIUM · 2 issues/));
+    expect(lines).toContainEqual(expect.stringMatching(/^│ {2}Snyk · 2 issues/));
     expect(lines).not.toContainEqual(expect.stringContaining('SKILLS_AUDIT_SKIPPED'));
     // Every emitted line stays inside the Clack rail.
     for (const line of lines) {

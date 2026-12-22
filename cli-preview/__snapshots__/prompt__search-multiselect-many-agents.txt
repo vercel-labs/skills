@@ -1,0 +1,16 @@
+◆  Which agents do you want to install to?
+│  ● Universal (.agents/skills) · Codex, Cursor +11 more
+│  Search: Type to filter…
+│
+│ ❯ ● Claude Code  .claude/skills
+│   ● Windsurf     .windsurf/skills
+│   ● Roo Code     .roo/skills
+│   ● Goose        .goose/skills
+│   ● Trae         .trae/skills
+│   ● Continue     .continue/skills
+│   ○ Junie        .junie/skills
+│   ○ Kiro CLI     .kiro/skills
+│  ↓ 2 more
+│
+│  13 universal + 6 selected
+└  ↑↓ move · space toggle · ctrl+a all · enter confirm
