@@ -1,0 +1,29 @@
+
+Usage: skills remove [skills...] [options]
+
+Description:
+  Remove installed skills from agents. If no skill names are provided,
+  an interactive selection menu will be shown.
+
+Arguments:
+  skills            Optional skill names to remove (space-separated)
+
+Options:
+  -g, --global       Remove from global scope (~/) instead of project scope
+  -a, --agent        Remove from specific agents (omit to clean all agent links)
+  -s, --skill        Specify skills to remove (use '*' for all skills)
+  -y, --yes          Skip confirmation prompts
+  -q, --quiet        Suppress informational output
+  --json             Output results as JSON (requires skill names or --all, and -y)
+  --all              Remove every installed skill (-y implied). Do not combine with named skills.
+
+Examples:
+  $ skills remove                           # interactive selection
+  $ skills remove my-skill                   # remove specific skill
+  $ skills remove skill1 skill2 -y           # remove multiple skills
+  $ skills remove --global my-skill          # remove from global scope
+  $ skills rm my-skill --agent claude-code   # remove from specific agent
+  $ skills remove --all                      # remove all skills
+  $ skills remove --skill '*' -a cursor      # remove all skills from cursor
+
+Discover more skills at https://skills.sh/
