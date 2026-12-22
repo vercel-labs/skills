@@ -574,7 +574,9 @@ export function reportInstallResults(
     const bySkill = Map.groupBy(successful, (result) => result.skill);
     const failedBySkill = Map.groupBy(failed, (result) => result.skill);
     const resultLines: string[] = [];
-    const representativeResults = [...bySkill.values()].map((skillResults) => skillResults[0]!);
+    const representativeResults = [...bySkill.values()].map(
+      (skillResults) => skillResults.find((result) => result.canonicalPath) ?? skillResults[0]!
+    );
 
     const detailBySkill = new Map<string, string[]>();
     let allSymlink = true;

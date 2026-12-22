@@ -1,6 +1,7 @@
 import { p, isQuiet, silentSpinner, diagnosticDetail } from '../../ui/prompts.ts';
 import { pc } from '../../ui/color.ts';
-import { lstat, readFile, readlink, realpath } from 'fs/promises';
+import { lstat, mkdtemp, readFile, readlink, realpath, rm } from 'fs/promises';
+import { tmpdir } from 'os';
 import { sep, join, dirname, basename, relative, resolve, isAbsolute } from 'path';
 import { getOwnerRepo, parseOwnerRepo, isRepoPrivate } from '../../sources/parser.ts';
 import { stripTerminalEscapes } from '../../skills/sanitize.ts';
@@ -37,6 +38,7 @@ import {
   sanitizeName,
   setInstalledSkillName,
   shouldSkipProjectAgentDir,
+  writeSkillFiles,
   type InstallMode,
 } from '../../agents/installer.ts';
 import { track, setVersion, isEnabled as isTelemetryEnabled } from '../../utils/telemetry.ts';
@@ -1068,6 +1070,19 @@ export async function fetchSources(requests: SourceRequest[]): Promise<FetchedSo
   return fetched;
 }
 
+// Well-known sources have no directory to hash. Stage the same files and name rewrite
+// as the first install target, whose output collectInstalled uses for the project lock.
+async function stagedWellKnownHash(skill: WellKnownSourceSkill, agent: AgentType): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), 'skills-frozen-'));
+  try {
+    await writeSkillFiles(dir, skill.wellKnown.files, agent, skill.wellKnown.executables);
+    if (skill.renamedFrom) await setInstalledSkillName(dir, skill.name);
+    return await computeSkillFolderHash(dir);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
 function installedSkillHash(skill: Skill, target: TargetInstallResult): Promise<string> {
   return isWellKnownSourceSkill(skill)
     ? computeSkillFolderHash(target.canonicalPath || target.path)
@@ -1176,11 +1191,17 @@ export async function installFromSource(
     const selected = options.select ? await options.select(skills, resolved) : skills;
     if (!frozenLock) return selected;
 
-    // Check frozen lock before writing; well-known skills hash after install.
+    // Verify the entire selection before installToTargets can replace files or links.
     const changes: string[] = [];
     for (const skill of selected) {
-      if (isWellKnownSourceSkill(skill)) continue;
-      const computedHash = await sourceSkillHash(skill);
+      let computedHash: string;
+      if (isWellKnownSourceSkill(skill)) {
+        const target = placement.targets[0];
+        if (!target) continue;
+        computedHash = await stagedWellKnownHash(skill, target.agent);
+      } else {
+        computedHash = await sourceSkillHash(skill);
+      }
       const reason = lockChangeReason(frozenLock, skill.name, { computedHash });
       if (reason) changes.push(reason);
     }

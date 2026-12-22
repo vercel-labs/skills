@@ -94,6 +94,15 @@ describe('parseFrontmatter', () => {
 });
 
 describe('setFrontmatterName', () => {
+  it('renames a skill whose closing delimiter has trailing whitespace', async () => {
+    const raw = '---\r\nname: alpha\r\ndescription: d\r\n---  \t\r\n# Body\r\n';
+    const renamed = setFrontmatterName(raw, 'beta');
+    expect(renamed).toBe(raw.replace('alpha', 'beta'));
+    const expected = { data: { name: 'beta', description: 'd' }, content: '# Body\r\n' };
+    expect(parseFrontmatter(renamed)).toEqual(expected);
+    expect(await parseFrontmatterAsync(renamed)).toEqual(expected);
+  });
+
   it('updates a quoted name key without touching comments, nested names or the body', () => {
     const raw =
       '---\r\n"name": alpha # original\r\nmetadata:\r\n  name: nested\r\n---\r\n# Body\r\n';

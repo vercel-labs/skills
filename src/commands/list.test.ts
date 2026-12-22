@@ -132,6 +132,26 @@ description: ${description}
       expect(result.stdout).toContain('beta');
     });
 
+    it('lists every detected agent sharing a skill directory', () => {
+      const testHome = join(testDir, 'home');
+      mkdirSync(join(testHome, '.trae'), { recursive: true });
+      mkdirSync(join(testHome, '.trae-cn'), { recursive: true });
+      const skillDir = join(testDir, '.trae', 'skills', 'shared-skill');
+      mkdirSync(skillDir, { recursive: true });
+      writeFileSync(
+        join(skillDir, 'SKILL.md'),
+        '---\nname: shared-skill\ndescription: Shared skill\n---\n'
+      );
+
+      for (const filter of [[], ['-a', 'trae', 'trae-cn']]) {
+        const result = runCli(['list', '--json', ...filter], testDir, { HOME: testHome });
+        expect(result.exitCode).toBe(0);
+        expect(JSON.parse(result.stdout)).toMatchObject([
+          { name: 'shared-skill', agents: ['Trae', 'Trae CN'] },
+        ]);
+      }
+    });
+
     it('should show error for invalid agent filter', () => {
       const result = runCli(['list', '-a', 'invalid-agent'], testDir);
       expect(result.stdout).toContain('Invalid agents');
