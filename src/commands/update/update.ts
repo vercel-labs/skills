@@ -621,7 +621,8 @@ export type UpdateScope = 'project' | 'global' | 'both';
 type ReportResult = (
   name: string,
   status: 'updated' | 'failed' | 'skipped',
-  detail?: string
+  detail?: string,
+  source?: string
 ) => void;
 
 export interface UpdateCheckOptions {
@@ -1506,6 +1507,12 @@ async function handleNewGitSkills(
       }
       if (!outcome.ok) {
         counts.failCount++;
+        options.reportResult?.(
+          skill.name,
+          'failed',
+          outcome.failed.join('; ') || 'Installation failed',
+          firstEntry.source
+        );
         continue;
       }
 
@@ -1534,12 +1541,12 @@ async function handleNewGitSkills(
       }
       console.log(`  ${TEXT}✓${RESET} Installed new skill ${sanitizeMetadata(skill.name)}`);
       counts.successCount++;
+      options.reportResult?.(skill.name, 'updated', undefined, firstEntry.source);
     } catch (error) {
-      warnSkillSkipped(
-        skill.name,
-        `installation or lock update failed: ${sanitizeMetadata(String(error))}`
-      );
+      const detail = `installation or lock update failed: ${sanitizeMetadata(String(error))}`;
+      warnSkillSkipped(skill.name, detail);
       counts.failCount++;
+      options.reportResult?.(skill.name, 'failed', detail, firstEntry.source);
     }
   }
 
@@ -2535,12 +2542,13 @@ async function runUpdateJson(options: UpdateCheckOptions): Promise<void> {
     let totalFail = 0;
     for (const isGlobal of scope === 'both' ? [true, false] : [scope === 'global']) {
       const selected = selectScopeSkills(isGlobal, await readScopeLock(isGlobal), options);
-      const reported = new Map<string, { status: string; detail?: string }>();
+      const reported = new Map<string, { status: string; detail?: string; source?: string }>();
       const { successCount, failCount } = await updateScopeSkills(isGlobal, {
         ...options,
-        reportResult: (name, status, detail) => {
+        reportResult: (name, status, detail, source) => {
           // A failure stays failed even if a later step reports the skill again.
-          if (reported.get(name)?.status !== 'failed') reported.set(name, { status, detail });
+          if (reported.get(name)?.status !== 'failed')
+            reported.set(name, { status, detail, source });
         },
       });
       totalSuccess += successCount;
@@ -2565,12 +2573,12 @@ async function runUpdateJson(options: UpdateCheckOptions): Promise<void> {
           .map(([name]) => name),
       ];
       for (const name of names) {
-        const { status, detail } = reported.get(name) ?? { status: 'up_to_date' };
+        const { status, detail, source } = reported.get(name) ?? { status: 'up_to_date' };
         const pruned = detail === 'Deleted upstream' && !locks[name];
         json.push({
           name,
           scope: isGlobal ? 'global' : 'project',
-          source: sources.get(name) ?? null,
+          source: sources.get(name) ?? source ?? null,
           status,
           hash: status === 'updated' || status === 'up_to_date' ? hashOf(name) : null,
           ...(status === 'failed' && { error: detail ?? 'Update failed' }),
