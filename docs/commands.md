@@ -154,6 +154,8 @@ npx skills ls -a claude-code -a cursor
 
 `skills list` checks project skills against `skills-lock.json`: hash mismatches show `modified`, skills absent from the lock show `untracked`, and locked skills absent on disk appear under `Missing`. With `--json`, each entry carries `status`: `tracked`, `modified`, `untracked`, or `missing`.
 
+In `skills list --json`, `agentIds` lists IDs accepted by `-a` in the same order as the display names in `agents`, for example `{"agents":["Claude Code"],"agentIds":["claude-code"]}`.
+
 ## `skills find`
 
 Search [skills.sh](https://skills.sh) via interactive picker, keyword, or GitHub owner:
