@@ -178,6 +178,7 @@ ${BOLD}Project:${RESET}
 
 ${BOLD}Install Options:${RESET}
   -a, --agent <agents>   Link to these agents (default: last selected, else detected)
+  --copy                 Copy skills into agent directories instead of linking them
   --dry-run              Show what would be restored without installing anything
   --frozen-lockfile      Fail instead of changing skills-lock.json (default in CI)
   --no-frozen-lockfile   Allow skills-lock.json to change in CI

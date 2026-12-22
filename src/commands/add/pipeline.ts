@@ -1180,6 +1180,7 @@ export async function installFromSource(
     resolveVia?: ResolveVia;
     select?: (skills: Skill[], resolved: ResolvedSkills) => Promise<Skill[]>;
     frozenLock?: LocalSkillLockFile;
+    /** Place into agent directories as copies for this run (never written to the lock). */
     installMode?: 'copy';
     /** Skip the built-in lock write and return `lockEntries` for the caller to batch. */
     recordLock?: boolean;
@@ -1234,13 +1235,10 @@ export async function installFromSource(
         result.lockEntries = buildProjectLockEntries(
           fetched,
           outcome.installed,
-          options.resolveVia,
-          {
-            installMode,
-          }
+          options.resolveVia
         );
       } else {
-        await recordProjectLock(fetched, outcome.installed, options.resolveVia, { installMode });
+        await recordProjectLock(fetched, outcome.installed, options.resolveVia);
       }
     }
   } catch (error) {

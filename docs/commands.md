@@ -328,7 +328,7 @@ Sync tracks its entries in `skills-lock.json`, prunes removed ones, and preserve
 | `-a, --agent <agents...>` | Select agent directories |
 | `-y, --yes` | Skip confirmation prompts |
 | `--dry-run` | Show the plan without modifying files |
-| `--copy` | Copy packaged skills instead of linking |
+| `--copy` | Copy synced skills into agent directories instead of linking |
 | `--no-cleanup` | Keep skills no longer provided by dependencies |
 | `--no-remote` | Skip installing and removing remote skills |
 | `--include <patterns...>` | Include by package or `package#skill` pattern |
@@ -361,11 +361,12 @@ npx skills install
 
 To mix authored skills with installed ones in `.agents/skills/`, add external skills with `skills add <owner/repo> --gitignore` so Git ignores only the installed copies. Commit your authored skills, `.gitignore`, and `skills-lock.json`, then run `skills install` after cloning to restore the ignored skills.
 
-Restore never prompts. Target agent precedence: `--agent` > last `skills add` selection > detected agents > `.agents/skills/` only. Entries with `installMode: "copy"` copy into each agent directory instead of linking.
+Restore never prompts. Target agent precedence: `--agent` > last `skills add` selection > detected agents > `.agents/skills/` only. Install mode precedence: `--copy` > `config.mode` (`copy` or `symlink`) > each entry's `installMode: "copy"` > symlinks. `--copy` and `config.mode` apply to that run only (replacing symlinks to `.agents/skills/` and syncing `node_modules` / `package.json` skills in copy mode) without mutating `skills-lock.json`.
 
 | Option | Description |
 | --- | --- |
 | `-a, --agent <agents...>` | Link to named agents (use `'*'` for all) |
+| `--copy` | Copy skills into agent directories for this run without changing `skills-lock.json` |
 | `--dry-run` | Show restore plan without installing |
 | `--frozen-lockfile` | Fail instead of modifying `skills-lock.json` (default in CI) |
 | `--no-frozen-lockfile` | Allow `skills-lock.json` updates in CI |
