@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -15,7 +15,8 @@ import {
   setWellKnownMaxIndexBytes,
   wellKnownProvider,
 } from '../src/sources/wellknown.ts';
-import { createTestHomeEnvironment } from '../src/utils/test-utils.ts';
+import { createTestHomeEnvironment, runCliAsync } from '../src/utils/test-utils.ts';
+import { withWellKnownDemo } from './fixtures/wellknown.ts';
 
 const BASE_URL = 'https://skills.example.com/p/testpack';
 
@@ -176,6 +177,80 @@ describe('checkWellKnownForUpdates', () => {
   });
 });
 
+it('checks and restores a missing project skill with unchanged v0.1 content', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'skills-wellknown-missing-'));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  const project = join(root, 'project');
+  mkdirSync(project);
+  const env = createTestHomeEnvironment(join(root, 'home'));
+  const cli = (...args: string[]) => runCliAsync(args, project, env);
+
+  await withWellKnownDemo(async (url) => {
+    const added = await cli('add', url, '-s', 'demo', '-a', 'codex', '-y');
+    expect(added.exitCode, added.stderr).toBe(0);
+    const dir = join(project, '.agents', 'skills', 'demo');
+    const file = join(dir, 'SKILL.md');
+    const original = readFileSync(file, 'utf8');
+    const lock = join(project, 'skills-lock.json');
+    const mtime = statSync(lock).mtimeMs;
+    rmSync(dir, { recursive: true });
+
+    const check = await cli('check', '--json');
+    expect(JSON.parse(check.stdout)).toMatchObject([{ name: 'demo', status: 'missing' }]);
+    expect(check.exitCode).toBe(1);
+    expect(existsSync(dir)).toBe(false);
+    expect(statSync(lock).mtimeMs).toBe(mtime);
+
+    const update = await cli('update', '-y', '--json');
+    expect(update.exitCode, update.stderr).toBe(0);
+    expect(JSON.parse(update.stdout)).toMatchObject([{ name: 'demo', status: 'updated' }]);
+    expect(readFileSync(file, 'utf8')).toBe(original);
+    const current = await cli('check', '--json');
+    expect(current.exitCode, current.stderr).toBe(0);
+    expect(JSON.parse(current.stdout)).toMatchObject([{ status: 'up_to_date' }]);
+  });
+});
+
+it('restores a renamed v0.2 global skill only after its last agent copy disappears', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'skills-wellknown-copy-'));
+  onTestFinished(() => rmSync(home, { recursive: true, force: true }));
+  for (const [key, value] of Object.entries(createTestHomeEnvironment(home))) {
+    vi.stubEnv(key, value);
+  }
+  // The index controls the installation directory even when frontmatter has a different name.
+  const contents = { ...V1_CONTENTS, 'beta-skill': skillMd('Beta', '# Beta') };
+  const entries = Object.entries(contents).map(([name, content]) => ({
+    name,
+    digest: 'sha256:' + createHash('sha256').update(content).digest('hex'),
+  }));
+  stubWellKnownServer(v2Index(entries), contents);
+  vi.resetModules();
+  const { installSkills } = await import('../src/index.ts');
+  const { updateGlobalSkills } = await import('../src/commands/update/update.ts');
+  const result = await installSkills(BASE_URL, {
+    scope: 'global',
+    agents: ['claude-code'],
+    mode: 'copy',
+    rename: { 'alpha-skill': 'my-alpha' },
+    telemetry: false,
+  });
+  expect(result.installed).toHaveLength(2);
+  const copy = join(home, '.claude', 'skills', 'my-alpha');
+  const canonical = join(home, '.agents', 'skills', 'my-alpha');
+  const original = readFileSync(join(copy, 'SKILL.md'), 'utf8');
+  expect(existsSync(canonical)).toBe(false);
+  vi.spyOn(console, 'log').mockImplementation(() => {});
+  const reportOutdated = vi.fn();
+  await updateGlobalSkills({ reportOutdated });
+  expect(reportOutdated).not.toHaveBeenCalled();
+  rmSync(copy, { recursive: true });
+  await updateGlobalSkills({ reportOutdated });
+  expect(reportOutdated).toHaveBeenCalledWith('my-alpha', { reason: 'missing' });
+  const updated = await updateGlobalSkills({ yes: true });
+  expect(updated.successCount).toBe(1);
+  expect(readFileSync(join(canonical, 'SKILL.md'), 'utf8')).toBe(original);
+});
+
 describe('processWellKnownUpdates in check mode', () => {
   it('does not recommend the same installed artifact from another collection entry point', async () => {
     const home = mkdtempSync(join(tmpdir(), 'skills-wellknown-entry-points-'));
@@ -296,9 +371,9 @@ describe('processWellKnownUpdates in check mode', () => {
     );
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     vi.spyOn(installer, 'listInstalledSkills').mockResolvedValue([]);
-    const outdated: string[] = [];
-    await updateGlobalSkills({ source: alphaUrl, reportOutdated: (name) => outdated.push(name) });
-    expect(outdated).toEqual(['alpha-skill']);
+    const reportOutdated = vi.fn();
+    await updateGlobalSkills({ source: alphaUrl, reportOutdated });
+    expect(reportOutdated.mock.calls).toEqual([['alpha-skill', { reason: 'outdated' }]]);
     const output = log.mock.calls.map(([line]) => line).join('\n');
     expect(output).toContain('1 new skill(s) available from this source:');
     expect(output).toContain('gamma-skill');
@@ -335,6 +410,9 @@ describe('processWellKnownUpdates in check mode', () => {
     stubWellKnownServer(v2Index([{ name: 'beta-skill', digest: DIGEST_B }]), {});
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
 
+    vi.spyOn(installer, 'listInstalledSkills').mockResolvedValue([]);
+    const reportOutdated = vi.fn();
+    const reportResult = vi.fn();
     await processWellKnownUpdates(
       new Map([
         [
@@ -346,9 +424,11 @@ describe('processWellKnownUpdates in check mode', () => {
         ],
       ]),
       false,
-      { source: BASE_URL, yes: true, reportOutdated: () => {} }
+      { source: BASE_URL, yes: true, reportOutdated, reportResult }
     );
 
+    expect(reportResult).toHaveBeenCalledWith('alpha-skill', 'skipped', 'Deleted upstream');
+    expect(reportOutdated.mock.calls).toEqual([['beta-skill', { reason: 'missing' }]]);
     const output = log.mock.calls.map(([line]) => line).join('\n');
     expect(output).toContain('appear to have been deleted upstream');
     expect(output).toContain('alpha-skill');

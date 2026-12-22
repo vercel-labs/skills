@@ -298,7 +298,21 @@ async function readScopeLock(isGlobal: boolean): Promise<LockMap> {
   return isGlobal ? (await readSkillLock()).skills : (await readLocalLock()).skills;
 }
 
-async function installedSkillNames(isGlobal: boolean): Promise<Set<string>> {
+async function installedSkillNames(
+  isGlobal: boolean,
+  by: 'frontmatter' | 'directory' = 'frontmatter'
+): Promise<Set<string>> {
+  if (by === 'directory') {
+    // Well-known indexes name the install directory independently of SKILL.md frontmatter.
+    const names = new Set<string>();
+    await listInstalledSkills({
+      global: isGlobal,
+      onSkillDirectory(dir, name) {
+        if (name) names.add(basename(dir));
+      },
+    });
+    return names;
+  }
   return new Set((await listInstalledSkills({ global: isGlobal })).map((skill) => skill.name));
 }
 
@@ -964,7 +978,7 @@ export type WellKnownCheckResult =
   | { status: 'current'; newSkills: string[] }
   | {
       status: 'changed';
-      changedSkills: string[];
+      changedSkills: Map<string, UpdateReason>;
       removedSkills: string[];
       newSkills: string[];
     };
@@ -973,7 +987,8 @@ export async function checkWellKnownForUpdates(
   baseUrl: string,
   items: WellKnownUpdateItem[],
   lockedNames: ReadonlySet<string> = new Set(items.map(sourceNameOf)),
-  namesByArtifactUrl?: ReadonlyMap<string, ReadonlySet<string>>
+  namesByArtifactUrl?: ReadonlyMap<string, ReadonlySet<string>>,
+  isInstalled?: (item: WellKnownUpdateItem) => boolean
 ): Promise<WellKnownCheckResult> {
   let indexResult: Awaited<ReturnType<typeof wellKnownProvider.fetchIndex>>;
   try {
@@ -987,7 +1002,14 @@ export async function checkWellKnownForUpdates(
 
   const byName = new Map(indexResult.entries.map((entry) => [entry.name, entry]));
   const removedSkills: string[] = [];
-  const changedSkills: string[] = [];
+  const changedSkills = new Map<string, UpdateReason>();
+  const compareDigest = (item: WellKnownUpdateItem, digest: string | undefined) => {
+    if (!item.digest || digest !== item.digest) {
+      changedSkills.set(item.name, 'outdated');
+    } else if (isInstalled && !isInstalled(item)) {
+      changedSkills.set(item.name, 'missing');
+    }
+  };
   const needsContentCheck: WellKnownUpdateItem[] = [];
 
   for (const item of items) {
@@ -996,8 +1018,8 @@ export async function checkWellKnownForUpdates(
       removedSkills.push(item.name);
     } else if (entry.version !== '0.2.0') {
       needsContentCheck.push(item);
-    } else if (!item.digest || entry.digest !== item.digest) {
-      changedSkills.push(item.name);
+    } else {
+      compareDigest(item, entry.digest);
     }
   }
 
@@ -1034,14 +1056,11 @@ export async function checkWellKnownForUpdates(
     for (const item of needsContentCheck) {
       const sourceName = sourceNameOf(item);
       if (incomplete.has(sourceName)) continue;
-      const digest = digests.get(sourceName);
-      if (!digest || !item.digest || digest !== item.digest) {
-        changedSkills.push(item.name);
-      }
+      compareDigest(item, digests.get(sourceName));
     }
   }
 
-  if (changedSkills.length === 0 && removedSkills.length === 0) {
+  if (changedSkills.size === 0 && removedSkills.length === 0) {
     return { status: 'current', newSkills };
   }
   return { status: 'changed', changedSkills, removedSkills, newSkills };
@@ -1093,13 +1112,26 @@ export async function processWellKnownUpdates(
     if (isGlobal && entry.sourceUrl) addToMapSet(namesByArtifactUrl, entry.sourceUrl, sourceName);
   }
 
+  const onDisk = await installedSkillNames(isGlobal, 'directory');
+  const projectRoot = isGlobal ? undefined : realpathSync(process.cwd());
+  const isInstalled = ({ name, subagents }: WellKnownUpdateItem) => {
+    if (onDisk.has(name)) return true;
+    // Explicit subagent installs can outlive detection of the parent agent.
+    if (!projectRoot || !subagents?.length) return false;
+    return getSubagentAgents().some((agent) =>
+      subagents.some((subagent) =>
+        hasOwnCanonicalSkill(name, agent, subagent || undefined, projectRoot)
+      )
+    );
+  };
   printFetching(entries.length);
   const results = await mapConcurrent(entries, ([baseUrl, items]) =>
     checkWellKnownForUpdates(
       baseUrl,
       items,
       lockedNames.get(collectionKey(baseUrl)),
-      namesByArtifactUrl
+      namesByArtifactUrl,
+      isInstalled
     )
   );
 
@@ -1136,17 +1168,17 @@ export async function processWellKnownUpdates(
     changed = true;
     await promptDeletions(baseUrl, result.removedSkills, isGlobal, options);
     printNewWellKnownSkills(baseUrl, result.newSkills, isGlobal);
-    if (result.changedSkills.length === 0) continue;
+    if (result.changedSkills.size === 0) continue;
 
     if (options.reportOutdated) {
-      for (const name of result.changedSkills) {
-        options.reportOutdated(name, { reason: 'outdated' });
+      for (const [name, reason] of result.changedSkills) {
+        options.reportOutdated(name, { reason });
       }
     } else {
       pending.push({
         baseUrl,
         itemByName: new Map(items.map((item) => [item.name, item])),
-        changedSkills: result.changedSkills,
+        changedSkills: [...result.changedSkills.keys()],
       });
     }
   }
@@ -2238,7 +2270,7 @@ async function updateScopeSkills(
   for (const name of downloadResult.updatedNames) updatedNames.add(name);
 
   const currentLocks: LockMap = isGlobal ? allLocked : (await readLocalLock()).skills;
-  const onDisk = await installedSkillNames(isGlobal);
+  const onDisk = gitItems.length > 0 ? await installedSkillNames(isGlobal) : new Set<string>();
   const context: UpdateContext = {
     isGlobal,
     options,

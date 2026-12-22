@@ -195,7 +195,7 @@ For changed HTTPS GitHub.com project skills with known commits, `skills check` p
 Each entry includes `name`, `scope` (`global` or `project`), `source` (`null` if the URL contains user info, a query, or a fragment), `status` (`up_to_date`, `outdated`, `missing`, `modified`, `skipped`, or `failed`), and `hash` (the locked hash, or `null` for `skipped` and `failed`).
 
 - `outdated` adds `latestHash` when known and `compareUrl` for HTTPS GitHub.com project skills with known commits.
-- `missing` (Git sources and direct downloads) means the installed folder is absent while the source still matches the lock; if upstream also changed, `status` is `outdated`.
+- `missing` applies to Git sources, direct downloads, and well-known skills. The source still matches the lock, but no installation remains under the locked name. An independent agent copy counts as installed. If the source also changed, `status` is `outdated`.
 - `modified: true` is added whenever a project skill differs from `skills-lock.json` (with `status: "modified"` when only locally edited, or alongside `outdated`, `skipped`, or `failed` without emitting duplicate rows).
 - `skipped` adds `reason`; `failed` adds `error` (and `code` on command-level failures such as an invalid lock file, appended without discarding already-checked scopes).
 
@@ -234,7 +234,7 @@ npx skills update -p -y --prune
 | `[skills...]` | Update named skills only |
 
 - `--discover` runs `add` discovery on tracked Git sources at their recorded refs, skipping internal skills, ambiguous names, and existing paths, using the same target selection as `update`. Positional skill names restrict scanning to their tracked sources. It skips direct downloads; well-known sources keep showing their install suggestion.
-- Direct downloads refetch and reinstall on hash mismatch or a missing folder.
+- Direct downloads and well-known skills reinstall when the source changes or the installation is missing. Renamed skills keep their installed name.
 - Public GitHub updates check [skills.sh](https://skills.sh) security audits before reinstalling. Medium-or-higher risk, Socket alerts, or warn/fail results print details and review links and prompt before installing (with `-y` or no TTY, `skills` warns and installs). Skip with `--bypass-audit`, `DO_NOT_TRACK=1`, or `DISABLE_TELEMETRY=1`.
 - `--json` prints one entry per selected skill on stdout and sends progress to stderr: `name`, `scope` (`global` or `project`), `source`, `status` (`updated`, `up_to_date`, `failed`, or `skipped`), and `hash` (the lock hash after the run for `updated` and `up_to_date`, else `null`). `failed` entries add `error`; `skipped` entries add `reason` (such as `Deleted upstream` or `No skill path recorded`). Without `-y` it prints a `failed` entry instead of prompting. The exit code is `1` when any skill fails. For a read-only report without `-y`, use `skills check --json`.
 - `--prune` deletes project skills removed upstream when the original Git commit is available and every installed copy matches it byte-for-byte. Modified, unverifiable, and global skills (whose lock has no comparable installed-content hash) stay intact with a reason. `skills check` stays read-only.

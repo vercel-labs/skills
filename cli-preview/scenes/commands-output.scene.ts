@@ -1,6 +1,6 @@
 import '../env.ts';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { runConfig } from '../../src/commands/config.ts';
@@ -11,7 +11,8 @@ import { diagnostics, formatError, warn } from '../../src/diagnostics.ts';
 import { computeSkillFolderHash, writeLocalLock } from '../../src/lock/local.ts';
 import { BOLD, DIM, pc, RESET } from '../../src/ui/color.ts';
 import { errorOutro, p, withClackWarnings } from '../../src/ui/prompts.ts';
-import { runCli } from '../../src/utils/test-utils.ts';
+import { runCli, runCliAsync } from '../../src/utils/test-utils.ts';
+import { withWellKnownDemo } from '../../tests/fixtures/wellknown.ts';
 import { captureConsole, normalizeOutput, withIsolatedWorkspace } from '../harness.ts';
 import type { PreviewScene } from '../types.ts';
 
@@ -92,6 +93,27 @@ export const commandOutputScenes: readonly PreviewScene[] = [
           else process.env.DISABLE_TELEMETRY = originalTelemetry;
         }
       }),
+  },
+  {
+    id: 'commands/check-well-known-missing',
+    group: 'commands',
+    title: 'skills check --json',
+    description: 'A locked well-known skill is missing locally and unchanged upstream.',
+    render: () =>
+      withIsolatedWorkspace(({ projectDir, homeDir }) =>
+        withWellKnownDemo(async (url) => {
+          const env = { HOME: homeDir };
+          const added = await runCliAsync(
+            ['add', url, '-s', 'demo', '-a', 'codex', '-y'],
+            projectDir,
+            env
+          );
+          if (added.exitCode !== 0) throw new Error(added.stderr);
+          rmSync(join(projectDir, '.agents', 'skills', 'demo'), { recursive: true });
+          const check = await runCliAsync(['check', '--json'], projectDir, env);
+          return normalizeOutput(check.stdout, [[url, 'https://skills.example.com']]);
+        })
+      ),
   },
   {
     id: 'commands/update-discover-json',
