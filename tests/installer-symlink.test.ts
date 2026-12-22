@@ -75,6 +75,34 @@ describe('installer symlink regression', () => {
     }
   });
 
+  it('fails when the source directory contains the install directory', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'add-skill-'));
+    const name = 'root-skill';
+    await writeFile(join(root, 'SKILL.md'), `---\nname: ${name}\ndescription: test\n---\n`);
+
+    try {
+      for (const mode of ['symlink', 'copy'] as const) {
+        for (const agent of ['claude-code', 'codex'] as const) {
+          const result = await installSkillForAgent(
+            { name, description: 'test', path: root },
+            agent,
+            {
+              cwd: root,
+              mode,
+              createMissingAgentRoot: true,
+            }
+          );
+
+          expect(result.success).toBe(false);
+          expect(result.error).toContain('contains the install directory');
+        }
+      }
+      expect(await readdir(root)).toEqual(['SKILL.md']);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   // Regression test for #456 and #481: when the agent skills dir itself is a symlink
   it.each([
     ['deeper', ['dotfiles', 'config', 'claude', 'skills']],
