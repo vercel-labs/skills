@@ -184,7 +184,7 @@ For changed HTTPS GitHub.com project skills with known commits, `skills check` p
 
 A skill can have both an `outdated` row for an available update and a `modified` row for local project edits. Only Git sources and direct downloads support `missing`. This status means the installed copy is absent and the source still matches the lock. If the source has also changed, the check reports `outdated`. A `failed` row includes an `error`. The `scope` is `project` or `global`. A source URL with user info, a query, or a fragment appears as `null`.
 
-To count available updates, check both the JSON and the exit code. A failed source check produces a `failed` row. An invalid lock file can produce `[]` with exit code `1` and an error on stderr. In either case, the script stops before printing a count.
+To count available updates, check both the JSON and the exit code. A failed source check produces a `failed` row. If an error such as an invalid lock file interrupts the check, the CLI discards partial results, prints `[]`, reports the error on stderr and exits with code `1`. In either case, the script stops before printing a count.
 
 ```sh
 code=0

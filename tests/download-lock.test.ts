@@ -24,6 +24,7 @@ vi.mock('../src/agents/detect.ts', () => ({
 
 import { runAdd } from '../src/commands/add/add.ts';
 import { runUpdate } from '../src/commands/update/update.ts';
+import { diagnostics } from '../src/diagnostics.ts';
 
 const SKILL_URL = 'https://downloads.example.com/skills/alpha.md';
 const ARCHIVE_URL = 'https://downloads.example.com/skills/pack.tgz';
@@ -173,6 +174,25 @@ describe('direct downloads in the lock', () => {
     expect(existsSync(join(project, 'skills-lock.json'))).toBe(false);
     expect(warningText).toContain('Not recording alpha in the lock file');
     expect(warningText).not.toContain('x-amz-signature');
+  });
+
+  it('discards global JSON findings when the project lock cannot be read', async () => {
+    served.set(SKILL_URL, skillMd('alpha', 'v1'));
+    await add(SKILL_URL, { global: true });
+    served.set(SKILL_URL, skillMd('alpha', 'v2'));
+
+    const check = () => runUpdate(['-g', '-p', '--json'], 'check');
+    await check();
+    expect(JSON.parse(output.at(-1)!)).toEqual([
+      { name: 'alpha', scope: 'global', source: SKILL_URL, status: 'outdated' },
+    ]);
+
+    process.exitCode = undefined;
+    writeFileSync(join(project, 'skills-lock.json'), '{');
+    await expect(check()).rejects.toSatisfy((error: unknown) =>
+      diagnostics.SKILLS_INVALID_LOCAL_LOCK.is(error)
+    );
+    expect(JSON.parse(output.at(-1)!)).toEqual([]);
   });
 
   it('locks a global download by its folder hash', async () => {

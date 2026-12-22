@@ -2670,6 +2670,10 @@ export async function runUpdate(
   const emit = startJsonOutput(checkFindings);
   try {
     await runUpdateFlow({ ...options, checkFindings }, mode);
+  } catch (error) {
+    // Exit code 1 also signals updates, so a partial list would look complete.
+    checkFindings.length = 0;
+    throw error;
   } finally {
     emit();
   }
