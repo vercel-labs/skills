@@ -31,12 +31,8 @@ function deriveSkillFolder(skillPath: string): string {
 /** Only append folders that the parser can distinguish from the repository and ref. */
 function supportsAppendedSubpath(source: string, skillPath: string): boolean {
   if (skillPath.includes('#')) return false; // A literal # would start a Git ref fragment.
-  if (/^(?:git@|ssh:\/\/)/.test(source) || source.endsWith('.git')) return false;
-  if (/^https?:\/\//.test(source)) {
-    // GitLab interprets extra path segments as nested groups.
-    return URL.parse(source)?.hostname === 'github.com';
-  }
-  return true;
+  // GitHub ignores plain URL suffixes or reads /tree/ as a ref. GitLab treats them as groups.
+  return !/^(?:git@|ssh:\/\/|https?:\/\/)/i.test(source) && !source.endsWith('.git');
 }
 
 function normalizeGitHubSource(source: string, allowShorthand = true): string | undefined {

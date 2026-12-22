@@ -47,6 +47,8 @@ describe('update-source', () => {
   it.each([
     ['gitlab', 'https://gitlab.com/group/team/repo', 'skills/review'],
     ['github', 'owner/repo', 'skills/c#'],
+    ['github', 'https://github.com/owner/repo', 'skills/my-skill'],
+    ['github', 'https://github.com/owner/repo', 'tree/docs'],
   ])('keeps ambiguous %s folders out of the clone URL and ref', (sourceType, source, folder) => {
     const entry = { source, sourceType, skillPath: `${folder}/SKILL.md`, ref: 'release' };
     for (const build of [buildLocalUpdateSource, buildUpdateInstallSource]) {
@@ -55,16 +57,6 @@ describe('update-source', () => {
       expect(parsed.ref).toBe('release');
     }
     expect(lockedSubpathForUpdate(entry)).toBe(folder);
-  });
-
-  describe('buildLocalUpdateSource', () => {
-    it('appends skill folder for github.com HTTPS URLs', () => {
-      const result = buildLocalUpdateSource({
-        source: 'https://github.com/owner/repo',
-        skillPath: 'skills/my-skill/SKILL.md',
-      });
-      expect(result).toBe('https://github.com/owner/repo/skills/my-skill');
-    });
   });
 
   describe('shouldUseFullDepthForUpdate', () => {
