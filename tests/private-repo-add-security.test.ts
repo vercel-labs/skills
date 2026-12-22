@@ -280,6 +280,7 @@ describe('private repository installs', () => {
       }
       return new Response('not found', { status: 404 });
     });
+    return skillMd;
   }
 
   it.each([false, true])('honors pack source lock options (global=%s)', async (global) => {
@@ -288,7 +289,7 @@ describe('private repository installs', () => {
     vi.stubEnv('USERPROFILE', home);
     vi.stubEnv('XDG_CONFIG_HOME', join(base, 'config'));
     vi.stubEnv('XDG_STATE_HOME', join(base, 'state'));
-    await mockPack();
+    const pinned = await mockPack();
     const lockPath = global
       ? join(base, 'state', 'skills', '.skill-lock.json')
       : join(project, 'skills-lock.json');
@@ -302,7 +303,7 @@ describe('private repository installs', () => {
     const options = { yes: true, agent: ['codex'], global };
 
     await runAdd([packUrl], { ...options, lockfile: false });
-    await expect(readFile(installed, 'utf8')).resolves.toContain('private-skill');
+    await expect(readFile(installed, 'utf8')).resolves.toBe(pinned);
     await expect.soft(readFile(lockPath, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
 
     await runAdd([packUrl], options);
@@ -315,7 +316,7 @@ describe('private repository installs', () => {
     await writeFile(lockPath, existing);
     await writeFile(installed, 'stale');
     await runAdd([packUrl], { ...options, config: { lockfile: false }, copy: true });
-    await expect(readFile(installed, 'utf8')).resolves.toContain('private-skill');
+    await expect(readFile(installed, 'utf8')).resolves.toBe(pinned);
     expect.soft(await readFile(lockPath, 'utf8')).toBe(existing);
 
     await runAdd([packUrl], { ...options, copy: true });
@@ -324,7 +325,6 @@ describe('private repository installs', () => {
       installMode: 'copy',
     });
 
-    const pinned = await readFile(installed, 'utf8');
     await writeFile(join(fixture, 'SKILL.md'), pinned + 'changed');
     await rm(installed);
     await runAdd([packUrl], options);
