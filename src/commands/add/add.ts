@@ -479,9 +479,7 @@ export async function runAdd(args: string[], inputOptions: AddOptions = {}): Pro
       }));
 
       const picked = await searchMultiselect({
-        message: hasPluginGroups
-          ? `Select skills to install ${pc.dim('(space to toggle)')}`
-          : 'Select skills to install',
+        message: 'Select skills to install',
         items,
         required: true,
         maxVisible: 20,
@@ -610,7 +608,12 @@ export async function runAdd(args: string[], inputOptions: AddOptions = {}): Pro
       );
     }
 
-    await targets.confirmProceed(options.yes, onCancel, hasFlaggedRisk ? false : undefined);
+    await targets.confirmProceed(
+      options.yes,
+      onCancel,
+      hasFlaggedRisk ? false : undefined,
+      output.formatConfirmProceedMessage(plan, hasFlaggedRisk)
+    );
 
     spinner.start('Installing skills…');
     const results = await pipeline.installToTargets(resolved, selectedSkills, {
@@ -622,7 +625,6 @@ export async function runAdd(args: string[], inputOptions: AddOptions = {}): Pro
         !!plan.categoryConflicts.get(skill.name)?.has(targets.targetKey(target)),
     });
     spinner.stop('Installation complete');
-    logInfo();
 
     const successful = results.filter((result) => result.success);
     const failed = results.filter((result) => !result.success);

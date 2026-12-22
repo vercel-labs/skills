@@ -23,7 +23,7 @@ vi.mock('@clack/prompts', async (importOriginal) => {
       message: noop,
       warn: vi.fn(),
       error: vi.fn((...a: unknown[]) => console.log('[clack.error]', ...a)),
-      step: noop,
+      step: prompts.log.step,
       success: noop,
     },
     spinner: () => ({ start: noop, stop: noop, message: noop }),
@@ -167,8 +167,8 @@ describe('--rename keeps the local alias out of audit and telemetry', () => {
 
     await runAdd(['owner/repo'], { yes: true, agent: ['codex'], skill: ['alpha'], quiet: true });
 
-    expect(stderr.mock.calls.map(([chunk]) => String(chunk)).join('')).toContain('High Risk');
-    expect(stdout.mock.calls.map(([chunk]) => String(chunk)).join('')).not.toContain('High Risk');
+    expect(stderr.mock.calls.map(([chunk]) => String(chunk)).join('')).toContain('High');
+    expect(stdout.mock.calls.map(([chunk]) => String(chunk)).join('')).not.toContain('High');
   });
 
   it('defaults interactive confirmation to No when any skill is flagged', async () => {
@@ -189,7 +189,7 @@ describe('--rename keeps the local alias out of audit and telemetry', () => {
     await runAdd(['owner/repo'], { agent: ['codex'], skill: ['alpha'] });
 
     expect(prompts.confirm).toHaveBeenCalledWith({
-      message: 'Proceed with installation?',
+      message: 'Security findings flagged above. Proceed with installation anyway?',
       initialValue: false,
     });
   });
@@ -274,7 +274,7 @@ describe('--rename keeps the local alias out of audit and telemetry', () => {
     await runAdd(['owner/repo'], { agent: ['codex'], skill: ['alpha'] });
 
     expect(prompts.confirm).toHaveBeenCalledWith({
-      message: 'Proceed with installation?',
+      message: 'Security findings flagged above. Proceed with installation anyway?',
       initialValue: false,
     });
     expect(existsSync(join(project, '.agents', 'skills', 'alpha', 'SKILL.md'))).toBe(true);

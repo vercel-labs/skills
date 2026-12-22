@@ -334,10 +334,10 @@ function formatAuditCell(audit?: PartnerAudit, isSocket = false): string {
   if (isSocket) {
     return (audit.alerts ?? 0) > 0 ? pc.red(formatAlertCount(audit.alerts!)) : pc.green('0 alerts');
   }
-  if (audit.risk === 'critical') return pc.red(pc.bold('Critical Risk'));
-  if (audit.risk === 'high') return pc.red('High Risk');
-  if (audit.risk === 'medium') return pc.yellow('Med Risk');
-  if (audit.risk === 'low') return pc.green('Low Risk');
+  if (audit.risk === 'critical') return pc.red(pc.bold('Critical'));
+  if (audit.risk === 'high') return pc.red('High');
+  if (audit.risk === 'medium') return pc.yellow('Medium');
+  if (audit.risk === 'low') return pc.green('Low');
   return audit.risk === 'safe' ? pc.green('Safe') : pc.dim('--');
 }
 
@@ -345,7 +345,7 @@ function padVisible(text: string, width: number): string {
   return text + ' '.repeat(Math.max(0, width - stripTerminalEscapes(text).length));
 }
 
-function wrapText(text: string, maxWidth = 88): string[] {
+function wrapText(text: string, maxWidth = 80): string[] {
   const lines: string[] = [];
   let currentLine = '';
   for (const word of stripTerminalEscapes(text).replace(/\s+/g, ' ').trim().split(' ')) {
@@ -360,30 +360,60 @@ function wrapText(text: string, maxWidth = 88): string[] {
   return currentLine ? [...lines, currentLine] : lines;
 }
 
+function formatSeverityBadge(finding: Pick<AuditFinding, 'status' | 'severity'>): string {
+  const sev = finding.severity.toLowerCase();
+  const text =
+    sev && sev !== 'unknown'
+      ? `${sev[0]!.toUpperCase()}${sev.slice(1)}`
+      : `${finding.status[0]!.toUpperCase()}${finding.status.slice(1)}`;
+  if (sev === 'critical') return pc.red(pc.bold(text));
+  if (sev === 'high' || finding.status.toLowerCase() === 'fail') return pc.red(text);
+  return pc.yellow(text);
+}
+
 export function formatFlaggedFindings(
-  entries: Array<{ displayName: string; findings: AuditFinding[] }>,
+  entries: Array<{ displayName: string; findings: AuditFinding[]; reviewUrl?: string }>,
   options: { heading?: string } = {}
 ): string[] {
-  const items = entries.flatMap((entry) =>
-    entry.findings.map((finding) => ({ displayName: entry.displayName, finding }))
-  );
-  if (items.length === 0) return [];
+  const flaggedEntries = entries.filter((entry) => entry.findings.length > 0);
+  if (flaggedEntries.length === 0) return [];
 
-  const heading = options.heading ? [pc.yellow(pc.bold(options.heading))] : [];
-  return [
-    ...heading,
-    ...items.flatMap(({ displayName, finding }) => {
-      const categorySuffix =
-        finding.categories.length > 0
-          ? pc.dim(` · ${finding.categories.join(', ').replaceAll('_', ' ')}`)
-          : '';
-      return [
-        `${pc.cyan(sanitizeMetadata(displayName))} ${pc.dim('·')} ${finding.provider} ${pc.dim('·')} ${pc.yellow(finding.label)}${categorySuffix}`,
-        ...wrapText(finding.summary).map((line) => `  ${line}`),
-        ...(finding.reviewUrl ? [`  ${pc.dim('Review:')} ${pc.dim(finding.reviewUrl)}`] : []),
-      ];
-    }),
-  ];
+  const maxLineWidth = 80;
+  const lines: string[] = options.heading ? [pc.yellow(pc.bold(options.heading))] : [];
+
+  for (const [index, entry] of flaggedEntries.entries()) {
+    if (index > 0 || options.heading) lines.push('');
+    lines.push(pc.cyan(sanitizeMetadata(entry.displayName)));
+
+    for (const finding of entry.findings) {
+      const head = `  ${finding.provider} ${pc.dim('·')} ${formatSeverityBadge(finding)}`;
+      const categories = finding.categories.join(', ').replaceAll('_', ' ');
+      if (categories) {
+        const headWidth = stripTerminalEscapes(head).length;
+        if (headWidth + 3 + categories.length <= maxLineWidth) {
+          lines.push(`${head}${pc.dim(` · ${categories}`)}`);
+        } else {
+          lines.push(head);
+          for (const catLine of wrapText(categories, maxLineWidth - 4)) {
+            lines.push(`    ${pc.dim(catLine)}`);
+          }
+        }
+      } else {
+        lines.push(head);
+      }
+
+      for (const line of wrapText(finding.summary, maxLineWidth - 4)) {
+        lines.push(`    ${pc.dim(line)}`);
+      }
+    }
+
+    const url = entry.reviewUrl ?? entry.findings[0]?.reviewUrl;
+    if (url) {
+      lines.push(`  ${pc.dim(url)}`);
+    }
+  }
+
+  return lines;
 }
 
 export function buildSecurityLines(
@@ -402,14 +432,15 @@ export function buildSecurityLines(
     skills.map((skill) => ({
       displayName: skill.displayName,
       findings: extractSkillFindings(data[skill.slug], source, skill.slug),
+      reviewUrl: skillAuditUrl(source, skill.slug),
     })),
     { heading: 'Review before installing:' }
   );
 
   return [
     padVisible('', nameColumnWidth + 2) +
-      padVisible(pc.dim('Gen'), 18) +
-      padVisible(pc.dim('Socket'), 18) +
+      padVisible(pc.dim('Gen'), 11) +
+      padVisible(pc.dim('Socket'), 12) +
       pc.dim('Snyk'),
     ...skills.map((skill, index) => {
       const skillAudit = data[skill.slug];
@@ -420,14 +451,14 @@ export function buildSecurityLines(
           : rawName;
       return (
         padVisible(pc.cyan(label), nameColumnWidth + 2) +
-        padVisible(formatAuditCell(skillAudit?.ath), 18) +
-        padVisible(formatAuditCell(skillAudit?.socket, true), 18) +
+        padVisible(formatAuditCell(skillAudit?.ath), 11) +
+        padVisible(formatAuditCell(skillAudit?.socket, true), 12) +
         formatAuditCell(skillAudit?.snyk)
       );
     }),
-    ...(flaggedLines.length > 0 ? ['', ...flaggedLines] : []),
-    '',
-    `${pc.dim('Details:')} ${pc.dim(sourceAuditBaseUrl(source))}`,
+    ...(flaggedLines.length > 0
+      ? ['', ...flaggedLines]
+      : ['', `${pc.dim('Details:')} ${pc.dim(sourceAuditBaseUrl(source))}`]),
   ];
 }
 
@@ -457,11 +488,23 @@ export function buildJsonSecurity(
   };
 }
 
+function formatCompactFinding(finding: AuditFinding): string[] {
+  const cleanSummary = finding.summary.replace(/^Risk:\s*[A-Za-z]+\s*[·:-]\s*/i, '').trim();
+  const categories = finding.categories.join(', ').replaceAll('_', ' ');
+  const parts = [finding.provider];
+  if (categories) parts.push(pc.dim(categories));
+  if (cleanSummary && cleanSummary.length <= 56 && !categories) {
+    return [`${finding.provider} ${pc.dim('·')} ${pc.dim(cleanSummary)}`];
+  }
+  const head = parts.join(` ${pc.dim('·')} `);
+  return cleanSummary
+    ? [head, ...wrapText(cleanSummary, 76).map((line) => `  ${pc.dim(line)}`)]
+    : [head];
+}
+
 export function reportFlaggedAudit(flaggedAudit: FlaggedSkillAudit): void {
   warn(flaggedAudit.diagnostic);
-  const lines = formatFlaggedFindings([
-    { displayName: auditSkillDisplayName(flaggedAudit.skill), findings: flaggedAudit.findings },
-  ]);
+  const lines = flaggedAudit.findings.flatMap(formatCompactFinding);
   if (lines.length === 0) return;
   if (isInClackFlow()) clackWarnDetail(lines.join('\n'));
   else console.warn(lines.join('\n'));

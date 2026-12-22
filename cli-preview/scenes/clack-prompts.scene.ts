@@ -22,12 +22,12 @@ export const clackPromptScenes: readonly PreviewScene[] = [
               {
                 value: 'project',
                 label: 'Project',
-                hint: 'Install in current directory (committed with your project)',
+                hint: 'Current directory · committed with your project',
               },
               {
                 value: 'global',
                 label: 'Global',
-                hint: 'Install in home directory (available across all projects)',
+                hint: 'Home directory · available across all projects',
               },
             ],
             input,
@@ -56,7 +56,7 @@ export const clackPromptScenes: readonly PreviewScene[] = [
             {
               value: 'copy',
               label: 'Copy to all agents',
-              hint: 'Independent copies for each agent directory',
+              hint: 'Independent copies in each agent directory',
             },
           ],
           input,
