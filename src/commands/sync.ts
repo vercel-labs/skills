@@ -758,7 +758,10 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
   if (discovery.errors.length > 0) {
     spinner.stop(pc.red('Could not discover skills from package.json'));
     for (const error of discovery.errors) p.log.error(formatError(error));
-    p.outro(pc.red('Fix the package.json error and run sync again.'));
+    const hint = options.lockedDependencies
+      ? 'Check package.json and install any missing dependencies, then retry `skills install`.'
+      : 'Fix the package.json error and run sync again.';
+    p.outro(pc.red(hint));
     process.exitCode = 1;
     return;
   }

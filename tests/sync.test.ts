@@ -912,6 +912,7 @@ describe('sync command', () => {
       const missing = runCli(['install'], testDir);
       expect(missing.exitCode).toBe(1);
       expect(missing.stdout).toContain('cannot resolve "npm:demo-pack"');
+      expect(missing.stdout).toContain('retry `skills install`');
       expect(lstatSync(link).isSymbolicLink()).toBe(true);
       expect(lock()).toBe(original);
 
