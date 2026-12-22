@@ -813,8 +813,18 @@ export function printSkippedSkills(skipped: SkippedSkill[]): void {
   for (const [source, skills] of groupBy(skipped, getInstallSource)) {
     const names = skills.map((skill) => sanitizeMetadata(skill.name)).join(', ');
     console.log(`  ${TEXT}•${RESET} ${names} ${DIM}(${skills[0]!.reason})${RESET}`);
-    for (const command of buildReinstallCommands(source, skills, true)) {
+    const { commands, omitted } = buildReinstallCommands(source, skills, true);
+    for (const command of commands) {
       console.log(`    ${DIM}To update: ${TEXT}${command}${RESET}`);
+    }
+    if (omitted.length > 0) {
+      const target =
+        commands.length > 0
+          ? ` ${omitted.map((skill) => sanitizeMetadata(skill.name)).join(', ')}`
+          : '';
+      console.log(
+        `    ${DIM}To update: reinstall${target} manually; the source or skill name cannot be safely quoted for this shell.${RESET}`
+      );
     }
   }
 }
@@ -2617,12 +2627,18 @@ export function printLegacyProjectSkills(legacy: LegacyProjectSkill[]): void {
     const reinstall = buildLocalUpdateSource(skill.entry);
     console.log(`  ${TEXT}•${RESET} ${sanitizeMetadata(skill.name)}`);
     if (reinstall) {
-      const [command] = buildReinstallCommands(
+      const { commands } = buildReinstallCommands(
         reinstall,
         [{ ...skill.entry, name: skill.name }],
         false
       );
-      console.log(`    ${DIM}To refresh: ${TEXT}${command}${RESET}`);
+      if (commands[0]) {
+        console.log(`    ${DIM}To refresh: ${TEXT}${commands[0]}${RESET}`);
+      } else {
+        console.log(
+          `    ${DIM}To refresh: reinstall manually; the source or skill name cannot be safely quoted for this shell.${RESET}`
+        );
+      }
     } else {
       console.log(
         `    ${DIM}To refresh: reinstall using the original full Git URL; this lock entry only has an ambiguous shorthand.${RESET}`

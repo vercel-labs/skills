@@ -1,4 +1,3 @@
-import { platform } from 'os';
 import { stripTerminalEscapes } from '../../skills/sanitize.ts';
 import { isCommitSha } from '../../sources/git.ts';
 import { GITHUB_FULL_NAME, parseSource } from '../../sources/parser.ts';
@@ -177,14 +176,18 @@ export function buildLocalUpdateSource(entry: LocalUpdateSourceEntry): string | 
   return formatSourceWithPath(getLocalSource(entry), entry.skillPath, entry.ref);
 }
 
-export function shellQuote(value: string, os: NodeJS.Platform = platform()): string {
+const SAFE_UNQUOTED = /^[\w./][\w./:@+-]*$/;
+const SAFE_WIN32_QUOTED = /^[\p{L}\p{N}\p{M} ._:/@+#'\\-]+$/u;
+
+/** Quote a value for copy-paste shell hints, or return `null` when it cannot be safely represented. */
+export function shellQuote(value: string, os: NodeJS.Platform = process.platform): string | null {
+  if (/[\t\r\n\u2028\u2029]/.test(value)) return null;
   const text = stripTerminalEscapes(value);
-  if (/^[\w./:][\w./:@%+-]*$/.test(text)) return text;
+  if (!text) return null;
+  if (SAFE_UNQUOTED.test(text)) return text;
   if (os !== 'win32') return `'${text.replaceAll("'", `'\\''`)}'`;
-  // cmd only knows double quotes, but PowerShell expands `$` and backticks inside them.
-  return /["$`\u201c-\u201e]/.test(text)
-    ? `'${text.replace(/['\u2018-\u201b]/g, '$&$&')}'`
-    : `"${text}"`;
+  // Windows users may paste hints into cmd.exe or PowerShell; only double-quote values safe in both.
+  return SAFE_WIN32_QUOTED.test(text) && !text.endsWith('\\') ? `"${text}"` : null;
 }
 
 export interface ReinstallSkill {
@@ -193,24 +196,49 @@ export interface ReinstallSkill {
   installMode?: 'copy';
 }
 
+export interface ReinstallCommands {
+  commands: string[];
+  omitted: ReinstallSkill[];
+}
+
 export function buildReinstallCommands(
   source: string,
   skills: ReinstallSkill[],
-  isGlobal: boolean
-): string[] {
+  isGlobal: boolean,
+  os: NodeJS.Platform = process.platform
+): ReinstallCommands {
+  const quotedSource = shellQuote(source, os);
+  if (!quotedSource) return { commands: [], omitted: [...skills] };
   // `--rename` accepts a single skill, so each renamed skill gets its own command.
   const groups = Map.groupBy(skills, (skill) => (skill.skillName ? skill : skill.installMode));
-  return [...groups.values()].map((group) => {
+  const commands: string[] = [];
+  const omitted: ReinstallSkill[] = [];
+  for (const group of groups.values()) {
     const { name, skillName, installMode } = group[0]!;
-    return [
-      'npx skills add',
-      shellQuote(source),
-      '--skill',
-      ...group.map((skill) => shellQuote(skill.skillName ?? skill.name)),
-      ...(skillName ? ['--rename', shellQuote(name)] : []),
-      ...(installMode === 'copy' ? ['--copy'] : []),
-      ...(isGlobal ? ['-g'] : []),
-      '-y',
-    ].join(' ');
-  });
+    const quotedRename = skillName ? shellQuote(name, os) : undefined;
+    if (skillName && !quotedRename) {
+      omitted.push(...group);
+      continue;
+    }
+    const quotedSkills: string[] = [];
+    for (const skill of group) {
+      const quoted = shellQuote(skill.skillName ?? skill.name, os);
+      if (quoted) quotedSkills.push(quoted);
+      else omitted.push(skill);
+    }
+    if (quotedSkills.length === 0) continue;
+    commands.push(
+      [
+        'npx skills add',
+        quotedSource,
+        '--skill',
+        ...quotedSkills,
+        ...(quotedRename ? ['--rename', quotedRename] : []),
+        ...(installMode === 'copy' ? ['--copy'] : []),
+        ...(isGlobal ? ['-g'] : []),
+        '-y',
+      ].join(' ')
+    );
+  }
+  return { commands, omitted };
 }
