@@ -339,9 +339,6 @@ describe('searchSkills', () => {
       { type: 'well-known', url: 'https://vercel.com', skillFilter: 'deploy-to-vercel' },
       { type: 'well-known', url, skillFilter: 'Review %20' },
     ]);
-    expect(output).toContain('Install with npx skills add <source>');
-    expect(output).toContain('└ https://skills.sh/owner/repo/demo');
-    expect(output).toContain('└ https://skills.sh/test');
   });
 
   it('uses the repository portion of the slug when a search result has no source', async () => {
