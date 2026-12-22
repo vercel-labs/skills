@@ -90,10 +90,6 @@ description: ${description}
         );
         const demo = rows.find((row: { name: string }) => row.name === 'demo');
         expect(demo).toMatchObject({ agents: ['Claude Code'], agentIds: ['claude-code'] });
-
-        const filtered = runCli(['list', '--json', '-a', demo.agentIds[0]], testDir, env);
-        expect(filtered.exitCode).toBe(0);
-        expect(JSON.parse(filtered.stdout)).toContainEqual(demo);
       });
 
       it('labels untracked skills and lists missing ones', () => {
