@@ -463,15 +463,16 @@ export function parseSource(
   }
 
   const sshTreeMatch = input.match(
-    /^git@([^:]+):([^/]+)\/([^/]+?)(?:\.git)?\/tree\/([^/]+)(?:\/(.+))?$/
+    /^git@([^:]+):([^/]+)\/([^/]+?)(?:\.git)?\/tree\/([^/]+(?:\/.+)?)$/
   );
   if (sshTreeMatch && isGitHubHost(sshTreeMatch[1]!)) {
-    const [, host, owner, repo, ref, subpath] = sshTreeMatch;
+    const [, host, owner, repo, treePath] = sshTreeMatch;
+    const { ref, subpath } = treeRefAndSubpath(treePath!.split('/'));
     return buildParsedSource(
       'git',
       `git@${host}:${owner}/${repo}.git`,
       ref,
-      subpath ? sanitizeSubpath(subpath) : undefined,
+      subpath,
       fragmentSkillFilter
     );
   }
