@@ -661,6 +661,12 @@ export declare const diagnostics: Omit<import("nostics").Diagnostics<{
       url: string;
     };
   };
+  readonly SKILLS_COMMIT_AGE_BLOCKED: {
+    readonly why: (p: {
+      minutes: number;
+    }) => string;
+    readonly fix: "Wait for the commit to age or pin an older commit.";
+  };
   readonly SKILLS_AUDIT_BLOCKED: {
     readonly why: (p: {
       skills: string[];
@@ -981,7 +987,7 @@ export declare const diagnostics: Omit<import("nostics").Diagnostics<{
     skill: string;
     flagged: string[];
     url: string;
-  }, "SKILLS_AUDIT_FLAGGED"> | Diagnostic$1<{
+  }, "SKILLS_AUDIT_FLAGGED"> | Diagnostic$1<undefined, "SKILLS_COMMIT_AGE_BLOCKED"> | Diagnostic$1<{
     skills: string[];
     url: string;
   }, "SKILLS_AUDIT_BLOCKED"> | Diagnostic$1<{

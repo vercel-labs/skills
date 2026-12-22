@@ -255,6 +255,11 @@ const baseDiagnostics = defineDiagnostics({
         url: p.url,
       }),
     },
+    SKILLS_COMMIT_AGE_BLOCKED: {
+      why: (p: { minutes: number }) =>
+        `Cannot verify that the Git commit is at least ${p.minutes} minutes old.`,
+      fix: 'Wait for the commit to age or pin an older commit.',
+    },
     SKILLS_AUDIT_BLOCKED: {
       why: (p: { skills: string[]; url: string }) =>
         `Blocked due to critical security audit findings on skills.sh: ${p.skills.map(sanitizeMetadata).join(', ')}`,

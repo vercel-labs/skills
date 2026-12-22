@@ -1,0 +1,3 @@
+│
+■  [SKILLS_COMMIT_AGE_BLOCKED] Cannot verify that the Git commit is at least 1440 minutes old.
+│  ╰▶ fix: Wait for the commit to age or pin an older commit.

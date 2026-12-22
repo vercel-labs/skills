@@ -46,6 +46,8 @@ import {
   cleanupTempDir,
   fetchSubmodules,
   getGitTreeHash,
+  checkCommitAge,
+  minimumCommitAgeMinutes,
   getHeadCommit,
   getRemoteHeadCommit,
 } from '../../sources/git.ts';
@@ -2254,6 +2256,7 @@ async function updateScopeSkills(
       ? trackedGitSourceKey(entry)
       : `${isGlobal ? entry.source : entry.sourceUrl || entry.source}\n${entry.ref ?? ''}`;
 
+  const minimumAge = gitItems.length && !options.reportOutdated ? minimumCommitAgeMinutes() : 0;
   const groups = [...groupBy(gitItems, (item) => sourceKeyOf(item.entry)).values()].map((items) => {
     const firstEntry = items[0]!.entry;
     const sourceLocks = Object.entries(currentLocks).filter(
@@ -2265,7 +2268,7 @@ async function updateScopeSkills(
       allLockedForSource: sourceLocks.map(([name]) => name),
       cloneSource: isGlobal ? null : buildLocalCloneSource(firstEntry),
       // GitHub adds without a tree store SHA-256 content hashes, which need the shared clone.
-      useTreeApi: checkGitHub && !items.some(({ entry }) => hasContentHash(entry)),
+      useTreeApi: checkGitHub && !minimumAge && !items.some(({ entry }) => hasContentHash(entry)),
       // Content-hashed locks can point at internal or symlinked skills skipped by default discovery.
       hasContentLocks: checkGitHub && sourceLocks.some(([, entry]) => hasContentHash(entry)),
     };
@@ -2406,6 +2409,7 @@ async function updateScopeSkills(
     let checked = false;
     await withTempDir(tempDir, async () => {
       try {
+        await checkCommitAge(tempDir, minimumAge);
         // Check all locked paths for the source (including filtered skills) for deletion detection; full scan finds relocations/new skills.
         const locked =
           !isGlobal && !options.discover
@@ -2494,6 +2498,13 @@ async function updateScopeSkills(
           await compareGlobalSkill(name, entry, skillPath, latestHash);
         }
       } catch (error) {
+        if (diagnostics.SKILLS_COMMIT_AGE_BLOCKED.is(error)) {
+          const reason = formatError(error);
+          for (const { name } of items) options.reportResult?.(name, 'failed', reason);
+          logDim(`✗ ${source}: ${reason}`);
+          counts.failCount += items.length;
+          return;
+        }
         if (diagnostics.SKILLS_AUDIT_BLOCKED.is(error)) throw error;
         if (isGlobal || !checked) {
           for (const { name } of items) {

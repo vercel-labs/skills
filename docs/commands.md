@@ -39,6 +39,20 @@ npx skills add git@github.com:vercel-labs/agent-skills.git
 npx skills add ./my-local-skills
 ```
 
+### Minimum Git commit age
+
+Set `SKILLS_MINIMUM_COMMIT_AGE_MINUTES` to a whole number of minutes (default `0`, disabled).
+For example, to require a seven-day wait for Git sources:
+
+```sh
+export SKILLS_MINIMUM_COMMIT_AGE_MINUTES=10080
+npx skills add owner/repo
+```
+
+This checks the committer date of the exact Git checkout, including pinned commits, before installing, updating or using skills. It uses a clone instead of GitHub snapshots and rejects a recent or unreadable timestamp without selecting an older revision. To choose an older revision, pin its full SHA. Read-only `skills check` still reports newer revisions.
+
+The date applies to the whole repository and can be backdated by the committer. It does not prove when a revision became public. Local paths, npm packages and direct or well-known downloads have no Git checkout and are unaffected.
+
 ### Private Repositories
 
 Public and private repositories use the same command; `skills` uses your configured Git authentication:

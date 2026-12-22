@@ -425,6 +425,17 @@ export const addOutputScenes: readonly PreviewScene[] = [
       }),
   },
   {
+    id: 'add/minimum-commit-age',
+    group: 'add',
+    title: 'Minimum Commit Age',
+    description: 'An opt-in minimum age blocks a recent Git revision.',
+    columns: 100,
+    render: () =>
+      captureConsole(() => {
+        p.log.error(formatError(diagnostics.SKILLS_COMMIT_AGE_BLOCKED({ minutes: 1440 })));
+      }),
+  },
+  {
     id: 'add/git-not-found',
     group: 'add',
     title: 'Git Not Found',

@@ -8,6 +8,7 @@ import { stripTerminalEscapes } from '../../skills/sanitize.ts';
 import type { Diagnostic } from 'nostics';
 import { diagnostics, warn, withWarnings } from '../../diagnostics.ts';
 import {
+  checkCommitAge,
   cloneRepo,
   cleanupTempDir,
   fetchSubmodules,
@@ -439,6 +440,7 @@ export async function resolveSkills(
       : cloneOptions
         ? await cloneRepo(parsed.url, parsed.ref, cloneOptions)
         : await cloneRepo(parsed.url, parsed.ref);
+    await checkCommitAge(tempDir);
     commit = (await getHeadCommit(tempDir)) ?? undefined;
     spinner.stop('Repository cloned');
     spinner.start('Discovering skills…');

@@ -20,6 +20,8 @@ vi.mock('child_process', async () => {
 });
 
 import {
+  checkCommitAge,
+  minimumCommitAgeMinutes,
   cloneRepo,
   fetchSubmodules,
   formatSubmoduleWarningUrl,
@@ -126,6 +128,29 @@ describe('git clone fallbacks', () => {
     setSubmodulesPolicy(undefined);
     for (const dir of createdDirs.splice(0)) {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('requires whole minutes and defaults to no commit age restriction', () => {
+    vi.stubEnv('SKILLS_MINIMUM_COMMIT_AGE_MINUTES', undefined);
+    expect(minimumCommitAgeMinutes()).toBe(0);
+    for (const value of ['-1', '1.5', '1d', '9007199254740992']) {
+      vi.stubEnv('SKILLS_MINIMUM_COMMIT_AGE_MINUTES', value);
+      expect(minimumCommitAgeMinutes).toThrow(/SKILLS_MINIMUM_COMMIT_AGE_MINUTES/);
+    }
+  });
+
+  it('accepts the exact cutoff and fails closed for newer or unreadable commits', async () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000);
+    try {
+      mockExecFileSuccess('1699999940\n');
+      await checkCommitAge('/repo', 1);
+      mockExecFileSuccess('1699999941');
+      await expect(checkCommitAge('/repo', 1)).rejects.toThrow(/at least 1 minute/);
+      mockExecFileError('missing HEAD');
+      await expect(checkCommitAge('/repo', 1)).rejects.toThrow(/at least 1 minute/);
+    } finally {
+      now.mockRestore();
     }
   });
 

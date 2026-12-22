@@ -47,6 +47,14 @@ describe('tryBlobInstall fallback reason', () => {
 
   afterEach(() => {
     globalThis.fetch = originalFetch;
+    vi.unstubAllEnvs();
+  });
+
+  it('requires a clone for commit age checks without requesting a snapshot', async () => {
+    vi.stubEnv('SKILLS_MINIMUM_COMMIT_AGE_MINUTES', '60');
+    await expect(tryBlobInstall('vercel/skills', { onFallback })).resolves.toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(onFallback).not.toHaveBeenCalled();
   });
 
   it('reports tree-unavailable, not rate-limited, when the tree cannot be read for another reason', async () => {

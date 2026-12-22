@@ -1076,6 +1076,32 @@ export async function listMappedSubmodulePaths(repoDir: string): Promise<string[
   }
 }
 
+export function minimumCommitAgeMinutes(): number {
+  const raw = process.env.SKILLS_MINIMUM_COMMIT_AGE_MINUTES ?? '0';
+  const minutes = Number(raw);
+  if (!/^[0-9]+$/.test(raw) || !Number.isSafeInteger(minutes)) {
+    throw diagnostics.SKILLS_INVALID_OPTION_VALUE({
+      option: 'SKILLS_MINIMUM_COMMIT_AGE_MINUTES',
+      expected: 'a non-negative integer',
+    });
+  }
+  return minutes;
+}
+
+/** Check the actual checkout, including pinned refs, before consuming any skills. */
+export async function checkCommitAge(
+  repoDir: string,
+  minutes = minimumCommitAgeMinutes()
+): Promise<void> {
+  if (!minutes) return;
+  const timestamp = await execGitInRepo(repoDir, ['log', '-1', '--format=%ct', 'HEAD'])
+    .then((output) => output.trim())
+    .catch(() => '');
+  if (!/^[0-9]+$/.test(timestamp) || Date.now() - Number(timestamp) * 1000 < minutes * 60_000) {
+    throw diagnostics.SKILLS_COMMIT_AGE_BLOCKED({ minutes });
+  }
+}
+
 /** The commit checked out in a cloned repository, or null when it cannot be read. */
 export function getHeadCommit(repoDir: string): Promise<string | null> {
   return revParse(repoDir, 'HEAD^{commit}');

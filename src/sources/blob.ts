@@ -6,6 +6,7 @@ import { AGENT_PROJECT_SKILL_DIRS } from '../agents/definitions.ts';
 import { parseFrontmatter } from '../skills/frontmatter.ts';
 import { parseFrontmatterAsync } from '../skills/frontmatter-fast.ts';
 import { sanitizeMetadata } from '../skills/sanitize.ts';
+import { minimumCommitAgeMinutes } from './git.ts';
 import { getGitHubHost } from './github-host.ts';
 import { GITHUB_FULL_NAME } from './parser.ts';
 import type { Skill } from '../types.ts';
@@ -711,8 +712,10 @@ export async function tryBlobInstall(
     onFallback?: (fallback: BlobFallback) => void;
   } = {}
 ): Promise<BlobInstallResult | null> {
-  // Snapshots are not ref-bound, so pinned refs must clone.
-  if (options.ref !== undefined || !GITHUB_FULL_NAME.test(ownerRepo)) return null;
+  // Snapshots have no verifiable commit date or ref binding. Fall back to a clone.
+  if (options.ref !== undefined || !GITHUB_FULL_NAME.test(ownerRepo) || minimumCommitAgeMinutes()) {
+    return null;
+  }
 
   // Blob fast path targets github.com only; ignore GH_HOST.
   const tree = await fetchRepoTree(ownerRepo, options.ref, options.getToken, 'github.com');
