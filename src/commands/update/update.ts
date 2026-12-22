@@ -1078,6 +1078,23 @@ function printNewWellKnownSkills(baseUrl: string, newSkills: string[], isGlobal:
   );
 }
 
+// Restoring a missing skill can replace both the canonical directory and agent copies.
+function hasRestoreConflict(name: string, { global, targets, mode }: InstallPlacement): boolean {
+  const paths = new Set<string>();
+  for (const { agent, subagent } of targets) {
+    paths.add(getInstallPath(name, agent, { global, subagent }));
+    if (mode !== 'copy') paths.add(getCanonicalPath(name, { global, agent, subagent }));
+  }
+  for (const path of paths) {
+    try {
+      if (readdirSync(path).length > 0) return true;
+    } catch (error) {
+      if (!isEnoent(error)) return true;
+    }
+  }
+  return false;
+}
+
 export async function processWellKnownUpdates(
   groups: Map<string, WellKnownUpdateItem[]>,
   isGlobal: boolean,
@@ -1190,12 +1207,18 @@ export async function processWellKnownUpdates(
   for (const [index, { baseUrl, changedSkills }] of pending.entries()) {
     const source = fetched[index]!;
     try {
-      for (const item of changedSkills.keys()) {
+      for (const [item, reason] of changedSkills) {
         const placement = await placementFor(
           item.name,
           isGlobal ? undefined : item.subagents,
           item.installMode
         );
+        if (reason === 'missing' && hasRestoreConflict(item.name, placement)) {
+          const detail = 'Install directory is not empty or cannot be inspected';
+          warnSkillSkipped(item.name, detail);
+          options.reportResult?.(item.name, 'skipped', detail);
+          continue;
+        }
         const outcome = await installFetchedSkill(source, item.name, item.skillName, placement);
         if (isGlobal) {
           await recordGlobalWellKnownLock(baseUrl, outcome.installed, {

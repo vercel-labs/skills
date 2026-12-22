@@ -185,7 +185,7 @@ describe('checkWellKnownForUpdates', () => {
   });
 });
 
-it('restores a missing v0.1 skill but preserves a locally edited SKILL.md with invalid frontmatter', async () => {
+it('restores a missing v0.1 skill without overwriting local edits or leftover files', async () => {
   const root = mkdtempSync(join(tmpdir(), 'skills-wellknown-missing-'));
   onTestFinished(() => rmSync(root, { recursive: true, force: true }));
   const project = join(root, 'project');
@@ -217,6 +217,7 @@ it('restores a missing v0.1 skill but preserves a locally edited SKILL.md with i
     expect(current.exitCode, current.stderr).toBe(0);
     expect(JSON.parse(current.stdout)).toMatchObject([{ status: 'up_to_date' }]);
 
+    const mtimeAfterRestore = statSync(lock).mtimeMs;
     const edited = '---\nname: demo\ndescription: [unfinished\n---\nLocal changes\n';
     const notes = join(dir, 'notes.txt');
     writeFileSync(file, edited);
@@ -230,6 +231,21 @@ it('restores a missing v0.1 skill but preserves a locally edited SKILL.md with i
     expect(JSON.parse(unchanged.stdout)).toMatchObject([{ status: 'up_to_date' }]);
     expect(readFileSync(file, 'utf8')).toBe(edited);
     expect(readFileSync(notes, 'utf8')).toBe('Keep me');
+
+    rmSync(file);
+    const conflict = await cli('update', '-y', '--json');
+    expect(conflict.exitCode, conflict.stderr).toBe(0);
+    expect(JSON.parse(conflict.stdout)).toMatchObject([
+      { name: 'demo', status: 'skipped', reason: expect.stringContaining('not empty') },
+    ]);
+    expect(readFileSync(notes, 'utf8')).toBe('Keep me');
+    expect(existsSync(file)).toBe(false);
+    expect(statSync(lock).mtimeMs).toBe(mtimeAfterRestore);
+
+    rmSync(notes);
+    const restored = await cli('update', '-y', '--json');
+    expect(restored.exitCode, restored.stderr).toBe(0);
+    expect(readFileSync(file, 'utf8')).toBe(original);
   });
 });
 

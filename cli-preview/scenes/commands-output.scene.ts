@@ -25,6 +25,24 @@ function createSkill(dir: string, name: string, description: string): void {
   );
 }
 
+function withMissingWellKnownSkill(
+  render: (
+    dir: string,
+    cli: (...args: string[]) => ReturnType<typeof runCliAsync>
+  ) => Promise<string>
+) {
+  return withIsolatedWorkspace(({ projectDir, homeDir }) =>
+    withWellKnownDemo(async (url) => {
+      const cli = (...args: string[]) => runCliAsync(args, projectDir, { HOME: homeDir });
+      const added = await cli('add', url, '-s', 'demo', '-a', 'codex', '-y');
+      if (added.exitCode !== 0) throw new Error(added.stderr);
+      const dir = join(projectDir, '.agents', 'skills', 'demo');
+      rmSync(dir, { recursive: true });
+      return normalizeOutput(await render(dir, cli), [[url, 'https://skills.example.com']]);
+    })
+  );
+}
+
 export const commandOutputScenes: readonly PreviewScene[] = [
   {
     id: 'commands/find-ninth-result',
@@ -100,20 +118,19 @@ export const commandOutputScenes: readonly PreviewScene[] = [
     title: 'skills check --json',
     description: 'A locked well-known skill is missing locally and unchanged upstream.',
     render: () =>
-      withIsolatedWorkspace(({ projectDir, homeDir }) =>
-        withWellKnownDemo(async (url) => {
-          const env = { HOME: homeDir };
-          const added = await runCliAsync(
-            ['add', url, '-s', 'demo', '-a', 'codex', '-y'],
-            projectDir,
-            env
-          );
-          if (added.exitCode !== 0) throw new Error(added.stderr);
-          rmSync(join(projectDir, '.agents', 'skills', 'demo'), { recursive: true });
-          const check = await runCliAsync(['check', '--json'], projectDir, env);
-          return normalizeOutput(check.stdout, [[url, 'https://skills.example.com']]);
-        })
-      ),
+      withMissingWellKnownSkill(async (_, cli) => (await cli('check', '--json')).stdout),
+  },
+  {
+    id: 'commands/update-well-known-conflict',
+    group: 'commands',
+    title: 'skills update -y --json',
+    description: 'A missing well-known skill has local files left in its directory.',
+    render: () =>
+      withMissingWellKnownSkill(async (dir, cli) => {
+        mkdirSync(dir);
+        writeFileSync(join(dir, 'notes.txt'), 'Keep me');
+        return (await cli('update', '-y', '--json')).stdout;
+      }),
   },
   {
     id: 'commands/update-discover-json',
