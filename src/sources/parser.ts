@@ -447,7 +447,7 @@ export function parseSource(
       !fragmentRef && !fragmentSkillFilter
         ? ''
         : `#${fragmentRef ? encodeURIComponent(fragmentRef) : ''}${fragmentSkillFilter ? `@${encodeURIComponent(fragmentSkillFilter)}` : ''}`;
-    return parseSource(`${expanded}${fragment}`);
+    return parseSource(`${expanded}${fragment}`, options);
   }
 
   // Download hosted raw files and release archives instead of cloning their parent repo.
