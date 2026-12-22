@@ -491,6 +491,7 @@ export async function runInstallFromLock(
         copy: forceCopy,
         ...(config && { config }),
       });
+      if (forceCopy && !frozen && !dryRun) await copySyncedSkills(linkedAgents, cwd);
     } catch (error) {
       p.log.error(
         `Failed to sync node_modules skills: ${error instanceof Error ? formatError(error) : 'Unknown error'}`
@@ -521,6 +522,20 @@ async function linksToSharedCopy(installPath: string, sharedPath: string): Promi
     realpath(sharedPath),
   ]);
   return installLocation !== sharedLocation && installTarget === sharedTarget;
+}
+
+async function copySyncedSkills(targetAgents: AgentType[], cwd: string): Promise<void> {
+  const lock = await readLocalLock(cwd);
+  const linked: string[] = [];
+  for (const [name, entry] of Object.entries(lock.skills)) {
+    if (entry.sourceType === 'node_modules' || entry.installMode === 'copy') continue;
+    if ((await getLockedSkillState(name, entry, cwd)) === 'tracked') linked.push(name);
+  }
+  const placed = await linkInstalledSkills(linked, lock, targetAgents, cwd, true);
+  await addSkillsToLocalLock(
+    placed.map((name) => ({ name, entry: { ...lock.skills[name]!, installMode: 'copy' } })),
+    cwd
+  );
 }
 
 /** Add missing agent symlinks/copies for already-installed skills. */

@@ -1,3 +1,4 @@
+import { execFileSync } from 'child_process';
 import {
   existsSync,
   lstatSync,
@@ -10,6 +11,7 @@ import {
 } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
+import { pathToFileURL } from 'url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runInstallFromLock } from '../src/commands/install.ts';
 import * as localLock from '../src/lock/local.ts';
@@ -288,6 +290,40 @@ describe('install', () => {
         expect(copy().exitCode).toBe(0);
         expect(linkOf('.claude').isDirectory()).toBe(true);
         expect(linkOf('.agents').isDirectory()).toBe(true);
+      });
+
+      it('copies unlocked package.json sources that sync installs', () => {
+        const source = join(testDir, 'remote');
+        writeSkill(join(source, 'skills', 'alpha'), 'alpha');
+        const git = (...args: string[]) =>
+          execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], {
+            cwd: source,
+          });
+        git('init', '-q', '-b', 'main');
+        git('add', '.');
+        git('commit', '-qm', 'init');
+        writeFileSync(
+          join(home, '.gitconfig'),
+          `[url "${pathToFileURL(source).href}"]\n\tinsteadOf = https://github.com/acme/skills.git\n`
+        );
+
+        const packageDir = join(testDir, 'node_modules', 'my-lib');
+        writeSkill(join(packageDir, 'skills', 'packaged'), 'packaged');
+        writeFileSync(
+          join(packageDir, 'package.json'),
+          JSON.stringify({ name: 'my-lib', version: '1.0.0' })
+        );
+        writeFileSync(
+          join(testDir, 'package.json'),
+          JSON.stringify({ dependencies: { 'my-lib': '1.0.0' }, skills: ['acme/skills'] })
+        );
+        const entry = { source: 'my-lib', sourceType: 'node_modules', computedHash: 'x' };
+        writeFileSync(lockPath(), JSON.stringify({ version: 2, skills: { packaged: entry } }));
+
+        expect(copy().exitCode).toBe(0);
+        expect(installed('alpha')).toBe(true);
+        expect(linkOf('.claude').isDirectory()).toBe(true);
+        expect(lockedMode()).toBe('copy');
       });
     });
   });
