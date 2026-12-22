@@ -1,4 +1,4 @@
-Project Skills  ./.agents/skills
+Project Skills  .agents/skills
 
 vercel-react-best-practices
   Agents: Claude Code, Codex, Continue +6 more  ·  Source: vercel-labs/agent-skills

@@ -1,10 +1,8 @@
 │
-◇  Installation Summary  ./.agents/skills
-│    Vercel Web
-│      vercel-react-best-practices
-│      web-design-guidelines
-│
-│    General
+◇  Installation Summary
+│    .agents/skills
+│      vercel-react-best-practices  Vercel Web
+│      web-design-guidelines        Vercel Web
 │      release-notes
 │
 │    universal: Codex, Cursor, Windsurf

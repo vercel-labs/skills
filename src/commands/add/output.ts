@@ -8,14 +8,19 @@ import {
 } from '../../ui/prompts.ts';
 import { pc } from '../../ui/color.ts';
 import { basename, dirname } from 'path';
-import { formatList, kebabToTitle, pluralize, shortenPath } from '../../ui/format.ts';
+import {
+  formatDisplayPath,
+  formatList,
+  kebabToTitle,
+  pluralize,
+  shortenPath,
+} from '../../ui/format.ts';
 import { stripTerminalEscapes } from '../../skills/sanitize.ts';
 import { diagnostics, warn } from '../../diagnostics.ts';
 import { getSkillDisplayName } from '../../skills/discovery.ts';
 import {
   findCategoryDirSkills,
   getCanonicalPath,
-  getCanonicalSkillsDir,
   getInstallPath,
   isSkillInstalled,
   type InstallMode,
@@ -238,84 +243,138 @@ export async function renderInstallSummary(
   const plan = await checkInstallPlan(skillNames, targets, isGlobal);
   const summaryLines: string[] = [];
 
-  const targetLinesByItem = items.map((item) => {
-    const conflictsForSkill = plan.categoryConflicts.get(item.name);
-    const plannedTargets = targets.filter((target) => !conflictsForSkill?.has(targetKey(target)));
-    return {
-      plannedTargets,
-      agentLines: buildTargetSummaryLines(plannedTargets, installMode, isGlobal),
-    };
-  });
-
-  const sharedAgentLines = commonLines(targetLinesByItem.map(({ agentLines }) => agentLines));
-
-  const canonicalDir = getCanonicalSkillsDir(isGlobal, cwd);
-  const usesCanonical = targets.some(({ agent, subagent }) => {
-    const pathOptions = { global: isGlobal, cwd, subagent };
-    const destPath =
-      installMode === 'copy'
-        ? getInstallPath(items[0]?.name ?? 'x', agent, pathOptions)
-        : getCanonicalPath(items[0]?.name ?? 'x', { ...pathOptions, agent });
-    return dirname(destPath) === canonicalDir;
-  });
-
-  const indentSkill = Boolean(options.byPlugin && sharedAgentLines);
-  const itemByIndex = new Map(items.map((item, idx) => [item, targetLinesByItem[idx]!]));
-
-  const renderItems = (group: SummaryItem[]) => {
-    for (const [index, item] of group.entries()) {
+  const targetLinesByItem = new Map(
+    items.map((item) => {
       const conflictsForSkill = plan.categoryConflicts.get(item.name);
-      const overwritesForSkill = plan.overwriteStatus.get(item.name);
-      const { plannedTargets, agentLines } = itemByIndex.get(item)!;
-
-      const overwritingTargets = plannedTargets
-        .filter((target) => overwritesForSkill?.get(targetKey(target)))
-        .map(targetDisplayName);
-
-      const detailLines = [
-        ...(sharedAgentLines ? [] : agentLines),
-        ...(item.extra ?? []),
-        ...formatLabeledLines([['overwrites', pc.yellow, overwritingTargets]]),
+      const plannedTargets = targets.filter((target) => !conflictsForSkill?.has(targetKey(target)));
+      return [
+        item,
+        {
+          plannedTargets,
+          agentLines: buildTargetSummaryLines(plannedTargets, installMode, isGlobal),
+        },
       ];
+    })
+  );
 
-      for (const target of targets) {
-        const conflict = conflictsForSkill?.get(targetKey(target));
-        if (conflict) {
-          detailLines.push(categoryConflictLine(targetDisplayName(target), conflict));
+  const orderedItems = options.byPlugin
+    ? (() => {
+        const { groups, ungrouped } = groupByPlugin(items);
+        return [...groups.flatMap(([, group]) => group), ...ungrouped];
+      })()
+    : items;
+
+  const allAgentLines = orderedItems.map((item) => targetLinesByItem.get(item)!.agentLines);
+  const sharedAgentLines =
+    orderedItems.length === 1
+      ? allAgentLines[0]!.length > 0 &&
+        !plan.categoryConflicts.get(orderedItems[0]!.name)?.size &&
+        ![...(plan.overwriteStatus.get(orderedItems[0]!.name)?.values() ?? [])].some(Boolean)
+        ? allAgentLines[0]!
+        : null
+      : commonLines(allAgentLines);
+
+  const itemDestPaths = (itemName: string): string[] => {
+    const dests = targets.map(({ agent, subagent }) => {
+      const pathOptions = { global: isGlobal, cwd, subagent };
+      return installMode === 'copy'
+        ? getInstallPath(itemName, agent, pathOptions)
+        : getCanonicalPath(itemName, { ...pathOptions, agent });
+    });
+    return [...new Set(dests)];
+  };
+
+  type TreeEntry = {
+    item: SummaryItem;
+    leafName: string;
+    extraPaths: string[];
+    pluginLabel?: string;
+    detailLines: string[];
+  };
+
+  const byDir = new Map<string, TreeEntry[]>();
+  for (const item of orderedItems) {
+    const paths = itemDestPaths(item.name);
+    const primaryPath = paths[0];
+    const dirLabel = primaryPath ? formatDisplayPath(dirname(primaryPath), cwd) : '';
+    const leafName = primaryPath ? basename(primaryPath) : item.name;
+    const extraPaths = paths.slice(1).map((path) => formatDisplayPath(path, cwd));
+
+    const conflictsForSkill = plan.categoryConflicts.get(item.name);
+    const overwritesForSkill = plan.overwriteStatus.get(item.name);
+    const { plannedTargets, agentLines } = targetLinesByItem.get(item)!;
+
+    const overwritingTargets = plannedTargets
+      .filter((target) => overwritesForSkill?.get(targetKey(target)))
+      .map(targetDisplayName);
+
+    const detailLines = [
+      ...(sharedAgentLines ? [] : agentLines),
+      ...(item.extra ?? []),
+      ...formatLabeledLines([['overwrites', pc.yellow, overwritingTargets]]),
+    ];
+
+    for (const target of targets) {
+      const conflict = conflictsForSkill?.get(targetKey(target));
+      if (conflict) {
+        detailLines.push(categoryConflictLine(targetDisplayName(target), conflict));
+      }
+    }
+
+    const entry: TreeEntry = {
+      item,
+      leafName,
+      extraPaths,
+      ...(options.byPlugin && item.pluginName && { pluginLabel: kebabToTitle(item.pluginName) }),
+      detailLines,
+    };
+    const bucket = byDir.get(dirLabel);
+    if (bucket) bucket.push(entry);
+    else byDir.set(dirLabel, [entry]);
+  }
+
+  let firstDir = true;
+  for (const [dirLabel, entries] of byDir) {
+    if (!firstDir) summaryLines.push('');
+    firstDir = false;
+    if (dirLabel) summaryLines.push(pc.dim(dirLabel));
+
+    const hasPluginTags = entries.some((entry) => entry.pluginLabel);
+    const maxLeafWidth = hasPluginTags
+      ? Math.max(...entries.map((entry) => entry.leafName.length))
+      : 0;
+
+    for (const [index, entry] of entries.entries()) {
+      if (index > 0 && (!sharedAgentLines || entry.detailLines.length > 0)) {
+        summaryLines.push('');
+      }
+      const pluginSuffix = entry.pluginLabel
+        ? `${' '.repeat(Math.max(2, maxLeafWidth - entry.leafName.length + 2))}${pc.dim(entry.pluginLabel)}`
+        : '';
+      summaryLines.push(`  ${pc.cyan(entry.leafName)}${pluginSuffix}`);
+
+      if (entry.extraPaths.length > 0) {
+        const shown =
+          entry.extraPaths.length <= 3 ? entry.extraPaths : entry.extraPaths.slice(0, 2);
+        for (const extraPath of shown) {
+          summaryLines.push(`    ${pc.dim(`+ ${extraPath}`)}`);
+        }
+        if (entry.extraPaths.length > 3) {
+          summaryLines.push(`    ${pc.dim(`… +${entry.extraPaths.length - 2} more paths`)}`);
         }
       }
 
-      if (index > 0 && (!sharedAgentLines || detailLines.length > 0)) {
-        summaryLines.push('');
-      }
-      const prefix = indentSkill ? '  ' : '';
-      for (const pathLine of buildSummaryPathLines(
-        item.name,
-        targets,
-        installMode,
-        isGlobal,
-        cwd,
-        usesCanonical ? canonicalDir : undefined
-      )) {
-        summaryLines.push(`${prefix}${pathLine}`);
-      }
-      for (const line of detailLines) {
-        summaryLines.push(`${prefix}${line}`);
+      for (const line of entry.detailLines) {
+        summaryLines.push(`  ${line}`);
       }
     }
-  };
-
-  if (options.byPlugin) pushByPlugin(summaryLines, items, renderItems);
-  else renderItems(items);
+  }
 
   if (sharedAgentLines) {
     summaryLines.push('', ...sharedAgentLines.map((line) => line.trimStart()));
   }
 
-  const title = usesCanonical
-    ? `Installation Summary  ${pc.dim(shortenPath(canonicalDir, cwd))}`
-    : 'Installation Summary';
-  confirmationNote(summaryLines.join('\n'), title, options.interactive);
+  confirmationNote(summaryLines.join('\n'), 'Installation Summary', options.interactive);
   return plan;
 }
 
@@ -538,41 +597,68 @@ export function reportInstallResults(
       ? commonLines(representativeResults.map((entry) => detailBySkill.get(entry.skill) ?? []))
       : null;
 
-    const canonicalDir = getCanonicalSkillsDir(isGlobal, cwd);
-    const hasCanonical = representativeResults.some(
-      (entry) =>
-        entry.mode !== 'copy' &&
-        entry.canonicalPath &&
-        dirname(entry.canonicalPath) === canonicalDir
-    );
+    const orderedResults = (() => {
+      const { groups, ungrouped } = groupByPlugin(representativeResults);
+      return [...groups.flatMap(([, group]) => group), ...ungrouped];
+    })();
 
-    pushByPlugin(resultLines, representativeResults, (entries) => {
+    const symlinkByDir = new Map<string, InstallResultRow[]>();
+    const copyResults: InstallResultRow[] = [];
+
+    for (const firstResult of orderedResults) {
+      if (firstResult.mode === 'copy') {
+        copyResults.push(firstResult);
+        continue;
+      }
+      const dirLabel = firstResult.canonicalPath
+        ? formatDisplayPath(dirname(firstResult.canonicalPath), cwd)
+        : '';
+      const bucket = symlinkByDir.get(dirLabel);
+      if (bucket) bucket.push(firstResult);
+      else symlinkByDir.set(dirLabel, [firstResult]);
+    }
+
+    for (const [dirLabel, entries] of symlinkByDir) {
+      if (resultLines.length > 0) resultLines.push('');
+      if (dirLabel) resultLines.push(pc.dim(dirLabel));
+
+      const hasPluginTags = entries.some((entry) => entry.pluginName);
+      const maxLeafWidth = hasPluginTags
+        ? Math.max(
+            ...entries.map((entry) =>
+              entry.canonicalPath ? basename(entry.canonicalPath).length : entry.skill.length
+            )
+          )
+        : 0;
+
       for (const [index, firstResult] of entries.entries()) {
-        const skillResults = bySkill.get(firstResult.skill)!;
         if (index > 0 && !sharedDetails) resultLines.push('');
-        if (firstResult.mode === 'copy') {
-          resultLines.push(...buildCopyResultLines(firstResult.skill, skillResults, cwd));
-        } else {
-          const displayPath =
-            firstResult.canonicalPath && dirname(firstResult.canonicalPath) === canonicalDir
-              ? basename(firstResult.canonicalPath)
-              : firstResult.canonicalPath
-                ? shortenPath(firstResult.canonicalPath, cwd)
-                : firstResult.skill;
-          resultLines.push(
-            `${pc.green('✓')} ${displayPath}`,
-            ...(sharedDetails ? [] : (detailBySkill.get(firstResult.skill) ?? []))
-          );
+        const leafName = firstResult.canonicalPath
+          ? basename(firstResult.canonicalPath)
+          : firstResult.skill;
+        const pluginSuffix = firstResult.pluginName
+          ? `${' '.repeat(Math.max(2, maxLeafWidth - leafName.length + 2))}${pc.dim(kebabToTitle(firstResult.pluginName))}`
+          : '';
+        resultLines.push(`  ${pc.green('✓')} ${leafName}${pluginSuffix}`);
+        if (!sharedDetails) {
+          for (const line of detailBySkill.get(firstResult.skill) ?? []) {
+            resultLines.push(`  ${line}`);
+          }
         }
       }
-    });
+    }
+
+    for (const firstResult of copyResults) {
+      if (resultLines.length > 0) resultLines.push('');
+      const skillResults = bySkill.get(firstResult.skill)!;
+      resultLines.push(...buildCopyResultLines(firstResult.skill, skillResults, cwd));
+    }
 
     if (sharedDetails) {
       resultLines.push('', ...sharedDetails.map((line) => line.trimStart()));
     }
 
-    const baseSuffix = hasCanonical ? `  ${pc.dim(shortenPath(canonicalDir, cwd))}` : '';
-    const title = `${pc.green(`Installed ${pluralize(bySkill.size, 'skill')}`)}${baseSuffix}`;
+    const title = pc.green(`Installed ${pluralize(bySkill.size, 'skill')}`);
     p.log.success(formatRailSection(title, resultLines.join('\n')));
 
     const symlinkFailureAgents = [

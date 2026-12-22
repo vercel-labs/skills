@@ -1,5 +1,5 @@
 import { dirname } from 'path';
-import { formatList, kebabToTitle, shortenPath } from '../ui/format.ts';
+import { formatDisplayPath, formatList, kebabToTitle } from '../ui/format.ts';
 import type { AgentType } from '../types.ts';
 import { agents } from '../agents/definitions.ts';
 import { diagnostics, formatError } from '../diagnostics.ts';
@@ -149,7 +149,7 @@ export async function runList(args: string[], config?: SkillsConfig): Promise<vo
       const pathSuffix =
         dirname(skill.canonicalPath) === canonicalDir
           ? ''
-          : `  ${DIM}${shortenPath(skill.canonicalPath, cwd)}${RESET}`;
+          : `  ${DIM}${formatDisplayPath(skill.canonicalPath, cwd)}${RESET}`;
       const agentsPart = `${DIM}Agents:${RESET} ${agentInfo}`;
       const sourcePart = `${DIM}Source:${RESET} ${sourceLabel}`;
       const singleMetaLine = `${prefix}  ${agentsPart}  ${DIM}·${RESET}  ${sourcePart}`;
@@ -170,7 +170,7 @@ export async function runList(args: string[], config?: SkillsConfig): Promise<vo
     console.log();
   };
 
-  const dirHeader = hasCanonical ? `  ${DIM}${shortenPath(canonicalDir, cwd)}${RESET}` : '';
+  const dirHeader = hasCanonical ? `  ${DIM}${formatDisplayPath(canonicalDir, cwd)}${RESET}` : '';
   console.log(`${BOLD}${scopeLabel} Skills${RESET}${dirHeader}\n`);
 
   const groupedSkills: Record<string, InstalledSkill[]> = Object.create(null);

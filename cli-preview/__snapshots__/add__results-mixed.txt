@@ -1,13 +1,14 @@
 │
-◆  Installed 2 skills  ./.agents/skills
-│    ✓ vercel-react-best-practices
-│      universal: Codex, Kilo Code
-│      symlinked: Claude Code
-│      copied: Trae
-│      skipped: Continue (project directory not found)
+◆  Installed 2 skills
+│    .agents/skills
+│      ✓ vercel-react-best-practices
+│        universal: Codex, Kilo Code
+│        symlinked: Claude Code
+│        copied: Trae
+│        skipped: Continue (project directory not found)
 │
-│    ✓ web-design-guidelines
-│      universal: Codex
+│      ✓ web-design-guidelines
+│        universal: Codex
 │
 ▲  Symlinks failed for: Trae
 │  Files were copied instead. On Windows, enable Developer Mode for symlink support.

@@ -1,11 +1,9 @@
 │
-◇  Installation Summary  ./.agents/skills
-│    Vercel Web
-│      vercel-react-best-practices
-│      web-design-guidelines
-│      composition-patterns
-│
-│    General
+◇  Installation Summary
+│    .agents/skills
+│      vercel-react-best-practices  Vercel Web
+│      web-design-guidelines        Vercel Web
+│      composition-patterns         Vercel Web
 │      release-notes
 │
 │    universal (10): Codex, Cursor, OpenCode +7 more

@@ -1,4 +1,4 @@
-Project Skills  ./.agents/skills
+Project Skills  .agents/skills
 
 local-workflow
   Agents: Codex  ·  Source: untracked
