@@ -11,7 +11,7 @@ import { diagnostics, formatError, warn } from '../../src/diagnostics.ts';
 import { computeSkillFolderHash, writeLocalLock } from '../../src/lock/local.ts';
 import { BOLD, DIM, pc, RESET } from '../../src/ui/color.ts';
 import { errorOutro, p, withClackWarnings } from '../../src/ui/prompts.ts';
-import { runCli } from '../../src/utils/test-utils.ts';
+import { createTestHomeEnvironment, runCli } from '../../src/utils/test-utils.ts';
 import { captureConsole, normalizeOutput, withIsolatedWorkspace } from '../harness.ts';
 import type { PreviewScene } from '../types.ts';
 
@@ -91,6 +91,29 @@ export const commandOutputScenes: readonly PreviewScene[] = [
           if (originalTelemetry === undefined) delete process.env.DISABLE_TELEMETRY;
           else process.env.DISABLE_TELEMETRY = originalTelemetry;
         }
+      }),
+  },
+  {
+    id: 'commands/install-workspace',
+    group: 'commands',
+    title: 'skills install --dry-run (Workspace dependency)',
+    description: 'Preview a locked skill provided by a hoisted workspace dependency after sync -r.',
+    render: () =>
+      withIsolatedWorkspace(async ({ projectDir, homeDir }) => {
+        const pack = join(projectDir, 'node_modules', 'demo-pack');
+        createSkill(join(pack, 'skills', 'demo'), 'demo', 'Workspace skill');
+        writeFileSync(join(pack, 'package.json'), '{"name":"demo-pack","version":"1.0.0"}');
+        writeFileSync('package.json', '{"workspaces":["packages/*"]}');
+        mkdirSync('packages/app', { recursive: true });
+        writeFileSync('packages/app/package.json', '{"dependencies":{"demo-pack":"1.0.0"}}');
+
+        const cli = (...args: string[]) =>
+          execFileSync(process.execPath, [join(import.meta.dirname, '../../src/cli.ts'), ...args], {
+            encoding: 'utf-8',
+            env: { ...createTestHomeEnvironment(homeDir), FORCE_COLOR: '1', WT_SESSION: '1' },
+          });
+        cli('sync', '-r', '-y', '-a', 'codex');
+        return normalizeOutput(cli('install', '--dry-run'));
       }),
   },
   {

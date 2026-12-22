@@ -491,6 +491,7 @@ export async function runInstallFromLock(
     p.log.info(`${formatSkillCount(nodeModuleSkills.length)} from node_modules`);
     try {
       await runSync(args, {
+        restoreLock: lock,
         dryRun,
         frozenLockfile: frozen,
         yes: true,
