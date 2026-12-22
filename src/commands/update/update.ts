@@ -308,7 +308,8 @@ async function installedSkillNames(
     await listInstalledSkills({
       global: isGlobal,
       onSkillDirectory(dir, name) {
-        if (name) names.add(basename(dir));
+        // Invalid local frontmatter must not trigger a destructive reinstall.
+        if (name || findSkillMdFileSync(dir)) names.add(basename(dir));
       },
     });
     return names;

@@ -1,5 +1,13 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -177,7 +185,7 @@ describe('checkWellKnownForUpdates', () => {
   });
 });
 
-it('checks and restores a missing project skill with unchanged v0.1 content', async () => {
+it('restores a missing v0.1 skill but preserves a locally edited SKILL.md with invalid frontmatter', async () => {
   const root = mkdtempSync(join(tmpdir(), 'skills-wellknown-missing-'));
   onTestFinished(() => rmSync(root, { recursive: true, force: true }));
   const project = join(root, 'project');
@@ -208,6 +216,20 @@ it('checks and restores a missing project skill with unchanged v0.1 content', as
     const current = await cli('check', '--json');
     expect(current.exitCode, current.stderr).toBe(0);
     expect(JSON.parse(current.stdout)).toMatchObject([{ status: 'up_to_date' }]);
+
+    const edited = '---\nname: demo\ndescription: [unfinished\n---\nLocal changes\n';
+    const notes = join(dir, 'notes.txt');
+    writeFileSync(file, edited);
+    writeFileSync(notes, 'Keep me');
+
+    const modified = await cli('check', '--json');
+    expect(modified.exitCode).toBe(1);
+    expect(JSON.parse(modified.stdout)).toMatchObject([{ status: 'modified', modified: true }]);
+    const unchanged = await cli('update', '-y', '--json');
+    expect(unchanged.exitCode, unchanged.stderr).toBe(0);
+    expect(JSON.parse(unchanged.stdout)).toMatchObject([{ status: 'up_to_date' }]);
+    expect(readFileSync(file, 'utf8')).toBe(edited);
+    expect(readFileSync(notes, 'utf8')).toBe('Keep me');
   });
 });
 
