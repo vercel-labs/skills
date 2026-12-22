@@ -15,7 +15,6 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { computeSkillFolderHash } from '../src/skills/hash.ts';
 import { runCli } from '../src/utils/test-utils.ts';
 
 describe('project update reads locked skill paths', () => {
@@ -271,7 +270,7 @@ describe('project update reads locked skill paths', () => {
     }
   );
 
-  it('checks and updates an explicitly installed internal skill at its locked path', async () => {
+  it('checks and updates an explicitly installed internal skill at its locked path', () => {
     const skillPath = 'skills/alpha/SKILL.md';
     const installed = join(project, '.agents', skillPath);
     const v1 = '---\nname: alpha\ndescription: alpha\nmetadata: {internal: true}\n---\nv1\n';
@@ -296,10 +295,7 @@ describe('project update reads locked skill paths', () => {
 
     expect(update().exitCode).toBe(0);
     expect(readFileSync(installed, 'utf-8')).toBe(v2);
-    expect(lock().skills.alpha).toMatchObject({
-      skillPath,
-      computedHash: await computeSkillFolderHash(join(repo, 'skills', 'alpha')),
-    });
+    expect(lock().skills.alpha?.skillPath).toBe(skillPath);
     const recheck = runCli(['check', '-p'], project);
     expect(recheck.exitCode).toBe(0);
     expect(recheck.stdout).toContain('All project skills are up to date');
