@@ -113,7 +113,7 @@ export const commandOutputScenes: readonly PreviewScene[] = [
             env: { ...createTestHomeEnvironment(homeDir), FORCE_COLOR: '1', WT_SESSION: '1' },
           });
         cli('sync', '-r', '-y', '-a', 'codex');
-        return normalizeOutput(cli('install', '--dry-run'));
+        return cli('install', '--dry-run');
       }),
   },
   {

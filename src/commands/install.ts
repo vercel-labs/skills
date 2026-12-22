@@ -263,6 +263,7 @@ export async function runInstallFromLock(
   const linkedAgents = targetAgents.filter((agent) => !isUniversalAgent(agent));
 
   const nodeModuleSkills: string[] = [];
+  const lockedDependencies = new Map<string, string>();
   const alreadyInstalled: string[] = [];
   const modifiedSkills: string[] = [];
   const failedSkills: string[] = [];
@@ -271,6 +272,7 @@ export async function runInstallFromLock(
   for (const [skillName, entry] of skillEntries) {
     if (entry.sourceType === 'node_modules') {
       nodeModuleSkills.push(skillName);
+      if (!entry.via) lockedDependencies.set(skillName, entry.source);
       continue;
     }
 
@@ -491,7 +493,7 @@ export async function runInstallFromLock(
     p.log.info(`${formatSkillCount(nodeModuleSkills.length)} from node_modules`);
     try {
       await runSync(args, {
-        restoreLock: lock,
+        lockedDependencies,
         dryRun,
         frozenLockfile: frozen,
         yes: true,

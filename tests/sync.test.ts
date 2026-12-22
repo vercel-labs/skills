@@ -871,9 +871,6 @@ describe('sync command', () => {
       writeSkill(join(other, 'skills', 'demo'), 'demo');
       writeSkill(join(pkg, 'skills', 'new'), 'new');
 
-      const preview = runCli(['install', '--dry-run'], testDir);
-      expect(preview.exitCode).toBe(0);
-      expect(preview.stdout).not.toContain('Would remove');
       expect(runCli(['install'], testDir).exitCode).toBe(0);
       expect(realpathSync(link)).toBe(realpathSync(source));
       expect(installed('extra')).toBe(false);

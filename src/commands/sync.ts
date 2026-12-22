@@ -65,8 +65,8 @@ export interface SyncOptions {
   exclude?: string[];
   remote?: boolean;
   recursive?: boolean;
-  /** Only install may recover locked dependencies outside the root scan. */
-  restoreLock?: LocalSkillLockFile;
+  /** Direct dependency skill names and their source packages, supplied only by install. */
+  lockedDependencies?: ReadonlyMap<string, string>;
   frozenLockfile?: boolean;
   gitignore?: GitignoreMode;
   noTelemetry?: boolean;
@@ -433,7 +433,7 @@ async function* findWorkspacePackages(
 /** Discover skills in direct dependencies and transitive `npm:` targets declared in `package.json` `skills` fields. */
 async function discoverNodeModuleSkills(
   cwd: string,
-  { recursive, restoreLock, frozenLockfile }: SyncOptions
+  { recursive, lockedDependencies, frozenLockfile }: SyncOptions
 ): Promise<{
   skills: PackageSkill[];
   remote: FieldRemoteRequest[];
@@ -552,36 +552,33 @@ async function discoverNodeModuleSkills(
     }
   }
 
-  // A root-only install cannot infer removal from a lock written by sync -r.
-  // Check declarations before cleanup, without importing new workspace skills or remotes.
-  if (restoreLock) {
-    const missing = new Map<string, string>();
-    for (const [name, entry] of Object.entries(restoreLock.skills)) {
-      if (entry.sourceType === 'node_modules' && !entry.via) missing.set(name, entry.source);
-    }
+  // A lock written by sync -r may include dependencies declared only in workspaces.
+  const missing = lockedDependencies && new Map(lockedDependencies);
+  if (missing) {
     for (const skill of skills) missing.delete(skill.name);
-
-    if (missing.size) {
-      const sources = new Set(missing.values());
-      const unresolved = new Map<string, string>();
-      const scanned = new Set<string>();
-      for await (const project of findWorkspacePackages(cwd, rootPkg, invalidManifests)) {
-        for (const name of dependencyNames(project.pkg)) {
-          if (!sources.has(name)) continue;
-          const dir = findInstalledPackage(project.dir, name);
-          if (!dir) {
-            unresolved.set(name, project.name);
-            continue;
-          }
-          const realDir = await realpath(dir).catch(() => dir);
-          if (scanned.has(realDir)) continue;
-          scanned.add(realDir);
-          const found = await discoverPackageSkills(dir, name, project.depth, invalidManifests);
-          await addUniqueSkills(found.filter((skill) => missing.get(skill.name) === name));
+  }
+  if (missing?.size) {
+    const sources = new Set(missing.values());
+    const unresolved = new Map<string, string>();
+    const scanned = new Set<string>();
+    for await (const project of findWorkspacePackages(cwd, rootPkg, invalidManifests)) {
+      for (const name of dependencyNames(project.pkg)) {
+        if (!sources.has(name)) continue;
+        const dir = findInstalledPackage(project.dir, name);
+        if (!dir) {
+          unresolved.set(name, project.name);
+          continue;
         }
+        const realDir = await realpath(dir).catch(() => dir);
+        if (scanned.has(realDir)) continue;
+        scanned.add(realDir);
+        const found = await discoverPackageSkills(dir, name, project.depth, invalidManifests);
+        await addUniqueSkills(found.filter((skill) => missing.get(skill.name) === name));
       }
+    }
 
-      // An optional dependency can be absent in one workspace and provide the locked skill in another.
+    // Another workspace may provide a dependency missing here. Only report unresolved skills.
+    if (unresolved.size || invalidManifests.size) {
       for (const skill of skills) missing.delete(skill.name);
       for (const pkg of new Set(missing.values())) {
         const declarer = unresolved.get(pkg);
@@ -589,8 +586,6 @@ async function discoverNodeModuleSkills(
           errors.push(diagnostics.SKILLS_PACKAGE_SKILLS_UNRESOLVED_NPM({ declarer, pkg }));
         }
       }
-
-      // Incomplete scans skip stale checks, so a frozen restore must surface unresolved entries here.
       if (frozenLockfile && missing.size) errors.push(...invalidManifests.values());
     }
   }
@@ -1021,7 +1016,11 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
     }
     if (winners.length > 1) {
       // Skipping every workspace copy would bypass the frozen checks on toInstall.
-      if (frozen && options.restoreLock && winners.some((skill) => skill.depth > 0 && !skill.via)) {
+      if (
+        frozen &&
+        options.lockedDependencies &&
+        winners.some((skill) => skill.depth > 0 && !skill.via)
+      ) {
         failOnFrozenLock([`${name} is provided by multiple workspace copies`]);
         return;
       }
