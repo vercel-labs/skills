@@ -166,7 +166,7 @@ Per-skill failures in `result.failed` carry the same `code` and `message`. Fetch
 | `SKILLS_GIT_AUTH_FAILED`, `SKILLS_GIT_SAML_SSO_BLOCKED` | Access denied or repository does not exist |
 | `SKILLS_GIT_CLONE_FAILED` | Other clone failure (including missing ref) |
 | `SKILLS_SOURCE_FETCH_FAILED` | Fetch failed without a more specific code |
-| `SKILLS_SEARCH_FAILED` | `searchSkills` failed to reach skills.sh or got an error response |
+| `SKILLS_SEARCH_FAILED` | `searchSkills` failed to reach skills.sh, timed out or got an error response |
 | `SKILLS_SOURCE_DISPOSED` | `SkillSource` used after `dispose()` |
 | `SKILLS_NO_VALID_SKILLS` | Source contains no valid skills |
 | `SKILLS_NO_MATCHING_SKILLS` | Requested skill name not found in source |

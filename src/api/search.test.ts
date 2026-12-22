@@ -1,5 +1,7 @@
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { searchSkills } from '../index.ts';
+import { diagnostics, searchSkills } from '../index.ts';
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -45,8 +47,32 @@ describe('searchSkills', () => {
     });
 
     const search = searchSkills('next', { signal: controller.signal });
-    expect(fetch.mock.calls[0]?.[1]?.signal).toBe(controller.signal);
+    const requestSignal = fetch.mock.calls[0]?.[1]?.signal;
+    expect(requestSignal?.aborted).toBe(false);
     controller.abort();
+    expect(requestSignal?.reason).toBe(controller.signal.reason);
     await expect(search).rejects.toBe(controller.signal.reason);
+  });
+
+  it.each([
+    ['before the headers', false, undefined],
+    ['partway through the body', true, new AbortController().signal],
+  ])('times out when the server stalls %s', async (_, sendsHeaders, signal) => {
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => timeout(ms / 100));
+    const server = createServer((_request, response) => {
+      if (sendsHeaders) response.writeHead(200).write('{"skills":[');
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    vi.stubEnv('SKILLS_API_URL', `http://127.0.0.1:${(server.address() as AddressInfo).port}`);
+
+    try {
+      const error = await searchSkills('next', { signal }).catch((reason) => reason);
+      expect(diagnostics.SKILLS_SEARCH_FAILED.is(error)).toBe(true);
+      expect(error.cause).toMatchObject({ name: 'TimeoutError' });
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
   });
 });
