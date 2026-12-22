@@ -36,8 +36,8 @@ export const commandOutputScenes: readonly PreviewScene[] = [
   {
     id: 'commands/find-source-fallback',
     group: 'commands',
-    title: 'skills find (Source fallback)',
-    description: 'Search result with a repository and skill slug but no separate source field.',
+    title: 'skills find (Mixed sources)',
+    description: 'GitHub, well-known URL, bare domain and missing source in one search.',
     columns: 100,
     render: () =>
       withIsolatedWorkspace(async () => {
@@ -48,10 +48,20 @@ export const commandOutputScenes: readonly PreviewScene[] = [
         process.env.DISABLE_TELEMETRY = '1';
         globalThis.fetch = async () =>
           Response.json({
-            skills: [{ id: 'acme/team-skills/testing', name: 'testing', installs: 1200 }],
+            skills: [
+              { id: 'owner/repo/demo', source: 'owner/repo', name: 'demo', installs: 4 },
+              { id: 'test', source: 'https://registry.example/catalog', name: 'test', installs: 2 },
+              {
+                id: 'vercel.com/deploy-to-vercel',
+                source: 'vercel.com',
+                name: 'deploy-to-vercel',
+                installs: 1,
+              },
+              { id: 'acme/team-skills/testing', name: 'testing', installs: 1200 },
+            ],
           });
         try {
-          return await captureConsole(() => runFind(['testing']));
+          return await captureConsole(() => runFind(['test']));
         } finally {
           globalThis.fetch = originalFetch;
           if (originalApiUrl === undefined) delete process.env.SKILLS_API_URL;

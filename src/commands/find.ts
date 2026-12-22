@@ -12,9 +12,22 @@ import {
   type SearchSkill,
 } from '../sources/search.ts';
 import { track } from '../utils/telemetry.ts';
-import { isRepoPrivate } from '../sources/parser.ts';
+import { isRepoPrivate, parseSource } from '../sources/parser.ts';
 import { isRunningInAgent } from '../agents/detect.ts';
 import { BOLD, CYAN, DIM, RESET, TEXT } from '../ui/color.ts';
+
+function formatInstallArg(skill: SearchSkill): string {
+  const pkg = skill.source || skill.slug;
+  try {
+    const source = parseSource(pkg);
+    if (source.type === 'well-known') {
+      return `${source.url.split('#', 1)[0]}#@${encodeURIComponent(skill.name)}`;
+    }
+  } catch {
+    // A malformed search result should not prevent rendering the remaining rows.
+  }
+  return `${pkg}@${skill.name}`;
+}
 
 function formatInstalls(count: number): string {
   if (!count || count <= 0) return '';
@@ -269,7 +282,7 @@ export async function runFind(
     }
 
     const searchApiBase = getSearchApiBase();
-    console.log(`${DIM}Install with${RESET} npx skills add <owner/repo@skill>\n`);
+    console.log(`${DIM}Install with${RESET} npx skills add <source>\n`);
     for (const [index, skill] of results.entries()) {
       if (index === exactCount) {
         const heading =
@@ -278,11 +291,10 @@ export async function runFind(
             : `Partial matches (some terms of "${query}"):`;
         console.log(`${DIM}${heading}${RESET}\n`);
       }
-      const pkg = skill.source || skill.slug;
       const installs = formatInstalls(skill.installs);
       const badge = installs ? ` ${CYAN}${installs}${RESET}` : '';
       console.log(
-        `${TEXT}${pkg}@${skill.name}${RESET}${badge}\n${DIM}└ ${searchApiBase}/${skill.slug}${RESET}\n`
+        `${TEXT}${formatInstallArg(skill)}${RESET}${badge}\n${DIM}└ ${searchApiBase}/${skill.slug}${RESET}\n`
       );
     }
     return;
