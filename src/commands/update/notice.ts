@@ -61,7 +61,7 @@ export async function countOutdatedSkills(
   let incomplete = false;
 
   const fetchTree = async (repo: string, ref: string): Promise<RepoTree | null> => {
-    if (exhausted || signal.aborted) {
+    if (exhausted || incomplete || signal.aborted) {
       incomplete = true;
       return null;
     }
