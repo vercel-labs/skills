@@ -374,14 +374,23 @@ async function installForAgent(
       return { success: true, path: agentDir, mode: installMode, skipped: true };
     }
 
-    // Skip creating unused non-universal agent dirs in project installs; re-check after canonical write (Eve writes inside it).
-    const skipsAgentDir = () =>
-      shouldSkipProjectAgentDir(agentType, isGlobal, cwd, options.createMissingAgentRoot ?? false);
+    // Skip creating unused non-universal agent dirs in project installs.
+    const skipAgentDir = shouldSkipProjectAgentDir(
+      agentType,
+      isGlobal,
+      cwd,
+      options.createMissingAgentRoot ?? false
+    );
 
     if (installMode === 'copy') {
-      if (skipsAgentDir()) return { success: true, path: agentDir, mode: 'copy', ...skipped };
+      if (skipAgentDir) return { success: true, path: agentDir, mode: 'copy', ...skipped };
       await source.writeTo(agentDir);
       return { success: true, path: agentDir, mode: 'copy' };
+    }
+
+    // Own-canonical agents write their canonical copy inside the agent project dir itself.
+    if (agents[agentType].ownsCanonicalDir && installMode === 'symlink' && skipAgentDir) {
+      return { success: true, path: agentDir, mode, ...skipped };
     }
 
     const sourceIsCanonical = !!source.path && resolve(source.path) === resolve(canonicalDir);
@@ -394,7 +403,7 @@ async function installForAgent(
     const skipCanonicalWrite = sourceIsCanonical || options.canonicalAlreadyPrepared === true;
     // Check all targets before writing so a category refusal leaves disk untouched (#1723).
     if (!skipCanonicalWrite) await assertNotCategoryDir(canonicalDir);
-    if (!readsCanonical && !skipsAgentDir()) await assertNotCategoryDir(agentDir);
+    if (!readsCanonical && !skipAgentDir) await assertNotCategoryDir(agentDir);
 
     if (!skipCanonicalWrite) {
       const linked =
@@ -403,7 +412,7 @@ async function installForAgent(
     }
 
     if (readsCanonical) return canonical;
-    if (skipsAgentDir()) return { ...canonical, ...skipped };
+    if (skipAgentDir) return { ...canonical, ...skipped };
 
     if (await createSymlink(canonicalDir, agentDir)) return { ...canonical, path: agentDir };
     await source.writeTo(agentDir);
