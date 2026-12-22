@@ -10,7 +10,7 @@ import { readLocalLock } from '../lock/local.ts';
 import { findSkillMdFile } from '../skills/discovery.ts';
 import { sanitizeMetadata, sanitizeName } from '../skills/sanitize.ts';
 import { BOLD, CYAN, DIM, pc, RESET, YELLOW } from '../ui/color.ts';
-import { shortenPath } from '../ui/format.ts';
+import { pluralize, shortenPath } from '../ui/format.ts';
 import { p } from '../ui/prompts.ts';
 import { isCI } from '../utils/ci.ts';
 import { verifyCliArgs } from './args.ts';
@@ -712,7 +712,7 @@ export async function runMigrate(args: string[], config?: SkillsConfig): Promise
     if (duplicates.length > 0) {
       console.log();
       console.log(
-        `${DIM}${duplicates.length} legacy copy(ies) already match ${targetLabel} (left in place; safe to remove manually):${RESET}`
+        `${DIM}${pluralize(duplicates.length, 'legacy copy', 'legacy copies')} already match ${targetLabel} (left in place; safe to remove manually):${RESET}`
       );
       for (const item of duplicates) {
         console.log(`  ${DIM}•${RESET} ${sanitizeMetadata(shortenPath(item.from, cwd))}`);
@@ -721,7 +721,7 @@ export async function runMigrate(args: string[], config?: SkillsConfig): Promise
     if (conflicts.length > 0) {
       console.log();
       console.log(
-        `${YELLOW}Skipped ${conflicts.length} conflict(s) (different content already exists in ${targetLabel}):${RESET}`
+        `${YELLOW}Skipped ${pluralize(conflicts.length, 'conflict')} (different content already exists in ${targetLabel}):${RESET}`
       );
       for (const item of conflicts) {
         console.log(`  ${DIM}•${RESET} ${sanitizeMetadata(shortenPath(item.from, cwd))}`);
@@ -730,7 +730,7 @@ export async function runMigrate(args: string[], config?: SkillsConfig): Promise
     if (untracked.length > 0) {
       console.log();
       console.log(
-        `${DIM}${untracked.length} untracked legacy skill(s) left untouched. Pass --all to include them.${RESET}`
+        `${DIM}${pluralize(untracked.length, 'untracked legacy skill')} left untouched. Pass --all to include them.${RESET}`
       );
     }
     return;
@@ -748,7 +748,7 @@ export async function runMigrate(args: string[], config?: SkillsConfig): Promise
   if (duplicates.length > 0) {
     console.log();
     console.log(
-      `${DIM}${duplicates.length} legacy copy(ies) already match ${targetLabel} (left in place; safe to remove manually):${RESET}`
+      `${DIM}${pluralize(duplicates.length, 'legacy copy', 'legacy copies')} already match ${targetLabel} (left in place; safe to remove manually):${RESET}`
     );
     for (const item of duplicates) {
       console.log(`  ${DIM}•${RESET} ${sanitizeMetadata(shortenPath(item.from, cwd))}`);
@@ -756,24 +756,26 @@ export async function runMigrate(args: string[], config?: SkillsConfig): Promise
   }
   if (conflicts.length > 0) {
     console.log();
-    console.log(`${YELLOW}Skipped ${conflicts.length} conflict(s) (canonical differs):${RESET}`);
+    console.log(
+      `${YELLOW}Skipped ${pluralize(conflicts.length, 'conflict')} (canonical differs):${RESET}`
+    );
     for (const item of conflicts) {
       console.log(`  ${DIM}•${RESET} ${sanitizeMetadata(shortenPath(item.from, cwd))}`);
     }
   }
   if (externalSymlinks.length > 0) {
     console.log(
-      `${DIM}Skipped ${externalSymlinks.length} symlink(s) not pointing to ${targetLabel}.${RESET}`
+      `${DIM}Skipped ${pluralize(externalSymlinks.length, 'symlink')} not pointing to ${targetLabel}.${RESET}`
     );
   }
   if (categoryDirs.length > 0) {
     console.log(
-      `${DIM}Skipped ${categoryDirs.length} category directory(ies) containing nested skills.${RESET}`
+      `${DIM}Skipped ${pluralize(categoryDirs.length, 'category directory', 'category directories')} containing nested skills.${RESET}`
     );
   }
   if (untracked.length > 0) {
     console.log(
-      `${DIM}Skipped ${untracked.length} untracked skill(s) (pass --all to include them).${RESET}`
+      `${DIM}Skipped ${pluralize(untracked.length, 'untracked skill')} (pass --all to include them).${RESET}`
     );
   }
 
@@ -787,7 +789,7 @@ export async function runMigrate(args: string[], config?: SkillsConfig): Promise
   const shouldPrompt = !options.yes && !isCI();
   if (shouldPrompt) {
     const confirmed = await p.confirm({
-      message: `Apply ${plan.actions.length} migration action(s)?`,
+      message: `Apply ${pluralize(plan.actions.length, 'migration action')}?`,
       initialValue: true,
     });
     if (p.isCancel(confirmed) || !confirmed) {
@@ -799,7 +801,7 @@ export async function runMigrate(args: string[], config?: SkillsConfig): Promise
   const result = await executeMigrationPlan(plan);
   if (result.applied.length > 0) {
     console.log(
-      `${pc.green('✓')} Migrated ${result.applied.length} legacy skill entry(ies) into ${targetLabel}`
+      `${pc.green('✓')} Migrated ${pluralize(result.applied.length, 'legacy skill entry', 'legacy skill entries')} into ${targetLabel}`
     );
     if (result.applied.some((action) => action.kind === 'copy')) {
       console.log(

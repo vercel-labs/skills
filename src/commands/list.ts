@@ -5,7 +5,7 @@ import { diagnostics, formatError } from '../diagnostics.ts';
 import { verifyCliArgs } from './args.ts';
 import { listInstalledSkills, type InstalledSkill } from '../agents/installer.ts';
 import { getSkillListState, type ListLockEntry } from '../skills/list-state.ts';
-import { sanitizeMetadata } from '../skills/sanitize.ts';
+import { sanitizeMetadata, stripTerminalEscapes } from '../skills/sanitize.ts';
 import { readSkillLock } from '../lock/global.ts';
 import { readLocalLock } from '../lock/local.ts';
 import type { SkillsConfig } from '../api/types.ts';
@@ -126,16 +126,15 @@ export async function runList(args: string[], config?: SkillsConfig): Promise<vo
       0,
       ...skills.map((skill) => sanitizeMetadata(skill.name).length)
     );
-    const maxPathLength = Math.max(
-      0,
-      ...skills.map((skill) => shortenPath(skill.canonicalPath, cwd).length)
-    );
 
-    for (const skill of skills) {
+    const rows = skills.map((skill) => {
       const lockEntry = getLockEntry(skill.name);
       const agentInfo =
         skill.agents.length > 0
-          ? formatList(skill.agents.map((agent) => agents[agent].displayName))
+          ? formatList(
+              skill.agents.map((agent) => agents[agent].displayName),
+              4
+            )
           : `${YELLOW}not linked${RESET}`;
       const sourceLabel = lockEntry?.source
         ? sanitizeMetadata(lockEntry.source) + renamedLabel(lockEntry)
@@ -145,10 +144,23 @@ export async function runList(args: string[], config?: SkillsConfig): Promise<vo
           ? `  ${YELLOW}modified${RESET} ${DIM}(differs from the lock)${RESET}`
           : '';
       const paddedName = sanitizeMetadata(skill.name).padEnd(maxNameLength);
-      const paddedPath = shortenPath(skill.canonicalPath, cwd).padEnd(maxPathLength);
-      console.log(
-        `${prefix}${CYAN}${paddedName}${RESET} ${DIM}${paddedPath}${RESET}\n${prefix}  ${DIM}Agents:${RESET} ${agentInfo}  ${DIM}Source:${RESET} ${sourceLabel}${modifiedLabel}`
-      );
+      const shortPath = shortenPath(skill.canonicalPath, cwd);
+      const agentsPart = `${DIM}Agents:${RESET} ${agentInfo}`;
+      const sourcePart = `${DIM}Source:${RESET} ${sourceLabel}${modifiedLabel}`;
+      const singleMetaLine = `${prefix}  ${agentsPart}  ${DIM}·${RESET}  ${sourcePart}`;
+      const wrapped = stripTerminalEscapes(singleMetaLine).length > 88;
+      const metaBlock = wrapped
+        ? `${prefix}  ${agentsPart}\n${prefix}  ${sourcePart}`
+        : singleMetaLine;
+      return {
+        wrapped,
+        text: `${prefix}${CYAN}${paddedName}${RESET}  ${DIM}${shortPath}${RESET}\n${metaBlock}`,
+      };
+    });
+    const anyWrapped = rows.some((row) => row.wrapped);
+    for (const [index, row] of rows.entries()) {
+      if (anyWrapped && index > 0) console.log();
+      console.log(row.text);
     }
     console.log();
   };

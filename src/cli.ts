@@ -44,45 +44,43 @@ function showLogo(): void {
 }
 
 function showBanner(): void {
+  const groups: Array<Array<[cmd: string, arg: string, desc: string]>> = [
+    [
+      ['add', '<package>', 'Add a new skill'],
+      ['use', '<package>@<skill>', 'Use a skill without installing'],
+      ['remove', '', 'Remove installed skills'],
+      ['list', '', 'List installed skills'],
+      ['find', '[query]', 'Search for skills'],
+    ],
+    [
+      ['update', '', 'Update installed skills'],
+      ['migrate', '', 'Migrate legacy agent skills to .agents/skills'],
+    ],
+    [
+      ['install', '', 'Restore from skills-lock.json'],
+      ['init', '[name]', 'Create a new skill'],
+      ['sync', '', 'Sync skills from node_modules'],
+      ['config', '', 'View and edit YAML configuration'],
+    ],
+  ];
+  const commandWidth = Math.max(
+    ...groups.flat().map(([cmd, arg]) => `npx skills ${cmd}${arg ? ` ${arg}` : ''}`.length)
+  );
+
   showLogo();
   console.log();
   console.log(`${DIM}The open agent skills ecosystem${RESET}`);
-  console.log();
-  console.log(
-    `  ${DIM}$${RESET} ${TEXT}npx skills add ${DIM}<package>${RESET}        ${DIM}Add a new skill${RESET}`
-  );
-  console.log(
-    `  ${DIM}$${RESET} ${TEXT}npx skills use ${DIM}<package>@<skill>${RESET} ${DIM}Use a skill without installing${RESET}`
-  );
-  console.log(
-    `  ${DIM}$${RESET} ${TEXT}npx skills remove${RESET}               ${DIM}Remove installed skills${RESET}`
-  );
-  console.log(
-    `  ${DIM}$${RESET} ${TEXT}npx skills list${RESET}                 ${DIM}List installed skills${RESET}`
-  );
-  console.log(
-    `  ${DIM}$${RESET} ${TEXT}npx skills find ${DIM}[query]${RESET}         ${DIM}Search for skills${RESET}`
-  );
-  console.log();
-  console.log(
-    `  ${DIM}$${RESET} ${TEXT}npx skills update${RESET}               ${DIM}Update installed skills${RESET}`
-  );
-  console.log(
-    `  ${DIM}$${RESET} ${TEXT}npx skills migrate${RESET}              ${DIM}Migrate legacy agent skills to .agents/skills${RESET}`
-  );
-  console.log();
-  console.log(
-    `  ${DIM}$${RESET} ${TEXT}npx skills install${RESET}              ${DIM}Restore from skills-lock.json${RESET}`
-  );
-  console.log(
-    `  ${DIM}$${RESET} ${TEXT}npx skills init ${DIM}[name]${RESET}          ${DIM}Create a new skill${RESET}`
-  );
-  console.log(
-    `  ${DIM}$${RESET} ${TEXT}npx skills sync${RESET}                 ${DIM}Sync skills from node_modules${RESET}`
-  );
-  console.log(
-    `  ${DIM}$${RESET} ${TEXT}npx skills config${RESET}               ${DIM}View and edit YAML configuration${RESET}`
-  );
+  for (const group of groups) {
+    console.log();
+    for (const [cmd, arg, desc] of group) {
+      const plain = `npx skills ${cmd}${arg ? ` ${arg}` : ''}`;
+      const styled = arg
+        ? `${TEXT}npx skills ${cmd} ${DIM}${arg}${RESET}`
+        : `${TEXT}npx skills ${cmd}${RESET}`;
+      const pad = ' '.repeat(commandWidth - plain.length + 2);
+      console.log(`  ${DIM}$${RESET} ${styled}${pad}${DIM}${desc}${RESET}`);
+    }
+  }
   console.log();
   console.log(`${DIM}try:${RESET} npx skills add vercel-labs/agent-skills`);
   console.log();
@@ -136,23 +134,22 @@ function showHelp(): void {
 ${BOLD}Usage:${RESET} skills <command> [options]
 
 ${BOLD}Manage Skills:${RESET}
-  add <package>        Add a skill package (alias: a)
-                       e.g. vercel-labs/agent-skills
-                            notion
-                            https://notion.so/<skill-page>
-                            https://github.com/vercel-labs/agent-skills
-  use <package>@<skill>
-                       Generate a prompt for using one skill without installing it
-  remove [skills]      Remove installed skills
-  list, ls             List installed skills
-  find [query]         Search for skills interactively
+  add <package>           Add a skill package (alias: a)
+                          e.g. vercel-labs/agent-skills
+                               notion
+                               https://notion.so/<skill-page>
+                               https://github.com/vercel-labs/agent-skills
+  use <package>@<skill>   Generate a prompt for using one skill without installing it
+  remove [skills]         Remove installed skills
+  list, ls                List installed skills
+  find [query]            Search for skills interactively
 
 ${BOLD}Find Options:${RESET}
-  --owner <owner>        Search only repositories from a GitHub owner
+  --owner <owner>         Search only repositories from a GitHub owner
 
 ${BOLD}Updates:${RESET}
-  update [skills...]   Update skills to latest versions (alias: upgrade)
-  migrate              Copy legacy agent skills into .agents/skills
+  update [skills...]      Update skills to latest versions (alias: upgrade)
+  migrate                 Copy legacy agent skills into .agents/skills
 
 ${BOLD}Migrate Options:${RESET}
   -g, --global           Migrate global skills into ~/.agents/skills
@@ -172,11 +169,11 @@ ${BOLD}Update Options:${RESET}
   --json                 Output update results as JSON (requires -y; not for check)
 
 ${BOLD}Project:${RESET}
-  install              Restore skills from skills-lock.json (alias: i)
-                       With a package, works like add
-  init [name]          Initialize a skill (creates <name>/SKILL.md or ./SKILL.md)
-  sync                 Sync skills from node_modules into agent directories
-  config [subcommand]  View, edit, and validate local/global YAML configuration
+  install                 Restore skills from skills-lock.json (alias: i)
+                          With a package, works like add
+  init [name]             Initialize a skill (creates <name>/SKILL.md or ./SKILL.md)
+  sync                    Sync skills from node_modules into agent directories
+  config [subcommand]     View, edit, and validate local/global YAML configuration
 
 ${BOLD}Install Options:${RESET}
   -a, --agent <agents>   Link to these agents (default: last selected, else detected)
@@ -247,8 +244,8 @@ ${BOLD}List Options:${RESET}
   --json                 Output as JSON (machine-readable, no ANSI codes)
 
 ${BOLD}Options:${RESET}
-  --help, -h        Show this help message
-  --version, -v     Show version number
+  --help, -h              Show this help message
+  --version, -v           Show version number
 
 ${BOLD}Examples:${RESET}
 ${formattedExamples}

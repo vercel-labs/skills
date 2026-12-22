@@ -360,6 +360,15 @@ function wrapText(text: string, maxWidth = 88): string[] {
   return currentLine ? [...lines, currentLine] : lines;
 }
 
+function colorizeFindingLabel(
+  finding: Pick<AuditFinding, 'status' | 'severity' | 'label'>
+): string {
+  const sev = finding.severity.toLowerCase();
+  if (sev === 'critical') return pc.red(pc.bold(finding.label));
+  if (sev === 'high' || finding.status.toLowerCase() === 'fail') return pc.red(finding.label);
+  return pc.yellow(finding.label);
+}
+
 export function formatFlaggedFindings(
   entries: Array<{ displayName: string; findings: AuditFinding[] }>,
   options: { heading?: string } = {}
@@ -369,21 +378,42 @@ export function formatFlaggedFindings(
   );
   if (items.length === 0) return [];
 
-  const heading = options.heading ? [pc.yellow(pc.bold(options.heading))] : [];
-  return [
-    ...heading,
-    ...items.flatMap(({ displayName, finding }) => {
-      const categorySuffix =
-        finding.categories.length > 0
-          ? pc.dim(` · ${finding.categories.join(', ').replaceAll('_', ' ')}`)
-          : '';
-      return [
-        `${pc.cyan(sanitizeMetadata(displayName))} ${pc.dim('·')} ${finding.provider} ${pc.dim('·')} ${pc.yellow(finding.label)}${categorySuffix}`,
-        ...wrapText(finding.summary).map((line) => `  ${line}`),
-        ...(finding.reviewUrl ? [`  ${pc.dim('Review:')} ${pc.dim(finding.reviewUrl)}`] : []),
-      ];
-    }),
-  ];
+  const maxLineWidth = 84;
+  const lines: string[] = options.heading ? [pc.yellow(pc.bold(options.heading))] : [];
+  let previousSkill: string | null = null;
+
+  for (const { displayName, finding } of items) {
+    const safeName = sanitizeMetadata(displayName);
+    if (previousSkill !== null && previousSkill !== safeName) {
+      lines.push('');
+    }
+    previousSkill = safeName;
+
+    const head = `${pc.cyan(safeName)} ${pc.dim('·')} ${finding.provider} ${pc.dim('·')} ${colorizeFindingLabel(finding)}`;
+    const categories = finding.categories.join(', ').replaceAll('_', ' ');
+    if (categories) {
+      const headWidth = stripTerminalEscapes(head).length;
+      if (headWidth + 3 + categories.length <= maxLineWidth) {
+        lines.push(`${head}${pc.dim(` · ${categories}`)}`);
+      } else {
+        lines.push(head);
+        for (const catLine of wrapText(categories, maxLineWidth - 2)) {
+          lines.push(`  ${pc.dim(catLine)}`);
+        }
+      }
+    } else {
+      lines.push(head);
+    }
+
+    for (const line of wrapText(finding.summary, maxLineWidth - 2)) {
+      lines.push(`  ${line}`);
+    }
+    if (finding.reviewUrl) {
+      lines.push(`  ${pc.dim('Review:')} ${pc.dim(finding.reviewUrl)}`);
+    }
+  }
+
+  return lines;
 }
 
 export function buildSecurityLines(
