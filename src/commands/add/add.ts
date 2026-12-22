@@ -309,12 +309,18 @@ export async function runAdd(args: string[], inputOptions: AddOptions = {}): Pro
       options.skill.push(parsed.skillFilter);
     }
 
+    const autoIncludeInternal =
+      pipeline.includesNamedInternalSkills(options.skill) ||
+      shouldInstallInternalSkills() ||
+      config?.includeInternal === true;
+    const includeInternal = options.includeInternal ?? autoIncludeInternal;
+
     if (parsed.type === 'well-known') {
       if (jsonMode) exitJson(1, '--json is not yet supported for well-known skill sources.');
       const installedAgents = await handleWellKnownSkills(
         source,
         parsed.url,
-        options,
+        { ...options, includeInternal },
         spinner,
         explicitlySelected
       );
@@ -324,12 +330,6 @@ export async function runAdd(args: string[], inputOptions: AddOptions = {}): Pro
       }
       directDownload = true;
     }
-
-    const autoIncludeInternal =
-      pipeline.includesNamedInternalSkills(options.skill) ||
-      shouldInstallInternalSkills() ||
-      config?.includeInternal === true;
-    const includeInternal = options.includeInternal ?? autoIncludeInternal;
 
     if (parsed.type === 'local') {
       spinner.start('Validating local path…');
