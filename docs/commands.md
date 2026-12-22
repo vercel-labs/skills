@@ -174,24 +174,32 @@ npx skills check
 
 For changed HTTPS GitHub.com project skills with known commits, `skills check` prints a repository diff link. It reports project skills diverging from `skills-lock.json` (`has local changes`). The command exits with code `1` if it finds an update, a missing installation, a local change, or a failed source check.
 
-`skills check --json` is read-only and needs no `-y`. It respects skill names, `-g`, `-p`, and `--source`. Progress goes to stderr. Stdout contains one JSON array with a row per finding. The array omits current and skipped results. If there are no findings, the command prints `[]`.
+`skills check --json` is read-only and needs no `-y`. It respects skill names, `-g`, `-p`, and `--source`. Progress goes to stderr. Stdout contains one JSON array with one entry per selected skill (matching `skills update --json`):
 
 ```json
 [
-  { "name": "alpha", "scope": "project", "source": "owner/repo", "status": "outdated" }
+  {
+    "name": "alpha",
+    "scope": "project",
+    "source": "owner/repo",
+    "status": "outdated",
+    "hash": "abc123...",
+    "latestHash": "def456...",
+    "modified": true
+  }
 ]
 ```
 
-A skill can have both an `outdated` row for an available update and a `modified` row for local project edits. Only Git sources and direct downloads support `missing`. This status means the installed copy is absent and the source still matches the lock. If the source has also changed, the check reports `outdated`. A `failed` row includes an `error`. The `scope` is `project` or `global`. A source URL with user info, a query, or a fragment appears as `null`.
+Each entry includes `name`, `scope` (`global` or `project`), `source` (`null` if the URL contains user info, a query, or a fragment), `status` (`up_to_date`, `outdated`, `missing`, `modified`, `skipped`, or `failed`), and `hash` (the locked hash, or `null` for `skipped` and `failed`).
 
-To count available updates, check both the JSON and the exit code. A failed source check produces a `failed` row. If an error such as an invalid lock file interrupts the check, the CLI discards partial results, prints `[]`, reports the error on stderr and exits with code `1`. In either case, the script stops before printing a count.
+- `outdated` adds `latestHash` when known and `compareUrl` for HTTPS GitHub.com project skills with known commits.
+- `missing` (Git sources and direct downloads) means the installed folder is absent while the source still matches the lock; if upstream also changed, `status` is `outdated`.
+- `modified: true` is added whenever a project skill differs from `skills-lock.json` (with `status: "modified"` when only locally edited, or alongside `outdated`, `skipped`, or `failed` without emitting duplicate rows).
+- `skipped` adds `reason`; `failed` adds `error` (and `code` on command-level failures such as an invalid lock file, appended without discarding already-checked scopes).
 
 ```sh
-code=0
-findings=$(npx skills check --json) || code=$?
-[ "$code" -le 1 ] || exit "$code"
-printf '%s\n' "$findings" | jq -e --argjson code "$code" '
-  if any(.[]; .status == "failed") or ($code == 1 and length == 0) then
+npx skills check --json | jq -e '
+  if any(.[]; .status == "failed") then
     error("Could not check all skills")
   else
     map(select(.status == "outdated")) | length

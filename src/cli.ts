@@ -167,7 +167,7 @@ ${BOLD}Update Options:${RESET}
   --prune                Remove verified project skills deleted upstream
   --discover             Install new skills from tracked Git sources
   --bypass-audit         Skip skills.sh security audit checks
-  --json                 Output check findings or update results as JSON (only update needs -y)
+  --json                 Output check or update results as JSON (update requires -y)
 
 ${BOLD}Project:${RESET}
   install                 Restore skills from skills-lock.json (alias: i)

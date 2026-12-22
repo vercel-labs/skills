@@ -709,7 +709,13 @@ describe('Update Cleanup Unit Tests', () => {
         try {
           await runUpdate(['-g', '--json'], 'check');
           expect(JSON.parse(String(log.mock.calls.at(-1)?.[0]))).toEqual([
-            { name: 'skill-a', scope: 'global', source: 'owner/private-repo', status: 'missing' },
+            {
+              name: 'skill-a',
+              scope: 'global',
+              source: 'owner/private-repo',
+              status: 'missing',
+              hash: treeHash,
+            },
           ]);
         } finally {
           log.mockRestore();
@@ -867,8 +873,7 @@ describe('Update Cleanup Unit Tests', () => {
           path.includes('skill-c') ? 'new' : 'same'
         );
 
-        // `output` serves this same object as the lock, so the update's writes show in the JSON.
-        const out = await output(lock, () => {
+        const mockTree = () => {
           vi.mocked(blob.fetchRepoTree).mockResolvedValue({
             sha: 'rootsha',
             branch: 'main',
@@ -878,12 +883,37 @@ describe('Update Cleanup Unit Tests', () => {
               sha: name,
             })),
           });
+        };
+
+        const checkOut = await output(lock, () => {
+          mockTree();
+          return runUpdate(['-g', '--json'], 'check');
+        });
+        const checkEntries = JSON.parse(checkOut.slice(checkOut.lastIndexOf('\n[') + 1));
+        const base = { scope: 'global', source: 'owner/repo' };
+        expect(checkEntries).toEqual([
+          { ...base, name: 'skill-a', status: 'up_to_date', hash: 'same' },
+          {
+            ...base,
+            name: 'skill-b',
+            source: 'other/repo',
+            status: 'skipped',
+            hash: null,
+            reason: 'No skill path recorded',
+          },
+          { ...base, name: 'skill-c', status: 'outdated', hash: 'same', latestHash: 'new' },
+        ]);
+        expect(process.exitCode).toBe(1);
+        process.exitCode = undefined;
+
+        // `output` serves this same object as the lock, so the update's writes show in the JSON.
+        const out = await output(lock, () => {
+          mockTree();
           return runUpdate(['-g', '-y', '--json']);
         });
 
         // The JSON array is the last thing printed; progress went to stderr.
         const entries = JSON.parse(out.slice(out.lastIndexOf('\n[') + 1));
-        const base = { scope: 'global', source: 'owner/repo' };
         expect(entries).toEqual([
           { ...base, name: 'skill-a', status: 'up_to_date', hash: 'same' },
           {
@@ -960,13 +990,23 @@ describe('Update Cleanup Unit Tests', () => {
               scope: 'global',
               source: 'owner/repo',
               status: 'failed',
+              hash: null,
               error: 'Failed to check skills from owner/repo',
+            },
+            {
+              name: 'skill-b',
+              scope: 'global',
+              source: 'other/repo',
+              status: 'skipped',
+              hash: null,
+              reason: 'No skill path recorded',
             },
             {
               name: 'private',
               scope: 'global',
               source: null,
               status: 'failed',
+              hash: null,
               error: 'Failed to check skill source',
             },
           ]);

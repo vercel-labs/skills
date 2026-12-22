@@ -617,7 +617,7 @@ function parseUpdateSource(installUrl: string, sourceType: string): ParsedSource
 
 export type UpdateScope = 'project' | 'global' | 'both';
 
-/** Per-skill outcome for `update --json`; selected skills never reported are up to date. */
+/** Per-skill outcome for `update --json` / `check --json`; selected skills never reported are up to date. */
 type ReportResult = (
   name: string,
   status: 'updated' | 'failed' | 'skipped',
@@ -626,21 +626,29 @@ type ReportResult = (
 
 type UpdateReason = 'outdated' | 'missing';
 
-type CheckFinding = {
-  name: string;
-  scope: 'global' | 'project';
-  source: string | null;
-  status: UpdateReason | 'modified' | 'failed';
-  error?: string;
+type OutdatedInfo = {
+  reason: UpdateReason;
+  latestHash?: string;
+  compareUrl?: string;
 };
 
-function checkSource(source: string): string | null {
-  const url = URL.parse(source);
-  return url && (url.username || url.password || url.search || url.hash) ? null : source;
+function sanitizeJsonSource(source: string): string | null {
+  try {
+    const url = new URL(source);
+    return url.username || url.password || url.search || url.hash ? null : source;
+  } catch {
+    return source;
+  }
+}
+
+function jsonError(error: unknown): { error: string; code?: string } {
+  return {
+    error: error instanceof Error ? error.message : String(error),
+    ...(diagnostics.is(error) && { code: error.code }),
+  };
 }
 
 export interface UpdateCheckOptions {
-  checkFindings?: CheckFinding[];
   global?: boolean;
   project?: boolean;
   yes?: boolean;
@@ -654,7 +662,7 @@ export interface UpdateCheckOptions {
   source?: string;
   skills?: string[];
   json?: boolean;
-  reportOutdated?: (name: string, reason: UpdateReason, compareUrl?: string) => void;
+  reportOutdated?: (name: string, info?: OutdatedInfo) => void;
   reportResult?: ReportResult;
 }
 
@@ -1073,8 +1081,13 @@ export async function processWellKnownUpdates(
     const result = results[index]!;
     if (result.status === 'error') {
       counts.failCount += items.length;
+      const safeBase = sanitizeJsonSource(baseUrl);
+      const detail =
+        options.json && !safeBase
+          ? 'Failed to check skill source'
+          : (result.error ?? `Failed to check ${baseUrl}`);
       for (const { name } of items) {
-        options.reportResult?.(name, 'failed', result.error ?? `Failed to check ${baseUrl}`);
+        options.reportResult?.(name, 'failed', detail);
       }
       console.log(`  ${DIM}✗ Failed to check skills from ${baseUrl}${RESET}`);
       if (result.error) {
@@ -1093,7 +1106,9 @@ export async function processWellKnownUpdates(
     if (result.changedSkills.length === 0) continue;
 
     if (options.reportOutdated) {
-      for (const name of result.changedSkills) options.reportOutdated(name, 'outdated');
+      for (const name of result.changedSkills) {
+        options.reportOutdated(name, { reason: 'outdated' });
+      }
     } else {
       pending.push({
         baseUrl,
@@ -1185,7 +1200,9 @@ async function processDownloadUpdates(
     printCheckingSource(url);
     if (!source.resolved) {
       counts.failCount += group.length;
-      for (const { name } of group) options.reportResult?.(name, 'failed', source.error);
+      const safeUrl = sanitizeJsonSource(url);
+      const detail = options.json && !safeUrl ? 'Failed to check skill source' : source.error;
+      for (const { name } of group) options.reportResult?.(name, 'failed', detail);
       console.log(`  ${DIM}✗ Failed to check skills from ${url}: ${source.error}${RESET}`);
       continue;
     }
@@ -1215,7 +1232,10 @@ async function processDownloadUpdates(
           continue;
         }
         if (options.reportOutdated) {
-          options.reportOutdated(name, changed ? 'outdated' : 'missing');
+          options.reportOutdated(name, {
+            reason: changed ? 'outdated' : 'missing',
+            ...(changed && { latestHash: hash }),
+          });
           continue;
         }
         logText(`Updating ${sanitizeMetadata(name)}…`);
@@ -1864,7 +1884,11 @@ async function applyProjectClone(
       const compareUrl = changed
         ? buildGitHubCompareUrl(cloneSource!, item.entry.commit, commit)
         : undefined;
-      options.reportOutdated(item.name, changed ? 'outdated' : 'missing', compareUrl);
+      options.reportOutdated(item.name, {
+        reason: changed ? 'outdated' : 'missing',
+        ...(changed && lockedHash && { latestHash: lockedHash }),
+        ...(compareUrl && { compareUrl }),
+      });
       continue;
     }
 
@@ -2055,31 +2079,6 @@ async function updateScopeSkills(
 ): Promise<{ successCount: number; failCount: number; count: number }> {
   if (!isInClackFlow()) return withClackWarnings(() => updateScopeSkills(isGlobal, options));
   const allLocked = await readScopeLock(isGlobal);
-  const { checkFindings, reportOutdated } = options;
-  if (checkFindings && reportOutdated) {
-    const scope = isGlobal ? 'global' : 'project';
-    options = {
-      ...options,
-      reportOutdated(name, status, compareUrl) {
-        reportOutdated(name, status, compareUrl);
-        checkFindings.push({
-          name,
-          scope,
-          source: checkSource(allLocked[name]!.source),
-          status,
-        });
-      },
-      reportResult(name, status) {
-        if (status !== 'failed') return;
-        // Fetch errors can include credentials or signed URLs.
-        const source = checkSource(allLocked[name]!.source);
-        const error = source
-          ? `Failed to check skills from ${source}`
-          : 'Failed to check skill source';
-        checkFindings.push({ name, scope, source, status, error });
-      },
-    };
-  }
   const updatedNames = new Set<string>();
   const counts: UpdateCounts = { successCount: 0, failCount: 0, updatedNames };
 
@@ -2306,7 +2305,12 @@ async function updateScopeSkills(
 
     const firstEntry = items[0]!.entry;
     const label = isGlobal ? firstEntry.source : firstEntry.sourceUrl || firstEntry.source;
-    const source = checkFindings ? (checkSource(label) ?? '[redacted]') : label;
+    const safeLabel = sanitizeJsonSource(label);
+    const source = options.json ? (safeLabel ?? '[redacted]') : label;
+    const failReason =
+      options.json && !safeLabel
+        ? 'Failed to check skill source'
+        : `Failed to check skills from ${source}`;
     if (isGlobal) printCheckingSource(source);
 
     if (checkout.kind === 'error') {
@@ -2314,7 +2318,7 @@ async function updateScopeSkills(
       const reason =
         checkout.reason === 'missing-source-url'
           ? 'Lock file is missing sourceUrl for this generic Git source'
-          : `Failed to check skills from ${source}`;
+          : failReason;
       for (const { name } of items) options.reportResult?.(name, 'failed', reason);
       if (isGlobal) {
         console.log(`  ${DIM}✗ Failed to check skills from ${source}${RESET}`);
@@ -2448,7 +2452,7 @@ async function updateScopeSkills(
         if (diagnostics.SKILLS_AUDIT_BLOCKED.is(error)) throw error;
         if (isGlobal || !checked) {
           for (const { name } of items) {
-            options.reportResult?.(name, 'failed', `Failed to check skills from ${source}`);
+            options.reportResult?.(name, 'failed', failReason);
           }
         }
         if (isGlobal) {
@@ -2503,7 +2507,12 @@ async function updateScopeSkills(
       logText('✓ All global skills are up to date');
     }
   } else if (options.reportOutdated) {
-    for (const { name, reason } of globalUpdates) options.reportOutdated(name, reason);
+    for (const { name, reason, skillFolderHash } of globalUpdates) {
+      options.reportOutdated(name, {
+        reason,
+        ...(reason === 'outdated' && skillFolderHash && { latestHash: skillFolderHash }),
+      });
+    }
   } else {
     await applyGlobalUpdates(context, globalUpdates);
   }
@@ -2527,14 +2536,16 @@ export async function updateProjectSkills(
   return { ...counts, foundCount };
 }
 
-async function reportModifiedProjectSkills(options: UpdateCheckOptions): Promise<number> {
-  const cwd = process.cwd();
-  const lock = await readLocalLock(cwd).catch(() => null);
-  if (!lock) return 0;
-  const entries = Object.entries(lock.skills).filter(
+async function findModifiedProjectSkills(
+  lockSkills: LockMap<LocalSkillLockEntry>,
+  options: UpdateCheckOptions,
+  cwd = process.cwd()
+): Promise<Array<[string, LocalSkillLockEntry]>> {
+  const entries = Object.entries(lockSkills).filter(
     ([name, entry]) =>
       matchesSkillFilter(name, options.skills) && matchesUpdateSource(entry, options.source)
   );
+  if (entries.length === 0) return [];
   const installedAt = new Map(
     (await listInstalledSkills({ global: false, cwd })).map((skill) => [
       sanitizeName(skill.name),
@@ -2546,14 +2557,15 @@ async function reportModifiedProjectSkills(options: UpdateCheckOptions): Promise
       getLockedSkillState(name, entry, cwd, installedAt.get(sanitizeName(name)))
     )
   );
-  const modified = entries.filter((_, index) => states[index] === 'modified');
-  for (const [name, entry] of modified) {
-    options.checkFindings?.push({
-      name,
-      scope: 'project',
-      source: checkSource(entry.source),
-      status: 'modified',
-    });
+  return entries.filter((_, index) => states[index] === 'modified');
+}
+
+async function reportModifiedProjectSkills(options: UpdateCheckOptions): Promise<number> {
+  const cwd = process.cwd();
+  const lock = await readLocalLock(cwd).catch(() => null);
+  if (!lock) return 0;
+  const modified = await findModifiedProjectSkills(lock.skills, options, cwd);
+  for (const [name] of modified) {
     logText(`✎ ${sanitizeMetadata(name)} has local changes`);
   }
   return modified.length;
@@ -2578,12 +2590,12 @@ export function printLegacyProjectSkills(legacy: LegacyProjectSkill[]): void {
   }
 }
 
-/** `update --json`: update without prompts and print one entry per selected skill on stdout. */
-async function runUpdateJson(options: UpdateCheckOptions): Promise<void> {
+/** `update --json` / `check --json`: run without prompts and print one entry per selected skill on stdout. */
+async function runUpdateJson(options: UpdateCheckOptions, mode: 'update' | 'check'): Promise<void> {
   const json: Array<Record<string, unknown>> = [];
   const emit = startJsonOutput(json);
   try {
-    if (!options.yes) {
+    if (mode === 'update' && !options.yes) {
       const error = 'The --json flag requires --yes to run non-interactively.';
       console.error(error);
       json.push({ status: 'failed', error });
@@ -2591,14 +2603,34 @@ async function runUpdateJson(options: UpdateCheckOptions): Promise<void> {
       return;
     }
 
-    const scope = await resolveUpdateScope(options);
+    const runOptions: UpdateCheckOptions =
+      mode === 'check' ? { ...options, discover: false, prune: false, yes: true } : options;
+    const scope = await resolveUpdateScope(runOptions);
     let totalSuccess = 0;
     let totalFail = 0;
+    let hasCheckIssues = false;
+
     for (const isGlobal of scope === 'both' ? [true, false] : [scope === 'global']) {
-      const selected = selectScopeSkills(isGlobal, await readScopeLock(isGlobal), options);
-      const reported = new Map<string, { status: string; detail?: string }>();
+      const initialLocks = await readScopeLock(isGlobal);
+      const selected = selectScopeSkills(isGlobal, initialLocks, runOptions);
+      const reported = new Map<
+        string,
+        { status: string; detail?: string; latestHash?: string; compareUrl?: string }
+      >();
       const { successCount, failCount } = await updateScopeSkills(isGlobal, {
-        ...options,
+        ...runOptions,
+        ...(mode === 'check' && {
+          reportOutdated: (name, info) => {
+            const status = info?.reason ?? 'outdated';
+            if (reported.get(name)?.status !== 'failed') {
+              reported.set(name, {
+                status,
+                latestHash: info?.latestHash,
+                compareUrl: info?.compareUrl,
+              });
+            }
+          },
+        }),
         reportResult: (name, status, detail) => {
           // A failure stays failed even if a later step reports the skill again.
           if (reported.get(name)?.status !== 'failed') reported.set(name, { status, detail });
@@ -2607,7 +2639,19 @@ async function runUpdateJson(options: UpdateCheckOptions): Promise<void> {
       totalSuccess += successCount;
       totalFail += failCount;
 
-      const locks = await readScopeLock(isGlobal);
+      const modifiedEntries =
+        mode === 'check' && !isGlobal
+          ? await findModifiedProjectSkills(
+              initialLocks as LockMap<LocalSkillLockEntry>,
+              runOptions
+            )
+          : [];
+      const modifiedNames = new Set(modifiedEntries.map(([name]) => name));
+      for (const [name] of modifiedEntries) {
+        logText(`✎ ${sanitizeMetadata(name)} has local changes`);
+      }
+
+      const locks = mode === 'check' ? initialLocks : await readScopeLock(isGlobal);
       const hashOf = (name: string) => {
         const entry = locks[name];
         if (!entry) return null;
@@ -2617,24 +2661,41 @@ async function runUpdateJson(options: UpdateCheckOptions): Promise<void> {
             : (entry as LocalSkillLockEntry).computedHash) || null
         );
       };
-      const sources = new Map(selected.map((item) => [item.name, item.source]));
-      // New skills installed by --discover are not part of the selection; report updated/failed only.
+      const sources = new Map(selected.map((item) => [item.name, sanitizeJsonSource(item.source)]));
+      // Include newly discovered skills (for update --discover) and locally modified non-git project skills.
       const names = [
         ...sources.keys(),
         ...[...reported]
           .filter(([name, { status }]) => !sources.has(name) && status !== 'skipped')
           .map(([name]) => name),
+        ...[...modifiedNames].filter((name) => !sources.has(name) && !reported.has(name)),
       ];
+
       for (const name of names) {
-        const { status, detail } = reported.get(name) ?? { status: 'up_to_date' };
-        const pruned = detail === 'Deleted upstream' && !locks[name];
+        const outcome = reported.get(name);
+        const isModified = modifiedNames.has(name);
+        const status = outcome?.status ?? (isModified ? 'modified' : 'up_to_date');
+        const detail = outcome?.detail;
+        const pruned = mode === 'update' && detail === 'Deleted upstream' && !locks[name];
+        const hasHash = status !== 'failed' && status !== 'skipped';
+        const fallbackSource = locks[name]?.source ? sanitizeJsonSource(locks[name]!.source) : null;
+
+        if (mode === 'check' && (isModified || (status !== 'up_to_date' && status !== 'skipped'))) {
+          hasCheckIssues = true;
+        }
+
         json.push({
           name,
           scope: isGlobal ? 'global' : 'project',
-          source: sources.get(name) ?? null,
+          source: sources.has(name) ? (sources.get(name) ?? null) : fallbackSource,
           status,
-          hash: status === 'updated' || status === 'up_to_date' ? hashOf(name) : null,
-          ...(status === 'failed' && { error: detail ?? 'Update failed' }),
+          hash: hasHash ? hashOf(name) : null,
+          ...(outcome?.latestHash && { latestHash: outcome.latestHash }),
+          ...(outcome?.compareUrl && { compareUrl: outcome.compareUrl }),
+          ...(isModified && { modified: true }),
+          ...(status === 'failed' && {
+            error: detail ?? (mode === 'check' ? 'Check failed' : 'Update failed'),
+          }),
           ...(status === 'skipped' && {
             reason: pruned ? 'Deleted upstream; removed by --prune' : detail,
           }),
@@ -2642,7 +2703,7 @@ async function runUpdateJson(options: UpdateCheckOptions): Promise<void> {
       }
     }
 
-    if (totalFail > 0) process.exitCode = 1;
+    if (totalFail > 0 || hasCheckIssues) process.exitCode = 1;
     track({
       event: 'update',
       scope,
@@ -2650,6 +2711,11 @@ async function runUpdateJson(options: UpdateCheckOptions): Promise<void> {
       successCount: String(totalSuccess),
       failCount: String(totalFail),
     });
+  } catch (error) {
+    json.push({ status: 'failed', ...jsonError(error) });
+    process.exitCode = 1;
+    if (!diagnostics.is(error)) throw error;
+    console.error(`Error: ${formatError(error)}`);
   } finally {
     emit();
   }
@@ -2663,20 +2729,8 @@ export async function runUpdate(
   if (!isInClackFlow()) return withClackWarnings(() => runUpdate(args, mode, config));
   const options = parseUpdateOptions(args);
   if (config) options.config = config;
-  if (options.json && mode === 'update') return runUpdateJson(options);
-  if (!options.json) return runUpdateFlow(options, mode);
-
-  const checkFindings: CheckFinding[] = [];
-  const emit = startJsonOutput(checkFindings);
-  try {
-    await runUpdateFlow({ ...options, checkFindings }, mode);
-  } catch (error) {
-    // Exit code 1 also signals updates, so a partial list would look complete.
-    checkFindings.length = 0;
-    throw error;
-  } finally {
-    emit();
-  }
+  if (options.json) return runUpdateJson(options, mode);
+  return runUpdateFlow(options, mode);
 }
 
 async function runUpdateFlow(options: UpdateCheckOptions, mode: 'update' | 'check'): Promise<void> {
@@ -2686,10 +2740,10 @@ async function runUpdateFlow(options: UpdateCheckOptions, mode: 'update' | 'chec
     options.discover = false;
     options.prune = false;
     options.yes = true;
-    options.reportOutdated = (name, _reason, compareUrl) => {
+    options.reportOutdated = (name, info) => {
       outdatedCount++;
       logText(`↑ ${sanitizeMetadata(name)} has an update`);
-      if (compareUrl) console.log(`  Repository changes: ${compareUrl}`);
+      if (info?.compareUrl) console.log(`  Repository changes: ${info.compareUrl}`);
     };
   }
 

@@ -309,19 +309,24 @@ describe('project update reads locked skill paths', () => {
     ).toContain('# alpha updated');
   });
 
-  it('reports check findings as JSON without changing the lock or installed skill', () => {
+  it('reports one JSON entry per checked skill without changing the lock or installed skill', () => {
     expect(add().exitCode).toBe(0);
     const installed = join(project, '.claude', 'skills', 'alpha', 'SKILL.md');
     const original = readFileSync(installed, 'utf8');
     const lockPath = join(project, 'skills-lock.json');
     const before = readFileSync(lockPath);
+    const lockedAlpha = JSON.parse(before.toString()).skills.alpha;
     const base = {
       name: 'alpha',
       scope: 'project',
-      source: JSON.parse(before.toString()).skills.alpha.source,
+      source: lockedAlpha.source,
+      hash: lockedAlpha.computedHash,
     };
     const cli = process.env.SKILLS_TEST_CLI_PATH ?? join(import.meta.dirname, '../src/cli.ts');
-    const check = (...statuses: string[]) => {
+    const check = (
+      expectedExitCode: number,
+      expectedEntry: Record<string, unknown>
+    ): Record<string, unknown> => {
       const content = readFileSync(installed);
       // runCli strips ANSI, so parse the raw stream a script would receive.
       const result = spawnSync(
@@ -333,22 +338,27 @@ describe('project update reads locked skill paths', () => {
           env: createCliTestEnvironment({ ...createTestHomeEnvironment(root), FORCE_COLOR: '1' }),
         }
       );
-      expect(result.status, result.stderr).toBe(statuses.length ? 1 : 0);
-      const findings = JSON.parse(result.stdout);
-      expect(findings).toHaveLength(statuses.length);
-      for (const status of statuses) expect(findings).toContainEqual({ ...base, status });
+      expect(result.status, result.stderr).toBe(expectedExitCode);
+      const entries = JSON.parse(result.stdout);
+      expect(entries).toEqual([{ ...base, ...expectedEntry }]);
       expect(readFileSync(lockPath)).toEqual(before);
       expect(readFileSync(installed)).toEqual(content);
+      return entries[0];
     };
 
-    check();
+    check(0, { status: 'up_to_date' });
     writeFileSync(installed, original + 'edited\n');
-    check('modified');
+    check(1, { status: 'modified', modified: true });
     writeFileSync(join(repo, 'skills', 'alpha', 'SKILL.md'), original + 'upstream\n');
     commitRepo('change alpha');
-    check('outdated', 'modified');
+    const combined = check(1, {
+      status: 'outdated',
+      latestHash: expect.any(String),
+      modified: true,
+    });
+    expect(combined.latestHash).not.toBe(base.hash);
     writeFileSync(installed, original);
-    check('outdated');
+    check(1, { status: 'outdated', latestHash: combined.latestHash });
   });
 
   it('check reports local changes and update reinstalls a skill whose folder was deleted', () => {
@@ -370,7 +380,13 @@ describe('project update reads locked skill paths', () => {
     const missing = runCli(['check', '-p', '--json'], project);
     expect(missing.exitCode).toBe(1);
     expect(JSON.parse(missing.stdout)).toEqual([
-      { name: 'alpha', scope: 'project', source: repoUrl, status: 'missing' },
+      {
+        name: 'alpha',
+        scope: 'project',
+        source: repoUrl,
+        status: 'missing',
+        hash: JSON.parse(before.toString()).skills.alpha.computedHash,
+      },
     ]);
     expect(existsSync(join(project, '.claude', 'skills', 'alpha'))).toBe(false);
     expect(readFileSync(lockPath)).toEqual(before);
