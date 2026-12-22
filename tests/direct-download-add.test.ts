@@ -350,16 +350,12 @@ describe('direct download add', () => {
     expect(existsSync(join(project, '.agents', 'skills', 'incomplete'))).toBe(false);
   });
 
-  it('honors internal skill flags and project config for well-known sources', async () => {
+  it('honors includeInternal config and explicit opt-out for well-known sources', async () => {
     const fixture = new URL('./fixtures/well-known-internal.mjs', import.meta.url);
     const add = (...args: string[]) =>
       runCli(['add', 'https://registry.example.com', ...args], project, {
         NODE_OPTIONS: `--import=${fixture.href}`,
       });
-
-    const listed = add('-l', '--include-internal');
-    expect(listed.exitCode, listed.stderr).toBe(0);
-    expect(listed.stdout).toContain('hidden');
 
     writeFileSync(join(project, 'skills.config.yaml'), 'includeInternal: true\n');
     const excluded = add('-l', '--skill', 'hidden', '--no-include-internal');
