@@ -114,7 +114,7 @@ it('navigates search results with Ctrl+P/Ctrl+N while plain p/n still search', a
     ]) {
       write.mockClear();
       stdin.emit('keypress', '', { name, ctrl: true });
-      expect(output()).toContain(`> ${expected} `);
+      expect(output()).toContain(`❯ ${expected} `);
     }
     expect(queries()).toEqual(['pn']);
   });
@@ -132,11 +132,11 @@ it('keeps the selection visible past eight rows and installs the highlighted res
 
     write.mockClear();
     stdin.write('\x1b[B');
-    expect(output().match(/> \S+/g)).toEqual(['> demo10']);
+    expect(output().match(/❯ \S+/g)).toEqual(['❯ demo10']);
 
     write.mockClear();
     stdin.write('\x1b[A');
-    expect(output().match(/> \S+/g)).toEqual(['> demo9']);
+    expect(output().match(/❯ \S+/g)).toEqual(['❯ demo9']);
     stdin.write('\r');
   }, names);
 
@@ -208,7 +208,7 @@ it.each(['success', 'empty'])(
       stdin.write('\x1b[B');
       await vi.advanceTimersByTimeAsync(40);
       const freshFrame = output().split('Search skills: ').at(-1);
-      expect(freshFrame).toMatch(/^react_[\s\S]*> fresh-react /);
+      expect(freshFrame).toMatch(/^react_[\s\S]*❯ fresh-react /);
       first.resolve(outcome === 'empty' ? searchResponse() : searchResponse('stale-re'));
       await vi.advanceTimersByTimeAsync(10);
       const lastFrame = output().split('Search skills: ').at(-1);

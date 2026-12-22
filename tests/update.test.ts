@@ -262,7 +262,7 @@ describe('Update Cleanup Unit Tests', () => {
         );
         expect(warnText).toContain('SKILLS_AUDIT_FLAGGED');
         expect(warnText).toContain('Untrusted shell command execution.');
-        expect(warnText).toContain('https://skills.sh/owner/repo/skill-b/security/snyk');
+        expect(warnText).toContain('https://skills.sh/owner/repo/skill-b');
         expect(p.confirm).toHaveBeenCalledWith(
           expect.objectContaining({
             message: 'Install the update for skill-b anyway?',

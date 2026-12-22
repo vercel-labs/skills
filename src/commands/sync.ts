@@ -5,7 +5,7 @@ import { existsSync } from 'fs';
 import { isDeepStrictEqual } from 'node:util';
 import { glob, lstat, readdir, readFile, readlink, realpath, rm } from 'fs/promises';
 import { basename, dirname, join, normalize, posix, relative, resolve, sep } from 'path';
-import { shortenPath } from '../ui/format.ts';
+import { formatList, shortenPath } from '../ui/format.ts';
 import { hasSkillMd, parseSkillMd } from '../skills/discovery.ts';
 import {
   installSkillForAgent,
@@ -921,7 +921,15 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
   } else {
     spinner.start('Loading agents…');
     const installedAgents = filterAllowed(await detectInstalledAgents());
-    spinner.stop(`${Object.keys(agents).length} agents`);
+    if (installedAgents.length > 1) {
+      spinner.stop(
+        `Detected ${installedAgents.length} agents: ${formatList(installedAgents.map((agent) => agents[agent].displayName))}`
+      );
+    } else if (typeof spinner.clear === 'function') {
+      spinner.clear();
+    } else {
+      spinner.stop();
+    }
 
     if (installedAgents.length === 0 && options.yes) {
       targetAgents = filterAllowed(universalAgents);
@@ -1043,8 +1051,9 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
     );
   }
   for (const cached of cachedToInstall) {
+    const agentNames = formatList(cached.agents.map((agent) => agents[agent].displayName));
     summaryLines.push(
-      `${pc.cyan(cached.skill.name)} ${pc.dim(`← ${cached.source} (cached), link to ${cached.agents.join(', ')}`)}`
+      `${pc.cyan(cached.skill.name)} ${pc.dim(`← ${cached.source} (cached), link to ${agentNames}`)}`
     );
   }
 

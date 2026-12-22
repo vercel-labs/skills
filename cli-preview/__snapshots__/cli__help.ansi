@@ -2,24 +2,23 @@
 [1mUsage:[0m skills <command> [options]
 
 [1mManage Skills:[0m
-  add <package>        Add a skill package (alias: a)
-                       e.g. vercel-labs/agent-skills
-                            notion
-                            https://notion.so/<skill-page>
-                            https://github.com/vercel-labs/agent-skills
-  use <package>@<skill>
-                       Generate a prompt for using one skill without installing it
-  remove [skills]      Remove installed skills
-  list, ls             List installed skills
-  find [query]         Search for skills interactively
+  add <package>           Add a skill package (alias: a)
+                          e.g. vercel-labs/agent-skills
+                               notion
+                               https://notion.so/<skill-page>
+                               https://github.com/vercel-labs/agent-skills
+  use <package>@<skill>   Generate a prompt for using one skill without installing it
+  remove [skills]         Remove installed skills
+  list, ls                List installed skills
+  find [query]            Search for skills interactively
 
 [1mFind Options:[0m
-  --owner <owner>        Search only repositories from a GitHub owner
+  --owner <owner>         Search only repositories from a GitHub owner
 
 [1mUpdates:[0m
-  check [skills...]    Check for updates and local changes without installing
-  update [skills...]   Update skills to latest versions (alias: upgrade)
-  migrate              Copy legacy agent skills into .agents/skills
+  check [skills...]       Check for updates and local changes without installing
+  update [skills...]      Update skills to latest versions (alias: upgrade)
+  migrate                 Copy legacy agent skills into .agents/skills
 
 [1mMigrate Options:[0m
   -g, --global           Migrate global skills into ~/.agents/skills
@@ -39,11 +38,11 @@
   --json                 Output check findings or update results as JSON (only update needs -y)
 
 [1mProject:[0m
-  install              Restore skills from skills-lock.json (alias: i)
-                       With a package, works like add
-  init [name]          Initialize a skill (creates <name>/SKILL.md or ./SKILL.md)
-  sync                 Sync skills from node_modules into agent directories
-  config [subcommand]  View, edit, and validate local/global YAML configuration
+  install                 Restore skills from skills-lock.json (alias: i)
+                          With a package, works like add
+  init [name]             Initialize a skill (creates <name>/SKILL.md or ./SKILL.md)
+  sync                    Sync skills from node_modules into agent directories
+  config [subcommand]     View, edit, and validate local/global YAML configuration
 
 [1mInstall Options:[0m
   -a, --agent <agents>   Link to these agents (default: last selected, else detected)
@@ -114,8 +113,8 @@
   --json                 Output as JSON (machine-readable, no ANSI codes)
 
 [1mOptions:[0m
-  --help, -h        Show this help message
-  --version, -v     Show version number
+  --help, -h              Show this help message
+  --version, -v           Show version number
 
 [1mExamples:[0m
   [38;5;102m$[0m skills add vercel-labs/agent-skills

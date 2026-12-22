@@ -1,18 +1,21 @@
-[1mEffective config[0m [38;5;102m(local: ~/project/skills.config.yaml, global: ~/.config/skills/config.yaml)[0m
-  scope                   project  [38;5;102m[[0m[32mglobal[0m[38;5;102m][0m
-  telemetry               false  [38;5;102m[[0m[32mglobal[0m[38;5;102m][0m
-  mode                    symlink  [38;5;102m[[0m[36mlocal[0m[38;5;102m][0m
-  lockfile                true  [38;5;102m[default][0m
-  gitignore               auto  [38;5;102m[[0m[36mlocal[0m[38;5;102m][0m
-  audit.enabled           true  [38;5;102m[[0m[32mglobal[0m[38;5;102m][0m
-  audit.exclude           acme/internal-skills  [38;5;102m[[0m[32mglobal[0m[38;5;102m][0m
-  fullDepth               false  [38;5;102m[default][0m
-  includeInternal         false  [38;5;102m[default][0m
-  exclude                 [38;5;102m[][0m  [38;5;102m[default][0m
-  duplicates              first  [38;5;102m[default][0m
-  symlinks                follow  [38;5;102m[default][0m
-  git.submodules          same-host  [38;5;102m[default][0m
-  agents.include          [38;5;102m[][0m  [38;5;102m[default][0m
-  agents.exclude          [38;5;102m[][0m  [38;5;102m[default][0m
-  agents.default          claude-code, codex  [38;5;102m[[0m[36mlocal[0m[38;5;102m][0m
-  wellKnown.maxIndexSize  1MiB  [38;5;102m[default][0m
+[1mEffective config[0m
+  [38;5;102mlocal: ~/project/skills.config.yaml[0m
+  [38;5;102mglobal: ~/.config/skills/config.yaml[0m
+
+  [1mscope                 [0m  project               [32mglobal[0m
+  [1mtelemetry             [0m  false                 [32mglobal[0m
+  [1mmode                  [0m  symlink               [36mlocal[0m
+  [38;5;102mlockfile              [0m  [38;5;102mtrue[0m                  [38;5;102mdefault[0m
+  [1mgitignore             [0m  auto                  [36mlocal[0m
+  [1maudit.enabled         [0m  true                  [32mglobal[0m
+  [1maudit.exclude         [0m  acme/internal-skills  [32mglobal[0m
+  [38;5;102mfullDepth             [0m  [38;5;102mfalse[0m                 [38;5;102mdefault[0m
+  [38;5;102mincludeInternal       [0m  [38;5;102mfalse[0m                 [38;5;102mdefault[0m
+  [38;5;102mexclude               [0m  [38;5;102m[][0m                    [38;5;102mdefault[0m
+  [38;5;102mduplicates            [0m  [38;5;102mfirst[0m                 [38;5;102mdefault[0m
+  [38;5;102msymlinks              [0m  [38;5;102mfollow[0m                [38;5;102mdefault[0m
+  [38;5;102mgit.submodules        [0m  [38;5;102msame-host[0m             [38;5;102mdefault[0m
+  [38;5;102magents.include        [0m  [38;5;102m[][0m                    [38;5;102mdefault[0m
+  [38;5;102magents.exclude        [0m  [38;5;102m[][0m                    [38;5;102mdefault[0m
+  [1magents.default        [0m  claude-code, codex    [36mlocal[0m
+  [38;5;102mwellKnown.maxIndexSize[0m  [38;5;102m1MiB[0m                  [38;5;102mdefault[0m
