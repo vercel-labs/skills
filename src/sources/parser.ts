@@ -367,6 +367,19 @@ export function hasGitHubRootFragmentRef(input: string): boolean {
   return !!ref && !!url && url.segments.length === 2 && !/\.git$/i.test(url.segments[1]!);
 }
 
+export function mayHaveUnencodedRefSlash(input: string): boolean {
+  const { inputWithoutFragment } = parseFragmentRef(input);
+  const { url, ref, subpath } = parseSource(inputWithoutFragment);
+  if (!/^https?:/i.test(url) || !ref || !subpath || ref.includes('/') || isCommitSha(ref)) {
+    return false;
+  }
+  const segments = splitWebUrl(inputWithoutFragment, false)?.segments ?? [];
+  return segments.some(
+    (segment, index) =>
+      segment === 'tree' && decodePercentEncoded(segments[index + 1] ?? '') === ref
+  );
+}
+
 /** Treat semver tags (`v1.2`, `1.2.3`) or full SHAs after `@` as ref pins; `v2` stays a skill name (#2526). */
 function isVersionPin(value: string): boolean {
   return (
