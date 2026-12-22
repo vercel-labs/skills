@@ -74,16 +74,17 @@ export async function readConfigFile(
   }
 
   const content = await readFile(filePath, 'utf-8');
-  const { parseDocument } = await import('yaml');
-  const doc = parseDocument(content, { prettyErrors: false });
+  const { LineCounter, parseDocument } = await import('yaml');
+  const lineCounter = new LineCounter();
+  const doc = parseDocument(content, { prettyErrors: false, lineCounter });
 
   if (doc.errors.length > 0) {
     const first = doc.errors[0]!;
-    const pos = first.linePos?.[0];
+    const { line, col } = lineCounter.linePos(first.pos[0]);
     throw diagnostics.SKILLS_CONFIG_PARSE_ERROR({
       path: filePath,
-      line: pos?.line,
-      col: pos?.col,
+      line,
+      col,
       detail: stripTerminalEscapes(first.message).replace(/\s+/g, ' ').trim(),
     });
   }

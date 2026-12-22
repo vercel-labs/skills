@@ -337,6 +337,19 @@ describe('config system', () => {
       expect(warnings.some((w) => diagnostics.SKILLS_CONFIG_INVALID_AGENTS.is(w))).toBe(true);
     });
 
+    it('reports the line and column of a YAML syntax error when reading or editing', async () => {
+      const path = getLocalConfigPath(cwd);
+      const content = '# Team defaults\nmode: copy\nlockfile: true\nmode: symlink\n';
+      writeFileSync(path, content);
+
+      const expected = 'skills.config.yaml:4:1: Map keys must be unique';
+      await expect(loadConfigLayers({ cwd, processEnv: env })).rejects.toThrow(expected);
+      await expect(setConfigValue(path, 'mode', ['auto'], { scope: 'local' })).rejects.toThrow(
+        expected
+      );
+      expect(readFileSync(path, 'utf-8')).toBe(content);
+    });
+
     it('warns and ignores invalid exclude values', async () => {
       writeFileSync(getLocalConfigPath(cwd), 'exclude: "not-an-array"\n');
       const warnings1: Diagnostic<unknown>[] = [];
