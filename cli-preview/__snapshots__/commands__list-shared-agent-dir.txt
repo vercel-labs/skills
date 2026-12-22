@@ -1,0 +1,4 @@
+Project Skills
+
+shared-skill  .trae/skills/shared-skill
+  Agents: Trae, Trae CN  ·  Source: untracked

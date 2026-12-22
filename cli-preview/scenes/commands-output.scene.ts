@@ -219,6 +219,30 @@ export const commandOutputScenes: readonly PreviewScene[] = [
       }),
   },
   {
+    id: 'commands/list-shared-agent-dir',
+    group: 'commands',
+    title: 'skills list (Shared Agent Directory)',
+    description: 'List a project skill read by both detected Trae variants.',
+    columns: 100,
+    render: () =>
+      withIsolatedWorkspace(async ({ homeDir, projectDir }) => {
+        mkdirSync(join(homeDir, '.trae'), { recursive: true });
+        mkdirSync(join(homeDir, '.trae-cn'), { recursive: true });
+        createSkill(
+          join(projectDir, '.trae', 'skills', 'shared-skill'),
+          'shared-skill',
+          'Shared skill'
+        );
+        const raw = await captureConsole(async () => {
+          await runList(['-a', 'trae', 'trae-cn'], undefined);
+        });
+        return normalizeOutput(raw, [
+          [projectDir, '~/project'],
+          [homeDir, '~'],
+        ]);
+      }),
+  },
+  {
     id: 'commands/list-empty',
     group: 'commands',
     title: 'skills list (Empty)',
