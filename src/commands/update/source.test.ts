@@ -49,7 +49,10 @@ describe('update-source', () => {
     ['github', 'owner/repo', 'skills/c#'],
     ['github', 'https://github.com/owner/repo', 'skills/my-skill'],
     ['github', 'https://github.com/owner/repo', 'tree/docs'],
-  ])('keeps ambiguous %s folders out of the clone URL and ref', (sourceType, source, folder) => {
+    ['github', 'github.com/owner/repo', 'tree/docs'],
+    ['github', 'owner/repo', 'skills/review:code'],
+    ['github', 'owner/repo', 'skills/line\nbreak'],
+  ])('keeps the URL and ref for %s source %s with folder %s', (sourceType, source, folder) => {
     const entry = { source, sourceType, skillPath: `${folder}/SKILL.md`, ref: 'release' };
     for (const build of [buildLocalUpdateSource, buildUpdateInstallSource]) {
       const parsed = parseSource(build(entry)!);
