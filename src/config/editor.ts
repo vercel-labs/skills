@@ -2,7 +2,7 @@ import { randomBytes } from 'crypto';
 import { existsSync } from 'fs';
 import { mkdir, readFile, realpath, rename, rm, writeFile } from 'fs/promises';
 import { dirname, join, relative, resolve, sep } from 'path';
-import { isMap, parseDocument, type Document } from 'yaml';
+import { isMap, LineCounter, parseDocument, type Document } from 'yaml';
 import { agents as agentConfigs } from '../agents/definitions.ts';
 import { diagnostics } from '../diagnostics.ts';
 import { withFileLock } from '../lock/file.ts';
@@ -226,14 +226,15 @@ async function loadDocumentForEdit(filePath: string): Promise<Document> {
     return parseDocument(`# yaml-language-server: $schema=${CONFIG_SCHEMA_URL}\n{}\n`);
   }
   const content = await readFile(filePath, 'utf-8');
-  const doc: Document = parseDocument(content, { prettyErrors: false });
+  const lineCounter = new LineCounter();
+  const doc: Document = parseDocument(content, { prettyErrors: false, lineCounter });
   if (doc.errors.length > 0) {
     const first = doc.errors[0]!;
-    const pos = first.linePos?.[0];
+    const { line, col } = lineCounter.linePos(first.pos[0]);
     throw diagnostics.SKILLS_CONFIG_PARSE_ERROR({
       path: filePath,
-      line: pos?.line,
-      col: pos?.col,
+      line,
+      col,
       detail: stripTerminalEscapes(first.message).replace(/\s+/g, ' ').trim(),
     });
   }
