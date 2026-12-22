@@ -13,6 +13,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { runAdd } from '../src/commands/add/add.ts';
 import { runInstallFromLock } from '../src/commands/install.ts';
 import * as localLock from '../src/lock/local.ts';
 import { computeSkillFolderHash } from '../src/lock/local.ts';
@@ -400,6 +401,7 @@ describe('install', () => {
     afterEach(() => {
       process.chdir(origCwd);
       process.exitCode = origExitCode;
+      vi.unstubAllEnvs();
       vi.restoreAllMocks();
     });
 
@@ -639,6 +641,62 @@ describe('install', () => {
       const lock = JSON.parse(readFileSync(join(testDir, 'skills-lock.json'), 'utf-8'));
       expect(lock.skills.alpha.computedHash).toMatch(/^[a-f0-9]{64}$/);
       expect(lock.skills.removed.computedHash).toBe('old');
+    });
+
+    it('checks frozen well-known files before replacing a renamed skill or linking agents', async () => {
+      vi.stubEnv('DISABLE_TELEMETRY', '1');
+      const site = 'https://example.com';
+      const base = site + '/.well-known/skills';
+      let body = 'v1';
+      let reference = 'original';
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
+        switch (String(url)) {
+          case base + '/index.json':
+            return Response.json({
+              skills: [{ name: 'alpha', description: 'demo', files: ['SKILL.md', 'refs/a.txt'] }],
+            });
+          case base + '/alpha/SKILL.md':
+            return new Response(`---\nname: alpha\ndescription: demo\n---\n${body}\n`);
+          case base + '/alpha/refs/a.txt':
+            return new Response(reference);
+          default:
+            return new Response(null, { status: 404 });
+        }
+      });
+
+      await runAdd([site], { agent: ['universal'], yes: true, rename: 'alias' });
+      const lock = join(testDir, 'skills-lock.json');
+      const before = readFileSync(lock);
+      const dir = join(testDir, '.agents', 'skills', 'alias');
+      const file = join(dir, 'SKILL.md');
+      const locked = readFileSync(file, 'utf-8');
+      const args = ['-a', 'claude-code', '--frozen-lockfile'];
+
+      writeFileSync(file, 'my notes');
+      body = 'v2';
+      await runInstallFromLock(args);
+      expect(process.exitCode).toBe(1);
+      expect(readFileSync(file, 'utf-8')).toBe('my notes');
+      expect(existsSync(join(testDir, '.claude'))).toBe(false);
+      expect(readFileSync(lock)).toEqual(before);
+
+      process.exitCode = undefined;
+      rmSync(dir, { recursive: true });
+      body = 'v1';
+      reference = 'changed';
+      await runInstallFromLock([...args, '--force']);
+      expect(process.exitCode).toBe(1);
+      expect(existsSync(dir)).toBe(false);
+      expect(existsSync(join(testDir, '.claude'))).toBe(false);
+      expect(readFileSync(lock)).toEqual(before);
+
+      process.exitCode = undefined;
+      reference = 'original';
+      await runInstallFromLock(args);
+      expect(process.exitCode).toBeUndefined();
+      expect(readFileSync(file, 'utf-8')).toBe(locked);
+      expect(readFileSync(join(dir, 'refs/a.txt'), 'utf-8')).toBe(reference);
+      expect(readFileSync(lock)).toEqual(before);
     });
 
     it('binds locked-path restores to their lock key when upstream frontmatter name changes to another installed skill', async () => {

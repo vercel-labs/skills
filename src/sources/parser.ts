@@ -307,15 +307,15 @@ function isLocalPath(input: string): boolean {
 }
 
 function looksLikeGitSource(input: string): boolean {
-  if (/^(?:github:|gitlab:|git@|(?:ssh|https?):\/\/.+\.git(?:$|[/?]))/i.test(input)) return true;
+  if (/^(?:github:|gitlab:|git@|ssh:\/\/|https?:\/\/.+\.git(?:$|[/?]))/i.test(input)) return true;
   if (/^https?:\/\//.test(input)) {
     const parsed = tryParseUrl(input);
     if (parsed) {
       const { pathname } = parsed;
-      if (isGitHubHost(parsed.host)) {
+      if (isGitHubHost(parsed.host) || parsed.hostname === 'www.github.com') {
         return /^\/[^/]+\/[^/]+(?:\.git)?(?:\/tree\/[^/]+(?:\/.*)?)?\/?$/.test(pathname);
       }
-      if (parsed.hostname === 'gitlab.com') {
+      if (parsed.hostname === 'gitlab.com' || parsed.hostname === 'www.gitlab.com') {
         return /^\/.+?\/[^/]+(?:\.git)?(?:\/-\/tree\/[^/]+(?:\/.*)?)?\/?$/.test(pathname);
       }
       if (/^\/.+?\/-\/tree\/[^/]+(?:\/.*)?$/.test(pathname) || matchMirroredRepoPath(pathname)) {
@@ -365,6 +365,19 @@ export function hasGitHubRootFragmentRef(input: string): boolean {
   const { inputWithoutFragment, ref } = parseFragmentRef(input);
   const url = webUrlOnHost(inputWithoutFragment, 'github.com');
   return !!ref && !!url && url.segments.length === 2 && !/\.git$/i.test(url.segments[1]!);
+}
+
+export function mayHaveUnencodedRefSlash(input: string): boolean {
+  const { inputWithoutFragment } = parseFragmentRef(input);
+  const { url, ref, subpath } = parseSource(inputWithoutFragment);
+  if (!/^https?:/i.test(url) || !ref || !subpath || ref.includes('/') || isCommitSha(ref)) {
+    return false;
+  }
+  const segments = splitWebUrl(inputWithoutFragment, false)?.segments ?? [];
+  return segments.some(
+    (segment, index) =>
+      segment === 'tree' && decodePercentEncoded(segments[index + 1] ?? '') === ref
+  );
 }
 
 /** Treat semver tags (`v1.2`, `1.2.3`) or full SHAs after `@` as ref pins; `v2` stays a skill name (#2526). */
@@ -447,7 +460,7 @@ export function parseSource(
       !fragmentRef && !fragmentSkillFilter
         ? ''
         : `#${fragmentRef ? encodeURIComponent(fragmentRef) : ''}${fragmentSkillFilter ? `@${encodeURIComponent(fragmentSkillFilter)}` : ''}`;
-    return parseSource(`${expanded}${fragment}`);
+    return parseSource(`${expanded}${fragment}`, options);
   }
 
   // Download hosted raw files and release archives instead of cloning their parent repo.
@@ -463,15 +476,16 @@ export function parseSource(
   }
 
   const sshTreeMatch = input.match(
-    /^git@([^:]+):([^/]+)\/([^/]+?)(?:\.git)?\/tree\/([^/]+)(?:\/(.+))?$/
+    /^git@([^:]+):([^/]+)\/([^/]+?)(?:\.git)?\/tree\/([^/]+(?:\/.+)?)$/
   );
   if (sshTreeMatch && isGitHubHost(sshTreeMatch[1]!)) {
-    const [, host, owner, repo, ref, subpath] = sshTreeMatch;
+    const [, host, owner, repo, treePath] = sshTreeMatch;
+    const { ref, subpath } = treeRefAndSubpath(treePath!.split('/'));
     return buildParsedSource(
       'git',
       `git@${host}:${owner}/${repo}.git`,
       ref,
-      subpath ? sanitizeSubpath(subpath) : undefined,
+      subpath,
       fragmentSkillFilter
     );
   }

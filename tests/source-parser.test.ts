@@ -8,8 +8,12 @@
 
 import { platform } from 'os';
 import { resolve } from 'path';
-import { describe, expect, it } from 'vitest';
-import { hasGitHubRootFragmentRef, parseSource } from '../src/sources/parser.ts';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  hasGitHubRootFragmentRef,
+  mayHaveUnencodedRefSlash,
+  parseSource,
+} from '../src/sources/parser.ts';
 
 const isWindows = platform() === 'win32';
 
@@ -197,11 +201,14 @@ describe('parseSource', () => {
 
   describe('fragment skill filters', () => {
     it.each([
+      ['https://www.github.com/owner/repo', undefined],
+      ['https://www.gitlab.com/group/subgroup/repo', undefined],
       ['https://github.com/owner/repo', undefined],
       ['https://gitlab.com/group/subgroup/repo', undefined],
       ['https://gitlab.example.com/group/repo/-/tree/main', undefined],
       ['https://gitlab.example.com/group/repo/-/tree/main/skills', 'skills'],
       ['https://git.example.com/owner/repo.git', undefined],
+      ['ssh://git@example.com:2222/owner/repo', undefined],
       ['ssh://git@example.com/owner/repo.git', undefined],
       ['git@example.com:owner/repo.git', undefined],
       ['git@github.com:owner/repo/tree/main', undefined],
@@ -229,6 +236,18 @@ describe('parseSource', () => {
   });
 
   describe('Git URL fallback tests', () => {
+    it('decodes the SSH tree ref and subpath after splitting them', () => {
+      expect(
+        parseSource('git@github.com:owner/repo.git/tree/feature%2Fx/my%20skill#@review')
+      ).toEqual({
+        type: 'git',
+        url: 'git@github.com:owner/repo.git',
+        ref: 'feature/x',
+        subpath: 'my skill',
+        skillFilter: 'review',
+      });
+    });
+
     it('Git URL - SSH format with /tree/ rejects path traversal', () => {
       expect(() => parseSource('git@github.com:owner/repo/tree/main/../../etc')).toThrow(
         /Unsafe subpath/
@@ -270,6 +289,49 @@ describe('hasGitHubRootFragmentRef', () => {
       'git@github.com:owner/repo#readme',
     ]) {
       expect(hasGitHubRootFragmentRef(url), url).toBe(false);
+    }
+  });
+});
+
+describe('mayHaveUnencodedRefSlash', () => {
+  it('matches web tree URLs with path segments after a ref without slashes', () => {
+    for (const url of [
+      'https://github.com/owner/repo/tree/feature/foo',
+      'https://github.com/owner/repo/tree/feature/foo/skills/x#@review',
+      'github.com/owner/repo/tree/feature/foo',
+      'https://gitlab.com/group/subgroup/repo/-/tree/feature/foo/skills?ref_type=heads',
+      'https://gitlab.example.com/group/repo/-/tree/feature/foo',
+      'gitlab:group/repo/-/tree/feature/foo',
+      'https://proxy.example.com/https://github.com/owner/repo/tree/feature/foo',
+    ]) {
+      expect(mayHaveUnencodedRefSlash(url), url).toBe(true);
+    }
+  });
+
+  it('excludes encoded refs, refs without a path, commits, and refs from outside the tree path', () => {
+    for (const url of [
+      'https://github.com/owner/repo/tree/feature%2Ffoo/skills',
+      'https://github.com/owner/repo/tree/feature',
+      'https://github.com/owner/repo/tree/feature/',
+      `https://github.com/owner/repo/tree/${'a'.repeat(40)}/skills`,
+      'https://github.com/owner/repo#feature',
+      'owner/repo/tree/feature/foo#feature',
+      'https://dev.azure.com/org/project/_git/repo?path=/tree/feature&version=GBfeature',
+      'git@github.com:owner/repo/tree/feature/foo',
+      './tree/feature/foo',
+    ]) {
+      expect(mayHaveUnencodedRefSlash(url), url).toBe(false);
+    }
+  });
+
+  it('matches tree URLs on the configured GitHub Enterprise host', () => {
+    vi.stubEnv('GH_HOST', 'github.example.com');
+    try {
+      expect(
+        mayHaveUnencodedRefSlash('https://github.example.com/owner/repo/tree/feature/foo')
+      ).toBe(true);
+    } finally {
+      vi.unstubAllEnvs();
     }
   });
 });

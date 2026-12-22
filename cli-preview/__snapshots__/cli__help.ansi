@@ -16,6 +16,7 @@
   --owner <owner>         Search only repositories from a GitHub owner
 
 [1mUpdates:[0m
+  check [skills...]       Check for updates and local changes without installing
   update [skills...]      Update skills to latest versions (alias: upgrade)
   migrate                 Copy legacy agent skills into .agents/skills
 
@@ -34,7 +35,7 @@
   --prune                Remove verified project skills deleted upstream
   --discover             Install new skills from tracked Git sources
   --bypass-audit         Skip skills.sh security audit checks
-  --json                 Output update results as JSON (requires -y; not for check)
+  --json                 Output check or update results as JSON (update requires -y)
 
 [1mProject:[0m
   install                 Restore skills from skills-lock.json (alias: i)

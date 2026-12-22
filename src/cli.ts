@@ -148,6 +148,7 @@ ${BOLD}Find Options:${RESET}
   --owner <owner>         Search only repositories from a GitHub owner
 
 ${BOLD}Updates:${RESET}
+  check [skills...]       Check for updates and local changes without installing
   update [skills...]      Update skills to latest versions (alias: upgrade)
   migrate                 Copy legacy agent skills into .agents/skills
 
@@ -166,7 +167,7 @@ ${BOLD}Update Options:${RESET}
   --prune                Remove verified project skills deleted upstream
   --discover             Install new skills from tracked Git sources
   --bypass-audit         Skip skills.sh security audit checks
-  --json                 Output update results as JSON (requires -y; not for check)
+  --json                 Output check or update results as JSON (update requires -y)
 
 ${BOLD}Project:${RESET}
   install                 Restore skills from skills-lock.json (alias: i)
@@ -280,7 +281,7 @@ ${BOLD}Examples:${RESET}
   ${DIM}$${RESET} skills remove my-skill                   ${DIM}# remove specific skill${RESET}
   ${DIM}$${RESET} skills remove skill1 skill2 -y           ${DIM}# remove multiple skills${RESET}
   ${DIM}$${RESET} skills remove --global my-skill          ${DIM}# remove from global scope${RESET}
-  ${DIM}$${RESET} skills rm --agent claude-code my-skill   ${DIM}# remove from specific agent${RESET}
+  ${DIM}$${RESET} skills rm my-skill --agent claude-code   ${DIM}# remove from specific agent${RESET}
   ${DIM}$${RESET} skills remove --all                      ${DIM}# remove all skills${RESET}
   ${DIM}$${RESET} skills remove --skill '*' -a cursor      ${DIM}# remove all skills from cursor${RESET}
 

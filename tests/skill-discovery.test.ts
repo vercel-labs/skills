@@ -47,6 +47,18 @@ describe('skill discovery', () => {
     expect(isSubpathSafe('/tmp/repo', 'skills/../../..')).toBe(false);
   });
 
+  it('counts fallback depth from the selected subpath on disk and in GitHub trees', async () => {
+    const root = 'packages/app';
+    const dirs = ['custom/near', 'custom/a/b/c/limit', 'custom/a/b/c/d/deep'];
+    for (const dir of dirs) writeSkill(join(testDir, root, dir), dir.split('/').at(-1)!);
+
+    const skills = await discoverSkills(testDir, root);
+    expect(skills.map((skill) => skill.name).sort()).toEqual(['limit', 'near']);
+
+    const paths = dirs.map((dir) => `${root}/${dir}/SKILL.md`);
+    expect(findSkillMdPaths(makeTree(paths), root)).toEqual(paths.slice(0, 2));
+  });
+
   it('walks catalog subpaths and skills.sh.json extra containers consistently', async () => {
     // Tree catalog layouts
     const tree = makeTree([
@@ -136,6 +148,18 @@ describe('skill discovery', () => {
     }
   );
 
+  it('skips dependencies and build output during fallback discovery', async () => {
+    const dirs = ['custom/source', 'node_modules/pkg', 'app/dist/copy', 'build/custom/generated'];
+    for (const dir of dirs) writeSkill(join(testDir, dir), dir.split('/').at(-1)!);
+
+    const skills = await discoverSkills(testDir);
+    expect(skills.map((skill) => skill.name)).toEqual(['source']);
+
+    const tree = makeTree(dirs.map((dir) => `${dir}/SKILL.md`));
+    expect(findSkillMdPaths(tree)).toEqual(['custom/source/SKILL.md']);
+    expect(findSkillMdPaths(tree, 'build')).toEqual(['build/custom/generated/SKILL.md']);
+  });
+
   it('bounds default discovery depth (skips examples/ and >3 nested container levels without --full-depth)', async () => {
     writeSkill(join(testDir, 'examples', 'category', 'example-skill'), 'example-skill');
     writeSkill(
@@ -152,6 +176,18 @@ describe('skill discovery', () => {
       'deep-skill',
       'example-skill',
       'shallow-skill',
+    ]);
+  });
+
+  it('only hides nested skills under the exact ancestor directory in a Git tree', () => {
+    const tree = makeTree([
+      'skills/Build/Skill.md',
+      'skills/Build/example/SKILL.md',
+      'skills/build/check/SKILL.md',
+    ]);
+    expect(findSkillMdPaths(tree)).toEqual([
+      'skills/Build/Skill.md',
+      'skills/build/check/SKILL.md',
     ]);
   });
 

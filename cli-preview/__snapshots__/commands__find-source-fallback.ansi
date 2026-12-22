@@ -1,4 +1,13 @@
-[38;5;102mInstall with[0m npx skills add <owner/repo@skill>
+[38;5;102mInstall with[0m npx skills add <source>
+
+[38;5;145mowner/repo@demo[0m [36m4 installs[0m
+[38;5;102m└ https://skills.sh/owner/repo/demo[0m
+
+[38;5;145mhttps://registry.example/catalog#@test[0m [36m2 installs[0m
+[38;5;102m└ https://skills.sh/test[0m
+
+[38;5;145mhttps://vercel.com#@deploy-to-vercel[0m [36m1 install[0m
+[38;5;102m└ https://skills.sh/vercel.com/deploy-to-vercel[0m
 
 [38;5;145macme/team-skills@testing[0m [36m1.2K installs[0m
 [38;5;102m└ https://skills.sh/acme/team-skills/testing[0m

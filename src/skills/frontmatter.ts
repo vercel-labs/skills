@@ -17,7 +17,7 @@ export function parseFrontmatter(raw: string): {
 export function setFrontmatterName(raw: string, name: string): string {
   const offset = frontmatterOffset(raw);
   const tail = raw.slice(offset);
-  const match = tail.match(/^(---(\r?\n))([\s\S]*?)(\r?\n---(?:\r?\n|$))/);
+  const match = tail.match(/^(---(\r?\n))([\s\S]*?)(\r?\n---[ \t]*(?:\r?\n|$))/);
   if (!match) return raw;
 
   const [fullMatch, openDelimiter, eol, yamlBody, closeDelimiter] = match as unknown as [

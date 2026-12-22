@@ -212,6 +212,21 @@ describe('git clone fallbacks', () => {
     expect(isGitHubHttpsCloneUrl('https://gitlab.com/Giphy/giphy-codex-skills.git')).toBe(false);
   });
 
+  it.each(['spawn git ENOENT', 'Error: spawn git ENOENT\n    at ChildProcess._handle.onexit'])(
+    'explains how to fix a missing Git executable (%s)',
+    async (detail) => {
+      const cause = new Error(detail);
+      simpleGitMock.mockReturnValueOnce(createGitClientMock(vi.fn().mockRejectedValue(cause)));
+      const error = await cloneRepo('https://example.org/demo.git').catch((e) => e);
+
+      expect(diagnostics.SKILLS_GIT_CLONE_FAILED.is(error)).toBe(true);
+      expect(error.message).toContain('git --version');
+      expect(error.message).toContain('PATH');
+      expect(error.message).not.toContain('ChildProcess');
+      expect(error.cause).toBe(cause);
+    }
+  );
+
   it('allows the hard-coded LFS filter overrides required for clone', async () => {
     vi.stubEnv('EDITOR', 'skills-test-editor');
     vi.stubEnv('GIT_ASKPASS', 'skills-test-askpass');
