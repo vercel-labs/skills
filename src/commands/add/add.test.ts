@@ -649,9 +649,7 @@ description: A Trae copy JSON test skill
       expect(result.exitCode).toBe(0);
       expect(result.stdout).not.toMatch(/^\s*[◇o]\s+\d+ agents\s*$/m);
       if (names) {
-        expect(result.stdout).toContain(
-          `Detected 2 of ${Object.keys(agents).length} supported agents: ${names}`
-        );
+        expect(result.stdout).toContain(`Detected 2 agents: ${names}`);
       } else {
         expect(result.stdout).not.toContain('supported agents');
         expect(result.stdout).not.toContain('Loading agents');

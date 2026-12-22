@@ -1,14 +1,7 @@
-import {
-  p,
-  isQuiet,
-  isInClackFlow,
-  logInfo,
-  diagnosticDetail,
-  confirmationNote,
-} from '../../ui/prompts.ts';
+import { p, isQuiet, isInClackFlow, logInfo, confirmationNote } from '../../ui/prompts.ts';
 import { pc } from '../../ui/color.ts';
 import { basename } from 'path';
-import { formatList, kebabToTitle, shortenPath } from '../../ui/format.ts';
+import { formatList, kebabToTitle, pluralize, shortenPath } from '../../ui/format.ts';
 import { stripTerminalEscapes } from '../../skills/sanitize.ts';
 import { diagnostics, warn } from '../../diagnostics.ts';
 import { getSkillDisplayName } from '../../skills/discovery.ts';
@@ -170,7 +163,42 @@ export function buildSummaryPathLines(
         : getCanonicalPath(skillName, { ...pathOptions, agent });
     return pc.cyan(shortenPath(destPath, cwd));
   });
-  return [...new Set(pathLines)];
+  const unique = [...new Set(pathLines)];
+  if (unique.length <= 4) return unique;
+  return [...unique.slice(0, 3), pc.dim(`… +${unique.length - 3} more paths`)];
+}
+
+function commonLines(groups: string[][]): string[] | null {
+  if (groups.length <= 1 || groups[0]!.length === 0) return null;
+  const first = groups[0]!;
+  return groups.every(
+    (lines) => lines.length === first.length && lines.every((line, idx) => line === first[idx])
+  )
+    ? first
+    : null;
+}
+
+function countOverwrittenSkills(plan: InstallPlan): number {
+  let count = 0;
+  for (const [skillName, statusByTarget] of plan.overwriteStatus) {
+    const conflicts = plan.categoryConflicts.get(skillName);
+    const hasOverwrite = [...statusByTarget.entries()].some(
+      ([key, overwrites]) => overwrites && !conflicts?.has(key)
+    );
+    if (hasOverwrite) count += 1;
+  }
+  return count;
+}
+
+export function formatConfirmProceedMessage(plan: InstallPlan, hasFlaggedRisk = false): string {
+  if (hasFlaggedRisk) {
+    return 'Security findings flagged above. Proceed with installation anyway?';
+  }
+  const overwriteCount = countOverwrittenSkills(plan);
+  if (overwriteCount > 0) {
+    return `Proceed with installation? (${pluralize(overwriteCount, 'existing skill')} will be overwritten)`;
+  }
+  return 'Proceed with installation?';
 }
 
 export interface SummaryItem {
@@ -191,37 +219,68 @@ export async function renderInstallSummary(
   const plan = await checkInstallPlan(skillNames, targets, isGlobal);
   const summaryLines: string[] = [];
 
-  const renderItems = (group: SummaryItem[]) => {
-    for (const item of group) {
-      if (summaryLines.length > 0) summaryLines.push('');
-      summaryLines.push(...buildSummaryPathLines(item.name, targets, installMode, isGlobal, cwd));
+  const targetLinesByItem = items.map((item) => {
+    const conflictsForSkill = plan.categoryConflicts.get(item.name);
+    const plannedTargets = targets.filter((target) => !conflictsForSkill?.has(targetKey(target)));
+    return {
+      plannedTargets,
+      agentLines: buildTargetSummaryLines(plannedTargets, installMode, isGlobal),
+    };
+  });
 
+  const sharedAgentLines = commonLines(targetLinesByItem.map(({ agentLines }) => agentLines));
+
+  const indentSkill = Boolean(options.byPlugin && sharedAgentLines);
+  const itemByIndex = new Map(items.map((item, idx) => [item, targetLinesByItem[idx]!]));
+
+  const renderItems = (group: SummaryItem[]) => {
+    for (const [index, item] of group.entries()) {
       const conflictsForSkill = plan.categoryConflicts.get(item.name);
       const overwritesForSkill = plan.overwriteStatus.get(item.name);
-      const plannedTargets = targets.filter((target) => !conflictsForSkill?.has(targetKey(target)));
-      const agentLines = buildTargetSummaryLines(plannedTargets, installMode, isGlobal);
+      const { plannedTargets, agentLines } = itemByIndex.get(item)!;
 
       const overwritingTargets = plannedTargets
         .filter((target) => overwritesForSkill?.get(targetKey(target)))
         .map(targetDisplayName);
 
-      summaryLines.push(
-        ...agentLines,
+      const detailLines = [
+        ...(sharedAgentLines ? [] : agentLines),
         ...(item.extra ?? []),
-        ...formatLabeledLines([[pc.yellow('overwrites:'), overwritingTargets]])
-      );
+        ...formatLabeledLines([[pc.yellow('overwrites:'), overwritingTargets]]),
+      ];
 
       for (const target of targets) {
         const conflict = conflictsForSkill?.get(targetKey(target));
         if (conflict) {
-          summaryLines.push(categoryConflictLine(targetDisplayName(target), conflict));
+          detailLines.push(categoryConflictLine(targetDisplayName(target), conflict));
         }
+      }
+
+      if (index > 0 && (!sharedAgentLines || detailLines.length > 0)) {
+        summaryLines.push('');
+      }
+      const prefix = indentSkill ? '  ' : '';
+      for (const pathLine of buildSummaryPathLines(
+        item.name,
+        targets,
+        installMode,
+        isGlobal,
+        cwd
+      )) {
+        summaryLines.push(`${prefix}${pathLine}`);
+      }
+      for (const line of detailLines) {
+        summaryLines.push(`${prefix}${line}`);
       }
     }
   };
 
   if (options.byPlugin) pushByPlugin(summaryLines, items, renderItems);
   else renderItems(items);
+
+  if (sharedAgentLines) {
+    summaryLines.push('', pc.bold('Targets'), ...sharedAgentLines);
+  }
 
   logInfo();
   confirmationNote(summaryLines.join('\n'), 'Installation Summary', options.interactive);
@@ -234,6 +293,7 @@ export function buildCopyResultLines(
   cwd: string
 ): string[] {
   const lines = [`${pc.green('✓')} ${skillName} ${pc.dim('(copied)')}`];
+  const uniquePaths: string[] = [];
   const seenPaths = new Set<string>();
   const skippedAgents: string[] = [];
 
@@ -245,8 +305,16 @@ export function buildCopyResultLines(
     const shortPath = shortenPath(result.path, cwd);
     if (!seenPaths.has(shortPath)) {
       seenPaths.add(shortPath);
-      lines.push(`  ${pc.dim('→')} ${shortPath}`);
+      uniquePaths.push(shortPath);
     }
+  }
+
+  const shownPaths = uniquePaths.length <= 4 ? uniquePaths : uniquePaths.slice(0, 3);
+  for (const shortPath of shownPaths) {
+    lines.push(`  ${pc.dim('→')} ${shortPath}`);
+  }
+  if (uniquePaths.length > 4) {
+    lines.push(`  ${pc.dim(`… +${uniquePaths.length - 3} more paths`)}`);
   }
 
   return [
@@ -263,9 +331,13 @@ export function buildResultLines(
     skipReason?: string;
   }>,
   targetAgents: AgentType[],
-  isGlobal: boolean
+  isGlobal: boolean,
+  failedAgents?: ReadonlySet<string>
 ): string[] {
   const { universal, symlinked } = splitAgentsByCanonical(targetAgents, isGlobal);
+  const installedUniversal = failedAgents
+    ? universal.filter((name) => !failedAgents.has(name))
+    : universal;
 
   const symlinkedAgents = results
     .filter((r) => !r.symlinkFailed && !r.skipped && !universal.includes(r.agent))
@@ -278,7 +350,7 @@ export function buildResultLines(
     .map((r) => r.agent);
 
   return formatLabeledLines([
-    [pc.green('universal:'), universal],
+    [pc.green('universal:'), installedUniversal],
     [pc.dim('symlinked:'), symlinkedAgents],
     [pc.yellow('copied:'), copiedAgents],
     [pc.yellow('skipped:'), skippedAgents, SKIPPED_DIR_SUFFIX],
@@ -383,11 +455,15 @@ export function pushByPlugin<T extends { pluginName?: string }>(
 ): void {
   const { groups, ungrouped } = groupByPlugin(items);
   for (const [title, group] of groups) {
-    lines.push('', pc.bold(title));
+    if (lines.length > 0) lines.push('');
+    lines.push(pc.bold(title));
     renderGroup(group);
   }
   if (ungrouped.length > 0) {
-    if (groups.length > 0) lines.push('', pc.bold('General'));
+    if (groups.length > 0) {
+      if (lines.length > 0) lines.push('');
+      lines.push(pc.bold('General'));
+    }
     renderGroup(ungrouped);
   }
 }
@@ -405,12 +481,35 @@ export function reportInstallResults(
 
   if (successful.length > 0) {
     const bySkill = Map.groupBy(successful, (result) => result.skill);
+    const failedBySkill = Map.groupBy(failed, (result) => result.skill);
     const resultLines: string[] = [];
     const representativeResults = [...bySkill.values()].map((skillResults) => skillResults[0]!);
 
+    const detailBySkill = new Map<string, string[]>();
+    let allSymlink = true;
+    for (const firstResult of representativeResults) {
+      if (firstResult.mode === 'copy') {
+        allSymlink = false;
+        continue;
+      }
+      const skillResults = bySkill.get(firstResult.skill)!;
+      const failedAgents = new Set(
+        (failedBySkill.get(firstResult.skill) ?? []).map((r) => r.agent)
+      );
+      detailBySkill.set(
+        firstResult.skill,
+        buildResultLines(skillResults, targetAgents, isGlobal, failedAgents)
+      );
+    }
+
+    const sharedDetails = allSymlink
+      ? commonLines(representativeResults.map((entry) => detailBySkill.get(entry.skill) ?? []))
+      : null;
+
     pushByPlugin(resultLines, representativeResults, (entries) => {
-      for (const firstResult of entries) {
+      for (const [index, firstResult] of entries.entries()) {
         const skillResults = bySkill.get(firstResult.skill)!;
+        if (index > 0 && !sharedDetails) resultLines.push('');
         if (firstResult.mode === 'copy') {
           resultLines.push(...buildCopyResultLines(firstResult.skill, skillResults, cwd));
         } else {
@@ -419,38 +518,40 @@ export function reportInstallResults(
             : firstResult.skill;
           resultLines.push(
             `${pc.green('✓')} ${displayPath}`,
-            ...buildResultLines(skillResults, targetAgents, isGlobal)
+            ...(sharedDetails ? [] : (detailBySkill.get(firstResult.skill) ?? []))
           );
         }
       }
     });
 
-    const title = pc.green(`Installed ${bySkill.size} skill${bySkill.size !== 1 ? 's' : ''}`);
+    if (sharedDetails) {
+      resultLines.push('', pc.bold('Targets'), ...sharedDetails);
+    }
+
+    const title = pc.green(`Installed ${pluralize(bySkill.size, 'skill')}`);
     p.note(resultLines.join('\n'), title);
 
-    const symlinkFailures = successful.filter(
-      (result) => result.mode === 'symlink' && result.symlinkFailed
-    );
-    if (symlinkFailures.length > 0) {
+    const symlinkFailureAgents = [
+      ...new Set(
+        successful
+          .filter((result) => result.mode === 'symlink' && result.symlinkFailed)
+          .map((result) => result.agent)
+      ),
+    ];
+    if (symlinkFailureAgents.length > 0) {
       p.log.warn(
-        pc.yellow(`Symlinks failed for: ${formatList(symlinkFailures.map((r) => r.agent))}`)
-      );
-      diagnosticDetail(
-        pc.dim(
-          '  Files were copied instead. On Windows, enable Developer Mode for symlink support.'
-        )
+        `${pc.yellow(`Symlinks failed for: ${formatList(symlinkFailureAgents)}`)}\n${pc.dim(
+          'Files were copied instead. On Windows, enable Developer Mode for symlink support.'
+        )}`
       );
     }
   }
 
   if (failed.length > 0) {
-    logInfo();
-    p.log.error(pc.red(`Failed to install ${failed.length}`));
-    for (const result of failed) {
-      diagnosticDetail(
-        `  ${pc.red('✗')} ${result.skill} → ${result.agent}: ${pc.dim(result.error)}`
-      );
-    }
+    const failureDetails = failed.map(
+      (result) => `${pc.red('✗')} ${result.skill} → ${result.agent}: ${pc.dim(result.error)}`
+    );
+    p.log.error([pc.red(`Failed to install ${failed.length}`), ...failureDetails].join('\n'));
     process.exitCode = 1;
   }
 }

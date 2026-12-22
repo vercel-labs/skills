@@ -189,7 +189,7 @@ describe('--rename keeps the local alias out of audit and telemetry', () => {
     await runAdd(['owner/repo'], { agent: ['codex'], skill: ['alpha'] });
 
     expect(prompts.confirm).toHaveBeenCalledWith({
-      message: 'Proceed with installation?',
+      message: 'Security findings flagged above. Proceed with installation anyway?',
       initialValue: false,
     });
   });
@@ -274,7 +274,7 @@ describe('--rename keeps the local alias out of audit and telemetry', () => {
     await runAdd(['owner/repo'], { agent: ['codex'], skill: ['alpha'] });
 
     expect(prompts.confirm).toHaveBeenCalledWith({
-      message: 'Proceed with installation?',
+      message: 'Security findings flagged above. Proceed with installation anyway?',
       initialValue: false,
     });
     expect(existsSync(join(project, '.agents', 'skills', 'alpha', 'SKILL.md'))).toBe(true);

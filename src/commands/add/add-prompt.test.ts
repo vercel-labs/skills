@@ -129,6 +129,16 @@ describe('selectAgentsInteractive', () => {
 
     expect(promptArgs().initialSelected).toEqual([]);
   });
+
+  it('sorts detected non-universal agents to the top of the selectable list', async () => {
+    await selectAgentsInteractive({
+      global: false,
+      installedAgents: ['continue', 'trae'],
+    });
+
+    const itemValues = values(promptArgs().items);
+    expect(itemValues.slice(0, 2)).toEqual(expect.arrayContaining(['continue', 'trae']));
+  });
 });
 
 describe('promptForInstallScope', () => {
