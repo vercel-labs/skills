@@ -589,7 +589,7 @@ export function findSkillMdPaths(
   if (filteredPaths.length === 0) return [];
 
   const found = new Set<string>();
-  const lowerSkillMdSet = new Set(filteredPaths.map((path) => path.toLowerCase()));
+  const skillFolders = new Set(filteredPaths.map(getSkillFolderPath));
   const extraPrefixes = new Set(
     extraContainers.map((dir) => `${dir}/`).filter((prefix) => !PRIORITY_PREFIXES.includes(prefix))
   );
@@ -620,7 +620,7 @@ export function findSkillMdPaths(
         const skillDirs = parts.slice(0, -1);
         const hasAncestorSkill = skillDirs.slice(0, -1).some((_, index) => {
           const ancestorPath = skillDirs.slice(0, index + 1).join('/');
-          return lowerSkillMdSet.has(`${fullPrefix}${ancestorPath}/skill.md`.toLowerCase());
+          return skillFolders.has(fullPrefix + ancestorPath);
         });
         if (skillDirs.every((dir) => !CONTAINER_SKIP_DIRS.has(dir)) && !hasAncestorSkill) {
           found.add(skillMdPath);
