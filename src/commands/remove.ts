@@ -12,6 +12,7 @@ import {
   agentDetectedNote,
 } from '../ui/prompts.ts';
 import { pc } from '../ui/color.ts';
+import { formatList, pluralize } from '../ui/format.ts';
 import { realpathSync } from 'fs';
 import { readdir, readlink, rm, lstat, realpath, stat } from 'fs/promises';
 import { homedir } from 'os';
@@ -245,7 +246,7 @@ async function runRemove(
   const installedSkills = await scanInstalledSkillNames(isGlobal, cwd, (message) =>
     p.log.warn(message)
   );
-  spinner.stop(`Found ${installedSkills.length} unique installed skill(s)`);
+  spinner.stop(`Found ${pluralize(installedSkills.length, 'installed skill')}`);
 
   // Load lock keys up front to catch stale lock-only entries.
   const lockEntries = isGlobal ? (await readSkillLock()).skills : (await readLocalLock(cwd)).skills;
@@ -351,9 +352,6 @@ async function runRemove(
   // Without `--agent`, scan all allowed agents to remove ghost symlinks for undetected agents.
   const targetAgents =
     options.agent && options.agent.length > 0 ? (options.agent as AgentType[]) : allowedAgents;
-  if (!options.agent?.length) {
-    spinner.stop(`Targeting ${targetAgents.length} potential agent(s)`);
-  }
   if (targetAgents.length === 0) {
     failAndExit(diagnostics.SKILLS_NO_TARGET_AGENTS(), json);
   }
@@ -367,7 +365,7 @@ async function runRemove(
     logInfo();
 
     const confirmed = await p.confirm({
-      message: `Are you sure you want to uninstall ${selectedSkills.length} skill(s)?`,
+      message: `Remove ${pluralize(selectedSkills.length, 'skill')}?`,
     });
     if (p.isCancel(confirmed) || !confirmed) cancel();
   }
@@ -436,19 +434,19 @@ async function runRemove(
     );
     const fullyRemoved = successful.length - kept.length;
     if (fullyRemoved > 0) {
-      p.log.success(pc.green(`Successfully removed ${fullyRemoved} skill(s)`));
+      p.log.success(pc.green(`Removed ${pluralize(fullyRemoved, 'skill')}`));
     }
-    const agentNames = targetAgents.map((agent) => agents[agent].displayName).join(', ');
+    const agentNames = formatList(targetAgents.map((agent) => agents[agent].displayName));
     for (const result of kept) {
       p.log.info(
-        `Removed ${sanitizeMetadata(result.skill)} from ${agentNames}; kept canonical copy (still used by ${result.keptByAgents!.join(', ')})`
+        `Removed ${sanitizeMetadata(result.skill)} from ${agentNames}; kept canonical copy (still used by ${formatList(result.keptByAgents!)})`
       );
     }
   }
 
   if (failed.length > 0) {
     if (options.failOnAgentError) process.exitCode = 1;
-    p.log.error(pc.red(`Failed to remove ${failed.length} skill(s)`));
+    p.log.error(pc.red(`Failed to remove ${pluralize(failed.length, 'skill')}`));
     for (const result of failed) {
       diagnosticDetail(`  ${pc.red('✗')} ${result.skill}: ${result.error}`);
     }

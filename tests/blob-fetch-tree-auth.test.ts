@@ -89,6 +89,15 @@ describe('fetchRepoTree lazy auth fallback', () => {
     vi.unstubAllEnvs();
   });
 
+  it('falls back to cloning a truncated HEAD without trying a different branch', async () => {
+    fetchMock
+      .mockResolvedValueOnce(okResponse({ ...SAMPLE_TREE, truncated: true }))
+      .mockResolvedValueOnce(okResponse(SAMPLE_TREE));
+
+    expect(await fetchRepoTree('owner/repo')).toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it('returns null gracefully when a private repo 404s and no token resolver is provided', async () => {
     fetchMock.mockResolvedValueOnce(notFoundResponse());
     mockGhApiError();

@@ -1,6 +1,7 @@
 import type { Diagnostic } from 'nostics';
 import { p } from '../../ui/prompts.ts';
 import { pc } from '../../ui/color.ts';
+import { formatList } from '../../ui/format.ts';
 import { searchMultiselect } from '../../ui/search-multiselect.ts';
 import { diagnostics, formatError } from '../../diagnostics.ts';
 import { getAgentBaseDir, type InstallMode } from '../../agents/installer.ts';
@@ -54,13 +55,13 @@ type CancelHandler = () => Promise<void>;
 const AGENT_SELECT_MESSAGE = 'Which agents do you want to install to?';
 
 const SCOPE_OPTIONS: Array<[boolean, string, string]> = [
-  [false, 'Project', 'Install in current directory (committed with your project)'],
-  [true, 'Global', 'Install in home directory (available across all projects)'],
+  [false, 'Project', 'Current directory · committed with your project'],
+  [true, 'Global', 'Home directory · available across all projects'],
 ];
 
 const INSTALL_MODE_OPTIONS: Array<[InstallMode, string, string]> = [
-  ['symlink', 'Symlink (Recommended)', 'Single source of truth, easy updates'],
-  ['copy', 'Copy to all agents', 'Independent copies for each agent'],
+  ['symlink', 'Symlink (Recommended)', 'Single source of truth in .agents/skills, easy updates'],
+  ['copy', 'Copy to all agents', 'Independent copies in each agent directory'],
 ];
 
 const agentDisplayName = (agent: AgentType): string => agents[agent].displayName;
@@ -204,7 +205,7 @@ export function skipAgentsWithoutGlobalDir(
     hasGlobalSkillsDir(agent) || options.explicitlySelected?.has(agent);
   const skipped = agentList.filter((agent) => !shouldKeep(agent));
   if (skipped.length === 0 || !agentList.some(hasGlobalSkillsDir)) return agentList;
-  p.log.info(`Skipping ${skipped.map(agentDisplayName).join(', ')}: no global skills directory`);
+  p.log.info(`Skipping ${formatList(skipped.map(agentDisplayName))}: no global skills directory`);
   return agentList.filter(shouldKeep);
 }
 
@@ -295,9 +296,17 @@ export async function finalizeTargetAgents(
   if (chosen.automatic === 'all') {
     p.log.info(`Installing to all ${targetAgents.length} agents`);
   } else if (chosen.automatic === 'detected') {
-    p.log.info(
-      `Installing to: ${targetAgents.map((agent) => pc.cyan(agentDisplayName(agent))).join(', ')}`
+    const visibleUniversal = new Set(getVisibleUniversalAgents());
+    const prioritized = [...targetAgents].sort((a, b) => {
+      const rank = (agent: AgentType) =>
+        !isUniversalAgent(agent) ? 0 : visibleUniversal.has(agent) ? 1 : 2;
+      return rank(a) - rank(b);
+    });
+    const display = formatList(
+      prioritized.map((agent) => pc.cyan(agentDisplayName(agent))),
+      5
     );
+    p.log.info(`Installing to: ${display}`);
   }
   const subagentOwner = targetAgents.find((agent) => agents[agent].subagents !== undefined);
   const subagentTargets = subagentOwner
@@ -377,11 +386,12 @@ export async function resolveInstallMode(
 export async function confirmProceed(
   yes?: boolean,
   onCancel?: CancelHandler,
-  initialValue?: boolean
+  initialValue?: boolean,
+  message = 'Proceed with installation?'
 ): Promise<void> {
   if (yes) return;
   const confirmed = await p.confirm({
-    message: 'Proceed with installation?',
+    message,
     ...(initialValue !== undefined && { initialValue }),
   });
   if (p.isCancel(confirmed) || !confirmed) await cancelWith(onCancel);
@@ -426,9 +436,13 @@ export function selectAgentsInteractive(options: {
     options.global ? readsCanonicalGlobally(agent) : isUniversalAgent(agent);
   const isLocked = (agent: AgentType) => isAvailable(agent) && isCoveredByCanonical(agent);
 
-  const otherAgents = (Object.keys(agents) as AgentType[]).filter(
-    (agent) => !agents[agent].projectExclusive && isAvailable(agent) && !isCoveredByCanonical(agent)
-  );
+  const installedSet = new Set(options.installedAgents ?? []);
+  const otherAgents = (Object.keys(agents) as AgentType[])
+    .filter(
+      (agent) =>
+        !agents[agent].projectExclusive && isAvailable(agent) && !isCoveredByCanonical(agent)
+    )
+    .sort((a, b) => Number(installedSet.has(b)) - Number(installedSet.has(a)));
   const universalAgents = getUniversalAgents().filter(isLocked);
   const visibleUniversalAgents = getVisibleUniversalAgents().filter(isLocked);
 
@@ -444,10 +458,9 @@ export function selectAgentsInteractive(options: {
 export async function detectAgentsWithSpinner(spinner: Spinner): Promise<AgentType[]> {
   spinner.start('Loading agents…');
   const installed = await detectInstalledAgents();
-  const totalAgents = Object.keys(agents).length;
   if (installed.length > 1) {
     spinner.stop(
-      `Detected ${installed.length} of ${totalAgents} supported agents: ${installed.map(agentDisplayName).join(', ')}`
+      `Detected ${installed.length} agents: ${formatList(installed.map(agentDisplayName))}`
     );
   } else {
     spinner.clear();

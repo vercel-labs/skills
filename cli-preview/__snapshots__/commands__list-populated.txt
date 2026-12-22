@@ -1,11 +1,11 @@
-Project Skills
+Project Skills  .agents/skills
 
-local-workflow              ./.agents/skills/local-workflow
-  Agents: Codex  Source: untracked
-vercel-react-best-practices ./.agents/skills/vercel-react-best-practices
-  Agents: Codex  Source: vercel-labs/agent-skills
-web-design-guidelines       ./.agents/skills/web-design-guidelines
-  Agents: Claude Code, Codex  Source: vercel-labs/agent-skills
+local-workflow
+  Agents: Codex  ·  Source: untracked
+vercel-react-best-practices
+  Agents: Codex  ·  Source: vercel-labs/agent-skills
+web-design-guidelines
+  Agents: Claude Code, Codex  ·  Source: vercel-labs/agent-skills
 
-Missing (in the lock file, not on disk)
+Missing (not on disk)
   deleted-upstream-skill  Source: acme/team-skills

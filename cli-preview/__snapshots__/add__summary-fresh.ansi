@@ -1,22 +1,9 @@
-
 [90m│[0m
-[32m◇[0m  Installation Summary [90m─────────────────────────╮[0m
-[90m│[0m                                                [90m│[0m
-[90m│[0m                                                [90m│[0m
-[90m│[0m  [1mVercel Web[0m                                    [90m│[0m
-[90m│[0m                                                [90m│[0m
-[90m│[0m  [36m./.agents/skills/vercel-react-best-practices[0m  [90m│[0m
-[90m│[0m    [32muniversal:[0m Codex, Cursor, Windsurf          [90m│[0m
-[90m│[0m    [2msymlink →[0m Claude Code                       [90m│[0m
-[90m│[0m                                                [90m│[0m
-[90m│[0m  [36m./.agents/skills/web-design-guidelines[0m        [90m│[0m
-[90m│[0m    [32muniversal:[0m Codex, Cursor, Windsurf          [90m│[0m
-[90m│[0m    [2msymlink →[0m Claude Code                       [90m│[0m
-[90m│[0m                                                [90m│[0m
-[90m│[0m  [1mGeneral[0m                                       [90m│[0m
-[90m│[0m                                                [90m│[0m
-[90m│[0m  [36m./.agents/skills/release-notes[0m                [90m│[0m
-[90m│[0m    [32muniversal:[0m Codex, Cursor, Windsurf          [90m│[0m
-[90m│[0m    [2msymlink →[0m Claude Code                       [90m│[0m
-[90m│[0m                                                [90m│[0m
-[90m├────────────────────────────────────────────────╯[0m
+[32m◇[0m  Installation Summary
+[90m│[0m    [2m.agents/skills[0m
+[90m│[0m      [36mvercel-react-best-practices[0m  [2mVercel Web[0m
+[90m│[0m      [36mweb-design-guidelines[0m        [2mVercel Web[0m
+[90m│[0m      [36mrelease-notes[0m
+[90m│[0m
+[90m│[0m    [32muniversal:[0m Codex, Cursor, Windsurf
+[90m│[0m    [2msymlink:[0m Claude Code

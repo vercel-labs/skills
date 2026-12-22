@@ -512,7 +512,11 @@ export const gitCloneDiagnostics = defineDiagnostics({
         `  - Verify access with: gh auth status -h ${p.host} or ssh -T git@${p.host}`,
     },
     SKILLS_GIT_CLONE_FAILED: {
-      why: (p: { url: string; detail: string }) => `Failed to clone ${p.url}: ${p.detail}`,
+      why: (p: { url: string; detail: string }) =>
+        /^(?:Error: )?spawn git ENOENT(?:\r?\n|$)/.test(p.detail)
+          ? `Failed to clone ${p.url}: Git was not found.\n` +
+            'Install Git or add it to your PATH, then run `git --version` to verify.'
+          : `Failed to clone ${p.url}: ${p.detail}`,
     },
   },
 });

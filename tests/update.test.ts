@@ -262,7 +262,7 @@ describe('Update Cleanup Unit Tests', () => {
         );
         expect(warnText).toContain('SKILLS_AUDIT_FLAGGED');
         expect(warnText).toContain('Untrusted shell command execution.');
-        expect(warnText).toContain('https://skills.sh/owner/repo/skill-b/security/snyk');
+        expect(warnText).toContain('https://skills.sh/owner/repo/skill-b');
         expect(p.confirm).toHaveBeenCalledWith(
           expect.objectContaining({
             message: 'Install the update for skill-b anyway?',
@@ -886,6 +886,31 @@ describe('Update Cleanup Unit Tests', () => {
         ]);
         expect(process.exitCode).toBeUndefined();
         vi.mocked(skillLock.addSkillToLock).mockReset();
+        vi.mocked(blob.getSkillFolderHashFromTree).mockReset();
+      });
+
+      it('selects a skill by its installed folder name unless another name matches exactly', async () => {
+        const webDesign = { ...checked, source: 'owner/design' };
+        const select = async (lock: Record<string, skillLock.SkillLockEntry>, name: string) => {
+          vi.mocked(blob.getSkillFolderHashFromTree).mockReturnValue('same');
+          const out = await output(lock, () => runUpdate([name, '-g', '-y', '--json']));
+          return JSON.parse(out.slice(out.lastIndexOf('\n[') + 1));
+        };
+
+        const lock = { 'Web Design': webDesign, 'skill-a': checked };
+        const entry = { scope: 'global', status: 'up_to_date', hash: 'same' };
+        const expected = [{ ...entry, name: 'Web Design', source: 'owner/design' }];
+        expect(await select(lock, 'web-design')).toEqual(expected);
+        expect(await select(lock, 'web design')).toEqual(expected);
+        expect(await select(lock, 'web')).toEqual([]);
+        expect(await select({ ...lock, 'web-design': checked }, 'web-design')).toEqual([
+          { ...entry, name: 'web-design', source: 'owner/repo' },
+        ]);
+        // Both install into `web-design`, so the folder name does not say which one is meant.
+        expect(await select({ ...lock, 'Web:Design': checked }, 'web-design')).toEqual([]);
+        expect(await select({ '코드 리뷰': webDesign }, '코드-리뷰'.normalize('NFD'))).toEqual([
+          { ...entry, name: '코드 리뷰', source: 'owner/design' },
+        ]);
         vi.mocked(blob.getSkillFolderHashFromTree).mockReset();
       });
 

@@ -68,6 +68,7 @@ describe('CLI preview ANSI virtual terminal & normalization', () => {
         '\x1b[36m./.agents/skills/vercel-react-best-practices\x1b[0m\n' +
         'node_modules/@acme/skills-pack/package.json'
     );
+    expect(normalizeOutput('.trae\\skills\\shared-skill')).toBe('.trae/skills/shared-skill');
   });
 });
 

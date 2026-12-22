@@ -242,14 +242,6 @@ export async function handleWellKnownSkills(
     `Found ${pc.green(availableSkills.length)} skill${availableSkills.length > 1 ? 's' : ''}`
   );
 
-  for (const skill of availableSkills) {
-    p.log.info(`Skill: ${pc.cyan(skill.installName)}`);
-    p.log.message(pc.dim(skill.description));
-    if (skill.filePaths.length > 1) {
-      p.log.message(pc.dim(`  Files: ${skill.filePaths.join(', ')}`));
-    }
-  }
-
   if (options.list) {
     output.showSkillList(
       availableSkills.map((skill) => ({
@@ -372,7 +364,9 @@ export async function handleWellKnownSkills(
     installGlobally,
     {
       copy: options.copy,
+      symlink: options.symlink,
       yes: options.yes,
+      configMode: options.config?.mode,
     }
   );
 
@@ -392,7 +386,12 @@ export async function handleWellKnownSkills(
     { interactive: !options.yes }
   );
 
-  await targets.confirmProceed(options.yes);
+  await targets.confirmProceed(
+    options.yes,
+    undefined,
+    undefined,
+    output.formatConfirmProceedMessage(plan)
+  );
 
   const shouldUpdateGitignore =
     options.gitignore !== undefined ? options.gitignore : options.config?.gitignore === 'always';

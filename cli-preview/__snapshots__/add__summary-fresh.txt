@@ -1,22 +1,9 @@
-
 │
-◇  Installation Summary ─────────────────────────╮
-│                                                │
-│                                                │
-│  Vercel Web                                    │
-│                                                │
-│  ./.agents/skills/vercel-react-best-practices  │
-│    universal: Codex, Cursor, Windsurf          │
-│    symlink → Claude Code                       │
-│                                                │
-│  ./.agents/skills/web-design-guidelines        │
-│    universal: Codex, Cursor, Windsurf          │
-│    symlink → Claude Code                       │
-│                                                │
-│  General                                       │
-│                                                │
-│  ./.agents/skills/release-notes                │
-│    universal: Codex, Cursor, Windsurf          │
-│    symlink → Claude Code                       │
-│                                                │
-├────────────────────────────────────────────────╯
+◇  Installation Summary
+│    .agents/skills
+│      vercel-react-best-practices  Vercel Web
+│      web-design-guidelines        Vercel Web
+│      release-notes
+│
+│    universal: Codex, Cursor, Windsurf
+│    symlink: Claude Code

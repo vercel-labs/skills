@@ -507,7 +507,8 @@ function placementResolver(global: boolean, agentsConfig?: AgentsConfig): Placem
           global,
           targets: refreshTargets(targets),
           mode: 'symlink',
-          createMissingAgentRoot,
+          createMissingAgentRoot: (agent) =>
+            createMissingAgentRoot(agent) || Boolean(agents[agent].ownsCanonicalDir),
         };
       }
       // Refresh copy-mode installs in place.
@@ -516,7 +517,13 @@ function placementResolver(global: boolean, agentsConfig?: AgentsConfig): Placem
         : undefined;
       const targets = refreshTargets(existingCopies(name, global, subagentTargets, projectRoot));
       if (targets.length > 0) {
-        return { global, targets, mode: 'copy', createMissingAgentRoot };
+        return {
+          global,
+          targets,
+          mode: 'copy',
+          createMissingAgentRoot: (agent) =>
+            createMissingAgentRoot(agent) || Boolean(agents[agent].ownsCanonicalDir),
+        };
       }
     }
 
@@ -734,6 +741,18 @@ export function matchesSkillFilter(name: string, filter?: string[]): boolean {
   if (!filter?.length) return true;
   const lower = name.toLowerCase();
   return filter.some((pattern) => pattern.toLowerCase() === lower);
+}
+
+/** Resolve installed folder names (`web-design`) to lock keys (`Web Design`); exact names win, shared folders never match. */
+function withLockedSkillNames(options: UpdateCheckOptions, locked: LockMap): UpdateCheckOptions {
+  const names = Object.keys(locked);
+  const skills = options.skills?.map((input) => {
+    if (names.some((name) => matchesSkillFilter(name, [input]))) return input;
+    const folder = input.toLowerCase().normalize('NFC');
+    const matches = names.filter((name) => sanitizeName(name) === folder);
+    return matches.length === 1 ? matches[0]! : input;
+  });
+  return { ...options, skills };
 }
 
 export interface SkippedSkill {
@@ -1634,8 +1653,9 @@ async function findRestorableProjectSkill(
   if (restore.ref !== commit) return;
 
   const sourceName = sourceNameOf({ name, skillName: entry.skillName });
+  const subpath = lockedSubpathForUpdate(entry) ?? restore.subpath;
   const { resolved } = await fetchSource({
-    parsed: { type: 'local', url: tempDir, localPath: tempDir, subpath: restore.subpath },
+    parsed: { type: 'local', url: tempDir, localPath: tempDir, subpath },
     skills: [sourceName],
   });
   const selected = filterSkills(resolved?.skills ?? [], [sourceName]);
@@ -1679,7 +1699,9 @@ async function readLockedSkills(
     if (!isSkillWithin(realRoot, dirname(skillMdPath), basename(skillMdPath))) return null;
     validatedPaths.push(skillMdPath);
   }
-  const parsed = await Promise.all(validatedPaths.map((skillMdPath) => parseSkillMd(skillMdPath)));
+  const parsed = await Promise.all(
+    validatedPaths.map((skillMdPath) => parseSkillMd(skillMdPath, { includeInternal: true }))
+  );
   if (parsed.some((skill) => !skill)) return null;
   return parsed as Skill[];
 }
@@ -2045,6 +2067,7 @@ async function updateScopeSkills(
 ): Promise<{ successCount: number; failCount: number; count: number }> {
   if (!isInClackFlow()) return withClackWarnings(() => updateScopeSkills(isGlobal, options));
   const allLocked = await readScopeLock(isGlobal);
+  options = withLockedSkillNames(options, allLocked);
   const updatedNames = new Set<string>();
   const counts: UpdateCounts = { successCount: 0, failCount: 0, updatedNames };
 
@@ -2483,6 +2506,7 @@ async function reportModifiedProjectSkills(options: UpdateCheckOptions): Promise
   const cwd = process.cwd();
   const lock = await readLocalLock(cwd).catch(() => null);
   if (!lock) return 0;
+  options = withLockedSkillNames(options, lock.skills);
   const entries = Object.entries(lock.skills).filter(
     ([name, entry]) =>
       matchesSkillFilter(name, options.skills) && matchesUpdateSource(entry, options.source)
@@ -2541,7 +2565,12 @@ async function runUpdateJson(options: UpdateCheckOptions): Promise<void> {
     let totalSuccess = 0;
     let totalFail = 0;
     for (const isGlobal of scope === 'both' ? [true, false] : [scope === 'global']) {
-      const selected = selectScopeSkills(isGlobal, await readScopeLock(isGlobal), options);
+      const allLocked = await readScopeLock(isGlobal);
+      const selected = selectScopeSkills(
+        isGlobal,
+        allLocked,
+        withLockedSkillNames(options, allLocked)
+      );
       const reported = new Map<string, { status: string; detail?: string; source?: string }>();
       const { successCount, failCount } = await updateScopeSkills(isGlobal, {
         ...options,
