@@ -268,24 +268,27 @@ export function fetchRepoInfo(
   );
 }
 
+export function parseRepoTree(data: unknown, branch: string): RepoTree | 'truncated' | null {
+  const { sha, tree, truncated } = (data ?? {}) as Partial<RepoTree> & { truncated?: boolean };
+  // A truncated response confirms the branch exists. Do not try another branch.
+  if (truncated) return 'truncated';
+  return typeof sha === 'string' && Array.isArray(tree) ? { sha, branch, tree } : null;
+}
+
 /** Fetch recursive GitHub repo tree, trying ref -> HEAD -> main -> master. */
-export function fetchRepoTree(
+export async function fetchRepoTree(
   ownerRepo: string,
   ref?: string,
   getToken?: () => string | null,
   host: string = getGitHubHost()
 ): Promise<RepoTree | null> {
   const branches = ref ? [ref] : ['HEAD', 'main', 'master'];
-  const targets: ApiTarget<RepoTree>[] = branches.map((branch) => [
+  const targets: ApiTarget<RepoTree | 'truncated'>[] = branches.map((branch) => [
     `repos/${ownerRepo}/git/trees/${encodeURIComponent(branch)}?recursive=1`,
-    (data) => {
-      const { sha, tree } = (data ?? {}) as { sha?: unknown; tree?: unknown };
-      return typeof sha === 'string' && Array.isArray(tree)
-        ? { sha, branch, tree: tree as TreeEntry[] }
-        : null;
-    },
+    (data) => parseRepoTree(data, branch),
   ]);
-  return fetchFirstGitHubApi(ownerRepo, targets, host, getToken);
+  const result = await fetchFirstGitHubApi(ownerRepo, targets, host, getToken);
+  return result === 'truncated' ? null : result;
 }
 
 /** Tip commit of `tree.branch` if it still matches `tree.sha`, else `null`. */

@@ -92,6 +92,17 @@ describe('getUpdateNotice', () => {
     );
   });
 
+  it('skips partial update counts from truncated GitHub trees', async () => {
+    vi.mocked(skillLock.readSkillLock).mockResolvedValue({
+      version: 3,
+      skills: { a: globalEntry('a', sha('1')), b: globalEntry('b', sha('2')) },
+    });
+    const partial = await treeResponse({ a: sha('9') }).json();
+    fetchMock.mockResolvedValue(Response.json({ ...partial, truncated: true }));
+
+    expect(await getUpdateNotice(true)).toBeNull();
+  });
+
   it('compares project skills against the tree at their locked commit', async () => {
     const entry = (name: string) => ({
       source: 'owner/repo',
