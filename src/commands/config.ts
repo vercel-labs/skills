@@ -252,14 +252,14 @@ async function handleList(options: {
 
   for (const { key, origin, displayValue, plainValueLen } of rows) {
     const isDefault = origin === 'default';
-    const keyCol = isDefault ? `${DIM}${key.padEnd(keyWidth)}${RESET}` : key.padEnd(keyWidth);
+    const keyCol = isDefault
+      ? `${DIM}${key.padEnd(keyWidth)}${RESET}`
+      : `${BOLD}${key.padEnd(keyWidth)}${RESET}`;
     const valuePad = ' '.repeat(Math.max(2, valueWidth - plainValueLen + 2));
     const valueCol = isDefault
       ? `${DIM}${stripTerminalEscapes(displayValue)}${RESET}`
       : displayValue;
-    console.log(
-      `  ${keyCol}  ${valueCol}${valuePad}${DIM}[${RESET}${formatOriginBadge(origin)}${DIM}]${RESET}`
-    );
+    console.log(`  ${keyCol}  ${valueCol}${valuePad}${formatOriginBadge(origin)}`);
   }
 }
 

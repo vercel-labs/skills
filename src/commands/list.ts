@@ -1,9 +1,14 @@
+import { dirname } from 'path';
 import { formatList, kebabToTitle, shortenPath } from '../ui/format.ts';
 import type { AgentType } from '../types.ts';
 import { agents } from '../agents/definitions.ts';
 import { diagnostics, formatError } from '../diagnostics.ts';
 import { verifyCliArgs } from './args.ts';
-import { listInstalledSkills, type InstalledSkill } from '../agents/installer.ts';
+import {
+  getCanonicalSkillsDir,
+  listInstalledSkills,
+  type InstalledSkill,
+} from '../agents/installer.ts';
 import { getSkillListState, type ListLockEntry } from '../skills/list-state.ts';
 import { sanitizeMetadata, stripTerminalEscapes } from '../skills/sanitize.ts';
 import { readSkillLock } from '../lock/global.ts';
@@ -120,12 +125,13 @@ export async function runList(args: string[], config?: SkillsConfig): Promise<vo
     return;
   }
 
+  const canonicalDir = getCanonicalSkillsDir(isGlobal, cwd);
+  const hasCanonical = installedSkills.some(
+    (skill) => dirname(skill.canonicalPath) === canonicalDir
+  );
+
   const printSkills = (skills: InstalledSkill[], indent: boolean) => {
     const prefix = indent ? '  ' : '';
-    const maxNameLength = Math.max(
-      0,
-      ...skills.map((skill) => sanitizeMetadata(skill.name).length)
-    );
 
     const rows = skills.map((skill) => {
       const lockEntry = getLockEntry(skill.name);
@@ -133,20 +139,19 @@ export async function runList(args: string[], config?: SkillsConfig): Promise<vo
         skill.agents.length > 0
           ? formatList(
               skill.agents.map((agent) => agents[agent].displayName),
-              4
+              3
             )
           : `${YELLOW}not linked${RESET}`;
       const sourceLabel = lockEntry?.source
         ? sanitizeMetadata(lockEntry.source) + renamedLabel(lockEntry)
         : `${YELLOW}untracked${RESET}`;
-      const modifiedLabel =
-        statusOf(skill) === 'modified'
-          ? `  ${YELLOW}modified${RESET} ${DIM}(differs from the lock)${RESET}`
-          : '';
-      const paddedName = sanitizeMetadata(skill.name).padEnd(maxNameLength);
-      const shortPath = shortenPath(skill.canonicalPath, cwd);
+      const modifiedBadge = statusOf(skill) === 'modified' ? `  ${YELLOW}modified${RESET}` : '';
+      const pathSuffix =
+        dirname(skill.canonicalPath) === canonicalDir
+          ? ''
+          : `  ${DIM}${shortenPath(skill.canonicalPath, cwd)}${RESET}`;
       const agentsPart = `${DIM}Agents:${RESET} ${agentInfo}`;
-      const sourcePart = `${DIM}Source:${RESET} ${sourceLabel}${modifiedLabel}`;
+      const sourcePart = `${DIM}Source:${RESET} ${sourceLabel}`;
       const singleMetaLine = `${prefix}  ${agentsPart}  ${DIM}·${RESET}  ${sourcePart}`;
       const wrapped = stripTerminalEscapes(singleMetaLine).length > 88;
       const metaBlock = wrapped
@@ -154,7 +159,7 @@ export async function runList(args: string[], config?: SkillsConfig): Promise<vo
         : singleMetaLine;
       return {
         wrapped,
-        text: `${prefix}${CYAN}${paddedName}${RESET}  ${DIM}${shortPath}${RESET}\n${metaBlock}`,
+        text: `${prefix}${CYAN}${sanitizeMetadata(skill.name)}${RESET}${modifiedBadge}${pathSuffix}\n${metaBlock}`,
       };
     });
     const anyWrapped = rows.some((row) => row.wrapped);
@@ -165,7 +170,8 @@ export async function runList(args: string[], config?: SkillsConfig): Promise<vo
     console.log();
   };
 
-  console.log(`${BOLD}${scopeLabel} Skills${RESET}\n`);
+  const dirHeader = hasCanonical ? `  ${DIM}${shortenPath(canonicalDir, cwd)}${RESET}` : '';
+  console.log(`${BOLD}${scopeLabel} Skills${RESET}${dirHeader}\n`);
 
   const groupedSkills: Record<string, InstalledSkill[]> = Object.create(null);
   const ungroupedSkills: InstalledSkill[] = [];
@@ -191,7 +197,7 @@ export async function runList(args: string[], config?: SkillsConfig): Promise<vo
   }
 
   if (missingSkills.length > 0) {
-    console.log(`${BOLD}Missing${RESET} ${DIM}(in the lock file, not on disk)${RESET}`);
+    console.log(`${BOLD}Missing${RESET} ${DIM}(not on disk)${RESET}`);
     for (const [name, entry] of missingSkills) {
       console.log(
         `  ${CYAN}${sanitizeMetadata(name)}${RESET}  ${DIM}Source:${RESET} ${sanitizeMetadata(entry.source)}${renamedLabel(entry)}`

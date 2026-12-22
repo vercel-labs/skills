@@ -64,7 +64,7 @@ function showBanner(): void {
     ],
   ];
   const commandWidth = Math.max(
-    ...groups.flat().map(([cmd, arg]) => `npx skills ${cmd}${arg ? ` ${arg}` : ''}`.length)
+    ...groups.flat().map(([cmd, arg]) => `skills ${cmd}${arg ? ` ${arg}` : ''}`.length)
   );
 
   showLogo();
@@ -73,12 +73,12 @@ function showBanner(): void {
   for (const group of groups) {
     console.log();
     for (const [cmd, arg, desc] of group) {
-      const plain = `npx skills ${cmd}${arg ? ` ${arg}` : ''}`;
+      const plain = `skills ${cmd}${arg ? ` ${arg}` : ''}`;
       const styled = arg
-        ? `${TEXT}npx skills ${cmd} ${DIM}${arg}${RESET}`
-        : `${TEXT}npx skills ${cmd}${RESET}`;
+        ? `${DIM}skills${RESET} ${TEXT}${cmd}${RESET} ${DIM}${arg}${RESET}`
+        : `${DIM}skills${RESET} ${TEXT}${cmd}${RESET}`;
       const pad = ' '.repeat(commandWidth - plain.length + 2);
-      console.log(`  ${DIM}$${RESET} ${styled}${pad}${DIM}${desc}${RESET}`);
+      console.log(`  ${styled}${pad}${DIM}${desc}${RESET}`);
     }
   }
   console.log();
