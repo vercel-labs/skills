@@ -361,28 +361,23 @@ export async function searchMultiselect<T>(
 
       if (state === 'active') {
         if (lockedSection && lockedSection.items.length > 0) {
-          const lockedLabels = lockedSection.items.map((i) => i.label);
+          const shownLocked = lockedSection.items.slice(0, 2).map((i) => i.label);
+          const lockedTotal = lockedSection.items.length + (lockedSection.hiddenCount ?? 0);
+          const remainingLocked = lockedTotal - shownLocked.length;
           const lockedList =
-            lockedSection.hiddenCount && lockedSection.hiddenCount > 0
-              ? `${lockedLabels.join(', ')} +${lockedSection.hiddenCount} more`
-              : formatList(lockedLabels, 4);
+            remainingLocked > 0
+              ? `${shownLocked.join(', ')} +${remainingLocked} more`
+              : shownLocked.join(', ');
           lines.push(
-            `${activeBar}  ${S_RADIO_ACTIVE} ${pc.bold(lockedSection.title)} ${pc.dim('· always included')}`
+            `${activeBar}  ${S_RADIO_ACTIVE} ${pc.dim(lockedSection.title)} ${pc.dim(`· ${lockedList}`)}`
           );
-          lines.push(`${activeBar}    ${pc.dim(lockedList)}`);
-          lines.push(`${activeBar}`);
         }
 
         if (searchable) {
-          const searchLine = `${activeBar}  ${pc.dim('Search:')} ${query}${pc.inverse(' ')}`;
-          lines.push(searchLine);
-          lines.push(
-            `${activeBar}  ${pc.dim(
-              canCollapse()
-                ? '↑↓ move · ←→ collapse/expand · space select · ctrl+a all · enter confirm'
-                : '↑↓ move · space select · ctrl+a all · enter confirm'
-            )}`
-          );
+          const searchInput = query
+            ? `${query}${pc.inverse(' ')}`
+            : `${pc.inverse('T')}${pc.dim('ype to filter…')}`;
+          lines.push(`${activeBar}  ${pc.dim('Search:')} ${searchInput}`);
           lines.push(`${activeBar}`);
         }
 
@@ -407,6 +402,12 @@ export async function searchMultiselect<T>(
         const columns =
           process.stdout.columns && process.stdout.columns > 0 ? process.stdout.columns : 80;
 
+        const keybindHint = searchable
+          ? canCollapse()
+            ? '↑↓ move · ←→ collapse/expand · space toggle · ctrl+a all · enter confirm'
+            : '↑↓ move · space toggle · ctrl+a all · enter confirm'
+          : '↑↓ move · ←→ collapse/expand · space toggle · enter confirm';
+
         const buildFooterLines = (
           includeDetail: boolean,
           includeSelectedSummary: boolean
@@ -423,33 +424,38 @@ export async function searchMultiselect<T>(
                   : entry?.item.detail;
             const detailWidth = Math.max(1, columns - 5);
             footerLines.push(`${activeBar}`);
-            footerLines.push(`${activeBar}  ${pc.dim('Description')}`);
             for (const line of formatDetailLines(detail, detailWidth, detailLines)) {
               footerLines.push(`${activeBar}  ${pc.dim(line)}`);
             }
           }
 
           if (includeSelectedSummary) {
-            footerLines.push(`${activeBar}`);
-            const summary = formatSelectionSummary(3);
-            if (!summary) {
-              footerLines.push(`${activeBar}  ${pc.dim('Selected: (none)')}`);
+            if (lockedSection && lockedSection.items.length > 0) {
+              const lockedTotal = lockedSection.items.length + (lockedSection.hiddenCount ?? 0);
+              const extraCount = uniqueItems.filter((item) => selected.has(item.value)).length;
+              const countLine =
+                extraCount > 0
+                  ? `${lockedTotal} universal + ${extraCount} selected`
+                  : `${lockedTotal} universal`;
+              footerLines.push(`${activeBar}`);
+              footerLines.push(`${activeBar}  ${pc.dim(countLine)}`);
             } else {
-              footerLines.push(`${activeBar}  ${pc.green('Selected:')} ${summary}`);
+              const extraLabels = uniqueItems
+                .filter((item) => selected.has(item.value))
+                .map((item) => item.label);
+              if (extraLabels.length > 0) {
+                footerLines.push(`${activeBar}`);
+                footerLines.push(
+                  `${activeBar}  ${pc.green('Selected:')} ${formatList(extraLabels, 3)}`
+                );
+              }
             }
-          }
-
-          if (!searchable) {
-            footerLines.push(`${activeBar}`);
-            footerLines.push(
-              `${activeBar}  ${pc.dim('↑↓ move · ←→ collapse/expand · space select · enter confirm')}`
-            );
           }
 
           if (validationError) {
             footerLines.push(`${activeEnd}  ${pc.yellow(validationError)}`);
           } else {
-            footerLines.push(`${activeEnd}`);
+            footerLines.push(`${activeEnd}  ${pc.dim(keybindHint)}`);
           }
           return footerLines;
         };
@@ -471,6 +477,21 @@ export async function searchMultiselect<T>(
           );
           const visibleEnd = Math.min(entries.length, visibleStart + visibleLimit);
           const visibleEntries = entries.slice(visibleStart, visibleEnd);
+
+          const hasVisibleHints = visibleEntries.some(
+            (entry) => entry.type === 'item' && Boolean(entry.item.hint)
+          );
+          const maxLabelWidth = hasVisibleHints
+            ? Math.min(
+                Math.max(
+                  0,
+                  ...visibleEntries.map((entry) =>
+                    entry.type === 'item' ? approxStringWidth(entry.item.label) : 0
+                  )
+                ),
+                32
+              )
+            : 0;
 
           for (let i = 0; i < visibleEntries.length; i++) {
             const entry = visibleEntries[i]!;
@@ -496,7 +517,10 @@ export async function searchMultiselect<T>(
             const isSelected = selected.has(item.value);
             const radio = isSelected ? S_RADIO_ACTIVE : S_RADIO_INACTIVE;
             const label = isCursor ? pc.underline(item.label) : item.label;
-            const hint = item.hint ? pc.dim(` (${item.hint})`) : '';
+            const hintPad = item.hint
+              ? ' '.repeat(Math.max(2, maxLabelWidth - approxStringWidth(item.label) + 2))
+              : '';
+            const hint = item.hint ? `${hintPad}${pc.dim(item.hint)}` : '';
 
             const prefix = isCursor ? pc.cyan('❯') : ' ';
             const groupItems =

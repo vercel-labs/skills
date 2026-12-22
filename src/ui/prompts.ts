@@ -134,17 +134,26 @@ export function diagnosticDetail(message: string): void {
   }
 }
 
+export function formatRailSection(title: string, message: string): string {
+  const indented = message
+    .split('\n')
+    .map((line) => (line.length > 0 ? `  ${line}` : ''))
+    .join('\n');
+  return `${title}\n${indented}`;
+}
+
 export function confirmationNote(message: string, title: string, required: boolean): void {
   if (!isQuiet() || required) {
-    prompts.note(message, title);
+    prompts.log.step(formatRailSection(title, message));
   }
 }
 
 export function securityNote(message: string, title: string): void {
+  const formatted = formatRailSection(title, message);
   if (isQuiet()) {
-    prompts.note(message, title, { output: process.stderr });
+    prompts.log.step(formatted, { output: process.stderr });
   } else {
-    prompts.note(message, title);
+    prompts.log.step(formatted);
   }
 }
 

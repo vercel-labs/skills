@@ -384,7 +384,7 @@ describe('searchMultiselect keyboard navigation', () => {
           hiddenCount: 5,
         },
       });
-      expect(lastFrame(write)).toContain('Selected: Universal (7) + Claude Code');
+      expect(lastFrame(write)).toContain('7 universal + 1 selected');
       press('return');
       await expect(lockedPrompt).resolves.toEqual(['codex', 'cursor', 'claude-code']);
       expect(lastFrame(write)).toContain('Universal (7) + Claude Code');
