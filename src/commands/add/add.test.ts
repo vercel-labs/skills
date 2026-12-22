@@ -483,8 +483,8 @@ Instructions here.
     expect(result.stdout.replace(/[\s│|]+/g, ' ')).toContain(
       'conflicts with category: Hermes Agent (research/ contains arxiv, polymarket)'
     );
-    expect(result.stdout).toMatch(/symlink → Claude Code\s/);
-    expect(result.stdout).not.toMatch(/(symlink|copy) →.*Hermes Agent/);
+    expect(result.stdout).toMatch(/symlink: Claude Code\s/);
+    expect(result.stdout).not.toMatch(/(symlink|copy):.*Hermes Agent/);
     expect(result.stdout).not.toContain('overwrites:');
     expect(result.stdout).not.toContain('Failed to install');
     expect(result.stderr).toContain('Move or rename the category directory');

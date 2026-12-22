@@ -242,11 +242,13 @@ describe('multi-plugin skill prompt and --list', () => {
       Object.keys(JSON.parse(readFileSync(join(project, 'skills-lock.json'), 'utf8')).skills)
     ).toEqual(['xlsx']);
 
-    const summaryNote = vi
-      .mocked(prompts.note)
-      .mock.calls.find(([, title]) => title === 'Installation Summary');
-    expect(stripAnsi(String(summaryNote?.[0]))).toContain('Document Skills');
-    expect(stripAnsi(String(summaryNote?.[0]))).not.toContain('Office Tools');
+    const summaryCall = vi
+      .mocked(prompts.log.step)
+      .mock.calls.find(([message]) =>
+        stripAnsi(String(message)).startsWith('Installation Summary')
+      );
+    expect(stripAnsi(String(summaryCall?.[0]))).toContain('Document Skills');
+    expect(stripAnsi(String(summaryCall?.[0]))).not.toContain('Office Tools');
   });
 
   it('lists the skill under every group with --list', async () => {

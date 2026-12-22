@@ -1,6 +1,13 @@
-import { p, isQuiet, isInClackFlow, logInfo, confirmationNote } from '../../ui/prompts.ts';
+import {
+  p,
+  isQuiet,
+  isInClackFlow,
+  logInfo,
+  confirmationNote,
+  formatRailSection,
+} from '../../ui/prompts.ts';
 import { pc } from '../../ui/color.ts';
-import { basename } from 'path';
+import { basename, dirname } from 'path';
 import { formatList, kebabToTitle, pluralize, shortenPath } from '../../ui/format.ts';
 import { stripTerminalEscapes } from '../../skills/sanitize.ts';
 import { diagnostics, warn } from '../../diagnostics.ts';
@@ -8,6 +15,7 @@ import { getSkillDisplayName } from '../../skills/discovery.ts';
 import {
   findCategoryDirSkills,
   getCanonicalPath,
+  getCanonicalSkillsDir,
   getInstallPath,
   isSkillInstalled,
   type InstallMode,
@@ -38,17 +46,24 @@ export interface InstallPlan {
 }
 
 export const DONE_OUTRO =
-  pc.green('Done!') + pc.dim('  Review skills before use; they run with full agent permissions.');
+  pc.green('Done!') + pc.dim(' Review skills before use; they run with full agent permissions.');
 
-type LabeledLine = [label: string, items: string[], suffix?: string];
+type LabeledLine = [
+  label: string,
+  color: (text: string) => string,
+  items: string[],
+  suffix?: string,
+];
 
 const MISSING_AGENT_PROJECT_DIR = 'missing-agent-project-directory';
 const SKIPPED_DIR_SUFFIX = ` ${pc.dim('(project directory not found)')}`;
 
-function formatLabeledLines(rows: LabeledLine[]): string[] {
-  return rows.flatMap(([label, items, suffix = '']) =>
-    items.length > 0 ? [`  ${label} ${formatList(items)}${suffix}`] : []
-  );
+function formatLabeledLines(rows: LabeledLine[], maxShow = 3): string[] {
+  return rows.flatMap(([label, color, items, suffix = '']) => {
+    if (items.length === 0) return [];
+    const countTag = items.length > maxShow ? pc.dim(` (${items.length})`) : '';
+    return [`  ${color(label)}${countTag}${color(':')} ${formatList(items, maxShow)}${suffix}`];
+  });
 }
 
 /** Split agents into universal vs symlinked display groups (global requires canonical global read). */
@@ -139,12 +154,12 @@ export function buildTargetSummaryLines(
 ): string[] {
   const rootAgents = targets.filter((target) => !target.subagent).map((target) => target.agent);
   const { universal, symlinked } = splitAgentsByCanonical(rootAgents, isGlobal);
-  const modeLabel = pc.dim(installMode === 'symlink' ? 'symlink →' : 'copy →');
+  const modeLabel = installMode === 'symlink' ? 'symlink' : 'copy';
   const subagentNames = targets.filter((target) => target.subagent).map(targetDisplayName);
   return formatLabeledLines([
-    [pc.green('universal:'), universal],
-    [modeLabel, symlinked],
-    [pc.dim('copy →'), subagentNames],
+    ['universal', pc.green, universal],
+    [modeLabel, pc.dim, symlinked],
+    ['copy', pc.dim, subagentNames],
   ]);
 }
 
@@ -153,7 +168,8 @@ export function buildSummaryPathLines(
   targets: InstallTarget[],
   installMode: InstallMode,
   isGlobal: boolean,
-  cwd: string
+  cwd: string,
+  canonicalDir?: string
 ): string[] {
   const pathLines = targets.map(({ agent, subagent }) => {
     const pathOptions = { global: isGlobal, cwd, subagent };
@@ -161,6 +177,9 @@ export function buildSummaryPathLines(
       installMode === 'copy'
         ? getInstallPath(skillName, agent, pathOptions)
         : getCanonicalPath(skillName, { ...pathOptions, agent });
+    if (canonicalDir && dirname(destPath) === canonicalDir) {
+      return pc.cyan(basename(destPath));
+    }
     return pc.cyan(shortenPath(destPath, cwd));
   });
   const unique = [...new Set(pathLines)];
@@ -230,6 +249,16 @@ export async function renderInstallSummary(
 
   const sharedAgentLines = commonLines(targetLinesByItem.map(({ agentLines }) => agentLines));
 
+  const canonicalDir = getCanonicalSkillsDir(isGlobal, cwd);
+  const usesCanonical = targets.some(({ agent, subagent }) => {
+    const pathOptions = { global: isGlobal, cwd, subagent };
+    const destPath =
+      installMode === 'copy'
+        ? getInstallPath(items[0]?.name ?? 'x', agent, pathOptions)
+        : getCanonicalPath(items[0]?.name ?? 'x', { ...pathOptions, agent });
+    return dirname(destPath) === canonicalDir;
+  });
+
   const indentSkill = Boolean(options.byPlugin && sharedAgentLines);
   const itemByIndex = new Map(items.map((item, idx) => [item, targetLinesByItem[idx]!]));
 
@@ -246,7 +275,7 @@ export async function renderInstallSummary(
       const detailLines = [
         ...(sharedAgentLines ? [] : agentLines),
         ...(item.extra ?? []),
-        ...formatLabeledLines([[pc.yellow('overwrites:'), overwritingTargets]]),
+        ...formatLabeledLines([['overwrites', pc.yellow, overwritingTargets]]),
       ];
 
       for (const target of targets) {
@@ -265,7 +294,8 @@ export async function renderInstallSummary(
         targets,
         installMode,
         isGlobal,
-        cwd
+        cwd,
+        usesCanonical ? canonicalDir : undefined
       )) {
         summaryLines.push(`${prefix}${pathLine}`);
       }
@@ -279,11 +309,13 @@ export async function renderInstallSummary(
   else renderItems(items);
 
   if (sharedAgentLines) {
-    summaryLines.push('', pc.bold('Targets'), ...sharedAgentLines);
+    summaryLines.push('', ...sharedAgentLines.map((line) => line.trimStart()));
   }
 
-  logInfo();
-  confirmationNote(summaryLines.join('\n'), 'Installation Summary', options.interactive);
+  const title = usesCanonical
+    ? `Installation Summary  ${pc.dim(shortenPath(canonicalDir, cwd))}`
+    : 'Installation Summary';
+  confirmationNote(summaryLines.join('\n'), title, options.interactive);
   return plan;
 }
 
@@ -319,7 +351,7 @@ export function buildCopyResultLines(
 
   return [
     ...lines,
-    ...formatLabeledLines([[pc.yellow('skipped:'), skippedAgents, SKIPPED_DIR_SUFFIX]]),
+    ...formatLabeledLines([['skipped', pc.yellow, skippedAgents, SKIPPED_DIR_SUFFIX]]),
   ];
 }
 
@@ -350,10 +382,10 @@ export function buildResultLines(
     .map((r) => r.agent);
 
   return formatLabeledLines([
-    [pc.green('universal:'), installedUniversal],
-    [pc.dim('symlinked:'), symlinkedAgents],
-    [pc.yellow('copied:'), copiedAgents],
-    [pc.yellow('skipped:'), skippedAgents, SKIPPED_DIR_SUFFIX],
+    ['universal', pc.green, installedUniversal],
+    ['symlinked', pc.dim, symlinkedAgents],
+    ['copied', pc.yellow, copiedAgents],
+    ['skipped', pc.yellow, skippedAgents, SKIPPED_DIR_SUFFIX],
   ]);
 }
 
@@ -506,6 +538,14 @@ export function reportInstallResults(
       ? commonLines(representativeResults.map((entry) => detailBySkill.get(entry.skill) ?? []))
       : null;
 
+    const canonicalDir = getCanonicalSkillsDir(isGlobal, cwd);
+    const hasCanonical = representativeResults.some(
+      (entry) =>
+        entry.mode !== 'copy' &&
+        entry.canonicalPath &&
+        dirname(entry.canonicalPath) === canonicalDir
+    );
+
     pushByPlugin(resultLines, representativeResults, (entries) => {
       for (const [index, firstResult] of entries.entries()) {
         const skillResults = bySkill.get(firstResult.skill)!;
@@ -513,9 +553,12 @@ export function reportInstallResults(
         if (firstResult.mode === 'copy') {
           resultLines.push(...buildCopyResultLines(firstResult.skill, skillResults, cwd));
         } else {
-          const displayPath = firstResult.canonicalPath
-            ? shortenPath(firstResult.canonicalPath, cwd)
-            : firstResult.skill;
+          const displayPath =
+            firstResult.canonicalPath && dirname(firstResult.canonicalPath) === canonicalDir
+              ? basename(firstResult.canonicalPath)
+              : firstResult.canonicalPath
+                ? shortenPath(firstResult.canonicalPath, cwd)
+                : firstResult.skill;
           resultLines.push(
             `${pc.green('✓')} ${displayPath}`,
             ...(sharedDetails ? [] : (detailBySkill.get(firstResult.skill) ?? []))
@@ -525,11 +568,12 @@ export function reportInstallResults(
     });
 
     if (sharedDetails) {
-      resultLines.push('', pc.bold('Targets'), ...sharedDetails);
+      resultLines.push('', ...sharedDetails.map((line) => line.trimStart()));
     }
 
-    const title = pc.green(`Installed ${pluralize(bySkill.size, 'skill')}`);
-    p.note(resultLines.join('\n'), title);
+    const baseSuffix = hasCanonical ? `  ${pc.dim(shortenPath(canonicalDir, cwd))}` : '';
+    const title = `${pc.green(`Installed ${pluralize(bySkill.size, 'skill')}`)}${baseSuffix}`;
+    p.log.success(formatRailSection(title, resultLines.join('\n')));
 
     const symlinkFailureAgents = [
       ...new Set(
@@ -558,7 +602,6 @@ export function reportInstallResults(
 
 export async function printDone(updateNotice: Promise<string | null>): Promise<void> {
   await printUpdateNotice(updateNotice);
-  logInfo();
   p.outro(DONE_OUTRO);
 }
 

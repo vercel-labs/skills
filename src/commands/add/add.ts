@@ -625,7 +625,6 @@ export async function runAdd(args: string[], inputOptions: AddOptions = {}): Pro
         !!plan.categoryConflicts.get(skill.name)?.has(targets.targetKey(target)),
     });
     spinner.stop('Installation complete');
-    logInfo();
 
     const successful = results.filter((result) => result.success);
     const failed = results.filter((result) => !result.success);
