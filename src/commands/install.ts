@@ -2,6 +2,7 @@ import { existsSync } from 'fs';
 import { lstat, realpath } from 'fs/promises';
 import * as p from '@clack/prompts';
 import { pc } from '../ui/color.ts';
+import { formatList } from '../ui/format.ts';
 import { isInClackFlow, withClackWarnings } from '../ui/prompts.ts';
 import {
   addSkillsToLocalLock,
@@ -353,7 +354,7 @@ export async function runInstallFromLock(
   }
 
   if (linkedAgents.length > 0 && (remoteCount > 0 || alreadyInstalled.length > 0)) {
-    const agentNames = linkedAgents.map((agent) => agents[agent].displayName).join(', ');
+    const agentNames = formatList(linkedAgents.map((agent) => agents[agent].displayName));
     const [planned, active] = forceCopy ? ['Would copy', 'Copying'] : ['Would link', 'Linking'];
     p.log.info(`${dryRun ? planned : active} to ${agentNames}`);
   }

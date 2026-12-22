@@ -3,9 +3,7 @@
 ▲  [SKILLS_AUDIT_FLAGGED] Security audits on skills.sh flag agent-browser: Snyk: medium risk
 │  ╰▶ fix: Review the findings before an agent uses it: https://skills.sh/vercel-labs/agent-browser/agent-browser
 │
-│  agent-browser · Snyk · WARN · MEDIUM
-│    Risk: MEDIUM · 2 issues
-│    Review: https://skills.sh/vercel-labs/agent-browser/agent-browser/security/snyk
+│  Snyk · 2 issues
 │
 ◆  Install the update for agent-browser anyway?
 │  ○ Yes / ● No

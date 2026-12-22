@@ -96,7 +96,7 @@ This is a test skill.
     const result = runCliWithInput(['remove', 'managed', '--quiet'], 'n', testDir);
 
     expect(result.exitCode).toBe(0);
-    expect(result.stdout).toContain('Are you sure');
+    expect(result.stdout).toContain('Remove 1 skill?');
     expect(result.stderr).toContain('managed');
     expect(existsSync(join(skillsDir, 'managed/SKILL.md'))).toBe(true);
   });
@@ -160,7 +160,7 @@ This is a test skill.
       expect(result.stdout).toContain('Skills to remove');
       expect(result.stdout).toContain('skill-one');
       expect(result.stdout).toContain('skill-two');
-      expect(result.stdout).toContain('uninstall');
+      expect(result.stdout).toContain('Remove 2 skills?');
 
       // Skills should NOT be removed since we cancelled
       expect(existsSync(join(skillsDir, 'skill-one'))).toBe(true);
@@ -470,7 +470,7 @@ This is a test skill.
       const result = runCli(['remove', '--all', '-y'], testDir);
 
       expect(result.exitCode).toBe(0);
-      expect(result.stdout).toContain('Successfully removed 2 skill(s)');
+      expect(result.stdout).toContain('Removed 2 skills');
       expect(result.stdout + result.stderr).toContain(
         'Skipped 2 untracked skill(s) not recorded in the lock file: mine, other-mine'
       );
