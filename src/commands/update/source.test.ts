@@ -1,11 +1,14 @@
+import { execFileSync } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
 import { parseSource } from '../../sources/parser.ts';
 import {
   buildGitHubCompareUrl,
   buildLocalUpdateSource,
+  buildReinstallCommands,
   buildUpdateInstallSource,
   lockedSubpathForUpdate,
   matchesUpdateSource,
+  shellQuote,
   shouldUseFullDepthForUpdate,
 } from './source.ts';
 
@@ -126,5 +129,117 @@ describe('buildGitHubCompareUrl', () => {
     expect(buildGitHubCompareUrl(source, oldCommit, newCommit)).toBe(
       `https://github.com/example/skills/compare/${oldCommit}..${newCommit}`
     );
+  });
+
+  const pasted = [
+    'owner/repo',
+    'https://example.com/a.git#feature%2Fx',
+    "/tmp/my team's skills",
+    '$(echo pwned) `id` "x" & ; | * ~ !',
+    '~/skills',
+    '代码审查',
+  ];
+
+  it.skipIf(process.platform === 'win32')('quotes values that a POSIX shell reads back', () => {
+    const quoted = pasted.map((value) => shellQuote(value));
+    expect(quoted.every((value) => value !== null)).toBe(true);
+    const script = `printf '%s\\n' ${quoted.join(' ')}`;
+    expect(execFileSync('sh', ['-c', script], { encoding: 'utf-8' })).toBe(
+      `${pasted.join('\n')}\n`
+    );
+  });
+
+  it('quotes safe Windows values, strips terminal escapes, and rejects unsafe cross-shell values', () => {
+    expect(shellQuote('owner/repo', 'win32')).toBe('owner/repo');
+    expect(shellQuote('C:\\my skills', 'win32')).toBe('"C:\\my skills"');
+    expect(shellQuote("/tmp/my team's skills", 'win32')).toBe('"/tmp/my team\'s skills"');
+    expect(shellQuote('代码审查', 'win32')).toBe('"代码审查"');
+    expect(shellQuote('\x1b[2Jalpha', 'win32')).toBe('alpha');
+
+    for (const unsafe of [
+      "it's $(whoami)",
+      'skill$x&calc',
+      'a&calc',
+      'a|calc',
+      '%COMSPEC%',
+      '!PATH!',
+      'a^&calc',
+      'a" & calc',
+      'a`n calc',
+      'a;calc',
+      'a<in>out',
+      'a\u201d;calc',
+      'C:\\skills\\',
+      'a\ncalc',
+      'a\rcalc',
+      '\x1b[2J',
+    ]) {
+      expect(shellQuote(unsafe, 'win32'), unsafe).toBeNull();
+    }
+    expect(shellQuote('a\ncalc', 'linux')).toBeNull();
+    expect(shellQuote('a\rcalc', 'linux')).toBeNull();
+  });
+
+  it('omits Windows reinstall commands when source, skill name, or rename is unsafe', () => {
+    expect(
+      buildReinstallCommands('owner/repo$x&calc', [{ name: 'alpha' }], false, 'win32')
+    ).toEqual({
+      commands: [],
+      omitted: [{ name: 'alpha' }],
+    });
+
+    expect(
+      buildReinstallCommands(
+        'owner/repo',
+        [
+          { name: 'alpha' },
+          { name: 'evil$x&calc' },
+          { name: 'safe-local', skillName: 'evil%COMSPEC%' },
+          { name: 'evil" & calc', skillName: 'upstream' },
+          { name: 'evil`id`', skillName: 'upstream' },
+        ],
+        true,
+        'win32'
+      )
+    ).toEqual({
+      commands: ['npx skills add owner/repo --skill alpha -g -y'],
+      omitted: [
+        { name: 'evil$x&calc' },
+        { name: 'safe-local', skillName: 'evil%COMSPEC%' },
+        { name: 'evil" & calc', skillName: 'upstream' },
+        { name: 'evil`id`', skillName: 'upstream' },
+      ],
+    });
+
+    // Reject option-shaped (`-*`) and wildcard (`*`) arguments on every platform.
+    expect(buildReinstallCommands('--no-config', [{ name: 'alpha' }], true, 'linux')).toEqual({
+      commands: [],
+      omitted: [{ name: 'alpha' }],
+    });
+
+    expect(
+      buildReinstallCommands(
+        'owner/repo',
+        [
+          { name: 'alpha' },
+          { name: '--no-config' },
+          { name: '\x1b[31m--all' },
+          { name: '*' },
+          { name: 'safe-local', skillName: '--all' },
+          { name: '--no-config', skillName: 'upstream' },
+        ],
+        true,
+        'linux'
+      )
+    ).toEqual({
+      commands: ['npx skills add owner/repo --skill alpha -g -y'],
+      omitted: [
+        { name: '--no-config' },
+        { name: '\x1b[31m--all' },
+        { name: '*' },
+        { name: 'safe-local', skillName: '--all' },
+        { name: '--no-config', skillName: 'upstream' },
+      ],
+    });
   });
 });

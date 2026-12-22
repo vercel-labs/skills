@@ -16,6 +16,7 @@ import {
   updateGlobalSkills,
   updateProjectSkills,
 } from '../src/commands/update/update.ts';
+import { shellQuote } from '../src/commands/update/source.ts';
 import { diagnostics } from '../src/diagnostics.ts';
 import * as skillLock from '../src/lock/global.ts';
 import * as localLock from '../src/lock/local.ts';
@@ -229,6 +230,53 @@ describe('Update Cleanup Unit Tests', () => {
   });
 
   describe('updateProjectSkills', () => {
+    it('prints a refresh command for only the project skill that cannot be updated', async () => {
+      const entry = { source: 'owner/repo', sourceType: 'github', computedHash: '' };
+      vi.mocked(localLock.readLocalLock).mockResolvedValue({
+        version: 2,
+        skills: { alpha: entry, local: { ...entry, skillName: 'upstream', installMode: 'copy' } },
+      });
+      const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+      await updateProjectSkills({ yes: true });
+
+      const out = stripAnsi(logSpy.mock.calls.flat().join('\n'));
+      logSpy.mockRestore();
+      expect(out.match(/(?<=To refresh: ).*/g)).toEqual([
+        'npx skills add owner/repo --skill alpha -y',
+        'npx skills add owner/repo --skill upstream --rename local --copy -y',
+      ]);
+    });
+
+    it('omits unsafe Windows refresh commands when legacy lock names or sources contain shell metacharacters', async () => {
+      const platformSpy = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+      const entry = { source: 'owner/repo', sourceType: 'github', computedHash: '' };
+      vi.mocked(localLock.readLocalLock).mockResolvedValue({
+        version: 2,
+        skills: {
+          'evil$x&calc': entry,
+          'bad"rename': { ...entry, skillName: 'upstream' },
+          safe: { ...entry, source: 'owner/repo%COMSPEC%' },
+        },
+      });
+      const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+      try {
+        await updateProjectSkills({ yes: true });
+      } finally {
+        platformSpy.mockRestore();
+      }
+
+      const out = stripAnsi(logSpy.mock.calls.flat().join('\n'));
+      logSpy.mockRestore();
+      const hints = out.match(/(?<=To refresh: ).*/g) ?? [];
+      expect(hints).toHaveLength(3);
+      for (const hint of hints) {
+        expect(hint).not.toContain('npx skills add');
+        expect(hint).toContain('reinstall manually');
+      }
+    });
+
     describe('when the security audits flag an update', () => {
       beforeEach(() => {
         vi.mocked(localLock.readLocalLock).mockResolvedValue({
@@ -858,6 +906,52 @@ describe('Update Cleanup Unit Tests', () => {
         expect(out).toContain('1 skill(s) cannot be checked automatically');
         expect(out).toContain('skill-b (No skill path recorded)');
         expect(out).not.toContain('All global skills are up to date');
+      });
+
+      it('prints reinstall commands that keep the skill selection, name, and copy mode', async () => {
+        const entry = { ...unchecked, sourceType: 'local', sourceUrl: "/tmp/my team's skills" };
+
+        const out = await output(
+          {
+            alpha: { ...entry, installMode: 'copy' },
+            'Beta Two': { ...entry, installMode: 'copy' },
+            gamma: entry,
+            local: { ...entry, skillName: 'upstream', installMode: 'copy' },
+            other: unchecked,
+          },
+          () => updateGlobalSkills({ yes: true })
+        );
+
+        const source = shellQuote(entry.sourceUrl);
+        expect(out.match(/(?<=To update: ).*/g)).toEqual([
+          `npx skills add ${source} --skill alpha ${shellQuote('Beta Two')} --copy -g -y`,
+          `npx skills add ${source} --skill gamma -g -y`,
+          `npx skills add ${source} --skill upstream --rename local --copy -g -y`,
+          'npx skills add https://github.com/other/repo.git --skill other -g -y',
+        ]);
+      });
+
+      it('omits unsafe Windows update hints and falls back to a manual reinstall message', async () => {
+        const platformSpy = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+        try {
+          const out = await output(
+            {
+              alpha: unchecked,
+              'evil$x&calc': unchecked,
+              '--no-config': unchecked,
+              badSource: { ...unchecked, sourceUrl: 'C:\\skills\\$x&calc' },
+            },
+            () => updateGlobalSkills({ yes: true })
+          );
+
+          expect(out.match(/(?<=To update: ).*/g)).toEqual([
+            'npx skills add https://github.com/other/repo.git --skill alpha -g -y',
+            'reinstall evil$x&calc, --no-config manually; the source or skill name cannot be safely represented as a command.',
+            'reinstall manually; the source or skill name cannot be safely represented as a command.',
+          ]);
+        } finally {
+          platformSpy.mockRestore();
+        }
       });
 
       it('prints one JSON entry per selected skill with --json', async () => {
