@@ -1,0 +1,114 @@
+{
+  "version": 1,
+  "redirects": [],
+  "hidden": [
+    {
+      "skill": "worrrrrr/skills/real-wiring-tdd",
+      "reason": "Removed from worrrrrr/skills and no longer shipped; current main only contains astro, calc, start, and wireframe.",
+      "evidence": [
+        "https://github.com/worrrrrr/skills/tree/main",
+        "https://github.com/worrrrrr/skills/commit/b44ed9308b2d2f84d6c858b9a2e9d90089ced30b"
+      ],
+      "verifiedAt": "2026-12-23"
+    },
+    {
+      "skill": "worrrrrr/skills/atomic-plan",
+      "reason": "Removed from worrrrrr/skills and no longer shipped; current main only contains astro, calc, start, and wireframe.",
+      "evidence": [
+        "https://github.com/worrrrrr/skills/tree/main",
+        "https://github.com/worrrrrr/skills/commit/b44ed9308b2d2f84d6c858b9a2e9d90089ced30b"
+      ],
+      "verifiedAt": "2026-12-23"
+    },
+    {
+      "skill": "worrrrrr/skills/browser-dom-qa",
+      "reason": "Removed from worrrrrr/skills and no longer shipped; current main only contains astro, calc, start, and wireframe.",
+      "evidence": [
+        "https://github.com/worrrrrr/skills/tree/main",
+        "https://github.com/worrrrrr/skills/commit/b44ed9308b2d2f84d6c858b9a2e9d90089ced30b"
+      ],
+      "verifiedAt": "2026-12-23"
+    },
+    {
+      "skill": "worrrrrr/skills/sharpen-and-spec",
+      "reason": "Removed from worrrrrr/skills and no longer shipped; current main only contains astro, calc, start, and wireframe.",
+      "evidence": [
+        "https://github.com/worrrrrr/skills/tree/main",
+        "https://github.com/worrrrrr/skills/commit/b44ed9308b2d2f84d6c858b9a2e9d90089ced30b"
+      ],
+      "verifiedAt": "2026-12-23"
+    },
+    {
+      "skill": "worrrrrr/skills/wstack-conductor",
+      "reason": "Removed from worrrrrr/skills and no longer shipped; current main only contains astro, calc, start, and wireframe.",
+      "evidence": [
+        "https://github.com/worrrrrr/skills/tree/main",
+        "https://github.com/worrrrrr/skills/commit/b44ed9308b2d2f84d6c858b9a2e9d90089ced30b"
+      ],
+      "verifiedAt": "2026-12-23"
+    },
+    {
+      "skill": "worrrrrr/skills/anti-slop-ui",
+      "reason": "Removed from worrrrrr/skills and no longer shipped; current main only contains astro, calc, start, and wireframe.",
+      "evidence": [
+        "https://github.com/worrrrrr/skills/tree/main",
+        "https://github.com/worrrrrr/skills/commit/b44ed9308b2d2f84d6c858b9a2e9d90089ced30b"
+      ],
+      "verifiedAt": "2026-12-23"
+    },
+    {
+      "skill": "worrrrrr/skills/show-me-your-work",
+      "reason": "Removed from worrrrrr/skills and no longer shipped; current main only contains astro, calc, start, and wireframe.",
+      "evidence": [
+        "https://github.com/worrrrrr/skills/tree/main",
+        "https://github.com/worrrrrr/skills/commit/b44ed9308b2d2f84d6c858b9a2e9d90089ced30b"
+      ],
+      "verifiedAt": "2026-12-23"
+    },
+    {
+      "skill": "worrrrrr/skills/knowledge",
+      "reason": "Removed from worrrrrr/skills and no longer shipped; current main only contains astro, calc, start, and wireframe.",
+      "evidence": [
+        "https://github.com/worrrrrr/skills/tree/main",
+        "https://github.com/worrrrrr/skills/commit/b44ed9308b2d2f84d6c858b9a2e9d90089ced30b"
+      ],
+      "verifiedAt": "2026-12-23"
+    },
+    {
+      "skill": "worrrrrr/skills/core",
+      "reason": "Removed from worrrrrr/skills and no longer shipped; current main only contains astro, calc, start, and wireframe.",
+      "evidence": [
+        "https://github.com/worrrrrr/skills/tree/main",
+        "https://github.com/worrrrrr/skills/commit/b44ed9308b2d2f84d6c858b9a2e9d90089ced30b"
+      ],
+      "verifiedAt": "2026-12-23"
+    },
+    {
+      "skill": "worrrrrr/skills/sveltekit-idioms",
+      "reason": "Removed from worrrrrr/skills and no longer shipped; current main only contains astro, calc, start, and wireframe.",
+      "evidence": [
+        "https://github.com/worrrrrr/skills/tree/main",
+        "https://github.com/worrrrrr/skills/commit/b44ed9308b2d2f84d6c858b9a2e9d90089ced30b"
+      ],
+      "verifiedAt": "2026-12-23"
+    },
+    {
+      "skill": "worrrrrr/skills/skill-creator",
+      "reason": "Removed from worrrrrr/skills and no longer shipped; current main only contains astro, calc, start, and wireframe.",
+      "evidence": [
+        "https://github.com/worrrrrr/skills/tree/main",
+        "https://github.com/worrrrrr/skills/commit/b44ed9308b2d2f84d6c858b9a2e9d90089ced30b"
+      ],
+      "verifiedAt": "2026-12-23"
+    },
+    {
+      "skill": "worrrrrr/skills/less-code-high-quality",
+      "reason": "Removed from worrrrrr/skills and no longer shipped; current main only contains astro, calc, start, and wireframe.",
+      "evidence": [
+        "https://github.com/worrrrrr/skills/tree/main",
+        "https://github.com/worrrrrr/skills/commit/b44ed9308b2d2f84d6c858b9a2e9d90089ced30b"
+      ],
+      "verifiedAt": "2026-12-23"
+    }
+  ]
+}
