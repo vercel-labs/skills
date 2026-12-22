@@ -1163,7 +1163,7 @@ describe('sync command', () => {
   describe('CLI routing', () => {
     it('advertises sync in banner', () => {
       const result = runCli([]);
-      expect(result.stdout).toContain('npx skills sync');
+      expect(result.stdout).toContain('skills sync');
       expect(result.stdout).not.toContain('experimental_');
     });
   });

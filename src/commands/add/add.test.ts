@@ -483,8 +483,8 @@ Instructions here.
     expect(result.stdout.replace(/[\s│|]+/g, ' ')).toContain(
       'conflicts with category: Hermes Agent (research/ contains arxiv, polymarket)'
     );
-    expect(result.stdout).toMatch(/symlink → Claude Code\s/);
-    expect(result.stdout).not.toMatch(/(symlink|copy) →.*Hermes Agent/);
+    expect(result.stdout).toMatch(/symlink: Claude Code\s/);
+    expect(result.stdout).not.toMatch(/(symlink|copy):.*Hermes Agent/);
     expect(result.stdout).not.toContain('overwrites:');
     expect(result.stdout).not.toContain('Failed to install');
     expect(result.stderr).toContain('Move or rename the category directory');
@@ -649,9 +649,7 @@ description: A Trae copy JSON test skill
       expect(result.exitCode).toBe(0);
       expect(result.stdout).not.toMatch(/^\s*[◇o]\s+\d+ agents\s*$/m);
       if (names) {
-        expect(result.stdout).toContain(
-          `Detected 2 of ${Object.keys(agents).length} supported agents: ${names}`
-        );
+        expect(result.stdout).toContain(`Detected 2 agents: ${names}`);
       } else {
         expect(result.stdout).not.toContain('supported agents');
         expect(result.stdout).not.toContain('Loading agents');

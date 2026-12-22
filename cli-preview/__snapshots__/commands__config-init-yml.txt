@@ -1,0 +1,2 @@
+Error: [SKILLS_CONFIG_FILE_EXISTS] Config file already exists: ~/project/skills.config.yml
+╰▶ fix: Edit it with `skills config edit` or pass `--force` to overwrite.

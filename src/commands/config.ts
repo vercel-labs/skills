@@ -230,19 +230,36 @@ async function handleList(options: {
     loaded.sources.global ? `global: ${loaded.sources.global}` : null,
   ].filter(Boolean);
 
-  console.log(
-    `${BOLD}Effective config${RESET}` +
-      (sourceList.length > 0
-        ? ` ${DIM}(${sourceList.join(', ')})${RESET}`
-        : ` ${DIM}(defaults)${RESET}`)
-  );
-  const width = Math.max(...DISPLAY_KEYS.map((k) => k.length));
-  for (const key of DISPLAY_KEYS) {
+  console.log(`${BOLD}Effective config${RESET}`);
+  if (sourceList.length > 0) {
+    for (const sourceEntry of sourceList) {
+      console.log(`  ${DIM}${sourceEntry}${RESET}`);
+    }
+  } else {
+    console.log(`  ${DIM}(defaults)${RESET}`);
+  }
+  console.log();
+
+  const rows = DISPLAY_KEYS.map((key) => {
     const value = getEffectiveConfigValue(loaded.config, key);
     const origin = loaded.origins[key] ?? 'default';
-    console.log(
-      `  ${key.padEnd(width)}  ${formatDisplayValue(value)}  ${DIM}[${RESET}${formatOriginBadge(origin)}${DIM}]${RESET}`
-    );
+    const displayValue = formatDisplayValue(value);
+    const plainValueLen = stripTerminalEscapes(displayValue).length;
+    return { key, origin, displayValue, plainValueLen };
+  });
+  const keyWidth = Math.max(...rows.map((r) => r.key.length));
+  const valueWidth = Math.min(Math.max(...rows.map((r) => r.plainValueLen)), 32);
+
+  for (const { key, origin, displayValue, plainValueLen } of rows) {
+    const isDefault = origin === 'default';
+    const keyCol = isDefault
+      ? `${DIM}${key.padEnd(keyWidth)}${RESET}`
+      : `${BOLD}${key.padEnd(keyWidth)}${RESET}`;
+    const valuePad = ' '.repeat(Math.max(2, valueWidth - plainValueLen + 2));
+    const valueCol = isDefault
+      ? `${DIM}${stripTerminalEscapes(displayValue)}${RESET}`
+      : displayValue;
+    console.log(`  ${keyCol}  ${valueCol}${valuePad}${formatOriginBadge(origin)}`);
   }
 }
 
@@ -407,7 +424,7 @@ async function handleInit(options: {
   cwd: string;
 }): Promise<void> {
   const scope = resolveTargetScope(options);
-  const targetPath = scope === 'global' ? getGlobalConfigPath() : getLocalConfigPath(options.cwd);
+  const targetPath = resolveTargetWritePath(scope, options.cwd);
   await initConfigFile(targetPath, { scope, force: options.force });
   console.log(`${pc.green('Created')} ${scope} config at ${CYAN}${targetPath}${RESET}`);
 }

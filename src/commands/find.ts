@@ -12,9 +12,22 @@ import {
   type SearchSkill,
 } from '../sources/search.ts';
 import { track } from '../utils/telemetry.ts';
-import { isRepoPrivate } from '../sources/parser.ts';
+import { isRepoPrivate, parseSource } from '../sources/parser.ts';
 import { isRunningInAgent } from '../agents/detect.ts';
 import { BOLD, CYAN, DIM, RESET, TEXT } from '../ui/color.ts';
+
+function formatInstallArg(skill: SearchSkill): string {
+  const pkg = skill.source || skill.slug;
+  try {
+    const source = parseSource(pkg);
+    if (source.type === 'well-known') {
+      return `${source.url.split('#', 1)[0]}#@${encodeURIComponent(skill.name)}`;
+    }
+  } catch {
+    // A malformed search result should not prevent rendering the remaining rows.
+  }
+  return `${pkg}@${skill.name}`;
+}
 
 function formatInstalls(count: number): string {
   if (!count || count <= 0) return '';
@@ -111,19 +124,33 @@ async function runSearchPrompt(initialQuery = '', owner?: string): Promise<Searc
     } else {
       const maxRows = 8;
       const start = Math.max(0, selectedIndex - maxRows + 1);
-      for (const [index, skill] of results.slice(start, start + maxRows).entries()) {
+      const visible = results.slice(start, start + maxRows);
+      const nameWidth = Math.min(Math.max(...visible.map((s) => s.name.length)), 32);
+      const sourceWidth = Math.min(Math.max(...visible.map((s) => (s.source ?? '').length)), 32);
+      for (const [index, skill] of visible.entries()) {
         const isSelected = start + index === selectedIndex;
-        const arrow = isSelected ? `${BOLD}>${RESET}` : ' ';
-        const name = `${isSelected ? BOLD : TEXT}${skill.name}${RESET}`;
-        const source = skill.source ? ` ${DIM}${skill.source}${RESET}` : '';
+        const arrow = isSelected ? `${CYAN}❯${RESET}` : ' ';
+        const namePad = ' '.repeat(Math.max(0, nameWidth - skill.name.length));
+        const name = `${isSelected ? BOLD : TEXT}${skill.name}${RESET}${namePad}`;
+        const rawSource = skill.source ?? '';
+        const sourcePad = ' '.repeat(Math.max(0, sourceWidth - rawSource.length));
+        const source = sourceWidth > 0 ? `  ${DIM}${rawSource}${RESET}${sourcePad}` : '';
         const installs = formatInstalls(skill.installs);
-        const installsBadge = installs ? ` ${CYAN}${installs}${RESET}` : '';
+        const installsBadge = installs ? `  ${CYAN}${installs}${RESET}` : '';
         const loadingIndicator = loading && index === 0 ? ` ${DIM}…${RESET}` : '';
         lines.push(`  ${arrow} ${name}${source}${installsBadge}${loadingIndicator}`);
       }
+      const hiddenBefore = start;
+      const hiddenAfter = results.length - (start + visible.length);
+      if (hiddenBefore > 0 || hiddenAfter > 0) {
+        const parts: string[] = [];
+        if (hiddenBefore > 0) parts.push(`↑ ${hiddenBefore} more`);
+        if (hiddenAfter > 0) parts.push(`↓ ${hiddenAfter} more`);
+        lines.push(`    ${DIM}${parts.join('  ')}${RESET}`);
+      }
     }
 
-    lines.push('', `${DIM}up/down navigate | enter select | esc cancel${RESET}`);
+    lines.push('', `${DIM}↑↓ navigate · enter select · esc cancel${RESET}`);
     stdout.write(lines.join('\n') + '\n');
     lastRenderedLines = lines.length;
   }
@@ -255,7 +282,7 @@ export async function runFind(
     }
 
     const searchApiBase = getSearchApiBase();
-    console.log(`${DIM}Install with${RESET} npx skills add <owner/repo@skill>\n`);
+    console.log(`${DIM}Install with${RESET} npx skills add <source>\n`);
     for (const [index, skill] of results.entries()) {
       if (index === exactCount) {
         const heading =
@@ -264,11 +291,10 @@ export async function runFind(
             : `Partial matches (some terms of "${query}"):`;
         console.log(`${DIM}${heading}${RESET}\n`);
       }
-      const pkg = skill.source || skill.slug;
       const installs = formatInstalls(skill.installs);
       const badge = installs ? ` ${CYAN}${installs}${RESET}` : '';
       console.log(
-        `${TEXT}${pkg}@${skill.name}${RESET}${badge}\n${DIM}└ ${searchApiBase}/${skill.slug}${RESET}\n`
+        `${TEXT}${formatInstallArg(skill)}${RESET}${badge}\n${DIM}└ ${searchApiBase}/${skill.slug}${RESET}\n`
       );
     }
     return;

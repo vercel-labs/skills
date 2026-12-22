@@ -352,4 +352,44 @@ describe('searchMultiselect keyboard navigation', () => {
       else delete (process.stdout as { columns?: number }).columns;
     }
   });
+
+  it('shows inline validation when required and summarizes locked counts accurately', async () => {
+    const write = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    try {
+      const reqPrompt = searchMultiselect({
+        message: 'Select skills',
+        items: [{ value: 'a', label: 'alpha' }],
+        required: true,
+      });
+      press('return');
+      expect(lastFrame(write)).toContain('Select at least one option');
+      press('space');
+      expect(lastFrame(write)).not.toContain('Select at least one option');
+      press('return');
+      await expect(reqPrompt).resolves.toEqual(['a']);
+
+      const lockedPrompt = searchMultiselect({
+        message: 'Select agents',
+        items: [
+          { value: 'claude-code', label: 'Claude Code' },
+          { value: 'windsurf', label: 'Windsurf' },
+        ],
+        initialSelected: ['claude-code'],
+        lockedSection: {
+          title: 'Universal (.agents/skills)',
+          items: [
+            { value: 'codex', label: 'Codex' },
+            { value: 'cursor', label: 'Cursor' },
+          ],
+          hiddenCount: 5,
+        },
+      });
+      expect(lastFrame(write)).toContain('7 universal + 1 selected');
+      press('return');
+      await expect(lockedPrompt).resolves.toEqual(['codex', 'cursor', 'claude-code']);
+      expect(lastFrame(write)).toContain('Universal (7) + Claude Code');
+    } finally {
+      write.mockRestore();
+    }
+  });
 });

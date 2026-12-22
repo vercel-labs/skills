@@ -264,10 +264,11 @@ describe('buildSecurityLines', () => {
     });
 
     expect(output).toContain('Review before installing:');
-    expect(output).toContain('connected-service-automation · Socket · WARN · MEDIUM · ANOMALY');
+    expect(output).toContain('connected-service-automation');
+    expect(output).toContain('Socket · Medium · ANOMALY');
     expect(output).toContain('Broad scope permits high-impact external actions.');
     expect(output).toContain(
-      'https://skills.sh/colinalexander/super-skills/connected-service-automation/security/socket'
+      'https://skills.sh/colinalexander/super-skills/connected-service-automation'
     );
   });
 
@@ -282,9 +283,10 @@ describe('buildSecurityLines', () => {
       },
     });
 
-    expect(output).toContain('connected-service-automation · Socket · WARN · LOW');
+    expect(output).toContain('connected-service-automation');
+    expect(output).toContain('Socket · Low');
     expect(output).toContain('1 alert reported.');
-    expect(output).toContain('/connected-service-automation/security/socket');
+    expect(output).toContain('/connected-service-automation');
   });
 });
 

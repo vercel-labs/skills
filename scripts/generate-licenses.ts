@@ -4,8 +4,9 @@
  * Run during build to ensure license compliance.
  */
 
-import { writeFileSync, readFileSync, existsSync } from 'fs';
-import { join } from 'path';
+import { writeFileSync, readFileSync, existsSync, realpathSync } from 'fs';
+import { findPackageJSON } from 'node:module';
+import { dirname, join } from 'path';
 
 // Dependencies that get bundled into the CLI
 const BUNDLED_PACKAGES = [
@@ -21,6 +22,7 @@ const BUNDLED_PACKAGES = [
 
 interface PackageJsonInfo {
   name?: string;
+  dependencies?: Record<string, string>;
   version?: string;
   license?: string | { type?: string };
   licenses?: Array<{ type?: string }>;
@@ -81,19 +83,33 @@ function main() {
     pkgPath: string;
   }> = [];
 
+  const manifests = new Map<string, string>();
   for (const pkgName of BUNDLED_PACKAGES) {
-    const pkgPath = join(process.cwd(), 'node_modules', pkgName);
-    const pkgJsonPath = join(pkgPath, 'package.json');
-    if (!existsSync(pkgJsonPath)) continue;
+    const path = join(process.cwd(), 'node_modules', pkgName, 'package.json');
+    if (existsSync(path)) manifests.set(pkgName, path);
+  }
 
+  // Seed top-level packages first. Map iteration also visits dependencies added below.
+  for (const [pkgName, pkgJsonPath] of manifests) {
     const pkg = JSON.parse(readFileSync(pkgJsonPath, 'utf-8')) as PackageJsonInfo;
+    for (const name of Object.keys(pkg.dependencies ?? {})) {
+      if (!BUNDLED_PACKAGES.includes(name) || manifests.has(name)) continue;
+      // Resolve from pnpm's real parent even when exports hides package.json.
+      try {
+        const path = findPackageJSON(name, realpathSync(pkgJsonPath));
+        if (path) manifests.set(name, path);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ERR_MODULE_NOT_FOUND') throw error;
+      }
+    }
+
     const version = pkg.version ?? '0.0.0';
     packages.push({
       pkgName,
       pkgNameVersion: `${pkgName}@${version}`,
       licenses: extractLicense(pkg),
       repository: normalizeRepositoryUrl(pkg.repository),
-      pkgPath,
+      pkgPath: dirname(pkgJsonPath),
     });
   }
 

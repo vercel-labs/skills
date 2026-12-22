@@ -1,0 +1,16 @@
+[36m◆[0m  [1mWhich agents do you want to install to?[0m
+[36m│[0m  [32m●[0m [2mUniversal (.agents/skills)[0m [2m· Codex, Cursor +11 more[0m
+[36m│[0m  [2mSearch:[0m [7mT[0m[2mype to filter…[0m
+[36m│[0m
+[36m│[0m [36m❯[0m [32m●[0m [4mClaude Code[0m  [2m.claude/skills[0m
+[36m│[0m   [32m●[0m Windsurf     [2m.windsurf/skills[0m
+[36m│[0m   [32m●[0m Roo Code     [2m.roo/skills[0m
+[36m│[0m   [32m●[0m Goose        [2m.goose/skills[0m
+[36m│[0m   [32m●[0m Trae         [2m.trae/skills[0m
+[36m│[0m   [32m●[0m Continue     [2m.continue/skills[0m
+[36m│[0m   [2m○[0m Junie        [2m.junie/skills[0m
+[36m│[0m   [2m○[0m Kiro CLI     [2m.kiro/skills[0m
+[36m│[0m  [2m↓ 2 more[0m
+[36m│[0m
+[36m│[0m  [2m13 universal + 6 selected[0m
+[36m└[0m  [2m↑↓ move · space toggle · ctrl+a all · enter confirm[0m
