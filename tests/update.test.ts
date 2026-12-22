@@ -938,6 +938,7 @@ describe('Update Cleanup Unit Tests', () => {
             {
               alpha: unchecked,
               'evil$x&calc': unchecked,
+              '--no-config': unchecked,
               badSource: { ...unchecked, sourceUrl: 'C:\\skills\\$x&calc' },
             },
             () => updateGlobalSkills({ yes: true })
@@ -945,8 +946,8 @@ describe('Update Cleanup Unit Tests', () => {
 
           expect(out.match(/(?<=To update: ).*/g)).toEqual([
             'npx skills add https://github.com/other/repo.git --skill alpha -g -y',
-            'reinstall evil$x&calc manually; the source or skill name cannot be safely quoted for this shell.',
-            'reinstall manually; the source or skill name cannot be safely quoted for this shell.',
+            'reinstall evil$x&calc, --no-config manually; the source or skill name cannot be safely represented as a command.',
+            'reinstall manually; the source or skill name cannot be safely represented as a command.',
           ]);
         } finally {
           platformSpy.mockRestore();

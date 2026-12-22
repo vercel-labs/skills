@@ -201,13 +201,20 @@ export interface ReinstallCommands {
   omitted: ReinstallSkill[];
 }
 
+function quoteReinstallArg(value: string, os: NodeJS.Platform): string | null {
+  const clean = stripTerminalEscapes(value);
+  // Leading `-` would be parsed as a CLI option (e.g. `--no-config`, `--all`), and `*` selects all skills.
+  if (clean.startsWith('-') || clean === '*') return null;
+  return shellQuote(value, os);
+}
+
 export function buildReinstallCommands(
   source: string,
   skills: ReinstallSkill[],
   isGlobal: boolean,
   os: NodeJS.Platform = process.platform
 ): ReinstallCommands {
-  const quotedSource = shellQuote(source, os);
+  const quotedSource = quoteReinstallArg(source, os);
   if (!quotedSource) return { commands: [], omitted: [...skills] };
   // `--rename` accepts a single skill, so each renamed skill gets its own command.
   const groups = Map.groupBy(skills, (skill) => (skill.skillName ? skill : skill.installMode));
@@ -215,14 +222,14 @@ export function buildReinstallCommands(
   const omitted: ReinstallSkill[] = [];
   for (const group of groups.values()) {
     const { name, skillName, installMode } = group[0]!;
-    const quotedRename = skillName ? shellQuote(name, os) : undefined;
+    const quotedRename = skillName ? quoteReinstallArg(name, os) : undefined;
     if (skillName && !quotedRename) {
       omitted.push(...group);
       continue;
     }
     const quotedSkills: string[] = [];
     for (const skill of group) {
-      const quoted = shellQuote(skill.skillName ?? skill.name, os);
+      const quoted = quoteReinstallArg(skill.skillName ?? skill.name, os);
       if (quoted) quotedSkills.push(quoted);
       else omitted.push(skill);
     }

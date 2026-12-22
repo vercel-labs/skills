@@ -210,5 +210,36 @@ describe('buildGitHubCompareUrl', () => {
         { name: 'evil`id`', skillName: 'upstream' },
       ],
     });
+
+    // Reject option-shaped (`-*`) and wildcard (`*`) arguments on every platform.
+    expect(buildReinstallCommands('--no-config', [{ name: 'alpha' }], true, 'linux')).toEqual({
+      commands: [],
+      omitted: [{ name: 'alpha' }],
+    });
+
+    expect(
+      buildReinstallCommands(
+        'owner/repo',
+        [
+          { name: 'alpha' },
+          { name: '--no-config' },
+          { name: '\x1b[31m--all' },
+          { name: '*' },
+          { name: 'safe-local', skillName: '--all' },
+          { name: '--no-config', skillName: 'upstream' },
+        ],
+        true,
+        'linux'
+      )
+    ).toEqual({
+      commands: ['npx skills add owner/repo --skill alpha -g -y'],
+      omitted: [
+        { name: '--no-config' },
+        { name: '\x1b[31m--all' },
+        { name: '*' },
+        { name: 'safe-local', skillName: '--all' },
+        { name: '--no-config', skillName: 'upstream' },
+      ],
+    });
   });
 });

@@ -823,7 +823,7 @@ export function printSkippedSkills(skipped: SkippedSkill[]): void {
           ? ` ${omitted.map((skill) => sanitizeMetadata(skill.name)).join(', ')}`
           : '';
       console.log(
-        `    ${DIM}To update: reinstall${target} manually; the source or skill name cannot be safely quoted for this shell.${RESET}`
+        `    ${DIM}To update: reinstall${target} manually; the source or skill name cannot be safely represented as a command.${RESET}`
       );
     }
   }
@@ -2636,7 +2636,7 @@ export function printLegacyProjectSkills(legacy: LegacyProjectSkill[]): void {
         console.log(`    ${DIM}To refresh: ${TEXT}${commands[0]}${RESET}`);
       } else {
         console.log(
-          `    ${DIM}To refresh: reinstall manually; the source or skill name cannot be safely quoted for this shell.${RESET}`
+          `    ${DIM}To refresh: reinstall manually; the source or skill name cannot be safely represented as a command.${RESET}`
         );
       }
     } else {
