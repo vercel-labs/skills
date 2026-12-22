@@ -197,11 +197,14 @@ describe('parseSource', () => {
 
   describe('fragment skill filters', () => {
     it.each([
+      ['https://www.github.com/owner/repo', undefined],
+      ['https://www.gitlab.com/group/subgroup/repo', undefined],
       ['https://github.com/owner/repo', undefined],
       ['https://gitlab.com/group/subgroup/repo', undefined],
       ['https://gitlab.example.com/group/repo/-/tree/main', undefined],
       ['https://gitlab.example.com/group/repo/-/tree/main/skills', 'skills'],
       ['https://git.example.com/owner/repo.git', undefined],
+      ['ssh://git@example.com:2222/owner/repo', undefined],
       ['ssh://git@example.com/owner/repo.git', undefined],
       ['git@example.com:owner/repo.git', undefined],
       ['git@github.com:owner/repo/tree/main', undefined],
