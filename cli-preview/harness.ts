@@ -22,7 +22,7 @@ const CLI_ENTRY = join(REPO_ROOT, 'src', 'cli.ts');
  * prefixes, dot-relative paths, agent dirs, or `node_modules` without touching ANSI escapes.
  */
 const WINDOWS_PATH_PATTERN =
-  /(?:~\/project|~|\.\.?|\.agents|\.claude|\.cursor|\.windsurf|\.roo|\.kilocode|node_modules)(?:\\[^\s,)'"`\x1b]+)+/g;
+  /(?:~\/project|~|\.\.?|\.agents|\.claude|\.cursor|\.windsurf|\.roo|\.kilocode|\.trae|node_modules)(?:\\[^\s,)'"`\x1b]+)+/g;
 
 export type PromptKeyName =
   'up' | 'down' | 'left' | 'right' | 'space' | 'return' | 'escape' | 'backspace' | 'tab';
