@@ -151,7 +151,9 @@ describe('skills config CLI & integration', () => {
     validate();
 
     expect(cli([...init, '--force']).exitCode).toBe(0);
-    expect(readFileSync(path, 'utf8')).not.toBe(original);
+    const template = readFileSync(path, 'utf8');
+    expect(template).toContain('yaml-language-server');
+    expect(template).not.toContain('config.yaml');
     validate();
   });
 
