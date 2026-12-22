@@ -1,8 +1,8 @@
-import { existsSync, mkdirSync, readFileSync, rmSync } from 'fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { basename, join } from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { runCliOutput, stripLogo } from '../utils/test-utils.ts';
+import { runCli, runCliOutput, stripLogo } from '../utils/test-utils.ts';
 
 describe('init command', () => {
   let testDir: string;
@@ -26,6 +26,22 @@ describe('init command', () => {
     expect(content).toContain('name: my-skill\n');
     expect(content).toContain('# my-skill\n');
     expect(output).toContain('https://example.com/.agents/skills/my-skill/SKILL.md');
+  });
+
+  it('creates the skill at the requested absolute path', () => {
+    const dir = join(realpathSync(testDir), 'my-skill');
+    const output = stripLogo(runCliOutput(['init', dir], testDir));
+
+    expect(readFileSync(join(dir, 'SKILL.md'), 'utf-8')).toContain('name: my-skill\n');
+    expect(output).toContain('Edit my-skill/SKILL.md');
+  });
+
+  it('rejects absolute destinations outside the working directory', () => {
+    const cwd = join(testDir, 'project');
+    mkdirSync(cwd);
+    const outside = join(testDir, 'outside');
+    expect(runCli(['init', outside], cwd).exitCode).toBe(1);
+    expect(existsSync(outside)).toBe(false);
   });
 
   it('uses the current directory name for an explicit dot', () => {

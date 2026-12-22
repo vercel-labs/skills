@@ -1,6 +1,7 @@
 import { writeFileSync, existsSync, mkdirSync } from 'fs';
-import { basename, join, relative, sep } from 'path';
+import { basename, isAbsolute, join, relative, resolve, sep } from 'path';
 import { stringify as stringifyYaml } from 'yaml';
+import { diagnostics } from '../diagnostics.ts';
 import { DIM, RESET, TEXT } from '../ui/color.ts';
 import { verifyCliArgs } from './args.ts';
 
@@ -11,17 +12,22 @@ export function parseInitOptions(args: string[]): { name?: string } {
 
 export function runInit(args: string[], parsed = parseInitOptions(args)): void {
   const cwd = process.cwd();
-  const skillDir = parsed.name ? join(cwd, parsed.name) : cwd;
+  const name = parsed.name ?? '';
+  const skillDir = resolve(cwd, name);
   const skillName = basename(skillDir);
   const skillFile = join(skillDir, 'SKILL.md');
   const displayPath = relative(cwd, skillFile).split(sep).join('/');
+
+  if (isAbsolute(name) && (displayPath.startsWith('../') || isAbsolute(displayPath))) {
+    throw diagnostics.SKILLS_UNSAFE_SKILL_NAME();
+  }
 
   if (existsSync(skillFile)) {
     console.log(`${TEXT}Skill already exists at ${DIM}${displayPath}${RESET}`);
     return;
   }
 
-  if (parsed.name) {
+  if (name) {
     mkdirSync(skillDir, { recursive: true });
   }
 
