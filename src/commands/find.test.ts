@@ -299,6 +299,56 @@ describe('searchSkills', () => {
     return fetchMock;
   }
 
+  it.each([
+    ['HTTP 503', () => Promise.resolve(new Response(null, { status: 503 }))],
+    ['network error', () => Promise.reject(new TypeError('fetch failed'))],
+    ['invalid JSON', () => Promise.resolve(new Response('<html>blocked</html>'))],
+  ] as const)('reports %s without starting fallback searches', async (_, fail) => {
+    const fetchMock = vi.fn(fail);
+    vi.stubGlobal('fetch', fetchMock);
+    vi.stubEnv('DISABLE_TELEMETRY', '1');
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const previous = process.exitCode;
+    try {
+      await runFind(['react native']);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(error).toHaveBeenCalledWith(expect.stringContaining('SKILLS_SEARCH_FAILED'));
+      expect(log).not.toHaveBeenCalled();
+      expect(process.exitCode).toBe(1);
+    } finally {
+      process.exitCode = previous;
+    }
+  });
+
+  it('keeps exact results when optional searches fail', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockResolvedValueOnce(Response.json({ skills: [skill('react-native')] }))
+        .mockRejectedValue(new Error('offline'))
+    );
+    const result = await searchSkills('react native');
+    expect(result.exactCount).toBe(1);
+    expect(result.skills.map((s) => s.name)).toEqual(['react-native']);
+  });
+
+  it('recovers from a failed search when the prompt query changes', async () => {
+    await withPrompt(async ({ stdin, output, write }) => {
+      vi.mocked(fetch).mockResolvedValueOnce(new Response(null, { status: 503 }));
+      stdin.write('re');
+      await vi.advanceTimersByTimeAsync(300);
+      expect(output()).toContain('HTTP 503');
+      expect(output()).not.toContain('No skills found');
+      write.mockClear();
+      stdin.write('a');
+      await vi.advanceTimersByTimeAsync(300);
+      expect(output()).not.toContain('HTTP 503');
+      expect(output()).toContain('owner/repo');
+    });
+  });
+
   it('appends partial matches when an extra term hides a relevant skill', async () => {
     const fetchMock = stubSearch({
       'next bundle analyzer': [skill('next-bundle-analyzer')],
