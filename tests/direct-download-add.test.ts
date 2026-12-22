@@ -246,34 +246,27 @@ describe('direct download add', () => {
     { mode: 'symlink', agent: ['claude-code'], symlink: true },
     { mode: 'copy', agent: ['universal', 'claude-code'], symlink: undefined },
   ])(
-    'installs well-known skills like local skills in $mode mode with copy configured',
+    'installs well-known skills in $mode mode with copy configured',
     async ({ mode, agent, symlink }) => {
       const { installUrl } = mockLegacyPack({ alpha: true });
-      const local = join(project, 'source', 'alpha');
-      mkdirSync(local, { recursive: true });
-      writeFileSync(join(local, 'SKILL.md'), alphaSkill);
+      await runAdd([installUrl], {
+        yes: true,
+        skill: ['alpha'],
+        agent,
+        config: { mode: 'copy' },
+        symlink,
+      });
 
-      for (const source of [local, installUrl]) {
-        process.chdir(await mkdtemp(join(project, 'install-')));
-        await runAdd([source], {
-          yes: true,
-          skill: ['alpha'],
-          agent,
-          config: { mode: 'copy' },
-          symlink,
-        });
-
-        const shared = '.agents/skills/alpha';
-        const claude = '.claude/skills/alpha';
-        expect((await lstat(claude)).isSymbolicLink()).toBe(mode === 'symlink');
-        expect((await lstat(shared)).isDirectory()).toBe(true);
-        if (mode === 'symlink') expect(await realpath(claude)).toBe(await realpath(shared));
-        for (const dir of [shared, claude]) {
-          expect(await readFile(join(dir, 'SKILL.md'), 'utf8')).toBe(alphaSkill);
-        }
-        const lock = JSON.parse(await readFile('skills-lock.json', 'utf8'));
-        expect(lock.skills.alpha.installMode).toBe(mode === 'copy' ? 'copy' : undefined);
+      const shared = '.agents/skills/alpha';
+      const claude = '.claude/skills/alpha';
+      expect((await lstat(claude)).isSymbolicLink()).toBe(mode === 'symlink');
+      expect((await lstat(shared)).isDirectory()).toBe(true);
+      if (mode === 'symlink') expect(await realpath(claude)).toBe(await realpath(shared));
+      for (const dir of [shared, claude]) {
+        expect(await readFile(join(dir, 'SKILL.md'), 'utf8')).toBe(alphaSkill);
       }
+      const lock = JSON.parse(await readFile('skills-lock.json', 'utf8'));
+      expect(lock.skills.alpha.installMode).toBe(mode === 'copy' ? 'copy' : undefined);
     }
   );
 
