@@ -19,6 +19,7 @@ import {
   getOwnerRepo,
   hasGitHubRootFragmentRef,
   lookupGitHubRepo,
+  mayHaveUnencodedRefSlash,
   parseAddSource,
   withCanonicalGitHubRepo,
 } from '../../sources/parser.ts';
@@ -750,19 +751,26 @@ export async function runAdd(args: string[], inputOptions: AddOptions = {}): Pro
     await promptForFindSkills(options, targetAgents);
   } catch (error) {
     const isCloneError = gitCloneDiagnostics.is(error);
-    const fragmentHint =
-      diagnostics.SKILLS_GIT_CLONE_FAILED.is(error) &&
-      isMissingRefError(error.message) &&
+    let missingRefHint = '';
+    if (
       source &&
-      hasGitHubRootFragmentRef(source)
-        ? 'The URL fragment was treated as a Git ref. If you copied a README link, remove the #... part.'
-        : '';
+      diagnostics.SKILLS_GIT_CLONE_FAILED.is(error) &&
+      isMissingRefError(error.message)
+    ) {
+      if (hasGitHubRootFragmentRef(source)) {
+        missingRefHint =
+          'The URL fragment was treated as a Git ref. If you copied a README link, remove the #... part.';
+      } else if (mayHaveUnencodedRefSlash(source)) {
+        missingRefHint =
+          'Only the first path segment after /tree/ was treated as the Git ref. If the branch or tag name contains slashes, write each one as %2F, for example /tree/feature%2Flogin.';
+      }
+    }
     if (isCloneError) {
       p.log.error(pc.red('Failed to clone repository'));
       const detailLines = formatError(error)
         .split('\n')
         .map((line) => pc.dim(line));
-      if (fragmentHint) detailLines.push(pc.dim(fragmentHint));
+      if (missingRefHint) detailLines.push(pc.dim(missingRefHint));
       diagnosticDetail(detailLines.join('\n'));
     } else {
       p.log.error(error instanceof Error ? formatError(error) : 'Unknown error occurred');
@@ -773,7 +781,7 @@ export async function runAdd(args: string[], inputOptions: AddOptions = {}): Pro
     exitJson(
       1,
       isCloneError
-        ? `Failed to clone repository\n${error.message}${fragmentHint ? `\n${fragmentHint}` : ''}`
+        ? `Failed to clone repository\n${error.message}${missingRefHint ? `\n${missingRefHint}` : ''}`
         : fallbackMessage
     );
   } finally {
