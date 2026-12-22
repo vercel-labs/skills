@@ -1199,7 +1199,7 @@ export async function processWellKnownUpdates(
   const fetched = await fetchSources(
     pending.map(({ baseUrl, changedSkills }) => ({
       parsed: parseSource(baseUrl),
-      skills: [...changedSkills.keys()].map(sourceNameOf),
+      skills: Array.from(changedSkills.keys(), sourceNameOf),
     }))
   );
   const placementFor = placementResolver(isGlobal, options.config?.agents);
