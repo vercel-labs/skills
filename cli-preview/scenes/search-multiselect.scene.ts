@@ -83,6 +83,19 @@ const additionalAgentItems: SearchItem<string>[] = [
   { value: 'goose', label: 'Goose', hint: '.goose/skills' },
 ];
 
+const manyAdditionalAgentItems: SearchItem<string>[] = [
+  { value: 'claude-code', label: 'Claude Code', hint: '.claude/skills' },
+  { value: 'windsurf', label: 'Windsurf', hint: '.windsurf/skills' },
+  { value: 'roo', label: 'Roo Code', hint: '.roo/skills' },
+  { value: 'goose', label: 'Goose', hint: '.goose/skills' },
+  { value: 'trae', label: 'Trae', hint: '.trae/skills' },
+  { value: 'continue', label: 'Continue', hint: '.continue/skills' },
+  { value: 'junie', label: 'Junie', hint: '.junie/skills' },
+  { value: 'kiro-cli', label: 'Kiro CLI', hint: '.kiro/skills' },
+  { value: 'augment', label: 'Augment', hint: '.augment/skills' },
+  { value: 'bob', label: 'IBM Bob', hint: '.bob/skills' },
+];
+
 export const searchMultiselectScenes: readonly PreviewScene[] = [
   {
     id: 'prompt/search-multiselect-flat',
@@ -182,6 +195,29 @@ export const searchMultiselectScenes: readonly PreviewScene[] = [
           searchable: true,
         },
         [{ type: 'text', value: 'cl' }],
+        { expectSettled: false }
+      ),
+  },
+  {
+    id: 'prompt/search-multiselect-many-agents',
+    group: 'prompt',
+    title: 'Search Multiselect (Many Detected Agents)',
+    description:
+      'Agent picker with many universal and additional agents detected and pre-selected, showing compact header and summary.',
+    columns: 100,
+    render: () =>
+      captureSearchMultiselect(
+        {
+          message: 'Which agents do you want to install to?',
+          items: manyAdditionalAgentItems,
+          initialSelected: ['claude-code', 'windsurf', 'roo', 'goose', 'trae', 'continue'],
+          lockedSection: {
+            ...lockedUniversalAgents,
+            hiddenCount: 10,
+          },
+          searchable: true,
+        },
+        [],
         { expectSettled: false }
       ),
   },

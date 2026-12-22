@@ -1,6 +1,6 @@
 ◆  Select skills to install
 │  Search:  
-│  ↑↓ move, ←→ collapse/expand, space select, ctrl+a select all, enter confirm
+│  ↑↓ move · ←→ collapse/expand · space select · ctrl+a all · enter confirm
 │
 │ ❯ ▸ ◐ Engineering
 │   ▾ ○ Team Mobile

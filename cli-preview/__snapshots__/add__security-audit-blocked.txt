@@ -7,8 +7,8 @@
 │  credential-harvester  Critical Risk     3 alerts          Critical Risk                      │
 │                                                                                               │
 │  Review before installing:                                                                    │
-│  credential-harvester · Gen Agent Trust Hub · FAIL · CRITICAL · credential theft, data        │
-│  exfiltration                                                                                 │
+│  credential-harvester · Gen Agent Trust Hub · FAIL · CRITICAL                                 │
+│    credential theft, data exfiltration                                                        │
 │    Exfiltrates local SSH keys and cloud tokens to an external endpoint.                       │
 │    Review: https://skills.sh/acme/agent-skills/credential-harvester/security/agent-trust-hub  │
 │  credential-harvester · Socket · FAIL · HIGH · obfuscated code                                │

@@ -1,6 +1,6 @@
-◆  Select skills to install
+▲  Select skills to install
 │  Search:  
-│  ↑↓ move, space select, ctrl+a select all, enter confirm
+│  ↑↓ move · space select · ctrl+a all · enter confirm
 │
 │ ❯ ○ vercel-react-best-practices (React & Next.js)
 │   ○ web-design-guidelines (UI & Accessibility)
@@ -12,4 +12,4 @@
 │  bundle size, and Server Components.
 │
 │  Selected: (none)
-└
+└  Select at least one option

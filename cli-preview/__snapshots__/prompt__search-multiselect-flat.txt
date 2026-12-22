@@ -1,6 +1,6 @@
 ◆  Select skills to install
 │  Search:  
-│  ↑↓ move, space select, ctrl+a select all, enter confirm
+│  ↑↓ move · space select · ctrl+a all · enter confirm
 │
 │   ◐ Select All (1/4)
 │   ────────────────────────────────────

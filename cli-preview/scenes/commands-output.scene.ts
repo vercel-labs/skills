@@ -134,6 +134,81 @@ export const commandOutputScenes: readonly PreviewScene[] = [
       }),
   },
   {
+    id: 'commands/list-many-agents',
+    group: 'commands',
+    title: 'skills list (Many Agents)',
+    description:
+      'Real `skills list` when skills are linked across 10+ universal and non-universal agents.',
+    columns: 100,
+    render: () =>
+      withIsolatedWorkspace(async ({ homeDir, projectDir }) => {
+        for (const homeDotDir of [
+          '.codex',
+          '.cursor',
+          '.claude',
+          '.gemini',
+          '.copilot',
+          '.windsurf',
+          '.roo',
+          '.trae',
+          '.continue',
+          '.kilocode',
+        ]) {
+          mkdirSync(join(homeDir, homeDotDir), { recursive: true });
+        }
+
+        const canonicalReact = join(projectDir, '.agents', 'skills', 'vercel-react-best-practices');
+        const canonicalDesign = join(projectDir, '.agents', 'skills', 'web-design-guidelines');
+        createSkill(canonicalReact, 'vercel-react-best-practices', 'React best practices');
+        createSkill(canonicalDesign, 'web-design-guidelines', 'Web design guidelines');
+
+        for (const agentDir of ['.claude', '.windsurf', '.roo', '.trae', '.continue']) {
+          const dir = join(projectDir, agentDir, 'skills');
+          mkdirSync(dir, { recursive: true });
+          for (const [skillName, canonical] of [
+            ['vercel-react-best-practices', canonicalReact],
+            ['web-design-guidelines', canonicalDesign],
+          ] as const) {
+            const target =
+              process.platform === 'win32' ? canonical : `../../.agents/skills/${skillName}`;
+            symlinkSync(
+              target,
+              join(dir, skillName),
+              process.platform === 'win32' ? 'junction' : 'dir'
+            );
+          }
+        }
+
+        const reactHash = await computeSkillFolderHash(canonicalReact);
+        await writeLocalLock(
+          {
+            version: 2,
+            skills: {
+              'vercel-react-best-practices': {
+                source: 'vercel-labs/agent-skills',
+                sourceType: 'github',
+                computedHash: reactHash,
+              },
+              'web-design-guidelines': {
+                source: 'vercel-labs/agent-skills',
+                sourceType: 'github',
+                computedHash: 'b'.repeat(64),
+              },
+            },
+          },
+          projectDir
+        );
+
+        const raw = await captureConsole(async () => {
+          await runList([], undefined);
+        });
+        return normalizeOutput(raw, [
+          [projectDir, '~/project'],
+          [homeDir, '~'],
+        ]);
+      }),
+  },
+  {
     id: 'commands/list-empty',
     group: 'commands',
     title: 'skills list (Empty)',

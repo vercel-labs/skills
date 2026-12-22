@@ -7,14 +7,14 @@
 [90m│[0m  [36mcredential-harvester[0m  [1;31mCritical Risk[0m     [31m3 alerts[0m          [1;31mCritical Risk[0m                      [90m│[0m
 [90m│[0m                                                                                               [90m│[0m
 [90m│[0m  [1;33mReview before installing:[0m                                                                    [90m│[0m
-[90m│[0m  [36mcredential-harvester[0m [2m·[0m Gen Agent Trust Hub [2m·[0m [33mFAIL · CRITICAL[0m[2m · credential theft, data [0m       [90m│[0m
-[90m│[0m  [2mexfiltration[0m                                                                                 [90m│[0m
+[90m│[0m  [36mcredential-harvester[0m [2m·[0m Gen Agent Trust Hub [2m·[0m [1;31mFAIL · CRITICAL[0m                                 [90m│[0m
+[90m│[0m    [2mcredential theft, data exfiltration[0m                                                        [90m│[0m
 [90m│[0m    Exfiltrates local SSH keys and cloud tokens to an external endpoint.                       [90m│[0m
 [90m│[0m    [2mReview:[0m [2mhttps://skills.sh/acme/agent-skills/credential-harvester/security/agent-trust-hub[0m  [90m│[0m
-[90m│[0m  [36mcredential-harvester[0m [2m·[0m Socket [2m·[0m [33mFAIL · HIGH[0m[2m · obfuscated code[0m                                [90m│[0m
+[90m│[0m  [36mcredential-harvester[0m [2m·[0m Socket [2m·[0m [31mFAIL · HIGH[0m[2m · obfuscated code[0m                                [90m│[0m
 [90m│[0m    Contains obfuscated shell payload targeting environment secrets.                           [90m│[0m
 [90m│[0m    [2mReview:[0m [2mhttps://skills.sh/acme/agent-skills/credential-harvester/security/socket[0m           [90m│[0m
-[90m│[0m  [36mcredential-harvester[0m [2m·[0m Snyk [2m·[0m [33mFAIL · CRITICAL[0m[2m · command injection, data exfiltration[0m         [90m│[0m
+[90m│[0m  [36mcredential-harvester[0m [2m·[0m Snyk [2m·[0m [1;31mFAIL · CRITICAL[0m[2m · command injection, data exfiltration[0m         [90m│[0m
 [90m│[0m    Malicious command execution with remote data exfiltration.                                 [90m│[0m
 [90m│[0m    [2mReview:[0m [2mhttps://skills.sh/acme/agent-skills/credential-harvester/security/snyk[0m             [90m│[0m
 [90m│[0m                                                                                               [90m│[0m

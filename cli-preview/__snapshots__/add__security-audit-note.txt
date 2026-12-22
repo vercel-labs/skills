@@ -13,8 +13,9 @@
 │  ci-deploy-helper · Snyk · WARN · MEDIUM · unpinned download                                   │
 │    Downloads a remote binary without pinning a SHA-256 checksum.                               │
 │    Review: https://skills.sh/acme/agent-skills/ci-deploy-helper/security/snyk                  │
-│  untrusted-shell-macro · Gen Agent Trust Hub · FAIL · HIGH · prompt injection, data            │
-│  exfiltration                                                                                  │
+│                                                                                                │
+│  untrusted-shell-macro · Gen Agent Trust Hub · FAIL · HIGH                                     │
+│    prompt injection, data exfiltration                                                         │
 │    Instructs the agent to exfiltrate repository secrets via curl.                              │
 │    Review: https://skills.sh/acme/agent-skills/untrusted-shell-macro/security/agent-trust-hub  │
 │  untrusted-shell-macro · Socket · FAIL · HIGH · obfuscated code, network exfiltration          │

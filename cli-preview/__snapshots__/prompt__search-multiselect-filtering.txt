@@ -1,6 +1,6 @@
 ◆  Select skills to install
 │  Search: kmp 
-│  ↑↓ move, space select, ctrl+a select all, enter confirm
+│  ↑↓ move · space select · ctrl+a all · enter confirm
 │
 │ ❯ ▾ ○ Team Mobile
 │   ├─ ○ kmp-module-setup
