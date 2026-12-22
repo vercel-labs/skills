@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
 import { parseSource } from '../../sources/parser.ts';
 import {
@@ -6,6 +7,7 @@ import {
   buildUpdateInstallSource,
   lockedSubpathForUpdate,
   matchesUpdateSource,
+  shellQuote,
   shouldUseFullDepthForUpdate,
 } from './source.ts';
 
@@ -113,5 +115,28 @@ describe('buildGitHubCompareUrl', () => {
     expect(buildGitHubCompareUrl(source, oldCommit, newCommit)).toBe(
       `https://github.com/example/skills/compare/${oldCommit}..${newCommit}`
     );
+  });
+
+  const pasted = [
+    'owner/repo',
+    'https://example.com/a.git#feature%2Fx',
+    "/tmp/my team's skills",
+    '$(echo pwned) `id` "x" & ; | * ~ !',
+    '~/skills',
+    '代码审查',
+  ];
+
+  it.skipIf(process.platform === 'win32')('quotes values that a POSIX shell reads back', () => {
+    const script = `printf '%s\\n' ${pasted.map((value) => shellQuote(value)).join(' ')}`;
+    expect(execFileSync('sh', ['-c', script], { encoding: 'utf-8' })).toBe(
+      `${pasted.join('\n')}\n`
+    );
+  });
+
+  it('quotes values for Windows shells and strips terminal escapes', () => {
+    expect(shellQuote('owner/repo', 'win32')).toBe('owner/repo');
+    expect(shellQuote('C:\\my skills', 'win32')).toBe('"C:\\my skills"');
+    expect(shellQuote("it's $(whoami)", 'win32')).toBe("'it''s $(whoami)'");
+    expect(shellQuote('\x1b[2Jalpha')).toBe('alpha');
   });
 });

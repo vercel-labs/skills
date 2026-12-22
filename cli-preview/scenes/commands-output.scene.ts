@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { runConfig } from '../../src/commands/config.ts';
 import { runFind } from '../../src/commands/find.ts';
 import { runList } from '../../src/commands/list.ts';
+import { printSkippedSkills } from '../../src/commands/update/update.ts';
 import { diagnostics, formatError, warn } from '../../src/diagnostics.ts';
 import { computeSkillFolderHash, writeLocalLock } from '../../src/lock/local.ts';
 import { BOLD, DIM, pc, RESET } from '../../src/ui/color.ts';
@@ -147,6 +148,26 @@ export const commandOutputScenes: readonly PreviewScene[] = [
         return normalizeOutput(raw, [
           [projectDir, '~/project'],
           [homeDir, '~'],
+        ]);
+      }),
+  },
+  {
+    id: 'commands/update-skipped',
+    group: 'commands',
+    title: 'skills update (Skipped skills)',
+    description: 'Reinstall commands for a copied, a linked, and a renamed skill from one source.',
+    columns: 100,
+    render: () =>
+      captureConsole(() => {
+        const skill = {
+          reason: 'Local path',
+          sourceUrl: '/work/team-skills',
+          sourceType: 'local',
+        };
+        printSkippedSkills([
+          { ...skill, name: 'testing', installMode: 'copy' },
+          { ...skill, name: 'review' },
+          { ...skill, name: 'team-docs', skillName: 'docs' },
         ]);
       }),
   },

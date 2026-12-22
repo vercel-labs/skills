@@ -1,0 +1,6 @@
+
+[38;5;102m3 skill(s) cannot be checked automatically:[0m
+  [38;5;145m•[0m testing, review, team-docs [38;5;102m(Local path)[0m
+    [38;5;102mTo update: [0m[38;5;145mnpx skills add /work/team-skills --skill testing --copy -g -y[0m
+    [38;5;102mTo update: [0m[38;5;145mnpx skills add /work/team-skills --skill review -g -y[0m
+    [38;5;102mTo update: [0m[38;5;145mnpx skills add /work/team-skills --skill docs --rename team-docs -g -y[0m

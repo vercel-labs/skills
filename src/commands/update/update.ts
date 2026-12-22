@@ -35,9 +35,11 @@ import {
   buildLocalUpdateSource,
   buildLocalCloneSource,
   buildGitHubCompareUrl,
+  buildReinstallCommands,
   matchesUpdateSource,
   shouldUseFullDepthForUpdate,
   lockedSubpathForUpdate,
+  type ReinstallSkill,
 } from './source.ts';
 import {
   cloneRepo,
@@ -735,8 +737,7 @@ export function matchesSkillFilter(name: string, filter?: string[]): boolean {
   return filter.some((pattern) => pattern.toLowerCase() === lower);
 }
 
-export interface SkippedSkill {
-  name: string;
+export interface SkippedSkill extends ReinstallSkill {
   reason: string;
   sourceUrl: string;
   sourceType: string;
@@ -768,7 +769,9 @@ export function printSkippedSkills(skipped: SkippedSkill[]): void {
   for (const [source, skills] of groupBy(skipped, getInstallSource)) {
     const names = skills.map((skill) => sanitizeMetadata(skill.name)).join(', ');
     console.log(`  ${TEXT}•${RESET} ${names} ${DIM}(${skills[0]!.reason})${RESET}`);
-    console.log(`    ${DIM}To update: ${TEXT}npx skills add ${source} -g -y${RESET}`);
+    for (const command of buildReinstallCommands(source, skills, true)) {
+      console.log(`    ${DIM}To update: ${TEXT}${command}${RESET}`);
+    }
   }
 }
 
@@ -2088,6 +2091,8 @@ async function updateScopeSkills(
         sourceUrl: globalEntry.sourceUrl,
         sourceType: entry.sourceType,
         ref: entry.ref,
+        skillName: entry.skillName,
+        installMode: entry.installMode,
       });
     } else if (!isGlobal && !entry.skillPath) {
       options.reportResult?.(name, 'skipped', 'Installed before skillPath tracking');
@@ -2508,7 +2513,12 @@ export function printLegacyProjectSkills(legacy: LegacyProjectSkill[]): void {
     const reinstall = buildLocalUpdateSource(skill.entry);
     console.log(`  ${TEXT}•${RESET} ${sanitizeMetadata(skill.name)}`);
     if (reinstall) {
-      console.log(`    ${DIM}To refresh: ${TEXT}npx skills add ${reinstall} -y${RESET}`);
+      const [command] = buildReinstallCommands(
+        reinstall,
+        [{ ...skill.entry, name: skill.name }],
+        false
+      );
+      console.log(`    ${DIM}To refresh: ${TEXT}${command}${RESET}`);
     } else {
       console.log(
         `    ${DIM}To refresh: reinstall using the original full Git URL; this lock entry only has an ambiguous shorthand.${RESET}`

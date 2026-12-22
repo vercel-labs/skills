@@ -1,3 +1,5 @@
+import { platform } from 'os';
+import { stripTerminalEscapes } from '../../skills/sanitize.ts';
 import { isCommitSha } from '../../sources/git.ts';
 import { GITHUB_FULL_NAME, parseSource } from '../../sources/parser.ts';
 
@@ -172,4 +174,42 @@ export function buildUpdateInstallSource(entry: UpdateSourceEntry): string | nul
 /** Build update source for project locks; returns `null` for ambiguous legacy Git/GitLab shorthand without host. */
 export function buildLocalUpdateSource(entry: LocalUpdateSourceEntry): string | null {
   return formatSourceWithPath(getLocalSource(entry), entry.skillPath, entry.ref);
+}
+
+export function shellQuote(value: string, os: NodeJS.Platform = platform()): string {
+  const text = stripTerminalEscapes(value);
+  if (/^[\w./:][\w./:@%+-]*$/.test(text)) return text;
+  if (os !== 'win32') return `'${text.replaceAll("'", `'\\''`)}'`;
+  // cmd only knows double quotes, but PowerShell expands `$` and backticks inside them.
+  return /["$`\u201c-\u201e]/.test(text)
+    ? `'${text.replace(/['\u2018-\u201b]/g, '$&$&')}'`
+    : `"${text}"`;
+}
+
+export interface ReinstallSkill {
+  name: string;
+  skillName?: string;
+  installMode?: 'copy';
+}
+
+export function buildReinstallCommands(
+  source: string,
+  skills: ReinstallSkill[],
+  isGlobal: boolean
+): string[] {
+  // `--rename` accepts a single skill, so each renamed skill gets its own command.
+  const groups = Map.groupBy(skills, (skill) => (skill.skillName ? skill : skill.installMode));
+  return [...groups.values()].map((group) => {
+    const { name, skillName, installMode } = group[0]!;
+    return [
+      'npx skills add',
+      shellQuote(source),
+      '--skill',
+      ...group.map((skill) => shellQuote(skill.skillName ?? skill.name)),
+      ...(skillName ? ['--rename', shellQuote(name)] : []),
+      ...(installMode === 'copy' ? ['--copy'] : []),
+      ...(isGlobal ? ['-g'] : []),
+      '-y',
+    ].join(' ');
+  });
 }
