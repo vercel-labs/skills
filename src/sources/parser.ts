@@ -307,15 +307,15 @@ function isLocalPath(input: string): boolean {
 }
 
 function looksLikeGitSource(input: string): boolean {
-  if (/^(?:github:|gitlab:|git@|(?:ssh|https?):\/\/.+\.git(?:$|[/?]))/i.test(input)) return true;
+  if (/^(?:github:|gitlab:|git@|ssh:\/\/|https?:\/\/.+\.git(?:$|[/?]))/i.test(input)) return true;
   if (/^https?:\/\//.test(input)) {
     const parsed = tryParseUrl(input);
     if (parsed) {
       const { pathname } = parsed;
-      if (isGitHubHost(parsed.host)) {
+      if (isGitHubHost(parsed.host) || parsed.hostname === 'www.github.com') {
         return /^\/[^/]+\/[^/]+(?:\.git)?(?:\/tree\/[^/]+(?:\/.*)?)?\/?$/.test(pathname);
       }
-      if (parsed.hostname === 'gitlab.com') {
+      if (parsed.hostname === 'gitlab.com' || parsed.hostname === 'www.gitlab.com') {
         return /^\/.+?\/[^/]+(?:\.git)?(?:\/-\/tree\/[^/]+(?:\/.*)?)?\/?$/.test(pathname);
       }
       if (/^\/.+?\/-\/tree\/[^/]+(?:\/.*)?$/.test(pathname) || matchMirroredRepoPath(pathname)) {
