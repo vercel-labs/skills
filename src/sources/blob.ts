@@ -13,7 +13,7 @@ import { httpConcurrency, mapConcurrent } from '../utils/concurrency.ts';
 import { DEFAULT_SKILL_CONTAINER_DEPTH } from '../utils/constants.ts';
 import { hashSkillFiles, isExcludedPath } from '../skills/hash.ts';
 import { SKILLS_SH_CONFIG_FILE, parseSkillsShPaths } from './skills-sh.ts';
-import { CONTAINER_SKIP_DIRS, isInternalSkill } from '../skills/discovery.ts';
+import { CONTAINER_SKIP_DIRS, FALLBACK_SKIP_DIRS, isInternalSkill } from '../skills/discovery.ts';
 
 export interface SkillSnapshotFile {
   path: string;
@@ -627,8 +627,11 @@ export function findSkillMdPaths(
   }
 
   if (found.size > 0) return [...found];
-  // Fallback: SKILL.md up to depth 5.
-  return filteredPaths.filter((path) => path.split('/').length <= 6);
+  // Match the on-disk fallback walk from the selected directory.
+  return filteredPaths.filter((path) => {
+    const parts = path.slice(subpathPrefix.length).split('/');
+    return parts.length <= 6 && !parts.some((part) => FALLBACK_SKIP_DIRS.has(part));
+  });
 }
 
 async function fetchRawContent(
