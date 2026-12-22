@@ -15,12 +15,20 @@ export function runInit(args: string[], parsed = parseInitOptions(args)): void {
   const name = parsed.name ?? '';
   const skillDir = resolve(cwd, name);
   const skillName = basename(skillDir);
-  const skillFile = join(skillDir, 'SKILL.md');
-  const displayPath = relative(cwd, skillFile).split(sep).join('/');
 
-  if (isAbsolute(name) && (displayPath.startsWith('../') || isAbsolute(displayPath))) {
-    throw diagnostics.SKILLS_UNSAFE_SKILL_NAME();
+  if (!skillName) {
+    throw diagnostics.SKILLS_INVALID_OPTION_VALUE({
+      option: 'name',
+      expected: 'a directory path with a skill name',
+    });
   }
+
+  const skillFile = join(skillDir, 'SKILL.md');
+  const relativeFile = relative(cwd, skillFile);
+  const isInsideCwd =
+    relativeFile !== '..' && !relativeFile.startsWith(`..${sep}`) && !isAbsolute(relativeFile);
+  const displayPath = isInsideCwd ? relativeFile.split(sep).join('/') : skillFile;
+  const exampleUrlPath = isInsideCwd ? displayPath : `${skillName}/SKILL.md`;
 
   if (existsSync(skillFile)) {
     console.log(`${TEXT}Skill already exists at ${DIM}${displayPath}${RESET}`);
@@ -65,7 +73,7 @@ ${DIM}Next steps:${RESET}
 
 ${DIM}Publishing:${RESET}
   ${DIM}GitHub:${RESET}  Push to a repo, then ${TEXT}npx skills add <owner>/<repo>${RESET}
-  ${DIM}URL:${RESET}     Host the file, then ${TEXT}npx skills add https://example.com/${displayPath}${RESET}
+  ${DIM}URL:${RESET}     Host the file, then ${TEXT}npx skills add https://example.com/${exampleUrlPath}${RESET}
 
 Browse existing skills for inspiration at ${TEXT}https://skills.sh/${RESET}
 `

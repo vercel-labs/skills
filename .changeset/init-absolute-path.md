@@ -2,4 +2,4 @@
 'skills': patch
 ---
 
-Honor absolute paths inside the working directory in `skills init` and reject absolute destinations outside it.
+Resolve absolute target paths in `skills init` instead of appending them to the working directory.

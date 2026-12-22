@@ -4,7 +4,6 @@ import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { runConfig } from '../../src/commands/config.ts';
 import { runFind } from '../../src/commands/find.ts';
-import { runInit } from '../../src/commands/init.ts';
 import { runList } from '../../src/commands/list.ts';
 import { diagnostics, formatError, warn } from '../../src/diagnostics.ts';
 import { computeSkillFolderHash, writeLocalLock } from '../../src/lock/local.ts';
@@ -23,14 +22,6 @@ function createSkill(dir: string, name: string, description: string): void {
 }
 
 export const commandOutputScenes: readonly PreviewScene[] = [
-  {
-    id: 'commands/init-absolute-path',
-    group: 'commands',
-    title: 'skills init (Absolute Path)',
-    description: 'Initialize a skill using the full path to a directory inside the project.',
-    render: () =>
-      withIsolatedWorkspace(() => captureConsole(() => runInit([join(process.cwd(), 'my-skill')]))),
-  },
   {
     id: 'commands/find-ninth-result',
     group: 'commands',
