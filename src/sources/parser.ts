@@ -475,12 +475,10 @@ export function parseSource(
     if (enterprise) return enterprise;
   }
 
-  const sshTreeMatch = input.match(
-    /^git@([^:]+):([^/]+)\/([^/]+?)(?:\.git)?\/tree\/([^/]+(?:\/.+)?)$/
-  );
+  const sshTreeMatch = input.match(/^git@([^:]+):([^/]+)\/([^/]+?)(?:\.git)?\/tree\/([^/].*)$/);
   if (sshTreeMatch && isGitHubHost(sshTreeMatch[1]!)) {
     const [, host, owner, repo, treePath] = sshTreeMatch;
-    const { ref, subpath } = treeRefAndSubpath(treePath!.split('/'));
+    const { ref, subpath } = treeRefAndSubpath(treePath!.split('/').filter(Boolean));
     return buildParsedSource(
       'git',
       `git@${host}:${owner}/${repo}.git`,
