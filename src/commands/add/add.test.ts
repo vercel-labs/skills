@@ -17,6 +17,8 @@ function countPathLinesForSkill(text: string, skillName: string): number {
   ).length;
 }
 
+const unixOnly = it.skipIf(process.platform === 'win32');
+
 const noDetectedAgentEnv = {
   AI_AGENT: '',
   ANTIGRAVITY_AGENT: '',
@@ -1596,5 +1598,61 @@ describe('runAdd missing-ref hints', () => {
         '%2Flogin'
       );
     }
+  });
+
+
+  it('honors duplicates: error from skills.config.yaml without installing', () => {
+    const sourceDir = join(testDir, 'dup-source');
+    const projectDir = join(testDir, 'dup-project');
+    for (const folder of ['first', 'second']) {
+      const dir = join(sourceDir, 'skills', folder);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, 'SKILL.md'), "---\nname: 'twin'\ndescription: Test\n---\n");
+    }
+    mkdirSync(projectDir, { recursive: true });
+    writeFileSync(join(projectDir, 'skills.config.yaml'), 'duplicates: error\n');
+
+    const rejected = runCli(
+      ['add', sourceDir, '--skill', '*', '-a', 'universal', '-y'],
+      projectDir
+    );
+    expect(rejected.exitCode).toBe(1);
+    expect(stripAnsi(rejected.stdout + rejected.stderr)).toContain(
+      'Several folders declare the same skill name'
+    );
+    expect(stripAnsi(rejected.stdout + rejected.stderr)).toContain('twin:');
+    expect(existsSync(join(projectDir, '.agents/skills/twin'))).toBe(false);
+    expect(existsSync(join(projectDir, 'skills-lock.json'))).toBe(false);
+
+    writeFileSync(join(projectDir, 'skills.config.yaml'), 'duplicates: first\n');
+    const allowed = runCli(
+      ['add', sourceDir, '--skill', '*', '-a', 'universal', '-y'],
+      projectDir
+    );
+    expect(allowed.exitCode).toBe(0);
+    expect(existsSync(join(projectDir, '.agents/skills/twin/SKILL.md'))).toBe(true);
+  });
+
+  unixOnly('honors symlinks: reject from skills.config.yaml without installing', () => {
+    const sourceDir = join(testDir, 'symlink-source');
+    const projectDir = join(testDir, 'symlink-project');
+    const skillDir = join(sourceDir, 'skills', 'alpha');
+    mkdirSync(skillDir, { recursive: true });
+    writeFileSync(join(skillDir, 'SKILL.md'), '---\nname: alpha\ndescription: Test\n---\n');
+    writeFileSync(join(skillDir, 'notes.md'), 'notes');
+    execFileSync('ln', ['-s', 'notes.md', join(skillDir, 'link.md')]);
+    mkdirSync(projectDir, { recursive: true });
+    writeFileSync(join(projectDir, 'skills.config.yaml'), 'symlinks: reject\n');
+
+    const rejected = runCli(
+      ['add', sourceDir, '--skill', 'alpha', '-a', 'universal', '-y'],
+      projectDir
+    );
+    expect(rejected.exitCode).toBe(1);
+    const output = stripAnsi(rejected.stdout + rejected.stderr);
+    expect(output).toContain('Skills contain symlinks');
+    expect(output).toContain('alpha: link.md');
+    expect(existsSync(join(projectDir, '.agents/skills/alpha'))).toBe(false);
+    expect(existsSync(join(projectDir, 'skills-lock.json'))).toBe(false);
   });
 });

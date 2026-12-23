@@ -15,6 +15,8 @@ import {
 import { pc } from '../../ui/color.ts';
 import { kebabToTitle } from '../../ui/format.ts';
 import { existsSync } from 'fs';
+import { lstat, readdir } from 'fs/promises';
+import { join } from 'path';
 import {
   getOwnerRepo,
   hasGitHubRootFragmentRef,
@@ -117,6 +119,60 @@ function selectAddSkills(
     selected: requested.length > 0 ? available.filter((skill) => included.has(skill)) : available,
     skipped,
   };
+}
+
+async function findSymlinksInSkill(
+  resolved: pipeline.ResolvedSkills,
+  skill: Skill
+): Promise<string[]> {
+  const repoPath = (skill as Skill & { repoPath?: string }).repoPath;
+  if (resolved.blobResult && typeof repoPath === 'string') {
+    const dir = repoPath.includes('/') ? repoPath.slice(0, repoPath.lastIndexOf('/')) : '';
+    const prefix = dir ? `${dir}/` : '';
+    return resolved.blobResult.tree.tree
+      .filter((entry) => entry.mode === '120000' && entry.path.startsWith(prefix))
+      .map((entry) => entry.path.slice(prefix.length));
+  }
+  if (!skill.path) return [];
+  const stat = await lstat(skill.path).catch(() => null);
+  if (!stat) return [];
+  if (stat.isSymbolicLink()) return ['.'];
+  const links: string[] = [];
+  const walk = async (dir: string, relPrefix: string): Promise<void> => {
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      const relPath = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
+      if (entry.isSymbolicLink()) {
+        links.push(relPath);
+      } else if (entry.isDirectory() && entry.name !== '.git') {
+        await walk(join(dir, entry.name), relPath);
+      }
+    }
+  };
+  await walk(skill.path, '');
+  return links;
+}
+
+function duplicateSkillDescriptions(
+  resolved: pipeline.ResolvedSkills,
+  discovered: Skill[],
+  selected: Skill[]
+): string[] {
+  const selectedNames = new Set(selected.map(getSkillDisplayName));
+  const byName = new Map<string, Skill[]>();
+  for (const skill of discovered) {
+    const name = getSkillDisplayName(skill);
+    const list = byName.get(name) ?? [];
+    list.push(skill);
+    byName.set(name, list);
+  }
+  return [...byName.entries()]
+    .filter(([name, skills]) => selectedNames.has(name) && skills.length > 1)
+    .map(([name, skills]) => {
+      const paths = skills.map(
+        (skill) => pipeline.getSkillSourcePath(resolved, skill) ?? skill.path ?? '?'
+      );
+      return `${name}: ${paths.join(', ')}`;
+    });
 }
 
 export async function runAdd(args: string[], inputOptions: AddOptions = {}): Promise<void> {
@@ -355,6 +411,7 @@ export async function runAdd(args: string[], inputOptions: AddOptions = {}): Pro
         requestedSkills: options.skill,
         cliSkillPatterns: true,
         reportRateLimit: true,
+        includeDuplicateNames: config?.duplicates === 'error' || undefined,
         selectBlobSkills: options.exclude?.length
           ? (candidates) => {
               snapshotSelection = select(candidates);
@@ -492,6 +549,25 @@ export async function runAdd(args: string[], inputOptions: AddOptions = {}): Pro
       });
       if (targets.isCancelled(picked)) await cancelAndExit();
       selectedSkills = picked as Skill[];
+    }
+
+    if (config?.duplicates === 'error') {
+      const duplicates = duplicateSkillDescriptions(resolved, discoveredSkills, selectedSkills);
+      if (duplicates.length > 0) {
+        await failAndExit(diagnostics.SKILLS_DUPLICATE_SKILL_NAME({ skills: duplicates }));
+      }
+    }
+
+    if (config?.symlinks === 'reject') {
+      const foundLinks: string[] = [];
+      for (const skill of selectedSkills) {
+        for (const linkPath of await findSymlinksInSkill(resolved, skill)) {
+          foundLinks.push(`${getSkillDisplayName(skill)}: ${linkPath}`);
+        }
+      }
+      if (foundLinks.length > 0) {
+        await failAndExit(diagnostics.SKILLS_SKILL_CONTAINS_SYMLINKS({ links: foundLinks }));
+      }
     }
 
     // Run security audit only for confirmed-public GitHub repos, using upstream skill names (never local --rename aliases).
