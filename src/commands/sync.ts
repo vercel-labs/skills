@@ -6,7 +6,13 @@ import { isDeepStrictEqual } from 'node:util';
 import { glob, lstat, readdir, readFile, readlink, realpath, rm } from 'fs/promises';
 import { basename, dirname, join, normalize, posix, relative, resolve, sep } from 'path';
 import { formatList, shortenPath } from '../ui/format.ts';
-import { hasSkillMd, parseSkillMd } from '../skills/discovery.ts';
+import {
+  filterSkills,
+  hasSkillMd,
+  isInternalSkill,
+  parseSkillMd,
+  shouldInstallInternalSkills,
+} from '../skills/discovery.ts';
 import {
   installSkillForAgent,
   getAgentBaseDir,
@@ -300,8 +306,10 @@ function filterRemoteRequests(
 }
 
 function isFromRequest(entry: LocalSkillLockEntry, request: FieldRemoteRequest): boolean {
+  const subpath = request.parsed.subpath?.replace(/\/+$/, '');
   return (
     entry.via !== undefined &&
+    (!subpath || !entry.skillPath || entry.skillPath.startsWith(subpath + '/')) &&
     entry.source === pipeline.getProjectLockSource(request.parsed) &&
     entry.ref === request.parsed.ref
   );
@@ -423,12 +431,13 @@ async function discoverNodeModuleSkills(
   remote: FieldRemoteRequest[];
   warnings: Diagnostic[];
   errors: Diagnostic[];
-  /** A manifest could not be read, so the skills found are not the full set. */
+  /** An unreadable manifest or missing contributor package can hide transitive skills. */
   incomplete: boolean;
 }> {
   const warnings: Diagnostic[] = [];
   const errors: Diagnostic[] = [];
   const invalidManifests = new Map<string, Diagnostic>();
+  let missingDevPackage = false;
   const remoteByKey = new Map<string, FieldRemoteRequest>();
 
   const rootManifest = await readRootPackageJson(cwd);
@@ -498,17 +507,32 @@ async function discoverNodeModuleSkills(
       declarer.name === '.'
         ? rootPkg
         : await readPackageJsonOrRecord(declarer.dir, invalidManifests);
-    const field = pkg?.skills;
-    if (field === undefined) continue;
-    if (!Array.isArray(field)) {
-      if (problems === errors) errors.push(diagnostics.SKILLS_PACKAGE_SKILLS_NOT_ARRAY());
-      continue;
+
+    const fields =
+      declarer.dir === cwd ? (['skills', 'devSkills'] as const) : (['skills'] as const);
+
+    const remote: RemoteSkillsRequest[] = [];
+    const npm: Array<{ package: string; skills: string[]; optional: boolean }> = [];
+
+    for (const field of fields) {
+      const entries = pkg?.[field];
+
+      if (entries === undefined) continue;
+
+      if (!Array.isArray(entries)) {
+        if (field === 'devSkills') errors.push(diagnostics.SKILLS_PACKAGE_DEV_SKILLS_NOT_ARRAY());
+        else if (problems === errors) errors.push(diagnostics.SKILLS_PACKAGE_SKILLS_NOT_ARRAY());
+        continue;
+      }
+
+      const requests = parseSkillsField(entries, declarer.name, field);
+      problems.push(...requests.errors);
+
+      remote.push(...requests.remote);
+      for (const request of requests.npm) npm.push({ ...request, optional: field === 'devSkills' });
     }
 
-    const parsed = parseSkillsField(field, declarer.name);
-    problems.push(...parsed.errors);
-
-    for (const request of parsed.remote) {
+    for (const request of remote) {
       const { url, ref, subpath } = request.parsed;
       const key = JSON.stringify([url, ref, subpath, request.skills]);
       const existing = remoteByKey.get(key);
@@ -519,10 +543,11 @@ async function discoverNodeModuleSkills(
       }
     }
 
-    for (const request of parsed.npm) {
+    for (const request of npm) {
       const targetDir = findInstalledPackage(realDir, request.package);
       if (!targetDir) {
-        problems.push(
+        if (request.optional) missingDevPackage = true;
+        (request.optional ? warnings : problems).push(
           diagnostics.SKILLS_PACKAGE_SKILLS_UNRESOLVED_NPM({
             declarer: declarer.name,
             pkg: request.package,
@@ -553,7 +578,7 @@ async function discoverNodeModuleSkills(
     remote: [...remoteByKey.values()],
     warnings,
     errors,
-    incomplete: invalidManifests.size > 0,
+    incomplete: invalidManifests.size > 0 || missingDevPackage,
   };
 }
 
@@ -841,36 +866,69 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
     if (frozen && failOnFrozenLock(staleReasons)) return;
   }
 
-  const remoteRequests = (options.remote === false ? [] : filteredRemote).flatMap((request) => {
+  const refsBySource = new Map<string, Set<string | undefined>>();
+  for (const request of filteredRemote) {
+    const source = pipeline.getProjectLockSource(request.parsed);
+    const refs = refsBySource.get(source) ?? new Set<string | undefined>();
+    refs.add(request.parsed.ref);
+    refsBySource.set(source, refs);
+  }
+
+  // A filtered lock can contain only part of a pack. Compare the full selection across refs.
+  const needsFullSelection = (request: FieldRemoteRequest) =>
+    !request.skills.length &&
+    refsBySource.get(pipeline.getProjectLockSource(request.parsed))!.size > 1;
+
+  const isCached = (name: string) => existsSync(join(canonicalPathFor(name), 'SKILL.md'));
+
+  /** Skills a partly cached request still needs, or undefined when none of it is cached. */
+  const missingSkills = (request: FieldRemoteRequest): string[] | undefined => {
     const matching = Object.entries(localLock.skills).filter(
       ([name, entry]) =>
         requestsLockedSkill(request, name, entry) && remoteAllowsSkill(request, name, options)
     );
-    const byCache = Map.groupBy(matching, ([name]) =>
-      existsSync(join(canonicalPathFor(name), 'SKILL.md'))
-    );
+    const byCache = Map.groupBy(matching, ([name]) => isCached(name));
     const installed = byCache.get(true);
-    if (!installed) return [request];
+    if (!installed) return undefined;
 
-    // A whole-repo declaration can be partially cached. Fetch just the missing skills.
-    const missing = request.skills.length
+    return request.skills.length
       ? request.skills.filter(
           (selector) =>
             !installed.some(([name, entry]) => selectsLockedSkill(selector, name, entry))
         )
       : (byCache.get(false) ?? []).map(([name, entry]) => entry.skillName ?? name);
-    return missing.length ? [{ ...request, skills: missing }] : [];
-  });
+  };
+
+  const remoteRequests = (options.remote === false ? [] : filteredRemote).flatMap(
+    (request): Array<{ request: FieldRemoteRequest; missing?: string[] }> => {
+      const missing = missingSkills(request);
+      if (!missing || needsFullSelection(request)) return [{ request, missing }];
+      // A whole-repo declaration can be partially cached. Fetch just the missing skills.
+      return missing.length ? [{ request: { ...request, skills: missing } }] : [];
+    }
+  );
+
+  const selectedRefs = new Map<string, string | undefined>();
+  const conflicts = new Set<string>();
+  const checkRef = (request: FieldRemoteRequest, name: string) => {
+    const source = pipeline.getProjectLockSource(request.parsed);
+    const key = JSON.stringify([source, sanitizeName(name)]);
+    if (selectedRefs.has(key) && selectedRefs.get(key) !== request.parsed.ref)
+      conflicts.add(source);
+    selectedRefs.set(key, request.parsed.ref);
+  };
 
   const cachedRemoteSkills: Array<{ skill: Skill; source: string }> = [];
   if (options.remote !== false) {
     const shippedNames = new Set(discoveredSkills.map((skill) => sanitizeName(skill.name)));
     for (const [name, entry] of Object.entries(localLock.skills)) {
-      const matchesCachedRemote = filteredRemote.some(
+      const cachedRequest = filteredRemote.find(
         (request) =>
           requestsLockedSkill(request, name, entry) && remoteAllowsSkill(request, name, options)
       );
-      if (shippedNames.has(sanitizeName(name)) || !matchesCachedRemote) continue;
+      if (!cachedRequest || !isCached(name)) continue;
+      checkRef(cachedRequest, entry.skillName ?? name);
+      if (shippedNames.has(sanitizeName(name))) continue;
       const skill = await parseSkillMd(join(canonicalPathFor(name), 'SKILL.md'));
       if (skill) cachedRemoteSkills.push({ skill, source: entry.source });
     }
@@ -1045,7 +1103,7 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
       `  ${pc.dim(arrow)}`
     );
   }
-  for (const request of remoteRequests) {
+  for (const { request } of remoteRequests) {
     summaryLines.push(
       `${pc.cyan(pipeline.getProjectLockSource(request.parsed))} ${pc.dim(`← ${request.via} (remote)`)}`
     );
@@ -1108,6 +1166,78 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
       p.cancel('Sync cancelled');
       return;
     }
+  }
+
+  const remoteFetches = remoteRequests.flatMap(({ request, missing }) => {
+    const lockEntries = frozen
+      ? Object.entries(localLock.skills).filter(([name, entry]) =>
+          requestsLockedSkill(request, name, entry)
+        )
+      : [];
+    const allLocked =
+      lockEntries.length > 0 &&
+      request.skills.every((selector) =>
+        lockEntries.some(([name, entry]) => selectsLockedSkill(selector, name, entry))
+      );
+    const toFetchList = allLocked
+      ? [...Map.groupBy(lockEntries, ([, entry]) => entry.commit)].map(([commit, entries]) => ({
+          ...request,
+          parsed: { ...request.parsed, ref: commit ?? request.parsed.ref },
+          skills: entries.map(([name, entry]) => entry.skillName ?? name),
+        }))
+      : [request];
+    return toFetchList.map((toFetch) => {
+      const skills =
+        missing && toFetch.skills.length
+          ? toFetch.skills.filter((name) => missing.includes(name))
+          : (missing ?? toFetch.skills);
+      return { request, toFetch, skills, cached: missing !== undefined && !skills.length };
+    });
+  });
+
+  const fetchedRemoteSources = await pipeline.fetchSources(
+    remoteFetches.map(({ toFetch }) => toFetch)
+  );
+
+  const wholePacks = new Map<FieldRemoteRequest, Set<string>>();
+  let failedRefCheck = false;
+  for (const [index, { request, toFetch }] of remoteFetches.entries()) {
+    const fetched = fetchedRemoteSources[index]!;
+    const source = pipeline.getProjectLockSource(request.parsed);
+    if (refsBySource.get(source)!.size < 2) continue;
+    if (!fetched.resolved) {
+      p.log.error(`Failed to check refs for ${pc.cyan(source)}: ${fetched.error}`);
+      failedRefCheck = true;
+      continue;
+    }
+    const skills = fetched.resolved.skills;
+    for (const skill of filterSkills(skills, toFetch.skills)) {
+      const name = sanitizeName(skill.name);
+      if (remoteAllowsSkill(request, name, options)) checkRef(request, name);
+    }
+    if (!needsFullSelection(request)) continue;
+
+    // A frozen pack can span commits. Only names common to every snapshot
+    // belong to the whole pack in addition to the explicitly locked names.
+    const names = new Set(
+      skills
+        .filter((skill) => !isInternalSkill(skill.metadata) || shouldInstallInternalSkills())
+        .map((skill) => sanitizeName(skill.name))
+    );
+    const previous = wholePacks.get(request);
+    wholePacks.set(request, previous ? previous.intersection(names) : names);
+  }
+  for (const [request, names] of wholePacks) {
+    for (const name of names) {
+      if (remoteAllowsSkill(request, name, options)) checkRef(request, name);
+    }
+  }
+  if (failedRefCheck || conflicts.size) {
+    await Promise.all(fetchedRemoteSources.map(pipeline.releaseSource));
+    for (const source of conflicts)
+      p.log.error(formatError(diagnostics.SKILLS_PACKAGE_SKILLS_REF_CONFLICT({ source })));
+    process.exitCode = 1;
+    return;
   }
 
   const { skipped: skippedStale } = await processStaleSkills(cwd, staleSkills, localLock, true);
@@ -1329,33 +1459,13 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
   }
 
   const claimedSkillNames = new Set(discoveredSkills.map((skill) => sanitizeName(skill.name)));
-  const remoteFetches = remoteRequests.flatMap((request) => {
-    const lockEntries = frozen
-      ? Object.entries(localLock.skills).filter(([name, entry]) =>
-          requestsLockedSkill(request, name, entry)
-        )
-      : [];
-    const allLocked =
-      lockEntries.length > 0 &&
-      request.skills.every((selector) =>
-        lockEntries.some(([name, entry]) => selectsLockedSkill(selector, name, entry))
-      );
-    const toFetchList = allLocked
-      ? [...Map.groupBy(lockEntries, ([, entry]) => entry.commit)].map(([commit, entries]) => ({
-          ...request,
-          parsed: { ...request.parsed, ref: commit ?? request.parsed.ref },
-          skills: entries.map(([name, entry]) => entry.skillName ?? name),
-        }))
-      : [request];
-    return toFetchList.map((toFetch) => ({ request, toFetch }));
-  });
-
-  const fetchedRemoteSources = await pipeline.fetchSources(
-    remoteFetches.map(({ toFetch }) => toFetch)
-  );
   const remoteInstalledNames: string[] = [];
 
-  for (const [index, { request, toFetch }] of remoteFetches.entries()) {
+  for (const [index, { request, skills, cached }] of remoteFetches.entries()) {
+    if (cached) {
+      await pipeline.releaseSource(fetchedRemoteSources[index]!);
+      continue;
+    }
     const label = pipeline.getProjectLockSource(request.parsed);
     const select = async (skills: Skill[]): Promise<Skill[]> => {
       const selected: Skill[] = [];
@@ -1395,7 +1505,7 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
     };
 
     const outcome = await pipeline.installFromSource(fetchedRemoteSources[index]!, {
-      skills: toFetch.skills,
+      skills,
       agents: targetAgents,
       resolveVia: () => request.via,
       ...(useCopyMode && { installMode: 'copy' as const }),

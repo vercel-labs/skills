@@ -104,7 +104,7 @@ Sync Options:
   --no-frozen-lockfile   Allow skills-lock.json to change in CI
   --gitignore [mode]     Manage .gitignore for synced skills: auto, always, never (default: auto)
   --no-gitignore         Do not modify .gitignore
-  -r, --recursive        Also sync the dependencies of each workspace package
+  -r, --recursive        Also sync workspace dependencies (root devSkills only)
   --include <patterns>   Only sync matching packages (<pkg>) or skills (<pkg>#<skill>)
   --exclude <patterns>   Skip matching packages (<pkg>) or skills (<pkg>#<skill>)
 
