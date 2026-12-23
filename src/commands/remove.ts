@@ -260,22 +260,21 @@ async function runRemove(
       ? resolveSkillsToRemove(requestedSkills, installedSkills, lockKeys, sourceByKey)
       : [];
 
-  if (json && !options.all) {
-    for (const name of skillNames) {
-      if (resolveSkillsToRemove([name], installedSkills, lockKeys, sourceByKey).length > 0)
-        continue;
-      json.push({
-        name,
-        status: 'not_found',
-        ...jsonError(diagnostics.SKILLS_NO_MATCHING_SKILLS({ requested: [name], available: [] })),
-      });
-    }
+  const missingSkills = namedSkills.filter(
+    (name) => resolveSkillsToRemove([name], installedSkills, lockKeys, sourceByKey).length === 0
+  );
+  for (const name of missingSkills) {
+    json?.push({
+      name,
+      status: 'not_found',
+      ...jsonError(diagnostics.SKILLS_NO_MATCHING_SKILLS({ requested: [name], available: [] })),
+    });
   }
 
   if (
     installedSkills.length === 0 &&
     resolvedRequestedSkills.length === 0 &&
-    !(options.quiet && namedSkills.length > 0)
+    namedSkills.length === 0
   ) {
     p.outro(pc.yellow('No skills found to remove.'));
     return;
@@ -313,12 +312,15 @@ async function runRemove(
       }
     }
   } else if (skillNames.length > 0) {
-    if (selectedSkills.length === 0) {
+    if (missingSkills.length > 0) {
+      process.exitCode = 1;
       p.log.error(
-        formatError(diagnostics.SKILLS_NO_MATCHING_SKILLS({ requested: skillNames, available: [] }))
+        formatError(
+          diagnostics.SKILLS_NO_MATCHING_SKILLS({ requested: missingSkills, available: [] })
+        )
       );
-      return;
     }
+    if (selectedSkills.length === 0) return;
   } else {
     const selected = await p.multiselect({
       message: `Select skills to remove ${pc.dim('(space to toggle)')}`,
