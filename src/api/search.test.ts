@@ -75,4 +75,66 @@ describe('searchSkills', () => {
       server.close();
     }
   });
+
+  it('keeps exact and completed fallback results when another fallback times out', async () => {
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    const deadline = vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => timeout(200));
+    const seen: string[] = [];
+    const server = createServer((request, response) => {
+      const term = new URL(request.url!, 'http://localhost').searchParams.get('q')!;
+      seen.push(term);
+      const name = term === 'alpha beta' ? 'exact' : term === 'beta' ? 'partial' : 'late';
+      const body = JSON.stringify({
+        skills: [{ id: `owner/repo/${name}`, name, source: 'owner/repo', installs: 1 }],
+      });
+      if (name === 'late') {
+        const timer = setTimeout(() => response.end(body), 900);
+        response.once('close', () => clearTimeout(timer));
+      } else {
+        response.end(body);
+      }
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    vi.stubEnv('SKILLS_API_URL', `http://127.0.0.1:${(server.address() as AddressInfo).port}`);
+
+    try {
+      const { skills } = await searchSkills('alpha beta');
+      expect(skills.map(({ name, match }) => [name, match])).toEqual([
+        ['exact', 'exact'],
+        ['partial', 'partial'],
+      ]);
+      expect(seen.sort()).toEqual(['alpha', 'alpha beta', 'beta']);
+      expect(deadline).toHaveBeenCalledTimes(3);
+      expect(deadline).toHaveBeenNthCalledWith(1, 10_000);
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it('preserves caller cancellation while fallback requests are in flight', async () => {
+    vi.spyOn(AbortSignal, 'timeout').mockReturnValue(new AbortController().signal);
+    const controller = new AbortController();
+    const reason = new Error('Cancel fallback requests');
+    const seen: string[] = [];
+    const server = createServer((request, response) => {
+      const term = new URL(request.url!, 'http://localhost').searchParams.get('q')!;
+      seen.push(term);
+      if (term === 'alpha beta') {
+        response.end(JSON.stringify({ skills: [] }));
+      } else if (seen.length === 3) {
+        controller.abort(reason);
+      }
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    vi.stubEnv('SKILLS_API_URL', `http://127.0.0.1:${(server.address() as AddressInfo).port}`);
+
+    try {
+      await expect(searchSkills('alpha beta', { signal: controller.signal })).rejects.toBe(reason);
+      expect(seen.sort()).toEqual(['alpha', 'alpha beta', 'beta']);
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
 });
