@@ -240,6 +240,7 @@ export declare const diagnostics: Omit<import("nostics").Diagnostics<{
   readonly SKILLS_VERIFICATION_UNSUPPORTED: {
     readonly why: (p: {
       commit: string;
+      implicitVerification?: boolean;
     }) => string;
     readonly fix: "Use a GitHub source or configure GH_HOST for GitHub Enterprise.";
   };
@@ -252,6 +253,7 @@ export declare const diagnostics: Omit<import("nostics").Diagnostics<{
   readonly SKILLS_COMMIT_UNVERIFIED: {
     readonly why: (p: {
       commit: string;
+      implicitVerification?: boolean;
     }) => string;
     readonly fix: "Pin a GitHub-verified commit or check your policy with `skills config get git.verifiedOnly`.";
   };

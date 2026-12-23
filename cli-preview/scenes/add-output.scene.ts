@@ -451,7 +451,14 @@ export const addOutputScenes: readonly PreviewScene[] = [
     columns: 100,
     render: () =>
       captureConsole(() => {
-        p.log.error(formatError(diagnostics.SKILLS_COMMIT_UNVERIFIED({ commit: 'abc123456789' })));
+        p.log.error(
+          formatError(
+            diagnostics.SKILLS_COMMIT_UNVERIFIED({
+              commit: 'abc123456789',
+              implicitVerification: true,
+            })
+          )
+        );
       }),
   },
   {

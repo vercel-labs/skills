@@ -54,14 +54,16 @@ describe('Git commit policy', () => {
   it('requires a signature even without an age when requested', async () => {
     expect(commitPolicy({ minimumAge: 0 })).toBeUndefined();
     respond(false, null);
-    await expect(check({ verifiedOnly: true })).rejects.toThrow(/signature/);
+    await expect(check({ verifiedOnly: true })).rejects.toMatchObject({
+      message: `GitHub has not verified the signature on ${sha.slice(0, 12)}.`,
+    });
     respond(true, null);
     await check({ verifiedOnly: true });
   });
 
   it('never falls back to the committer date when verification is required', async () => {
     respond(false, null);
-    await expect(check()).rejects.toThrow(/signature/);
+    await expect(check()).rejects.toThrow(/git.minimumAge enables git.verifiedOnly/);
     respond(true, null);
     await expect(check()).rejects.toThrow(/verification data/);
     respond(true, cutoff, 'b'.repeat(40));

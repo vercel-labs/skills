@@ -19,6 +19,7 @@ import {
   DEFAULT_CONFIG_VALUES,
   GIT_SUBKEYS,
   normalizeAuditFields,
+  requiresVerifiedCommit,
   validateRawConfig,
   type ConfigLayer,
 } from './schema.ts';
@@ -386,7 +387,7 @@ export function getEffectiveConfigValue(config: SkillsConfig, key: string): unkn
     case 'git.minimumAge':
       return config.git?.minimumAge ?? 0;
     case 'git.verifiedOnly':
-      return config.git?.verifiedOnly ?? (config.git?.minimumAge ?? 0) > 0;
+      return requiresVerifiedCommit(config.git);
     case 'git.submodules':
       return config.git?.submodules ?? DEFAULT_CONFIG_VALUES.git.submodules;
     case 'agents.include':

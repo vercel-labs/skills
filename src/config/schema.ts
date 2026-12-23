@@ -18,6 +18,11 @@ export type ConfigLayer = 'local' | 'global' | 'file';
 
 export const GLOBAL_ONLY_KEYS = new Set<string>(['scope', 'telemetry', 'audit', 'git']);
 
+/** A positive minimum age requires verification unless explicitly disabled. */
+export function requiresVerifiedCommit(git?: GitConfig): boolean {
+  return git?.verifiedOnly ?? (git?.minimumAge ?? 0) > 0;
+}
+
 export function isGlobalOnlyKeyPath(key: string): boolean {
   const topLevel = key.split('.')[0]!;
   return GLOBAL_ONLY_KEYS.has(topLevel);

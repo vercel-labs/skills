@@ -73,7 +73,10 @@ describe('lock commit pin', () => {
 
   function setAge(minutes: number, verifiedOnly?: boolean) {
     env.SKILLS_CONFIG = join(root, 'config.yaml');
-    writeFileSync(env.SKILLS_CONFIG, JSON.stringify({ git: { minimumAge: minutes, verifiedOnly } }));
+    writeFileSync(
+      env.SKILLS_CONFIG,
+      JSON.stringify({ git: { minimumAge: minutes, verifiedOnly } })
+    );
   }
 
   it('requires verification by default and warns when explicitly disabled', () => {
@@ -133,6 +136,24 @@ describe('lock commit pin', () => {
     clearInstall();
     expect(cli('install', '--frozen-lockfile').exitCode).toBe(0);
     expect(installedBody()).toContain('old pin');
+  });
+
+  it('only backfills a missing commit when the policy allows it', () => {
+    const commit = publish('v1');
+    expect(add().exitCode).toBe(0);
+    const lock = readLock();
+    delete lock.skills.alpha.commit;
+    writeFileSync(lockPath(), JSON.stringify(lock));
+
+    setAge(60, false);
+    const skipped = cli('install');
+    expect(skipped.exitCode).toBe(0);
+    expect(skipped.stdout + skipped.stderr).toContain('SKILLS_COMMIT_AGE_BLOCKED');
+    expect(lockEntry().commit).toBeUndefined();
+
+    setAge(0);
+    expect(cli('install').exitCode).toBe(0);
+    expect(lockEntry().commit).toBe(commit);
   });
 
   it('pins an older lock entry without a commit on update', () => {

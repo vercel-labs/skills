@@ -1785,15 +1785,22 @@ export async function pinProjectSkillCommits(names: string[], cwd: string): Prom
   });
 
   const groups = [...groupBy(entries, (item) => trackedGitSourceKey(item.entry)).values()];
+  const policy = commitPolicy();
   const groupsOfPins = await mapConcurrent(groups, async (group) => {
     const firstEntry = group[0]!.entry;
     const cloneUrl = buildLocalCloneSource(firstEntry);
-    const tempDir = cloneUrl ? await cloneRepo(cloneUrl, firstEntry.ref).catch(() => null) : null;
+    if (!cloneUrl) return [];
+    const tempDir = await cloneRepo(cloneUrl, firstEntry.ref).catch(() => null);
     if (!tempDir) return [];
     return withTempDir(tempDir, async () => {
-      await fetchSubmodules(tempDir);
-      const commit = await getHeadCommit(tempDir);
+      const commit = policy
+        ? await checkCommitPolicy(tempDir, cloneUrl, policy).catch((error) => {
+            for (const { name } of group) warnSkillSkipped(name, formatError(error));
+            return null;
+          })
+        : await getHeadCommit(tempDir);
       if (!commit) return [];
+      await fetchSubmodules(tempDir);
       const pins: Array<{ name: string; entry: LocalSkillLockEntry; commit: string }> = [];
       for (const { name, entry } of group) {
         const paths = installedAt.get(sanitizeName(name));

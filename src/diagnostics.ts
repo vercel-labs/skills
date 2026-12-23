@@ -4,6 +4,9 @@ import { ansiFormatter } from 'nostics/formatters/ansi';
 import { sanitizeMetadata } from './skills/sanitize.ts';
 import { pc } from './ui/color.ts';
 
+const verificationHint = (implicit?: boolean) =>
+  implicit ? ' git.minimumAge enables git.verifiedOnly by default.' : '';
+
 // Empty fixes omit the fix line.
 const availableSkills = (names: string[]) =>
   names.length > 0 ? ['Available skills:', ...names.map((name) => `  - ${name}`)].join('\n') : '';
@@ -487,8 +490,8 @@ export const commitPolicyDiagnostics = defineDiagnostics({
       why: 'Could not read the checked-out Git commit and its date.',
     },
     SKILLS_VERIFICATION_UNSUPPORTED: {
-      why: (p: { commit: string }) =>
-        `Cannot verify ${p.commit} on this Git host. git.minimumAge enables git.verifiedOnly by default.`,
+      why: (p: { commit: string; implicitVerification?: boolean }) =>
+        `Cannot verify ${p.commit} on this Git host.${verificationHint(p.implicitVerification)}`,
       fix: 'Use a GitHub source or configure GH_HOST for GitHub Enterprise.',
     },
     SKILLS_VERIFICATION_UNAVAILABLE: {
@@ -497,8 +500,8 @@ export const commitPolicyDiagnostics = defineDiagnostics({
       fix: 'Check GitHub access and rate limits, then retry.',
     },
     SKILLS_COMMIT_UNVERIFIED: {
-      why: (p: { commit: string }) =>
-        `GitHub has not verified the signature on ${p.commit}. git.minimumAge enables git.verifiedOnly by default.`,
+      why: (p: { commit: string; implicitVerification?: boolean }) =>
+        `GitHub has not verified the signature on ${p.commit}.${verificationHint(p.implicitVerification)}`,
       fix: 'Pin a GitHub-verified commit or check your policy with `skills config get git.verifiedOnly`.',
     },
     SKILLS_COMMIT_AGE_BLOCKED: {
