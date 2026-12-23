@@ -8,6 +8,19 @@ import { pc } from './ui/color.ts';
 const availableSkills = (names: string[]) =>
   names.length > 0 ? ['Available skills:', ...names.map((name) => `  - ${name}`)].join('\n') : '';
 
+/** `user@host:2222/path` is scp-like syntax, which has no port: Git reads `2222` as part of the path. */
+const sshPortHint = (url: string) => {
+  const match = url.match(/^([^@\s/:]+)@([^@\s/:[\]]+):([1-9]\d{0,4})\/(.+)$/);
+  if (!match) return '';
+  const [, user, host, port, path] = match;
+  const portNumber = Number(port);
+  if (portNumber < 1 || portNumber > 65535) return '';
+  return (
+    `If ${port} is an SSH port: ${user}@${host}:path URLs cannot set a port, so Git used port 22 ` +
+    `and the path "${port}/${path}". Use: npx skills add ssh://${user}@${host}:${port}/${path}`
+  );
+};
+
 const editDistance = (a: string, b: string) => {
   let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
   for (let i = 1; i <= a.length; i++) {
@@ -500,8 +513,11 @@ export const gitCloneDiagnostics = defineDiagnostics({
         (p.sshUrl
           ? `  - Retry with SSH: npx skills add ${p.sshUrl}\n` +
             `  - Check access with: gh auth status -h ${p.host} or ssh -T git@${p.host}`
-          : `  - For SSH: Check your keys with 'ssh -T git@github.com'\n` +
-            `  - For HTTPS: Run 'gh auth login' or configure git credentials`),
+          : `  - For SSH: Check your keys with 'ssh -T git@${p.host}'\n` +
+            (p.host === 'github.com'
+              ? `  - For HTTPS: Run 'gh auth login' or configure git credentials`
+              : `  - For HTTPS: Configure git credentials for ${p.host}`)),
+      fix: (p: { url: string }) => sshPortHint(p.url),
     },
     SKILLS_GIT_SAML_SSO_BLOCKED: {
       why: (p: { url: string; sshUrl: string; host: string }) =>
@@ -517,6 +533,7 @@ export const gitCloneDiagnostics = defineDiagnostics({
           ? `Failed to clone ${p.url}: Git was not found.\n` +
             'Install Git or add it to your PATH, then run `git --version` to verify.'
           : `Failed to clone ${p.url}: ${p.detail}`,
+      fix: (p: { url: string }) => sshPortHint(p.url),
     },
   },
 });

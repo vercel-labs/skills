@@ -1134,6 +1134,42 @@ describe('git clone fallbacks', () => {
     expect(simpleGitMock).toHaveBeenCalledTimes(1);
   });
 
+  it('points self-hosted SSH failures at the real host and the ssh:// form for a port in the path', async () => {
+    const url = 'git@git.example.com:10022/team/skills.git';
+    const portHint = 'npx skills add ssh://git@git.example.com:10022/team/skills.git';
+
+    simpleGitMock.mockReturnValueOnce(
+      createGitClientMock(vi.fn().mockRejectedValue(new Error('Host key verification failed.')))
+    );
+    const hostKeyError = await cloneRepo(url).catch((e) => e);
+    expect(diagnostics.SKILLS_GIT_CLONE_FAILED.is(hostKeyError)).toBe(true);
+    expect(hostKeyError.fix).toContain(portHint);
+
+    simpleGitMock.mockReturnValueOnce(
+      createGitClientMock(
+        vi.fn().mockRejectedValue(new Error('git@git.example.com: Permission denied (publickey).'))
+      )
+    );
+    const authFailure = await cloneRepo(url).catch((e) => e);
+    expect(diagnostics.SKILLS_GIT_AUTH_FAILED.is(authFailure)).toBe(true);
+    expect(authFailure.message).toContain("ssh -T git@git.example.com'");
+    expect(authFailure.message).toContain('Configure git credentials for git.example.com');
+    expect(authFailure.message).not.toContain('github.com');
+    expect(authFailure.fix).toContain(portHint);
+
+    for (const noPortUrl of [
+      'git@git.example.com:team/skills.git',
+      'git@git.example.com:0/team/skills.git',
+      'git@git.example.com:99999/team/skills.git',
+    ]) {
+      simpleGitMock.mockReturnValueOnce(
+        createGitClientMock(vi.fn().mockRejectedValue(new Error('Host key verification failed.')))
+      );
+      const error = await cloneRepo(noPortUrl).catch((e) => e);
+      expect(error.fix).toBe('');
+    }
+  });
+
   describe('env-var token auth', () => {
     const basicHeader = (user: string, token: string) =>
       `AUTHORIZATION: basic ${Buffer.from(`${user}:${token}`).toString('base64')}`;
