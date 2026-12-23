@@ -1,5 +1,7 @@
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { searchSkills } from '../index.ts';
+import { diagnostics, searchSkills } from '../index.ts';
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -45,8 +47,94 @@ describe('searchSkills', () => {
     });
 
     const search = searchSkills('next', { signal: controller.signal });
-    expect(fetch.mock.calls[0]?.[1]?.signal).toBe(controller.signal);
+    const requestSignal = fetch.mock.calls[0]?.[1]?.signal;
+    expect(requestSignal?.aborted).toBe(false);
     controller.abort();
+    expect(requestSignal?.reason).toBe(controller.signal.reason);
     await expect(search).rejects.toBe(controller.signal.reason);
+  });
+
+  it.each([
+    ['before the headers', false, undefined],
+    ['partway through the body', true, new AbortController().signal],
+  ])('times out when the server stalls %s', async (_, sendsHeaders, signal) => {
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => timeout(ms / 100));
+    const server = createServer((_request, response) => {
+      if (sendsHeaders) response.writeHead(200).write('{"skills":[');
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    vi.stubEnv('SKILLS_API_URL', `http://127.0.0.1:${(server.address() as AddressInfo).port}`);
+
+    try {
+      const error = await searchSkills('next', { signal }).catch((reason) => reason);
+      expect(diagnostics.SKILLS_SEARCH_FAILED.is(error)).toBe(true);
+      expect(error.cause).toMatchObject({ name: 'TimeoutError' });
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
+  });
+
+  it('keeps exact and completed fallback results when another fallback times out', async () => {
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    const deadline = vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => timeout(200));
+    const seen: string[] = [];
+    const server = createServer((request, response) => {
+      const term = new URL(request.url!, 'http://localhost').searchParams.get('q')!;
+      seen.push(term);
+      const name = term === 'alpha beta' ? 'exact' : term === 'beta' ? 'partial' : 'late';
+      const body = JSON.stringify({
+        skills: [{ id: `owner/repo/${name}`, name, source: 'owner/repo', installs: 1 }],
+      });
+      if (name === 'late') {
+        const timer = setTimeout(() => response.end(body), 900);
+        response.once('close', () => clearTimeout(timer));
+      } else {
+        response.end(body);
+      }
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    vi.stubEnv('SKILLS_API_URL', `http://127.0.0.1:${(server.address() as AddressInfo).port}`);
+
+    try {
+      const { skills } = await searchSkills('alpha beta');
+      expect(skills.map(({ name, match }) => [name, match])).toEqual([
+        ['exact', 'exact'],
+        ['partial', 'partial'],
+      ]);
+      expect(seen.sort()).toEqual(['alpha', 'alpha beta', 'beta']);
+      expect(deadline).toHaveBeenCalledTimes(3);
+      expect(deadline).toHaveBeenNthCalledWith(1, 10_000);
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it('preserves caller cancellation while fallback requests are in flight', async () => {
+    vi.spyOn(AbortSignal, 'timeout').mockReturnValue(new AbortController().signal);
+    const controller = new AbortController();
+    const reason = new Error('Cancel fallback requests');
+    const seen: string[] = [];
+    const server = createServer((request, response) => {
+      const term = new URL(request.url!, 'http://localhost').searchParams.get('q')!;
+      seen.push(term);
+      if (term === 'alpha beta') {
+        response.end(JSON.stringify({ skills: [] }));
+      } else if (seen.length === 3) {
+        controller.abort(reason);
+      }
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    vi.stubEnv('SKILLS_API_URL', `http://127.0.0.1:${(server.address() as AddressInfo).port}`);
+
+    try {
+      await expect(searchSkills('alpha beta', { signal: controller.signal })).rejects.toBe(reason);
+      expect(seen.sort()).toEqual(['alpha', 'alpha beta', 'beta']);
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });
