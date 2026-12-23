@@ -82,6 +82,24 @@ describe('lock commit pin', () => {
     expect(lockEntry().commit).toBe(v1);
   });
 
+  it('pins the locked folder when a GitHub project lock also records a clone URL', () => {
+    publish('nested');
+    expect(add().exitCode).toBe(0);
+    writeFileSync(join(repo, 'SKILL.md'), '---\nname: alpha\ndescription: root\n---\nroot\n');
+    git('add', '.');
+    git('commit', '-q', '-m', 'Add another alpha at the root');
+    const lock = readLock();
+    delete lock.skills.alpha.commit;
+    lock.skills.alpha.sourceType = 'github';
+    lock.skills.alpha.source = 'owner/skills';
+    lock.skills.alpha.sourceUrl = 'https://github.com/owner/skills.git';
+    env.GIT_CONFIG_VALUE_0 = lock.skills.alpha.sourceUrl;
+    writeFileSync(lockPath(), JSON.stringify(lock));
+
+    expect(cli('install', '-a', 'universal').exitCode).toBe(0);
+    expect(lockEntry().commit).toBe(git('rev-parse', 'HEAD'));
+  });
+
   it('install records missing commits only for matching skills and is idempotent', () => {
     publish('v1', ['alpha', 'outdated', 'edited', 'missing', 'partial']);
     git('branch', 'stable');
