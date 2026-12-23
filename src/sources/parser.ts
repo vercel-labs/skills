@@ -552,8 +552,12 @@ export function parseSource(
 }
 
 export function parseAddSource(input: string): ParsedSource {
-  const selectorMatch = input.match(/^(https?:\/\/[^#]+)#@(.*)$/s);
-  if (selectorMatch) {
+  const selectorMatch = input.match(/^([^#]+)#@(.*)$/s);
+  if (
+    selectorMatch &&
+    (/^https?:\/\//.test(input) ||
+      (isBareDomain(selectorMatch[1]!) && !hasExistingLocalTarget(input)))
+  ) {
     const source = parseSource(selectorMatch[1]!);
     if (source.type === 'well-known') {
       const skillFilter = decodePercentEncoded(selectorMatch[2]!);
