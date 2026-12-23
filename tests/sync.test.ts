@@ -847,17 +847,100 @@ describe('sync command', () => {
       expect(installed('broken')).toBe(false);
     });
 
-    it('reads pnpm workspace packages and their own node_modules', () => {
+    function syncWorkspace() {
+      const manifest = join(testDir, 'packages', 'app', 'package.json');
+      const pkg = join(testDir, 'node_modules', 'demo-pack');
+      const link = join(testDir, '.agents', 'skills', 'demo');
+      const lock = () => readFileSync(join(testDir, 'skills-lock.json'), 'utf-8');
+      writeJson(join(testDir, 'package.json'), { workspaces: ['packages/*'] });
+      writeJson(manifest, { dependencies: { 'demo-pack': '1.0.0' } });
+      createSkillPackage(pkg, 'demo-pack', 'demo');
+      expect(runCli(['sync', '-r', '-y', '-a', 'codex'], testDir).exitCode).toBe(0);
+      expect(lstatSync(link).isSymbolicLink()).toBe(true);
+      return { manifest, pkg, link, lock, original: lock() };
+    }
+
+    it('restores only locked workspace skills during install', () => {
+      const { pkg, link, lock, original } = syncWorkspace();
+      const source = join(pkg, 'skills', 'demo');
+      writeJson(join(testDir, 'packages', 'other', 'package.json'), {
+        dependencies: { 'other-pack': '*' },
+      });
+      const other = join(testDir, 'node_modules', 'other-pack');
+      createSkillPackage(other, 'other-pack', 'extra');
+      writeSkill(join(other, 'skills', 'demo'), 'demo');
+      writeSkill(join(pkg, 'skills', 'new'), 'new');
+
+      expect(runCli(['install'], testDir).exitCode).toBe(0);
+      expect(realpathSync(link)).toBe(realpathSync(source));
+      expect(installed('extra')).toBe(false);
+      expect(installed('new')).toBe(false);
+      expect(lock()).toBe(original);
+
+      rmSync(link);
+      expect(runCli(['install', '--frozen-lockfile'], testDir).exitCode).toBe(0);
+      expect(realpathSync(link)).toBe(realpathSync(source));
+      expect(lock()).toBe(original);
+      expect(readFileSync(join(source, 'SKILL.md'), 'utf-8')).toBe(skillMd('demo'));
+    });
+
+    it('fails frozen restore when the workspace provider is ambiguous or unreadable', () => {
+      const { manifest, link, lock, original } = syncWorkspace();
+      const other = join(testDir, 'packages', 'other');
+      writeJson(join(other, 'package.json'), { dependencies: { 'demo-pack': '1.0.0' } });
+      createSkillPackage(join(other, 'node_modules', 'demo-pack'), 'demo-pack', 'demo');
+      rmSync(link);
+
+      const result = runCli(['install', '--frozen-lockfile'], testDir);
+      expect(result.exitCode).toBe(1);
+      expect(result.stdout).toContain('demo is provided by multiple workspace copies');
+      expect(installed('demo')).toBe(false);
+      expect(lock()).toBe(original);
+
+      rmSync(other, { recursive: true });
+      writeFileSync(manifest, '{');
+      const invalid = runCli(['install', '--frozen-lockfile'], testDir);
+      expect(invalid.exitCode).toBe(1);
+      expect(invalid.stdout).toContain('SKILLS_INVALID_PACKAGE_JSON');
+      expect(installed('demo')).toBe(false);
+      expect(lock()).toBe(original);
+    });
+
+    it('keeps a missing workspace dependency but prunes a withdrawn declaration', () => {
+      const { manifest, pkg, link, lock, original } = syncWorkspace();
+      rmSync(pkg, { recursive: true });
+      const missing = runCli(['install'], testDir);
+      expect(missing.exitCode).toBe(1);
+      expect(missing.stdout).toContain('cannot resolve "npm:demo-pack"');
+      expect(missing.stdout).toContain('retry `skills install`');
+      expect(lstatSync(link).isSymbolicLink()).toBe(true);
+      expect(lock()).toBe(original);
+
+      createSkillPackage(pkg, 'demo-pack', 'demo');
+      writeJson(manifest, {});
+      expect(runCli(['install', '--frozen-lockfile'], testDir).exitCode).toBe(1);
+      expect(lock()).toBe(original);
+      expect(installed('demo')).toBe(true);
+      expect(runCli(['install'], testDir).exitCode).toBe(0);
+      expect(installed('demo')).toBe(false);
+      expect(JSON.parse(lock()).skills).toEqual({});
+    });
+
+    it('syncs and restores a pnpm workspace skill when another app lacks the optional package', () => {
       writeJson(join(testDir, 'package.json'), { name: 'root' });
       writeFileSync(
         join(testDir, 'pnpm-workspace.yaml'),
         "packages:\n  - 'apps/*'\n  - '!apps/legacy'\n"
       );
+      writeJson(join(testDir, 'apps', 'cli', 'package.json'), {
+        optionalDependencies: { 'lib-b': '*' },
+      });
       writeJson(join(testDir, 'apps', 'web', 'package.json'), {
         name: 'web',
         dependencies: { 'lib-b': '*' },
       });
-      createSkillPackage(join(testDir, 'apps', 'web', 'node_modules', 'lib-b'), 'lib-b', 'skill-b');
+      const lib = join(testDir, 'apps', 'web', 'node_modules', 'lib-b');
+      createSkillPackage(lib, 'lib-b', 'skill-b');
       writeJson(join(testDir, 'apps', 'legacy', 'package.json'), {
         name: 'legacy',
         dependencies: { 'lib-c': '*' },
@@ -872,6 +955,12 @@ describe('sync command', () => {
 
       expect(installed('skill-b')).toBe(true);
       expect(installed('skill-c')).toBe(false);
+
+      const link = join(testDir, '.agents', 'skills', 'skill-b');
+      rmSync(link);
+      const restored = runCli(['install', '--frozen-lockfile'], testDir);
+      expect(restored.exitCode, restored.stdout).toBe(0);
+      expect(realpathSync(link)).toBe(realpathSync(join(lib, 'skills', 'skill-b')));
     });
 
     it('installs neither when two workspaces ship different copies of a skill', () => {

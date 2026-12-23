@@ -1,6 +1,6 @@
 import '../env.ts';
-import { execFileSync } from 'node:child_process';
-import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { runConfig } from '../../src/commands/config.ts';
@@ -11,7 +11,7 @@ import { diagnostics, formatError, warn } from '../../src/diagnostics.ts';
 import { computeSkillFolderHash, writeLocalLock } from '../../src/lock/local.ts';
 import { BOLD, DIM, pc, RESET } from '../../src/ui/color.ts';
 import { errorOutro, p, withClackWarnings } from '../../src/ui/prompts.ts';
-import { runCli } from '../../src/utils/test-utils.ts';
+import { createTestHomeEnvironment, runCli } from '../../src/utils/test-utils.ts';
 import { captureConsole, normalizeOutput, withIsolatedWorkspace } from '../harness.ts';
 import type { PreviewScene } from '../types.ts';
 
@@ -22,6 +22,34 @@ function createSkill(dir: string, name: string, description: string): void {
     `---\nname: ${name}\ndescription: ${description}\n---\n\n# ${name}\n`,
     'utf-8'
   );
+}
+
+function previewWorkspaceInstall(scenario: 'dry-run' | 'missing') {
+  return withIsolatedWorkspace(async ({ projectDir, homeDir }) => {
+    const pack = join(projectDir, 'node_modules', 'demo-pack');
+    createSkill(join(pack, 'skills', 'demo'), 'demo', 'Workspace skill');
+    writeFileSync(join(pack, 'package.json'), '{"name":"demo-pack","version":"1.0.0"}');
+    writeFileSync('package.json', '{"workspaces":["packages/*"]}');
+    mkdirSync('packages/app', { recursive: true });
+    writeFileSync('packages/app/package.json', '{"dependencies":{"demo-pack":"1.0.0"}}');
+
+    const cli = (status: number, ...args: string[]) => {
+      const result = spawnSync(
+        process.execPath,
+        [join(import.meta.dirname, '../../src/cli.ts'), ...args],
+        {
+          encoding: 'utf-8',
+          env: { ...createTestHomeEnvironment(homeDir), FORCE_COLOR: '1', WT_SESSION: '1' },
+        }
+      );
+      if (result.status !== status) throw result.error ?? new Error(result.stderr || result.stdout);
+      return result.stdout;
+    };
+    cli(0, 'sync', '-r', '-y', '-a', 'codex');
+    if (scenario === 'dry-run') return cli(0, 'install', '--dry-run');
+    rmSync(pack, { recursive: true });
+    return cli(1, 'install');
+  });
 }
 
 export const commandOutputScenes: readonly PreviewScene[] = [
@@ -92,6 +120,20 @@ export const commandOutputScenes: readonly PreviewScene[] = [
           else process.env.DISABLE_TELEMETRY = originalTelemetry;
         }
       }),
+  },
+  {
+    id: 'commands/install-workspace',
+    group: 'commands',
+    title: 'skills install --dry-run (Workspace dependency)',
+    description: 'Preview a locked skill provided by a hoisted workspace dependency after sync -r.',
+    render: () => previewWorkspaceInstall('dry-run'),
+  },
+  {
+    id: 'commands/install-workspace-missing',
+    group: 'commands',
+    title: 'skills install (Missing workspace dependency)',
+    description: 'Retry guidance when a locked workspace dependency is missing from disk.',
+    render: () => previewWorkspaceInstall('missing'),
   },
   {
     id: 'commands/update-discover-json',

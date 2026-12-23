@@ -1,0 +1,17 @@
+
+███████╗██╗  ██╗██╗██╗     ██╗     ███████╗
+██╔════╝██║ ██╔╝██║██║     ██║     ██╔════╝
+███████╗█████╔╝ ██║██║     ██║     ███████╗
+╚════██║██╔═██╗ ██║██║     ██║     ╚════██║
+███████║██║  ██╗██║███████╗███████╗███████║
+╚══════╝╚═╝  ╚═╝╚═╝╚══════╝╚══════╝╚══════╝
+│
+●  1 skill from node_modules
+
+┌   skills sync 
+│
+◇  Could not discover skills from package.json
+│
+■  [SKILLS_PACKAGE_SKILLS_UNRESOLVED_NPM] packages/app: cannot resolve "npm:demo-pack"; is it a dependency?
+│
+└  Check package.json and install any missing dependencies, then retry `skills install`.
