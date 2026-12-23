@@ -1703,9 +1703,9 @@ async function findRestorableProjectSkill(
   if (restore.ref !== commit) return;
 
   const sourceName = sourceNameOf({ name, skillName: entry.skillName });
-  const subpath = lockedSubpathForUpdate(entry) ?? restore.subpath;
   const { resolved } = await fetchSource({
-    parsed: { type: 'local', url: tempDir, localPath: tempDir, subpath },
+    parsed: { type: 'local', url: tempDir, localPath: tempDir },
+    skillPaths: [entry.skillPath],
     skills: [sourceName],
   });
   const selected = filterSkills(resolved?.skills ?? [], [sourceName]);
