@@ -329,7 +329,7 @@ function looksLikeGitSource(input: string): boolean {
   return (
     !input.includes(':') &&
     !/^[./]/.test(input) &&
-    /^([^/]+)\/([^/]+)(?:\/(.+)|@(.+))?$/.test(input)
+    /^([^/]+)\/([^/]+)(?:\/(.*)|@(.+))?$/.test(input)
   );
 }
 
