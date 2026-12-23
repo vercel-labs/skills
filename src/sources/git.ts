@@ -1076,6 +1076,16 @@ export async function listMappedSubmodulePaths(repoDir: string): Promise<string[
   }
 }
 
+export async function getHeadMetadata(repoDir: string) {
+  const output = await execGitInRepo(repoDir, ['log', '-1', '--format=%H %ct', 'HEAD']).catch(
+    () => ''
+  );
+  const match = /^([0-9a-f]{40}) ([0-9]+)$/.exec(output.trim());
+  if (!match) return null;
+  const time = Number(match[2]) * 1000;
+  return Number.isSafeInteger(time) ? { sha: match[1]!, time } : null;
+}
+
 /** The commit checked out in a cloned repository, or null when it cannot be read. */
 export function getHeadCommit(repoDir: string): Promise<string | null> {
   return revParse(repoDir, 'HEAD^{commit}');

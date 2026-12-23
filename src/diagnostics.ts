@@ -4,6 +4,9 @@ import { ansiFormatter } from 'nostics/formatters/ansi';
 import { sanitizeMetadata } from './skills/sanitize.ts';
 import { pc } from './ui/color.ts';
 
+const verificationHint = (implicit?: boolean) =>
+  implicit ? ' git.minimumAge enables git.verifiedOnly by default.' : '';
+
 // Empty fixes omit the fix line.
 const availableSkills = (names: string[]) =>
   names.length > 0 ? ['Available skills:', ...names.map((name) => `  - ${name}`)].join('\n') : '';
@@ -255,6 +258,10 @@ const baseDiagnostics = defineDiagnostics({
         url: p.url,
       }),
     },
+    SKILLS_UNVERIFIED_COMMIT_AGE: {
+      why: 'git.verifiedOnly is false. The committer can backdate a commit to bypass git.minimumAge.',
+      fix: 'Unset git.verifiedOnly to require GitHub verification.',
+    },
     SKILLS_AUDIT_BLOCKED: {
       why: (p: { skills: string[]; url: string }) =>
         `Blocked due to critical security audit findings on skills.sh: ${p.skills.map(sanitizeMetadata).join(', ')}`,
@@ -477,6 +484,34 @@ const baseDiagnostics = defineDiagnostics({
   },
 });
 
+export const commitPolicyDiagnostics = defineDiagnostics({
+  codes: {
+    SKILLS_COMMIT_METADATA_UNAVAILABLE: {
+      why: 'Could not read the checked-out Git commit and its date.',
+    },
+    SKILLS_VERIFICATION_UNSUPPORTED: {
+      why: (p: { commit: string; implicitVerification?: boolean }) =>
+        `Cannot verify ${p.commit} on this Git host.${verificationHint(p.implicitVerification)}`,
+      fix: 'Use a GitHub source or configure GH_HOST for GitHub Enterprise.',
+    },
+    SKILLS_VERIFICATION_UNAVAILABLE: {
+      why: (p: { commit: string }) =>
+        `Could not obtain the required GitHub verification data for ${p.commit}.`,
+      fix: 'Check GitHub access and rate limits, then retry.',
+    },
+    SKILLS_COMMIT_UNVERIFIED: {
+      why: (p: { commit: string; implicitVerification?: boolean }) =>
+        `GitHub has not verified the signature on ${p.commit}.${verificationHint(p.implicitVerification)}`,
+      fix: 'Pin a GitHub-verified commit or check your policy with `skills config get git.verifiedOnly`.',
+    },
+    SKILLS_COMMIT_AGE_BLOCKED: {
+      why: (p: { commit: string; minutes: number; eligible?: string }) =>
+        `Commit ${p.commit} requires a wait of ${p.minutes} minutes.${p.eligible ? ` Eligible at ${p.eligible}.` : ''}`,
+      fix: 'Wait or pin an older eligible commit.',
+    },
+  },
+});
+
 /** Git clone failures. Raised by `git.ts`, matched as a group with `.is()`. */
 export const gitCloneDiagnostics = defineDiagnostics({
   codes: {
@@ -636,6 +671,7 @@ function mergeCatalogs<const R extends readonly Catalog[]>(
 /** Merged catalog of all user-facing error and warning diagnostics. */
 export const diagnostics = mergeCatalogs(
   baseDiagnostics,
+  commitPolicyDiagnostics,
   gitCloneDiagnostics,
   rejectedArchiveDiagnostics,
   configDiagnostics

@@ -291,6 +291,32 @@ export async function fetchRepoTree(
   return result === 'truncated' ? null : result;
 }
 
+export function fetchCommitVerification(
+  ownerRepo: string,
+  sha: string,
+  host: string,
+  getToken: () => string | null
+) {
+  const parse = (data: unknown) => {
+    const result = data as {
+      sha?: unknown;
+      verification?: { verified?: unknown; verified_at?: unknown };
+    } | null;
+    const record = result?.verification;
+    if (result?.sha !== sha || typeof record?.verified !== 'boolean') return null;
+    return {
+      verified: record.verified,
+      time: typeof record.verified_at === 'string' ? Date.parse(record.verified_at) : NaN,
+    };
+  };
+  return fetchFirstGitHubApi(
+    ownerRepo,
+    [[`repos/${ownerRepo}/git/commits/${sha}`, parse]],
+    host,
+    getToken
+  );
+}
+
 /** Tip commit of `tree.branch` if it still matches `tree.sha`, else `null`. */
 export function fetchTreeCommit(
   ownerRepo: string,

@@ -810,6 +810,18 @@ describe('git sources', { timeout: 30000 }, () => {
     }
   });
 
+  it('enforces Git verification on direct sources and previously opened handles', async () => {
+    const repo = gitRepo(source);
+    const handle = await api.resolveSource(repo.url, { cwd });
+    try {
+      const options = { cwd, agents: ['universal'], git: { minimumAge: 60 } };
+      await expectCode(api.installSkills(repo.url, options), 'SKILLS_VERIFICATION_UNSUPPORTED');
+      await expectCode(api.installSkills(handle, options), 'SKILLS_VERIFICATION_UNSUPPORTED');
+    } finally {
+      await handle.dispose();
+    }
+  });
+
   it('defers tempDir cleanup when handle.dispose() is called during an in-flight install', async () => {
     const repo = gitRepo(source);
     const handle = await api.resolveSource(repo.url, { cwd });

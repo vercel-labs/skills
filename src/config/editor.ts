@@ -121,6 +121,17 @@ export function parseConfigSetValue(key: ConfigKeyPath, rawValues: readonly stri
       }
       return value;
     }
+    case 'git.minimumAge': {
+      const raw = single().trim();
+      if (!/^[0-9]+$/.test(raw) || !Number.isSafeInteger(Number(raw))) {
+        throw diagnostics.SKILLS_INVALID_OPTION_VALUE({
+          option: key,
+          expected: 'a non-negative integer in minutes',
+        });
+      }
+      return Number(raw);
+    }
+    case 'git.verifiedOnly':
     case 'telemetry':
     case 'lockfile':
     case 'fullDepth':
@@ -356,6 +367,8 @@ export function buildStarterConfigTemplate(scope: 'local' | 'global'): string {
       '# Git clone settings',
       '# git:',
       '#   submodules: same-host   # same-host | all',
+      '#   minimumAge: 0           # minutes, enables verification when positive',
+      '#   verifiedOnly: true      # require GitHub-verified commits',
       '',
       '# Target agent rules',
       '# agents:',

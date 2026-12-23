@@ -18,6 +18,11 @@ export type ConfigLayer = 'local' | 'global' | 'file';
 
 export const GLOBAL_ONLY_KEYS = new Set<string>(['scope', 'telemetry', 'audit', 'git']);
 
+/** A positive minimum age requires verification unless explicitly disabled. */
+export function requiresVerifiedCommit(git?: GitConfig): boolean {
+  return git?.verifiedOnly ?? (git?.minimumAge ?? 0) > 0;
+}
+
 export function isGlobalOnlyKeyPath(key: string): boolean {
   const topLevel = key.split('.')[0]!;
   return GLOBAL_ONLY_KEYS.has(topLevel);
@@ -41,7 +46,7 @@ export const TOP_LEVEL_CONFIG_KEYS = [
 ] as const;
 
 export const AUDIT_SUBKEYS = ['enabled', 'exclude'] as const;
-export const GIT_SUBKEYS = ['submodules'] as const;
+export const GIT_SUBKEYS = ['submodules', 'minimumAge', 'verifiedOnly'] as const;
 export const AGENTS_SUBKEYS = ['include', 'exclude', 'default'] as const;
 export const WELL_KNOWN_SUBKEYS = ['maxIndexSize'] as const;
 
@@ -60,6 +65,8 @@ export const CONFIG_KEY_PATHS = [
   'duplicates',
   'symlinks',
   'git.submodules',
+  'git.minimumAge',
+  'git.verifiedOnly',
   'agents.include',
   'agents.exclude',
   'agents.default',
@@ -409,7 +416,29 @@ export function validateRawConfig(
               );
               continue;
             }
-            if (subKey === 'submodules') {
+            if (subKey === 'minimumAge') {
+              if (typeof subValue === 'number' && Number.isSafeInteger(subValue) && subValue >= 0) {
+                gitObj.minimumAge = subValue;
+              } else {
+                warnings.push(
+                  diagnostics.SKILLS_CONFIG_INVALID_VALUE({
+                    path,
+                    key: 'git.minimumAge',
+                    expected: 'a non-negative integer in minutes',
+                  })
+                );
+              }
+            } else if (subKey === 'verifiedOnly') {
+              if (typeof subValue === 'boolean') gitObj.verifiedOnly = subValue;
+              else
+                warnings.push(
+                  diagnostics.SKILLS_CONFIG_INVALID_VALUE({
+                    path,
+                    key: 'git.verifiedOnly',
+                    expected: 'true or false',
+                  })
+                );
+            } else if (subKey === 'submodules') {
               if (subValue === 'same-host' || subValue === 'all') {
                 gitObj.submodules = subValue;
               } else {
@@ -423,7 +452,7 @@ export function validateRawConfig(
               }
             }
           }
-          if (gitObj.submodules !== undefined) {
+          if (Object.keys(gitObj).length) {
             config.git = gitObj;
           }
         } else {

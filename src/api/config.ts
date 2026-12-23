@@ -32,7 +32,7 @@ export interface ResolvedConfig {
   wellKnown: { maxIndexSize: number };
   duplicates: 'first' | 'error';
   symlinks: 'follow' | 'reject';
-  git: { submodules: 'same-host' | 'all' };
+  git: GitConfig & { submodules: 'same-host' | 'all' };
   telemetry: boolean;
   agents: AgentsConfig;
 }
@@ -115,16 +115,33 @@ function validateGitOption(value: GitConfig | undefined): GitConfig | undefined 
       expected: "'same-host' or 'all'",
     });
   }
+  if (
+    value.minimumAge !== undefined &&
+    (!Number.isSafeInteger(value.minimumAge) || value.minimumAge < 0)
+  ) {
+    throw diagnostics.SKILLS_INVALID_OPTION_VALUE({
+      option: 'git.minimumAge',
+      expected: 'a non-negative integer in minutes',
+    });
+  }
+  if (value.verifiedOnly !== undefined && typeof value.verifiedOnly !== 'boolean') {
+    throw diagnostics.SKILLS_INVALID_OPTION_VALUE({
+      option: 'git.verifiedOnly',
+      expected: 'true or false',
+    });
+  }
   return value;
 }
 
 function normalizeGitOption(
   optionGit: GitConfig | undefined,
   configGit: GitConfig | undefined
-): { submodules: 'same-host' | 'all' } {
+): ResolvedConfig['git'] {
   const validConfig = validateGitOption(configGit);
   const validOption = validateGitOption(optionGit);
   return {
+    minimumAge: validOption?.minimumAge ?? validConfig?.minimumAge,
+    verifiedOnly: validOption?.verifiedOnly ?? validConfig?.verifiedOnly,
     submodules: validOption?.submodules ?? validConfig?.submodules ?? 'same-host',
   };
 }

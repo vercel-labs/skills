@@ -425,6 +425,43 @@ export const addOutputScenes: readonly PreviewScene[] = [
       }),
   },
   {
+    id: 'add/minimum-commit-age',
+    group: 'add',
+    title: 'Minimum Commit Age',
+    description: 'An opt-in minimum age blocks a recent Git revision.',
+    columns: 100,
+    render: () =>
+      captureConsole(() => {
+        p.log.error(
+          formatError(
+            diagnostics.SKILLS_COMMIT_AGE_BLOCKED({
+              commit: 'abc123456789',
+              minutes: 1440,
+              eligible: '2026-12-23T12:00:00.000Z',
+            })
+          )
+        );
+      }),
+  },
+  {
+    id: 'add/commit-verification',
+    group: 'add',
+    title: 'Unverified Commit',
+    description: 'The default minimum age policy requires GitHub verification.',
+    columns: 100,
+    render: () =>
+      captureConsole(() => {
+        p.log.error(
+          formatError(
+            diagnostics.SKILLS_COMMIT_UNVERIFIED({
+              commit: 'abc123456789',
+              implicitVerification: true,
+            })
+          )
+        );
+      }),
+  },
+  {
     id: 'add/git-not-found',
     group: 'add',
     title: 'Git Not Found',

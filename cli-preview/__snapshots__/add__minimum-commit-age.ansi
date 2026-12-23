@@ -1,0 +1,3 @@
+[90m│[0m
+[31m■[0m  [1;31m[SKILLS_COMMIT_AGE_BLOCKED][0m Commit abc123456789 requires a wait of 1440 minutes. Eligible at 2026-12-23T12:00:00.000Z.
+[90m│[0m  [2m╰▶[0m [2mfix:[0m Wait or pin an older eligible commit.

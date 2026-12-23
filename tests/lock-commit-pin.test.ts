@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runCli } from '../src/utils/test-utils.ts';
 
 // A file:// source cannot carry a #ref, so the fixture is reached through an
@@ -69,6 +69,91 @@ describe('lock commit pin', () => {
 
   afterEach(() => {
     rmSync(root, { recursive: true, force: true });
+  });
+
+  function setAge(minutes: number, verifiedOnly?: boolean) {
+    env.SKILLS_CONFIG = join(root, 'config.yaml');
+    writeFileSync(
+      env.SKILLS_CONFIG,
+      JSON.stringify({ git: { minimumAge: minutes, verifiedOnly } })
+    );
+  }
+
+  it('requires verification by default and warns when explicitly disabled', () => {
+    publish('unsigned');
+    setAge(60);
+    const blocked = add();
+    expect(blocked.exitCode).toBe(1);
+    expect(blocked.stdout + blocked.stderr).toContain('SKILLS_VERIFICATION_UNSUPPORTED');
+    expect(existsSync(lockPath())).toBe(false);
+    setAge(60, false);
+    const fallback = add();
+    expect(fallback.stdout + fallback.stderr).toContain('SKILLS_UNVERIFIED_COMMIT_AGE');
+    expect(fallback.stdout + fallback.stderr).toContain('SKILLS_COMMIT_AGE_BLOCKED');
+  });
+
+  it('checks the resolved commit before adding, restoring or updating a Git skill', () => {
+    const v1 = publish('v1');
+    setAge(1440, false);
+    const blocked = add();
+    expect(blocked.exitCode).toBe(1);
+    expect(blocked.stdout + blocked.stderr).toContain('SKILLS_COMMIT_AGE_BLOCKED');
+    expect(existsSync(lockPath())).toBe(false);
+    expect(existsSync(join(project, '.agents', 'skills', 'alpha'))).toBe(false);
+
+    setAge(0, false);
+    expect(add().exitCode).toBe(0);
+    publish('v2');
+    setAge(1440, false);
+    const update = cli('update', '-y', '--json');
+    expect(update.exitCode).toBe(1);
+    expect(JSON.parse(update.stdout)).toMatchObject([
+      { status: 'failed', error: expect.stringContaining('SKILLS_COMMIT_AGE_BLOCKED') },
+    ]);
+    expect(installedBody()).toContain('v1');
+    expect(lockEntry().commit).toBe(v1);
+    clearInstall();
+    const restore = cli('install', '--frozen-lockfile');
+    expect(restore.exitCode).toBe(1);
+    expect(restore.stdout + restore.stderr).toContain('1440 minutes');
+    expect(existsSync(join(project, '.agents', 'skills', 'alpha'))).toBe(false);
+  });
+
+  it('restores an old pin even when the branch tip is too recent to use', () => {
+    vi.stubEnv('GIT_COMMITTER_DATE', '2020-01-01T00:00:00Z');
+    try {
+      publish('old pin');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    setAge(10080, false);
+    expect(add().exitCode).toBe(0);
+    publish('recent tip');
+    const use = cli('use', SOURCE, '--skill', 'alpha');
+    expect(use.exitCode).toBe(1);
+    expect(use.stderr).toContain('SKILLS_COMMIT_AGE_BLOCKED');
+
+    clearInstall();
+    expect(cli('install', '--frozen-lockfile').exitCode).toBe(0);
+    expect(installedBody()).toContain('old pin');
+  });
+
+  it('only backfills a missing commit when the policy allows it', () => {
+    const commit = publish('v1');
+    expect(add().exitCode).toBe(0);
+    const lock = readLock();
+    delete lock.skills.alpha.commit;
+    writeFileSync(lockPath(), JSON.stringify(lock));
+
+    setAge(60, false);
+    const skipped = cli('install');
+    expect(skipped.exitCode).toBe(0);
+    expect(skipped.stdout + skipped.stderr).toContain('SKILLS_COMMIT_AGE_BLOCKED');
+    expect(lockEntry().commit).toBeUndefined();
+
+    setAge(0);
+    expect(cli('install').exitCode).toBe(0);
+    expect(lockEntry().commit).toBe(commit);
   });
 
   it('pins an older lock entry without a commit on update', () => {
