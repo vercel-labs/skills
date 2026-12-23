@@ -305,6 +305,25 @@ description: A skill served from a zip archive
     });
   });
 
+  it('rejects zip entries that share one file name on case-insensitive systems', async ({ skip }) => {
+    writeFileSync(join(testDir, 'case-probe'), '');
+    skip(!existsSync(join(testDir, 'CASE-PROBE')), 'file names are case-sensitive here');
+    const archivePath = join(testDir, 'names.zip');
+    writeFileSync(
+      archivePath,
+      createZip([
+        { path: 'demo/SKILL.md', contents: '---\nname: demo\ndescription: Demo\n---\n' },
+        { path: 'demo/Guide.md', contents: 'first' },
+        { path: 'demo/guide.md', contents: 'second' },
+      ])
+    );
+    mockFetchFile(archivePath);
+
+    await expect(downloadSource('https://internal.example.com/download')).rejects.toMatchObject({
+      code: 'SKILLS_ARCHIVE_NAME_COLLISION',
+    });
+  });
+
   it('counts tar directory entries toward the archive entry limit', async () => {
     const archiveRoot = join(testDir, 'directory-limit');
     const skillDir = join(archiveRoot, 'repo-main', 'skills', 'limited');
