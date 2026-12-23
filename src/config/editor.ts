@@ -2,7 +2,7 @@ import { randomBytes } from 'crypto';
 import { existsSync } from 'fs';
 import { mkdir, readFile, realpath, rename, rm, writeFile } from 'fs/promises';
 import { dirname, join, relative, resolve, sep } from 'path';
-import { isMap, parseDocument, type Document } from 'yaml';
+import { isMap, isScalar, parseDocument, type Document } from 'yaml';
 import { agents as agentConfigs } from '../agents/definitions.ts';
 import { diagnostics } from '../diagnostics.ts';
 import { withFileLock } from '../lock/file.ts';
@@ -259,6 +259,17 @@ async function loadDocumentForEdit(filePath: string): Promise<Document> {
   return doc;
 }
 
+/** Whether `section` holds a map to edit; an empty section (`agents:`) counts as unset. */
+function hasSection(doc: Document, section: string, filePath: string): boolean {
+  const node = doc.get(section, true);
+  if (isMap(node)) return true;
+  if (node == null || (isScalar(node) && node.value === null)) return false;
+  throw diagnostics.SKILLS_CONFIG_PARSE_ERROR({
+    path: filePath,
+    detail: `"${section}" must be a YAML mapping (object)`,
+  });
+}
+
 function serializeDocument(doc: Document): string {
   const output = doc.toString();
   return output.endsWith('\n') ? output : `${output}\n`;
@@ -287,6 +298,15 @@ export async function setConfigValue(
       if (typeof existingAudit === 'boolean') {
         doc.set('audit', doc.createNode({ enabled: existingAudit }));
       }
+    }
+
+    const section = pathParts[0]!;
+    if (pathParts.length === 2 && !hasSection(doc, section, target)) {
+      // Comments below an empty `agents:` belong to its null value; carry them over.
+      const empty = doc.get(section, true);
+      const map = doc.createNode({});
+      if (isScalar(empty)) map.comment = empty.comment;
+      doc.set(section, map);
     }
 
     doc.setIn(pathParts, parsedValue);
@@ -319,6 +339,8 @@ export async function unsetConfigValue(
         return false;
       }
     }
+
+    if (pathParts.length === 2 && !hasSection(doc, pathParts[0]!, target)) return false;
 
     const deleted = doc.deleteIn(pathParts);
     if (!deleted) return false;

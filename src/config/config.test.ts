@@ -404,6 +404,32 @@ describe('config system', () => {
       expect(afterUnset).not.toContain('windsurf');
     });
 
+    it('edits nested keys of an empty section and rejects a section that is not a mapping', async () => {
+      const configPath = getLocalConfigPath(cwd);
+      const emptySection = 'mode: copy\nagents:\n#   include: [codex]\n';
+      writeFileSync(configPath, emptySection);
+
+      expect(await unsetConfigValue(configPath, 'agents.default')).toBe(false);
+      expect(readFileSync(configPath, 'utf-8')).toBe(emptySection);
+
+      await setConfigValue(configPath, 'agents.default', ['claude-code'], { scope: 'local' });
+      const loaded = await loadConfigLayers({ cwd, processEnv: env, onWarning: () => {} });
+      expect(loaded.config).toEqual({ mode: 'copy', agents: { default: ['claude-code'] } });
+      expect(readFileSync(configPath, 'utf-8')).toContain('#   include: [codex]');
+
+      for (const section of ['agents: codex\n', 'agents: [codex]\n']) {
+        writeFileSync(configPath, section);
+        const isParseError = (error: unknown) => diagnostics.SKILLS_CONFIG_PARSE_ERROR.is(error);
+        await expect(
+          setConfigValue(configPath, 'agents.default', ['claude-code'], { scope: 'local' })
+        ).rejects.toSatisfy(isParseError);
+        await expect(unsetConfigValue(configPath, 'agents.default')).rejects.toSatisfy(
+          isParseError
+        );
+        expect(readFileSync(configPath, 'utf-8')).toBe(section);
+      }
+    });
+
     it('sets and unsets exclude in both local and global config while preserving glob syntax', async () => {
       const localPath = getLocalConfigPath(cwd);
       const globalPath = getGlobalConfigPath(env);
