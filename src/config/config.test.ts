@@ -16,6 +16,7 @@ import {
 } from './index.ts';
 import { applyRuntimeConfig, loadCliConfig } from './cli.ts';
 import { loadConfig } from '../api/load-config.ts';
+import { setCommitPolicy } from '../security/commit-policy.ts';
 import { getSubmodulesPolicy, setSubmodulesPolicy } from '../sources/git.ts';
 import {
   DEFAULT_MAX_INDEX_BYTES,
@@ -46,6 +47,7 @@ describe('config system', () => {
 
   afterEach(() => {
     setSubmodulesPolicy(undefined);
+    setCommitPolicy(undefined);
     vi.unstubAllEnvs();
     setWellKnownMaxIndexBytes(undefined);
     rmSync(root, { recursive: true, force: true });

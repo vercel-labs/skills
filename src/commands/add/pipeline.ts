@@ -301,6 +301,7 @@ export async function resolveSkills(
     includeDuplicateNames?: boolean;
     git?: GitConfig;
     sharedClone?: () => Promise<string>;
+    checkPolicy?: typeof checkCommitPolicy;
     /** Locked SKILL.md paths to read directly instead of walking the repository. */
     skillPaths?: string[];
   },
@@ -441,8 +442,9 @@ export async function resolveSkills(
       : cloneOptions
         ? await cloneRepo(parsed.url, parsed.ref, cloneOptions)
         : await cloneRepo(parsed.url, parsed.ref);
-    if (policy) await checkCommitPolicy(tempDir, parsed.url, policy);
-    commit = (await getHeadCommit(tempDir)) ?? undefined;
+    commit = policy
+      ? await (options.checkPolicy ?? checkCommitPolicy)(tempDir, parsed.url, policy)
+      : ((await getHeadCommit(tempDir)) ?? undefined);
     spinner.stop('Repository cloned');
     spinner.start('Discovering skills…');
     return options.sharedClone
@@ -983,7 +985,8 @@ export async function fetchSource(
     skillPaths,
   }: SourceRequest,
   sharedClone?: () => Promise<string>,
-  reportRateLimit = false
+  reportRateLimit = false,
+  checkPolicy?: typeof checkCommitPolicy
 ): Promise<FetchedSource> {
   try {
     const resolved =
@@ -998,6 +1001,7 @@ export async function fetchSource(
           includeDuplicateNames,
           git,
           sharedClone,
+          checkPolicy,
           reportRateLimit,
           skillPaths,
         },
@@ -1030,6 +1034,7 @@ export async function fetchSources(requests: SourceRequest[]): Promise<FetchedSo
   }
 
   const sharedClones = new Map<string, Promise<string>>();
+  const sharedPolicyChecks = new Map<string, Promise<string>>();
   const resolvedSharedDirs = new Set<string>();
 
   spinner.start(`Downloading ${requests.length} ${label}…`);
@@ -1055,7 +1060,18 @@ export async function fetchSources(requests: SourceRequest[]): Promise<FetchedSo
             return pending;
           }
         : undefined;
-    const result = await fetchSource(request, sharedClone, true);
+    const checkPolicy: typeof checkCommitPolicy | undefined = sharedClone
+      ? (dir, url, policy) => {
+          const policyKey = `${dir}\n${policy.minimumAge ?? ''}\n${policy.verifiedOnly ?? ''}`;
+          let pending = sharedPolicyChecks.get(policyKey);
+          if (!pending) {
+            pending = checkCommitPolicy(dir, url, policy);
+            sharedPolicyChecks.set(policyKey, pending);
+          }
+          return pending;
+        }
+      : undefined;
+    const result = await fetchSource(request, sharedClone, true, checkPolicy);
     spinner.message(`Downloaded ${++done} of ${requests.length} ${label}…`);
     return result;
   });
