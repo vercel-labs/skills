@@ -508,14 +508,23 @@ function placementResolver(global: boolean, agentsConfig?: AgentsConfig): Placem
                   hasOwnCanonicalSkill(name, agent, undefined, projectRoot)
               )
             : [];
+        // An install --copy override leaves the lock unchanged, but existing copies
+        // must still be refreshed alongside the shared directory.
+        const canonical = tryRealpathSync(getCanonicalPath(name, { global }));
+        const copies = existingCopies(name, global, undefined, projectRoot).filter(
+          ({ agent }) =>
+            !agents[agent].ownsCanonicalDir &&
+            tryRealpathSync(getInstallPath(name, agent, { global })) !== canonical
+        );
+        const mode = copies.length > 0 ? 'copy' : 'symlink';
         const targets = filterProjectTargets(
-          toTargets([UNIVERSAL_AGENT_ID, ...extraOwnAgents]),
-          'symlink'
+          [...toTargets([UNIVERSAL_AGENT_ID, ...extraOwnAgents]), ...copies],
+          mode
         );
         return {
           global,
           targets: refreshTargets(targets),
-          mode: 'symlink',
+          mode,
           createMissingAgentRoot: (agent) =>
             createMissingAgentRoot(agent) || Boolean(agents[agent].ownsCanonicalDir),
         };
