@@ -299,6 +299,8 @@ npx skills rm my-skill
 
 `--all` and `--skill '*'` remove lock-tracked skills only (`skills-lock.json` for project, global lock with `-g`). They skip untracked folders (such as handwritten skills); remove one by name (`npx skills remove my-skill`).
 
+Names that match no installed or locked skill are reported and make the exit code `1`; the other named skills are still removed.
+
 With `--json`, stdout holds one array and progress goes to stderr. Each entry has `name` and `status`:
 
 - `removed`: adds `source`, `sourceType`, `path`, `scope`, `agents` (where it was installed, as in `skills list --json`), and `keptByAgents` (agents that still use the canonical copy).

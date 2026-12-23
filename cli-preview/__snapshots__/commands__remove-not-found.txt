@@ -1,0 +1,11 @@
+│
+◇  Found 2 installed skills
+│
+■  [SKILLS_NO_MATCHING_SKILLS] No matching skills found for: code-reveiw
+│
+◇  Removal process complete
+│
+◆  Removed 1 skill
+
+│
+└  Done!
