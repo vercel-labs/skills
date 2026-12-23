@@ -1157,11 +1157,17 @@ describe('git clone fallbacks', () => {
     expect(authFailure.message).not.toContain('github.com');
     expect(authFailure.fix).toContain(portHint);
 
-    simpleGitMock.mockReturnValueOnce(
-      createGitClientMock(vi.fn().mockRejectedValue(new Error('Host key verification failed.')))
-    );
-    const portlessError = await cloneRepo('git@git.example.com:team/skills.git').catch((e) => e);
-    expect(portlessError.fix).toBe('');
+    for (const noPortUrl of [
+      'git@git.example.com:team/skills.git',
+      'git@git.example.com:0/team/skills.git',
+      'git@git.example.com:99999/team/skills.git',
+    ]) {
+      simpleGitMock.mockReturnValueOnce(
+        createGitClientMock(vi.fn().mockRejectedValue(new Error('Host key verification failed.')))
+      );
+      const error = await cloneRepo(noPortUrl).catch((e) => e);
+      expect(error.fix).toBe('');
+    }
   });
 
   describe('env-var token auth', () => {

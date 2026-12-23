@@ -10,9 +10,11 @@ const availableSkills = (names: string[]) =>
 
 /** `user@host:2222/path` is scp-like syntax, which has no port: Git reads `2222` as part of the path. */
 const sshPortHint = (url: string) => {
-  const match = url.match(/^([^@\s/:]+)@([^@\s/:[\]]+):(\d{1,5})\/(.+)$/);
+  const match = url.match(/^([^@\s/:]+)@([^@\s/:[\]]+):([1-9]\d{0,4})\/(.+)$/);
   if (!match) return '';
   const [, user, host, port, path] = match;
+  const portNumber = Number(port);
+  if (portNumber < 1 || portNumber > 65535) return '';
   return (
     `If ${port} is an SSH port: ${user}@${host}:path URLs cannot set a port, so Git used port 22 ` +
     `and the path "${port}/${path}". Use: npx skills add ssh://${user}@${host}:${port}/${path}`
