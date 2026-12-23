@@ -236,6 +236,16 @@ describe('parseSource', () => {
   });
 
   describe('Git URL fallback tests', () => {
+    it.each([
+      ['main/', undefined],
+      ['main/skills/', 'skills'],
+    ])('ignores a trailing slash in an SSH tree path %s', (path, subpath) => {
+      const source = parseSource(`git@github.com:owner/repo/tree/${path}`);
+      expect(source.url).toBe('git@github.com:owner/repo.git');
+      expect(source.ref).toBe('main');
+      expect(source.subpath).toBe(subpath);
+    });
+
     it('decodes the SSH tree ref and subpath after splitting them', () => {
       expect(
         parseSource('git@github.com:owner/repo.git/tree/feature%2Fx/my%20skill#@review')
