@@ -80,6 +80,8 @@ async function installPackPointerSkills(
     targets: targets.InstallTarget[];
     global: boolean;
     mode: InstallMode;
+    writeLockfile: boolean;
+    lockedInstallMode: { installMode?: 'copy' };
     createMissingAgentRoot: (agent: AgentType) => boolean;
     metadata?: string;
   }
@@ -174,10 +176,20 @@ async function installPackPointerSkills(
         metadata,
       });
 
-      const lockUpdate = global
-        ? pipeline.recordGlobalLock(source, installedSkills, { onWriteFailure: () => {} })
-        : pipeline.recordProjectLock(source, outcome.installed);
-      await lockUpdate.catch(() => {});
+      if (options.writeLockfile) {
+        const lockUpdate = global
+          ? pipeline.recordGlobalLock(source, installedSkills, {
+              ...options.lockedInstallMode,
+              onWriteFailure: () => {},
+            })
+          : pipeline.recordProjectLock(
+              source,
+              outcome.installed,
+              undefined,
+              options.lockedInstallMode
+            );
+        await lockUpdate.catch(() => {});
+      }
     } finally {
       await pipeline.releaseSource(source);
     }
@@ -404,6 +416,8 @@ export async function handleWellKnownSkills(
       targets: installTargets,
       global: installGlobally,
       mode: installMode,
+      writeLockfile,
+      lockedInstallMode,
       createMissingAgentRoot,
       metadata: options.metadata,
     });
