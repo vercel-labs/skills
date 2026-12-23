@@ -1,0 +1,33 @@
+
+███████╗██╗  ██╗██╗██╗     ██╗     ███████╗
+██╔════╝██║ ██╔╝██║██║     ██║     ██╔════╝
+███████╗█████╔╝ ██║██║     ██║     ███████╗
+╚════██║██╔═██╗ ██║██║     ██║     ╚════██║
+███████║██║  ██╗██║███████╗███████╗███████║
+╚══════╝╚═╝  ╚═╝╚═╝╚══════╝╚══════╝╚══════╝
+
+┌   skills
+│
+│  Tip: use the --yes (-y) and --global (-g) flags to install without prompts.
+│
+◇  Source: https://registry.example.com
+│
+◇  Found 2 skills
+
+│
+◇  Available Skills
+│
+│    demo
+│
+│      Public skill
+│
+│      Files: 2
+│
+│    hidden
+│
+│      Internal skill
+│
+│      Files: 2
+
+│
+└  Run without --list to install

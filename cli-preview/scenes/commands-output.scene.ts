@@ -94,6 +94,24 @@ export const commandOutputScenes: readonly PreviewScene[] = [
       }),
   },
   {
+    id: 'commands/add-well-known-internal',
+    group: 'commands',
+    title: 'skills add <url> -l --include-internal',
+    description: 'List public and internal skills from a well-known index.',
+    columns: 100,
+    render: () =>
+      withIsolatedWorkspace(async ({ projectDir, homeDir }) => {
+        const fixture = new URL('../../tests/fixtures/well-known-internal.mjs', import.meta.url);
+        const result = runCli(
+          ['add', 'https://registry.example.com', '-l', '--include-internal'],
+          projectDir,
+          { HOME: homeDir, NODE_OPTIONS: `--import=${fixture.href}` }
+        );
+        if (result.exitCode !== 0) throw new Error(result.stderr);
+        return result.stdout;
+      }),
+  },
+  {
     id: 'commands/update-discover-json',
     group: 'commands',
     title: 'skills update --discover --json',

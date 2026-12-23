@@ -213,9 +213,10 @@ export async function handleWellKnownSkills(
 
   spinner.start('Discovering skills from well-known endpoint...');
   let discoveredSkills: DiscoveredWellKnownSkill[] = [];
-  const includeInternal = pipeline.includesNamedInternalSkills(options.skill);
   try {
-    discoveredSkills = await wellKnownProvider.discoverSkills(url, { includeInternal });
+    discoveredSkills = await wellKnownProvider.discoverSkills(url, {
+      includeInternal: options.includeInternal,
+    });
   } catch (error) {
     const knownError = DISCOVERY_ERRORS.find(([diagnostic]) => diagnostic.is(error));
     if (knownError) failAndExit(error, knownError[1]);
