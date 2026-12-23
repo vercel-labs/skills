@@ -186,6 +186,25 @@ describe('skills config CLI & integration', () => {
     expect(existsSync(join(projectDir, '.agents', 'skills', 'demo-skill', 'SKILL.md'))).toBe(true);
   });
 
+  it('runs `config edit` with a quoted $EDITOR path and arguments', () => {
+    const editorDir = join(root, 'my editor');
+    mkdirSync(editorDir, { recursive: true });
+    const script = join(editorDir, 'edit.mjs');
+    writeFileSync(
+      script,
+      `import { writeFileSync } from 'fs';
+const [flag, file] = process.argv.slice(2);
+writeFileSync(file, flag === '--wait' ? 'mode: copy\\n' : 'mode: symlink\\n');
+`
+    );
+
+    const edited = cli(['config', 'edit'], {
+      EDITOR: `"${process.execPath}" "${script}" --wait`,
+    });
+    expect(edited.exitCode).toBe(0);
+    expect(readFileSync(join(projectDir, 'skills.config.yaml'), 'utf-8')).toBe('mode: copy\n');
+  });
+
   it('applies global scope: global to `skills add` and `skills list`, overridden by -p', () => {
     mkdirSync(join(homeDir, '.config', 'skills'), { recursive: true });
     mkdirSync(join(homeDir, '.claude'), { recursive: true });
