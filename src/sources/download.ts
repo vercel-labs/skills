@@ -5,6 +5,7 @@ import { dirname, join, normalize, resolve, sep } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import type * as Tar from 'tar';
 import type { Diagnostic } from 'nostics';
+import { isNodeErrorCode } from '../lock/file.ts';
 import { readZipArchive } from './archive.ts';
 import { diagnostics, rejectedArchiveDiagnostics } from '../diagnostics.ts';
 import { parseFrontmatterAsync } from '../skills/frontmatter-fast.ts';
@@ -124,9 +125,18 @@ async function extractZip(
 
   await Promise.all([...parentDirs].map((dir) => mkdir(dir, { recursive: true })));
   await Promise.all(
-    entries.map(({ path, targetPath, contents }) =>
-      writeFile(targetPath, contents, { mode: executables.has(path) ? 0o755 : undefined })
-    )
+    entries.map(async ({ path, targetPath, contents }) => {
+      try {
+        // `wx`: names such as `Guide.md` and `guide.md` are one file on Windows and macOS.
+        await writeFile(targetPath, contents, {
+          flag: 'wx',
+          mode: executables.has(path) ? 0o755 : undefined,
+        });
+      } catch (error) {
+        if (!isNodeErrorCode(error, 'EEXIST')) throw error;
+        throw diagnostics.SKILLS_ARCHIVE_NAME_COLLISION({ path });
+      }
+    })
   );
 }
 

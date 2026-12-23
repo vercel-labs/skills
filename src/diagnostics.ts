@@ -562,6 +562,11 @@ export const rejectedArchiveDiagnostics = defineDiagnostics({
     SKILLS_ARCHIVE_UNSAFE_PATH: {
       why: (p: { path: string }) => `Archive contains unsafe path: ${sanitizeMetadata(p.path)}`,
     },
+    SKILLS_ARCHIVE_NAME_COLLISION: {
+      why: (p: { path: string }) =>
+        `Another archive entry uses the same file name on this system: ${sanitizeMetadata(p.path)}`,
+      fix: 'Rename one of the files in the archive. Windows and macOS usually ignore letter case.',
+    },
     SKILLS_ARCHIVE_ENCRYPTED_ENTRY: {
       why: 'Encrypted zip entries are not supported',
     },
