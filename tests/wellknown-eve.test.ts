@@ -122,6 +122,11 @@ describe('well-known Eve subagents', () => {
 
   it('keeps locked subagents across a restricted restore and the next update', async () => {
     await install({ subagent: ['research'] });
+    // An explicit subagent copy counts even when its agent is not auto-detected.
+    const reportOutdated = vi.fn();
+    const checked = await updateProjectSkills({ reportOutdated });
+    expect(checked).toMatchObject({ foundCount: 1, failCount: 0 });
+    expect(reportOutdated).not.toHaveBeenCalled();
     await rm(dirname(location('research')), { recursive: true });
 
     for (const version of ['v2', 'v3']) {

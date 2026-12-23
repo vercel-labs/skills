@@ -1,6 +1,6 @@
 import '../env.ts';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { runConfig } from '../../src/commands/config.ts';
@@ -11,7 +11,8 @@ import { diagnostics, formatError, warn } from '../../src/diagnostics.ts';
 import { computeSkillFolderHash, writeLocalLock } from '../../src/lock/local.ts';
 import { BOLD, DIM, pc, RESET } from '../../src/ui/color.ts';
 import { errorOutro, p, withClackWarnings } from '../../src/ui/prompts.ts';
-import { runCli } from '../../src/utils/test-utils.ts';
+import { runCli, runCliAsync } from '../../src/utils/test-utils.ts';
+import { withWellKnownDemo } from '../../tests/fixtures/wellknown.ts';
 import { captureConsole, normalizeOutput, withIsolatedWorkspace } from '../harness.ts';
 import type { PreviewScene } from '../types.ts';
 
@@ -21,6 +22,39 @@ function createSkill(dir: string, name: string, description: string): void {
     join(dir, 'SKILL.md'),
     `---\nname: ${name}\ndescription: ${description}\n---\n\n# ${name}\n`,
     'utf-8'
+  );
+}
+
+function createCatalog(repo: string) {
+  mkdirSync(repo);
+  const git = (...args: string[]) =>
+    execFileSync(
+      'git',
+      ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...args],
+      { cwd: repo, stdio: 'ignore' }
+    );
+  git('init', '-q');
+  createSkill(join(repo, 'skills', 'alpha'), 'alpha', 'Existing skill');
+  git('add', '.');
+  git('commit', '-qm', 'alpha');
+  return git;
+}
+
+function withMissingWellKnownSkill(
+  render: (
+    dir: string,
+    cli: (...args: string[]) => ReturnType<typeof runCliAsync>
+  ) => Promise<string>
+) {
+  return withIsolatedWorkspace(({ projectDir, homeDir }) =>
+    withWellKnownDemo(async (url) => {
+      const cli = (...args: string[]) => runCliAsync(args, projectDir, { HOME: homeDir });
+      const added = await cli('add', url, '-s', 'demo', '-a', 'codex', '-y');
+      if (added.exitCode !== 0) throw new Error(added.stderr);
+      const dir = join(projectDir, '.agents', 'skills', 'demo');
+      rmSync(dir, { recursive: true });
+      return normalizeOutput(await render(dir, cli), [[url, 'https://skills.example.com']]);
+    })
   );
 }
 
@@ -94,6 +128,43 @@ export const commandOutputScenes: readonly PreviewScene[] = [
       }),
   },
   {
+    id: 'commands/check-well-known-missing',
+    group: 'commands',
+    title: 'skills check --json',
+    description: 'A locked well-known skill is missing locally and unchanged upstream.',
+    render: () =>
+      withMissingWellKnownSkill(async (_, cli) => (await cli('check', '--json')).stdout),
+  },
+  {
+    id: 'commands/check-well-known-mixed',
+    group: 'commands',
+    title: 'skills check -p',
+    description: 'A Git skill is current and a well-known skill is missing in the same project.',
+    render: () =>
+      withMissingWellKnownSkill(async (_, cli) => {
+        const repo = join(process.cwd(), 'catalog');
+        createCatalog(repo);
+        const url = pathToFileURL(repo).href;
+        const added = await cli('add', url, '-a', 'codex', '-y');
+        if (added.exitCode !== 0) throw new Error(added.stderr);
+        const check = await cli('check', '-p');
+        if (check.exitCode !== 1) throw new Error(check.stderr);
+        return normalizeOutput(check.stdout, [[url, 'file:///demo/catalog']]);
+      }),
+  },
+  {
+    id: 'commands/update-well-known-conflict',
+    group: 'commands',
+    title: 'skills update -y --json',
+    description: 'A missing well-known skill has local files left in its directory.',
+    render: () =>
+      withMissingWellKnownSkill(async (dir, cli) => {
+        mkdirSync(dir);
+        writeFileSync(join(dir, 'notes.txt'), 'Keep me');
+        return (await cli('update', '-y', '--json')).stdout;
+      }),
+  },
+  {
     id: 'commands/update-discover-json',
     group: 'commands',
     title: 'skills update --discover --json',
@@ -103,17 +174,7 @@ export const commandOutputScenes: readonly PreviewScene[] = [
       withIsolatedWorkspace(async ({ rootDir, projectDir, homeDir }) => {
         const repo = join(rootDir, 'catalog');
         const url = pathToFileURL(repo).href;
-        mkdirSync(repo);
-        const git = (...args: string[]) =>
-          execFileSync(
-            'git',
-            ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...args],
-            { cwd: repo, stdio: 'ignore' }
-          );
-        git('init', '-q');
-        createSkill(join(repo, 'skills', 'alpha'), 'alpha', 'Existing skill');
-        git('add', '.');
-        git('commit', '-qm', 'alpha');
+        const git = createCatalog(repo);
         const env = { HOME: homeDir };
         const added = runCli(['add', url, '-a', 'codex', '-y'], projectDir, env);
         if (added.exitCode !== 0) throw new Error(added.stderr);
