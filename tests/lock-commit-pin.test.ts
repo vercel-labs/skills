@@ -71,19 +71,37 @@ describe('lock commit pin', () => {
     rmSync(root, { recursive: true, force: true });
   });
 
+  function setAge(minutes: number, verifiedOnly?: boolean) {
+    env.SKILLS_CONFIG = join(root, 'config.yaml');
+    writeFileSync(env.SKILLS_CONFIG, JSON.stringify({ git: { minimumAge: minutes, verifiedOnly } }));
+  }
+
+  it('requires verification by default and warns when explicitly disabled', () => {
+    publish('unsigned');
+    setAge(60);
+    const blocked = add();
+    expect(blocked.exitCode).toBe(1);
+    expect(blocked.stdout + blocked.stderr).toContain('SKILLS_VERIFICATION_UNSUPPORTED');
+    expect(existsSync(lockPath())).toBe(false);
+    setAge(60, false);
+    const fallback = add();
+    expect(fallback.stdout + fallback.stderr).toContain('SKILLS_UNVERIFIED_COMMIT_AGE');
+    expect(fallback.stdout + fallback.stderr).toContain('SKILLS_COMMIT_AGE_BLOCKED');
+  });
+
   it('checks the resolved commit before adding, restoring or updating a Git skill', () => {
     const v1 = publish('v1');
-    env.SKILLS_MINIMUM_COMMIT_AGE_MINUTES = '1440';
+    setAge(1440, false);
     const blocked = add();
     expect(blocked.exitCode).toBe(1);
     expect(blocked.stdout + blocked.stderr).toContain('SKILLS_COMMIT_AGE_BLOCKED');
     expect(existsSync(lockPath())).toBe(false);
     expect(existsSync(join(project, '.agents', 'skills', 'alpha'))).toBe(false);
 
-    env.SKILLS_MINIMUM_COMMIT_AGE_MINUTES = '0';
+    setAge(0, false);
     expect(add().exitCode).toBe(0);
     publish('v2');
-    env.SKILLS_MINIMUM_COMMIT_AGE_MINUTES = '1440';
+    setAge(1440, false);
     const update = cli('update', '-y', '--json');
     expect(update.exitCode).toBe(1);
     expect(JSON.parse(update.stdout)).toMatchObject([
@@ -105,7 +123,7 @@ describe('lock commit pin', () => {
     } finally {
       vi.unstubAllEnvs();
     }
-    env.SKILLS_MINIMUM_COMMIT_AGE_MINUTES = '10080';
+    setAge(10080, false);
     expect(add().exitCode).toBe(0);
     publish('recent tip');
     const use = cli('use', SOURCE, '--skill', 'alpha');

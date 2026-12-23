@@ -255,10 +255,9 @@ const baseDiagnostics = defineDiagnostics({
         url: p.url,
       }),
     },
-    SKILLS_COMMIT_AGE_BLOCKED: {
-      why: (p: { minutes: number }) =>
-        `Cannot verify that the Git commit is at least ${p.minutes} minutes old.`,
-      fix: 'Wait for the commit to age or pin an older commit.',
+    SKILLS_UNVERIFIED_COMMIT_AGE: {
+      why: 'git.verifiedOnly is false. The committer can backdate a commit to bypass git.minimumAge.',
+      fix: 'Unset git.verifiedOnly to require GitHub verification.',
     },
     SKILLS_AUDIT_BLOCKED: {
       why: (p: { skills: string[]; url: string }) =>
@@ -482,6 +481,34 @@ const baseDiagnostics = defineDiagnostics({
   },
 });
 
+export const commitPolicyDiagnostics = defineDiagnostics({
+  codes: {
+    SKILLS_COMMIT_METADATA_UNAVAILABLE: {
+      why: 'Could not read the checked-out Git commit and its date.',
+    },
+    SKILLS_VERIFICATION_UNSUPPORTED: {
+      why: (p: { commit: string }) =>
+        `Cannot verify ${p.commit} on this Git host. git.minimumAge enables git.verifiedOnly by default.`,
+      fix: 'Use a GitHub source or configure GH_HOST for GitHub Enterprise.',
+    },
+    SKILLS_VERIFICATION_UNAVAILABLE: {
+      why: (p: { commit: string }) =>
+        `Could not obtain the required GitHub verification data for ${p.commit}.`,
+      fix: 'Check GitHub access and rate limits, then retry.',
+    },
+    SKILLS_COMMIT_UNVERIFIED: {
+      why: (p: { commit: string }) =>
+        `GitHub has not verified the signature on ${p.commit}. git.minimumAge enables git.verifiedOnly by default.`,
+      fix: 'Pin a GitHub-verified commit or check your policy with `skills config get git.verifiedOnly`.',
+    },
+    SKILLS_COMMIT_AGE_BLOCKED: {
+      why: (p: { commit: string; minutes: number; eligible?: string }) =>
+        `Commit ${p.commit} requires a wait of ${p.minutes} minutes.${p.eligible ? ` Eligible at ${p.eligible}.` : ''}`,
+      fix: 'Wait or pin an older eligible commit.',
+    },
+  },
+});
+
 /** Git clone failures. Raised by `git.ts`, matched as a group with `.is()`. */
 export const gitCloneDiagnostics = defineDiagnostics({
   codes: {
@@ -641,6 +668,7 @@ function mergeCatalogs<const R extends readonly Catalog[]>(
 /** Merged catalog of all user-facing error and warning diagnostics. */
 export const diagnostics = mergeCatalogs(
   baseDiagnostics,
+  commitPolicyDiagnostics,
   gitCloneDiagnostics,
   rejectedArchiveDiagnostics,
   configDiagnostics

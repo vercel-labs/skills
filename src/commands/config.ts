@@ -60,6 +60,8 @@ ${BOLD}Keys:${RESET}
   duplicates                'first' | 'error'
   symlinks                  'follow' | 'reject'
   git.submodules            'same-host' | 'all' (global only)
+  git.minimumAge            Whole minutes, enables verification when positive (global only)
+  git.verifiedOnly          Require GitHub-verified commits (global only)
   agents.include            <agent>...
   agents.exclude            <agent>...
   agents.default            <agent>...
@@ -136,6 +138,8 @@ const DISPLAY_KEYS = [
   'duplicates',
   'symlinks',
   'git.submodules',
+  'git.minimumAge',
+  'git.verifiedOnly',
   'agents.include',
   'agents.exclude',
   'agents.default',
@@ -336,6 +340,18 @@ async function handleSet(
   console.log(
     `${pc.green('Set')} ${BOLD}${key}${RESET} = ${formatDisplayValue(value)} ${DIM}(${targetPath})${RESET}`
   );
+  if (key === 'git.minimumAge' || key === 'git.verifiedOnly') {
+    const { config } = await readConfigFile(targetPath, scope, options.cwd);
+    if (config.git?.minimumAge) {
+      if (config.git.verifiedOnly === false) {
+        console.warn(formatError(diagnostics.SKILLS_UNVERIFIED_COMMIT_AGE()));
+      } else {
+        console.log(
+          'GitHub verification is required because commit dates can be backdated. Check with `skills config get git.verifiedOnly`.'
+        );
+      }
+    }
+  }
 }
 
 async function handleUnset(

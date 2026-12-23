@@ -92,6 +92,16 @@
       "additionalProperties": false,
       "description": "Git clone settings (global config only; ignored in local skills.config.yaml).",
       "properties": {
+        "minimumAge": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0,
+          "description": "Minimum Git commit age in minutes. Positive values require verification by default."
+        },
+        "verifiedOnly": {
+          "type": "boolean",
+          "description": "Require GitHub-verified commits. Defaults to true when minimumAge is positive."
+        },
         "submodules": {
           "type": "string",
           "enum": ["same-host", "all"],

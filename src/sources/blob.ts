@@ -6,7 +6,6 @@ import { AGENT_PROJECT_SKILL_DIRS } from '../agents/definitions.ts';
 import { parseFrontmatter } from '../skills/frontmatter.ts';
 import { parseFrontmatterAsync } from '../skills/frontmatter-fast.ts';
 import { sanitizeMetadata } from '../skills/sanitize.ts';
-import { minimumCommitAgeMinutes } from './git.ts';
 import { getGitHubHost } from './github-host.ts';
 import { GITHUB_FULL_NAME } from './parser.ts';
 import type { Skill } from '../types.ts';
@@ -290,6 +289,32 @@ export async function fetchRepoTree(
   ]);
   const result = await fetchFirstGitHubApi(ownerRepo, targets, host, getToken);
   return result === 'truncated' ? null : result;
+}
+
+export function fetchCommitVerification(
+  ownerRepo: string,
+  sha: string,
+  host: string,
+  getToken: () => string | null
+) {
+  const parse = (data: unknown) => {
+    const result = data as {
+      sha?: unknown;
+      verification?: { verified?: unknown; verified_at?: unknown };
+    } | null;
+    const record = result?.verification;
+    if (result?.sha !== sha || typeof record?.verified !== 'boolean') return null;
+    return {
+      verified: record.verified,
+      time: typeof record.verified_at === 'string' ? Date.parse(record.verified_at) : NaN,
+    };
+  };
+  return fetchFirstGitHubApi(
+    ownerRepo,
+    [[`repos/${ownerRepo}/git/commits/${sha}`, parse]],
+    host,
+    getToken
+  );
 }
 
 /** Tip commit of `tree.branch` if it still matches `tree.sha`, else `null`. */
@@ -712,10 +737,8 @@ export async function tryBlobInstall(
     onFallback?: (fallback: BlobFallback) => void;
   } = {}
 ): Promise<BlobInstallResult | null> {
-  // Snapshots have no verifiable commit date or ref binding. Fall back to a clone.
-  if (options.ref !== undefined || !GITHUB_FULL_NAME.test(ownerRepo) || minimumCommitAgeMinutes()) {
-    return null;
-  }
+  // Snapshots are not ref-bound, so pinned refs must clone.
+  if (options.ref !== undefined || !GITHUB_FULL_NAME.test(ownerRepo)) return null;
 
   // Blob fast path targets github.com only; ignore GH_HOST.
   const tree = await fetchRepoTree(ownerRepo, options.ref, options.getToken, 'github.com');

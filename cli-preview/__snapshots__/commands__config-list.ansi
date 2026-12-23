@@ -15,6 +15,8 @@
   [38;5;102mduplicates            [0m  [38;5;102mfirst[0m                 [38;5;102mdefault[0m
   [38;5;102msymlinks              [0m  [38;5;102mfollow[0m                [38;5;102mdefault[0m
   [38;5;102mgit.submodules        [0m  [38;5;102msame-host[0m             [38;5;102mdefault[0m
+  [38;5;102mgit.minimumAge        [0m  [38;5;102m0[0m                     [38;5;102mdefault[0m
+  [38;5;102mgit.verifiedOnly      [0m  [38;5;102mfalse[0m                 [38;5;102mdefault[0m
   [38;5;102magents.include        [0m  [38;5;102m[][0m                    [38;5;102mdefault[0m
   [38;5;102magents.exclude        [0m  [38;5;102m[][0m                    [38;5;102mdefault[0m
   [1magents.default        [0m  claude-code, codex    [36mlocal[0m

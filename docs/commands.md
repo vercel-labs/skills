@@ -39,19 +39,31 @@ npx skills add git@github.com:vercel-labs/agent-skills.git
 npx skills add ./my-local-skills
 ```
 
-### Minimum Git commit age
+### Git commit age and verification
 
-Set `SKILLS_MINIMUM_COMMIT_AGE_MINUTES` to a whole number of minutes (default `0`, disabled).
-For example, to require a seven-day wait for Git sources:
+To wait seven days before accepting a Git commit, set a minimum age in whole minutes.
+This also requires GitHub to have verified the commit signature at least seven days ago.
 
 ```sh
-export SKILLS_MINIMUM_COMMIT_AGE_MINUTES=10080
-npx skills add owner/repo
+npx skills config set -g git.minimumAge 10080
+npx skills config get git.verifiedOnly  # true
 ```
 
-This checks the committer date of the exact Git checkout, including pinned commits, before installing, updating or using skills. It uses a clone instead of GitHub snapshots and rejects a recent or unreadable timestamp without selecting an older revision. To choose an older revision, pin its full SHA. Read-only `skills check` still reports newer revisions.
+Both settings belong in global config (`~/.config/skills/config.yaml`). A project's
+`skills.config.yaml` cannot change them.
 
-The date applies to the whole repository and can be backdated by the committer. It does not prove when a revision became public. Local paths, npm packages and direct or well-known downloads have no Git checkout and are unaffected.
+| `git.minimumAge` | `git.verifiedOnly` | Git checkout requirement |
+| --- | --- | --- |
+| Omitted or zero | Omitted or false | No age or signature check |
+| Omitted or zero | true | GitHub must verify the signature |
+| Positive | Omitted or true | Both the committer date and GitHub's verification date must meet the minimum age |
+| Positive | false | Check only the committer date and warn that it can be backdated |
+
+Verification uses the exact checked-out SHA. If GitHub cannot verify it, the CLI blocks that source. Check GitHub access and rate limits if the verification record is unavailable. Other Git hosts without GitHub verification are unsupported in this mode. To use the weaker date-only check, explicitly set `git.verifiedOnly` to `false`. Run `npx skills config unset -g git.verifiedOnly` to restore the default.
+
+The policy applies to Git sources in `add`, `use`, `install`, `sync` and `update`, including pinned commits. It uses a clone instead of GitHub snapshots. If the checkout is too new, wait until the reported time or pin an older eligible SHA. Read-only `skills check` still reports updates. Local paths, npm packages, direct downloads and well-known catalogs are outside this check.
+
+The dates apply to the repository commit, including changes unrelated to a skill. [GitHub verification records](https://docs.github.com/en/authentication/managing-commit-signature-verification/about-commit-signature-verification) can be reused across forks. They establish when GitHub verified a signature. They cannot establish when a skill became public or whether it is safe.
 
 ### Private Repositories
 

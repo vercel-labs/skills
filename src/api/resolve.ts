@@ -22,7 +22,11 @@ interface HandleState {
   releaseWaiters: Array<() => void>;
 }
 
-const GIT_SOURCE_TYPES: ReadonlySet<ParsedSource['type']> = new Set(['github', 'gitlab', 'git']);
+export const GIT_SOURCE_TYPES: ReadonlySet<ParsedSource['type']> = new Set([
+  'github',
+  'gitlab',
+  'git',
+]);
 const handleStates = new WeakMap<SkillSource, HandleState>();
 
 function finalizeHandleRelease(state: HandleState): Promise<void> {
@@ -98,7 +102,7 @@ export async function openSource(
     fullDepth: config.fullDepth,
     includeInternal: config.includeInternal || skillFilters.length > 0,
     includeDuplicateNames: true,
-    submodules: config.git.submodules,
+    git: config.git,
     maxIndexBytes: config.wellKnown.maxIndexSize,
   });
 

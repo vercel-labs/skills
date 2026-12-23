@@ -25,7 +25,6 @@ vi.mock('../src/security/audit.ts', async (importActual) => ({
 // Each "clone" hands back a local fixture after a short delay so overlapping
 // clones are observable through the in-flight counter.
 vi.mock('../src/sources/git.ts', () => ({
-  checkCommitAge: vi.fn(),
   cloneRepo: vi.fn(),
   cleanupTempDir: vi.fn().mockResolvedValue(undefined),
   getHeadCommit: vi.fn().mockResolvedValue(null),
