@@ -451,6 +451,14 @@ const baseDiagnostics = defineDiagnostics({
         ),
       fix: "Select another skill, or install with duplicates: 'first'.",
     },
+    SKILLS_DUPLICATE_SKILL_SKIPPED: {
+      why: (p: { skills: string[] }) =>
+        [
+          'Several folders declare the same skill name with a different SKILL.md. Only the first is used:',
+          ...p.skills.map((s) => `  - ${s}`),
+        ].join('\n'),
+      fix: 'Compare the folders. To use a skipped one, pass its path as the source.',
+    },
     SKILLS_SKILL_CONTAINS_SYMLINKS: {
       why: (p: { links: string[] }) =>
         ['Skills contain symlinks:', ...p.links.map((link) => `  - ${link}`)].join('\n'),

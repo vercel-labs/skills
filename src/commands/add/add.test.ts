@@ -4,11 +4,12 @@ import { tmpdir } from 'os';
 import { join, resolve } from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { agents } from '../../agents/definitions.ts';
+import { withWarnings } from '../../diagnostics.ts';
 import { isInternalSkill, matchSkillExclusions } from '../../skills/discovery.ts';
 import { runCli, stripAnsi } from '../../utils/test-utils.ts';
 import { parseAddOptions } from './add.ts';
 import { buildSummaryPathLines, formatProjectExclusivePromptMessage } from './output.ts';
-import { getLockSource, getProjectLockSourceUrl } from './pipeline.ts';
+import { getLockSource, getProjectLockSourceUrl, warnSkippedDuplicates } from './pipeline.ts';
 import { type InstallTarget } from './targets.ts';
 
 function countPathLinesForSkill(text: string, skillName: string): number {
@@ -100,6 +101,49 @@ describe('add command', () => {
     expect(batch.exitCode).toBe(1);
     expect(batch.stdout).toContain('SKILLS_INSTALL_NAME_COLLISION');
     expect(readFileSync(lock, 'utf8')).toBe('{not valid json');
+  });
+
+  it('warns about a selected skill whose name is reused by a folder with a different SKILL.md', () => {
+    const { sourceDir, projectDir } = createSkillFixture(['twin', 'twin', 'twin', 'solo']);
+    const changed = join(sourceDir, 'skills/candidate-2/SKILL.md');
+    writeFileSync(changed, "---\nname: 'twin'\ndescription: Changed\n---\n");
+
+    const add = (...args: string[]) =>
+      runCli(['add', sourceDir, '-a', 'universal', '-y', ...args], projectDir);
+
+    const installed = add('--skill', 'twin', '--rename', 'renamed', '--json');
+    expect(installed.exitCode).toBe(0);
+    expect(JSON.parse(installed.stdout)).toHaveLength(1);
+    expect(installed.stderr).toContain(
+      'twin: skills/candidate-0/SKILL.md (skipped skills/candidate-2/SKILL.md)'
+    );
+
+    expect(add('--list').stderr).toContain('SKILLS_DUPLICATE_SKILL_SKIPPED');
+    expect(add('--skill', 'solo').stderr).toBe('');
+
+    rmSync(changed);
+    expect(add('--skill', 'twin').stderr).toBe('');
+  });
+
+  it('compares duplicate skills without reading their folders', () => {
+    const skill = (path: string, rawContent: string) => ({
+      name: 'twin',
+      description: 'Test',
+      path,
+      rawContent,
+    });
+    const onWarning = vi.fn();
+    const compare = (rawContent: string) =>
+      withWarnings(onWarning, () =>
+        warnSkippedDuplicates({ skills: [], tempDir: null, blobResult: null }, [
+          { ...skill('/missing/a', 'same'), duplicates: [skill('/missing/b', rawContent)] },
+        ])
+      );
+
+    compare('same');
+    expect(onWarning).not.toHaveBeenCalled();
+    compare('changed');
+    expect(onWarning).toHaveBeenCalledOnce();
   });
 
   it('installs and locks only the skills left by a comma-separated exclusion', () => {

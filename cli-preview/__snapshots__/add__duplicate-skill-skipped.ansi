@@ -1,0 +1,4 @@
+[90m│[0m
+[33m▲[0m  [1;31m[SKILLS_DUPLICATE_SKILL_SKIPPED][0m Several folders declare the same skill name with a different SKILL.md. Only the first is used:
+[90m│[0m    - deploy: skills/release/SKILL.md (skipped skills/staging/SKILL.md)
+[90m│[0m  [2m╰▶[0m [2mfix:[0m Compare the folders. To use a skipped one, pass its path as the source.

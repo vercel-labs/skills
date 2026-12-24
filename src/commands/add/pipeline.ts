@@ -4,7 +4,7 @@ import { lstat, mkdtemp, readFile, readlink, realpath, rm } from 'fs/promises';
 import { tmpdir } from 'os';
 import { sep, join, dirname, basename, relative, resolve, isAbsolute } from 'path';
 import { getOwnerRepo, parseOwnerRepo, isRepoPrivate } from '../../sources/parser.ts';
-import { stripTerminalEscapes } from '../../skills/sanitize.ts';
+import { sanitizeMetadata, stripTerminalEscapes } from '../../skills/sanitize.ts';
 import type { Diagnostic } from 'nostics';
 import { diagnostics, warn, withWarnings } from '../../diagnostics.ts';
 import type { GitConfig } from '../../api/types.ts';
@@ -1550,6 +1550,21 @@ export async function trackSourceInstall(
     skills: skills.map(sourceSkillName).join(','),
     skillFiles: JSON.stringify(skillFiles),
   });
+}
+
+export function warnSkippedDuplicates(resolved: ResolvedSkills, skills: Skill[]): void {
+  const describePath = (skill: Skill): string =>
+    sanitizeMetadata(getSkillSourcePath(resolved, skill) ?? skill.path);
+
+  const lines = skills.flatMap((skill) => {
+    const skipped = (skill.duplicates ?? []).filter(
+      (duplicate) => duplicate.rawContent !== skill.rawContent
+    );
+    if (skipped.length === 0) return [];
+    return `${getSkillDisplayName(skill)}: ${describePath(skill)} (skipped ${skipped.map(describePath).join(', ')})`;
+  });
+
+  if (lines.length > 0) warn(diagnostics.SKILLS_DUPLICATE_SKILL_SKIPPED({ skills: lines }));
 }
 
 /** Compute project-lock `computedHash` for `skill` (including renamed `SKILL.md` frontmatter). */

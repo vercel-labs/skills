@@ -85,6 +85,7 @@ export interface Skill {
   rawContent?: string;
   /** Names of the plugins listing this skill, in manifest order (if any) */
   pluginNames?: string[];
+  duplicates?: Skill[];
   metadata?: Record<string, unknown>;
   /** Source skill name when installed with `--rename` (`name` holds the installed name). */
   renamedFrom?: string;
