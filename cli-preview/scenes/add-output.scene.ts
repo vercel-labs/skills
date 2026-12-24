@@ -462,6 +462,34 @@ export const addOutputScenes: readonly PreviewScene[] = [
       }),
   },
   {
+    id: 'add/duplicate-names-rejected',
+    group: 'add',
+    title: 'Duplicate Skill Names Rejected',
+    description: 'Config `duplicates: error` stops an install when several folders share a name.',
+    columns: 100,
+    render: () =>
+      captureConsole(() => {
+        p.log.error(
+          formatError(
+            diagnostics.SKILLS_DUPLICATE_SKILL_NAME({ skills: ['twin: skills/a, skills/b'] })
+          )
+        );
+      }),
+  },
+  {
+    id: 'add/symlinks-rejected',
+    group: 'add',
+    title: 'Skill Symlinks Rejected',
+    description: 'Config `symlinks: reject` stops an install when a skill contains a symlink.',
+    columns: 100,
+    render: () =>
+      captureConsole(() => {
+        p.log.error(
+          formatError(diagnostics.SKILLS_SKILL_CONTAINS_SYMLINKS({ links: ['notes: alias.md'] }))
+        );
+      }),
+  },
+  {
     id: 'add/git-not-found',
     group: 'add',
     title: 'Git Not Found',

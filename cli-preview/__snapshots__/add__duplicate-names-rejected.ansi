@@ -1,0 +1,4 @@
+[90m│[0m
+[31m■[0m  [1;31m[SKILLS_DUPLICATE_SKILL_NAME][0m Several folders declare the same skill name:
+[90m│[0m    - twin: skills/a, skills/b
+[90m│[0m  [2m╰▶[0m [2mfix:[0m Select another skill, or install with duplicates: 'first'.

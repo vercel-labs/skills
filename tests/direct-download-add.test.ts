@@ -68,7 +68,7 @@ vi.mock('../src/sources/parser.ts', async (importActual) => {
 });
 
 import * as p from '@clack/prompts';
-import { runAdd } from '../src/commands/add/add.ts';
+import { runAdd, type AddOptions } from '../src/commands/add/add.ts';
 import { searchMultiselect } from '../src/ui/search-multiselect.ts';
 import { isEnabled, track } from '../src/utils/telemetry.ts';
 
@@ -76,7 +76,12 @@ const DISCOVERY_SCHEMA_V2 = 'https://schemas.agentskills.io/discovery/0.2.0/sche
 
 const alphaSkill = '---\nname: alpha\ndescription: Demo\n---\n# Alpha';
 
-function mockLegacyPack({ internal = false, extra = false, alpha = false } = {}) {
+function mockLegacyPack({
+  internal = false,
+  extra = false,
+  alpha = false,
+  duplicate = false,
+} = {}) {
   const installUrl = 'https://registry.example.com/p/example-pack';
   const baseUrl = `${installUrl}/.well-known/agent-skills`;
   const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
@@ -91,6 +96,7 @@ function mockLegacyPack({ internal = false, extra = false, alpha = false } = {})
             description: 'Incomplete skill.',
             files: ['SKILL.md', 'references/README.md'],
           },
+          ...(duplicate ? [{ name: 'healthy', description: 'Copy.', files: ['SKILL.md'] }] : []),
           ...(extra
             ? [{ name: 'another', description: 'Another skill.', files: ['SKILL.md'] }]
             : []),
@@ -331,6 +337,30 @@ describe('direct download add', () => {
     ).toBe(false);
     expect(existsSync(join(project, '.agents', 'skills', 'incomplete'))).toBe(false);
     expect(existsSync(join(project, '.agents', 'skills', 'another'))).toBe(false);
+  });
+
+  it('rejects a duplicate well-known name before writing when config sets duplicates: error', async () => {
+    const { installUrl, baseUrl } = mockLegacyPack({ duplicate: true, extra: true });
+    const options: AddOptions = {
+      yes: true,
+      agent: ['codex'],
+      global: false,
+      copy: true,
+      config: { duplicates: 'error' },
+    };
+
+    await expect(runAdd([installUrl], { ...options, skill: ['healthy'] })).rejects.toThrow(
+      'process.exit called'
+    );
+    const skillUrl = `${baseUrl}/healthy/SKILL.md`;
+    expect(p.log.error).toHaveBeenCalledWith(
+      expect.stringContaining(`healthy: ${skillUrl}, ${skillUrl}`)
+    );
+    expect(existsSync(join(project, '.agents'))).toBe(false);
+    expect(existsSync(join(project, 'skills-lock.json'))).toBe(false);
+
+    await runAdd([installUrl], { ...options, skill: ['another'] });
+    expect(existsSync(join(project, '.agents', 'skills', 'another', 'SKILL.md'))).toBe(true);
   });
 
   it('omits excluded skills from the interactive well-known picker', async () => {

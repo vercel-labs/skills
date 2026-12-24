@@ -1,5 +1,6 @@
 import { execFile, execSync } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -292,6 +293,21 @@ describe('private repository installs', () => {
 
     const lock = JSON.parse(await readFile(join(project, 'skills-lock.json'), 'utf-8'));
     expect(lock.skills['private-skill']?.source).toBe('acme/public-skills');
+
+    // symlinks
+    if (process.platform !== 'win32') {
+      await symlink('SKILL.md', join(fixture, 'link.md'));
+      const pack = { yes: true, agent: ['codex'], global: false, copy: true };
+      const installed = join(project, '.agents', 'skills', 'private-skill');
+
+      await runAdd([packUrl], pack);
+      expect(existsSync(join(installed, 'link.md'))).toBe(true);
+
+      await runAdd([packUrl], { ...pack, config: { symlinks: 'reject' } });
+      expect(existsSync(join(installed, 'SKILL.md'))).toBe(true);
+      expect(existsSync(join(installed, 'link.md'))).toBe(false);
+      await rm(join(fixture, 'link.md'));
+    }
 
     // Disabled via runtime config / --no-telemetry
     delete process.env.DISABLE_TELEMETRY;

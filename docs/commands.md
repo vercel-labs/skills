@@ -462,4 +462,6 @@ npx skills config path [--local | -g]
 npx skills config validate [--local | -g]
 ```
 
+Set `duplicates` to `error` to make `skills add` fail when several folders declare the name of a selected skill, and `symlinks` to `reject` to make it fail when a selected skill contains a symlink. Both fail before anything is written; `--list` still works.
+
 Pass `--no-config` (or set `SKILLS_NO_CONFIG=1`) to ignore config files for one run, or set `SKILLS_CONFIG=<path>` to load a single YAML file.
