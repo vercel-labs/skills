@@ -772,6 +772,7 @@ export async function runAdd(args: string[], inputOptions: AddOptions = {}): Pro
     );
     await promptForFindSkills(options, targetAgents);
   } catch (error) {
+    await pipeline.cleanup(tempDir);
     const isCloneError = gitCloneDiagnostics.is(error);
     let missingRefHint = '';
     if (

@@ -11,6 +11,7 @@ import {
 } from 'fs';
 import { tmpdir } from 'os';
 import { join, resolve } from 'path';
+import { pathToFileURL } from 'url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { agents } from '../../agents/definitions.ts';
 import { isInternalSkill, matchSkillExclusions } from '../../skills/discovery.ts';
@@ -107,6 +108,30 @@ describe('add command', () => {
 
     expect(add('--no-config').exitCode).toBe(0);
     expect(existsSync(join(projectDir, '.agents/skills/twin/SKILL.md'))).toBe(true);
+  });
+
+  it('removes the temporary clone when config rejects the install', () => {
+    const { sourceDir, projectDir } = createSkillFixture(['twin', 'twin']);
+    const temp = join(testDir, 'temp');
+    mkdirSync(temp);
+    writeFileSync(join(projectDir, 'skills.config.yaml'), 'duplicates: error\n');
+    const git = (...args: string[]) => execFileSync('git', ['-C', sourceDir, ...args]);
+    git('init', '-q');
+    git('add', '-A');
+    git(
+      ...['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid'],
+      ...['-c', 'commit.gpgsign=false', 'commit', '-qm', 'fixture']
+    );
+
+    const result = runCli(
+      ['add', pathToFileURL(sourceDir).href, '-a', 'universal', '-y'],
+      projectDir,
+      { TMPDIR: temp, TEMP: temp, TMP: temp }
+    );
+
+    expect(result.exitCode).toBe(1);
+    expect(result.stdout).toContain('SKILLS_DUPLICATE_SKILL_NAME');
+    expect(readdirSync(temp).filter((name) => name.startsWith('skills-'))).toEqual([]);
   });
 
   it.skipIf(process.platform === 'win32')(
