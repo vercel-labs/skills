@@ -8,7 +8,7 @@ import { getSkillsShSearchDirs } from '../sources/skills-sh.ts';
 import type { Skill } from '../types.ts';
 import { DEFAULT_SKILL_CONTAINER_DEPTH } from '../utils/constants.ts';
 import { parseFrontmatterAsync } from './frontmatter-fast.ts';
-import { getPluginGroupings, getPluginSkillPaths } from './plugin-manifest.ts';
+import { findSkillsDirPlugin, getPluginGroupings, getPluginSkillPaths } from './plugin-manifest.ts';
 import { sanitizeMetadata, stripTerminalEscapes } from './sanitize.ts';
 
 // Skipped in skill containers; omits `build`/`dist` since they can be category names (`skills/build/<skill>`).
@@ -466,6 +466,15 @@ export async function discoverSkills(
 
   const lockedSkillNames = new Set(lockedNamesList.map(normalizeSkillName));
 
+  const enhanceSkill = async (skill: Skill): Promise<Skill> => {
+    const skillsDirPlugin = await findSkillsDirPlugin(skill.path, basePath);
+    if (skillsDirPlugin) {
+      skill.pluginName = skillsDirPlugin.name;
+      skill.pluginRoot = skillsDirPlugin.root;
+    }
+    return skill;
+  };
+
   const addPluginNames = (target: Skill, sourcePath: string): void => {
     const extra = pluginGroupings.get(resolve(sourcePath));
     if (!extra?.length) return;
@@ -509,7 +518,7 @@ export async function discoverSkills(
     parsedSkillPaths.add(rootSkillMd.realSkillMd);
     const skill = await parseSkillMd(rootSkillMd.skillMdPath, options);
     if (skill && !isInstalledProjectSkill(skill)) {
-      addSkill(skill);
+      addSkill(await enhanceSkill(skill));
       if (!options?.fullDepth) {
         return finalizeSkills();
       }
@@ -556,10 +565,13 @@ export async function discoverSkills(
     const parsed = await Promise.all(
       toParse.map(({ skillMdPath }) => parseSkillMd(skillMdPath, options))
     );
+    const accepted: Skill[] = [];
     for (const skill of parsed) {
       if (!skill || isInstalledProjectSkill(skill) || mergeIntoKept(skill)) continue;
       addSkill(skill);
+      accepted.push(skill);
     }
+    await Promise.all(accepted.map((skill) => enhanceSkill(skill)));
   };
 
   // Read locked knownSkillDirs before the walk so deep locked folders win realpath dedupe (skipping out-of-root symlinks).
@@ -670,6 +682,11 @@ export async function discoverSkillsAtPaths(
         const skill = await parseSkillMd(skillMdPath, options);
         if (!skill || isSourceInstalledProjectSkill(skill, basePath, lockedSkillNames)) {
           return { missing: skillPath };
+        }
+        const skillsDirPlugin = await findSkillsDirPlugin(skill.path, basePath);
+        if (skillsDirPlugin) {
+          skill.pluginName = skillsDirPlugin.name;
+          skill.pluginRoot = skillsDirPlugin.root;
         }
         return { skill: assignPluginNames(skill, pluginGroupings) };
       }

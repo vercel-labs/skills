@@ -554,10 +554,7 @@ export async function runAdd(args: string[], inputOptions: AddOptions = {}): Pro
 
     const cwd = process.cwd();
     const plan = await output.renderInstallSummary(
-      selectedSkills.map((skill) => ({
-        name: skill.name,
-        pluginName: skill.pluginNames?.[0],
-      })),
+      selectedSkills,
       installTargets,
       installMode,
       installGlobally,
@@ -667,17 +664,31 @@ export async function runAdd(args: string[], inputOptions: AddOptions = {}): Pro
           selectedSkills.filter((skill) => successfulSkillNames.has(getSkillDisplayName(skill))),
           {
             ...lockedInstallMode,
+            results,
             onWriteFailure: pipeline.createLockWriteFailureHandler(getSkillLockPath()),
           }
         );
       } else if (!installGlobally) {
-        const installedSkills = selectedSkills.flatMap((skill) => {
-          const skillDisplayName = getSkillDisplayName(skill);
-          const hash = installedSkillHashes.get(skillDisplayName);
-          return hash !== undefined
-            ? [{ skill, hash, ...pipeline.lockedSubagents(successful, skillDisplayName) }]
-            : [];
-        });
+        const installedSkills = await Promise.all(
+          selectedSkills.flatMap((skill) => {
+            const displayName = getSkillDisplayName(skill);
+            const hash = installedSkillHashes.get(displayName);
+            if (hash === undefined) return [];
+            return [
+              pipeline
+                .lockedPluginFields(
+                  skill,
+                  results.filter((r) => r.skill === displayName)
+                )
+                .then((pluginFields) => ({
+                  skill,
+                  hash,
+                  ...pipeline.lockedSubagents(successful, displayName),
+                  ...pluginFields,
+                })),
+            ];
+          })
+        );
         await pipeline.recordProjectLock({ parsed, resolved }, installedSkills, undefined, {
           cwd,
           ...lockedInstallMode,

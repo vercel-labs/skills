@@ -57,6 +57,7 @@ import {
   isSubpathSafe,
   parseSkillMd,
 } from '../../skills/discovery.ts';
+import { findSkillsDirPlugin } from '../../skills/plugin-manifest.ts';
 import {
   fetchRepoTree,
   fetchTreeSkillFrontmatters,
@@ -77,6 +78,8 @@ import {
 } from '../add/targets.ts';
 import {
   downloadSkillPath,
+  findPluginDestinationConflict,
+  lockedPluginFields,
   renameSkill,
   sourceSkillHash,
   fetchSource,
@@ -87,6 +90,7 @@ import {
   recordProjectLock,
   releaseSource,
   type InstallPlacement,
+  type PluginLockFields,
   type ResolvedSkills,
   type TargetInstallResult,
 } from '../add/pipeline.ts';
@@ -106,9 +110,12 @@ import {
 import {
   getCanonicalPath,
   getInstallPath,
+  getSkillInstallUnit,
+  isSkillInstalled,
   listInstalledSkills,
   shouldSkipProjectAgentDir,
 } from '../../agents/installer.ts';
+import { shortenPath } from '../../ui/format.ts';
 import { verifyCliArgs } from '../args.ts';
 import {
   wellKnownProvider,
@@ -151,7 +158,8 @@ type FetchedSource = Awaited<ReturnType<typeof fetchSources>>[number];
 type PlacementResolver = (
   name: string | undefined,
   subagents?: string[],
-  installMode?: 'copy'
+  installMode?: 'copy',
+  targetNames?: Readonly<Record<string, string>>
 ) => Promise<InstallPlacement>;
 type LockedItem<E = AnyLockEntry> = { name: string; entry: E };
 type LegacyProjectSkill = LockedItem<LocalSkillLockEntry> & { source: string };
@@ -193,7 +201,8 @@ interface DownloadUpdateItem {
 type RecordDownloadUpdate = (
   item: DownloadUpdateItem,
   skillPath: string,
-  hash: string
+  hash: string,
+  pluginFields: PluginLockFields
 ) => Promise<void>;
 
 const COMMIT_SHA_RE = /^[0-9a-f]{40}$/i;
@@ -346,6 +355,136 @@ function isPathOccupied(targetPath: string): boolean {
   }
 }
 
+/** Whether a locked skill (including any pinned plugin target dirs) is present on disk. */
+async function isLockedSkillOnDisk(
+  skillName: string,
+  entry: Pick<AnyLockEntry, 'targetNames' | 'installMode'>,
+  global: boolean,
+  onDisk: ReadonlySet<string>
+): Promise<boolean> {
+  if (onDisk.has(skillName)) return true;
+  const targets = Object.entries(entry.targetNames ?? {});
+  if (targets.length === 0) return false;
+  for (const [agent, dest] of targets) {
+    const agentType = agent as AgentType;
+    if (!(agentType in agents)) return false;
+    const existsAtAgent = await isSkillInstalled(dest, agentType, { global });
+    if (existsAtAgent) continue;
+    if (entry.installMode !== 'copy') {
+      try {
+        if (existsSync(getCanonicalPath(dest, { global, agent: agentType }))) continue;
+      } catch {
+        // Fall through to false
+      }
+    }
+    return false;
+  }
+  return true;
+}
+
+function applyPluginLockFields<
+  T extends { targetNames?: Record<string, string>; pluginHash?: string },
+>(entry: T, fields: PluginLockFields): T {
+  const next = { ...entry };
+  if (fields.targetNames) next.targetNames = fields.targetNames;
+  else delete next.targetNames;
+  if (fields.pluginHash) next.pluginHash = fields.pluginHash;
+  else delete next.pluginHash;
+  return next;
+}
+
+async function hasPluginHashChanged(
+  pluginRoot: string | undefined,
+  expectedHash: string | undefined
+): Promise<boolean> {
+  if (expectedHash === undefined) return false;
+  if (!pluginRoot) return true;
+  const actualHash = await computeSkillFolderHash(pluginRoot).catch(() => null);
+  return actualHash !== expectedHash;
+}
+
+/**
+ * Persist and enforce per-target installation destinations during updates.
+ *
+ * - Explicit renames (`skill.renamedFrom`) always keep their chosen name.
+ * - Persisted plugin destinations stay pinned unless a migration is approved.
+ * - Migrating into another source's locked skill or an existing unrelated
+ *   directory on disk requires explicit interactive confirmation (and is
+ *   refused in non-interactive mode or with `--yes`).
+ */
+async function enforceUpdateDestinations(
+  skill: Skill,
+  ctx: {
+    lockKey: string;
+    entry: AnyLockEntry;
+    allLocks: LockMap;
+    placement: InstallPlacement;
+    options: UpdateCheckOptions;
+  }
+): Promise<{ ok: true; skill: Skill } | { ok: false; reason: string }> {
+  if (skill.renamedFrom) return { ok: true, skill };
+
+  const lockedTargets: Record<string, string | null> = {};
+  let hasLockedOverride = false;
+  const cwd = ctx.placement.cwd || process.cwd();
+  const global = ctx.placement.global;
+
+  for (const target of ctx.placement.targets) {
+    const { agent, subagent } = target;
+    const upstreamUnit = getSkillInstallUnit(skill, agent);
+    if (!upstreamUnit.plugin) continue;
+
+    const upstreamDest = sanitizeName(upstreamUnit.name);
+    const persistedPluginDest = ctx.entry.targetNames?.[agent]
+      ? sanitizeName(ctx.entry.targetNames[agent])
+      : undefined;
+    if (persistedPluginDest !== undefined && upstreamDest === persistedPluginDest) continue;
+
+    const expectedDest = persistedPluginDest ?? sanitizeName(ctx.lockKey);
+    if (upstreamDest !== expectedDest) {
+      const conflict = findPluginDestinationConflict(upstreamDest, {
+        lockKey: ctx.lockKey,
+        entry: ctx.entry,
+        allLocks: ctx.allLocks,
+        agent,
+        subagent,
+        mode: ctx.placement.mode,
+        global,
+        cwd,
+      });
+      if (conflict) {
+        const conflictDetail = conflict.lockedBy
+          ? `already owned by "${sanitizeMetadata(conflict.lockedBy.name)}" (${sanitizeMetadata(conflict.lockedBy.source)})`
+          : `already exists at ${shortenPath(conflict.existingPath!, cwd)}`;
+        const reason = `upstream plugin name "${sanitizeMetadata(upstreamDest)}" for ${agents[agent].displayName} conflicts with a destination that is ${conflictDetail}`;
+
+        // Require explicit interactive confirmation before overwriting another
+        // source's or unrelated existing directory. Never auto-approve with --yes.
+        if (Boolean(process.stdin.isTTY) && !ctx.options.yes) {
+          const confirmed = await p.confirm({
+            message: `Updating ${sanitizeMetadata(ctx.lockKey)} wants to install plugin "${sanitizeMetadata(upstreamDest)}" for ${agents[agent].displayName}, which is ${conflictDetail}. Overwrite it?`,
+            initialValue: false,
+          });
+          if (confirmed === true) {
+            lockedTargets[agent] = upstreamDest;
+            hasLockedOverride = true;
+            continue;
+          }
+        }
+        return { ok: false, reason };
+      }
+    }
+
+    // Preserve the persisted destination (or plain-skill unit) instead of
+    // letting upstream silently move or escalate the install unit.
+    lockedTargets[agent] = persistedPluginDest ?? null;
+    hasLockedOverride = true;
+  }
+
+  return { ok: true, skill: hasLockedOverride ? { ...skill, lockedTargets } : skill };
+}
+
+/** Resolve the nearest existing parent before writing into a project. */
 function hasProjectParent(targetPath: string, projectRoot: string): boolean {
   for (let parent = dirname(targetPath); ; parent = dirname(parent)) {
     const resolved = tryRealpathSync(parent);
@@ -378,13 +517,29 @@ function findSkillMdFileSync(dir: string): string | null {
   }
 }
 
-/** Realpath of a non-symlink copied skill dir holding a non-symlink SKILL.md (contained in `projectRoot`). */
-function resolveExistingCopy(path: string, projectRoot?: string): string | null {
+function findPluginManifestFileSync(dir: string): string | null {
+  const manifest = join(dir, '.claude-plugin', 'plugin.json');
+  try {
+    return lstatSync(manifest).isFile() ? manifest : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Realpath of a non-symlink copied skill (or skills-dir plugin) dir holding a
+ * non-symlink SKILL.md (or `.claude-plugin/plugin.json` when `isPlugin` is
+ * true), contained in `projectRoot`.
+ */
+function resolveExistingCopy(path: string, projectRoot?: string, isPlugin = false): string | null {
   try {
     if (!lstatSync(path).isDirectory()) return null;
     const real = resolveContainedPath(path, projectRoot);
-    const skillMdPath = real ? findSkillMdFileSync(real) : null;
-    return real && skillMdPath && lstatSync(skillMdPath).isFile() ? real : null;
+    if (!real) return null;
+    const markerPath = isPlugin ? findPluginManifestFileSync(real) : findSkillMdFileSync(real);
+    if (!markerPath || !lstatSync(markerPath).isFile()) return null;
+    if (projectRoot && resolveContainedPath(markerPath, projectRoot) === null) return null;
+    return real;
   } catch {
     return null;
   }
@@ -407,24 +562,37 @@ function hasOwnCanonicalSkill(
   }
 }
 
-function hasCanonicalInstall(name: string, global: boolean, projectRoot?: string): boolean {
+function hasCanonicalInstall(
+  name: string,
+  global: boolean,
+  projectRoot?: string,
+  isPlugin = false
+): boolean {
   const canonicalPath = getCanonicalPath(name, { global });
   if (!existsSync(canonicalPath)) return false;
-  const skillMdPath = findSkillMdFileSync(canonicalPath);
-  if (!skillMdPath || !existsSync(skillMdPath)) return false;
+  const markerPath = isPlugin
+    ? findPluginManifestFileSync(canonicalPath)
+    : findSkillMdFileSync(canonicalPath);
+  if (!markerPath || !existsSync(markerPath)) return false;
   if (global) return true;
   return (
     Boolean(projectRoot) &&
     resolveContainedPath(canonicalPath, projectRoot) !== null &&
-    resolveContainedPath(skillMdPath, projectRoot) !== null
+    resolveContainedPath(markerPath, projectRoot) !== null
   );
 }
 
+/**
+ * Agent folders that hold a real copy of `name` (deduplicated by real path),
+ * including own-canonical agent folders in project scope and any persisted
+ * skills-dir plugin destinations in `targetNames`.
+ */
 function existingCopies(
   name: string,
   global: boolean,
   subagentTargets: InstallTarget[] | undefined,
-  projectRoot?: string
+  projectRoot?: string,
+  targetNames?: Readonly<Record<string, string>>
 ): InstallTarget[] {
   if (!global && !projectRoot) return [];
   const seen = new Set<string>();
@@ -432,7 +600,13 @@ function existingCopies(
   for (const agent of getAgentIds()) {
     if (agents[agent].ownsCanonicalDir) continue;
     if (global && !supportsGlobalInstall(agent)) continue;
-    const real = resolveExistingCopy(getInstallPath(name, agent, { global }), projectRoot);
+    const pluginDest = targetNames?.[agent];
+    const installName = pluginDest ?? name;
+    const real = resolveExistingCopy(
+      getInstallPath(installName, agent, { global }),
+      projectRoot,
+      pluginDest !== undefined
+    );
     if (!real || seen.has(real)) continue;
     seen.add(real);
     targets.push({ agent });
@@ -455,13 +629,13 @@ function existingCopies(
   return targets;
 }
 
-/** Refresh installed skills in place (canonical dir or existing copies); place missing skills like `add -y`. */
+/** Refresh installed skills in place (canonical dir, plugin dirs, or existing copies); place missing skills like `add -y`. */
 function placementResolver(global: boolean, agentsConfig?: AgentsConfig): PlacementResolver {
   let agentsPromise: Promise<AgentType[]> | undefined;
   const isAllowed = (agent: AgentType) => !agentsConfig || isAgentAllowed(agent, agentsConfig);
   const subagentAgents = getSubagentAgents();
   const ownCanonicalAgents = getOwnCanonicalAgents();
-  return async (name, subagents, installMode) => {
+  return async (name, subagents, installMode, targetNames) => {
     const projectRoot = global ? undefined : tryRealpathSync(process.cwd()) || undefined;
     const hasSubagents = !global && !!subagents?.length;
     const parsedSubagents = hasSubagents
@@ -476,18 +650,22 @@ function placementResolver(global: boolean, agentsConfig?: AgentsConfig): Placem
     ): InstallTarget[] => {
       if (global || name === undefined) return targets;
       if (!projectRoot) return [];
-      if (
-        mode !== 'copy' &&
-        !hasProjectParent(getCanonicalPath(name, { global: false }), projectRoot)
-      ) {
-        return [];
-      }
-      return targets.filter((t) =>
-        hasProjectParent(
-          getInstallPath(name, t.agent, { global: false, subagent: t.subagent }),
+      return targets.filter((t) => {
+        const unitName = targetNames?.[t.agent] ?? name;
+        if (
+          mode !== 'copy' &&
+          !hasProjectParent(
+            getCanonicalPath(unitName, { global: false, agent: t.agent, subagent: t.subagent }),
+            projectRoot
+          )
+        ) {
+          return false;
+        }
+        return hasProjectParent(
+          getInstallPath(unitName, t.agent, { global: false, subagent: t.subagent }),
           projectRoot
-        )
-      );
+        );
+      });
     };
 
     if (name !== undefined) {
@@ -499,32 +677,52 @@ function placementResolver(global: boolean, agentsConfig?: AgentsConfig): Placem
             isAllowed(agent) ||
             (projectRoot && hasOwnCanonicalSkill(name, agent, subagent, projectRoot))
         );
-      if (installMode !== 'copy' && hasCanonicalInstall(name, global, projectRoot)) {
-        const extraOwnAgents =
-          projectRoot !== undefined
-            ? ownCanonicalAgents.filter(
-                (agent) =>
+      if (installMode !== 'copy') {
+        const canonicalSkill = hasCanonicalInstall(name, global, projectRoot);
+        const canonicalPluginAgents: AgentType[] = [];
+        for (const [agent, dest] of Object.entries(targetNames ?? {})) {
+          const agentType = agent as AgentType;
+          if (!(agentType in agents)) continue;
+          if (global && !supportsGlobalInstall(agentType)) continue;
+          if (hasCanonicalInstall(dest, global, projectRoot, true)) {
+            canonicalPluginAgents.push(agentType);
+          }
+        }
+        if (canonicalSkill || canonicalPluginAgents.length > 0) {
+          const symlinkAgents: AgentType[] = [];
+          if (canonicalSkill) {
+            symlinkAgents.push(UNIVERSAL_AGENT_ID);
+            if (projectRoot !== undefined) {
+              for (const agent of ownCanonicalAgents) {
+                if (
                   (hasSubagents && Boolean(agents[agent].subagents)) ||
                   hasOwnCanonicalSkill(name, agent, undefined, projectRoot)
-              )
-            : [];
-        const targets = filterProjectTargets(
-          toTargets([UNIVERSAL_AGENT_ID, ...extraOwnAgents]),
-          'symlink'
-        );
-        return {
-          global,
-          targets: refreshTargets(targets),
-          mode: 'symlink',
-          createMissingAgentRoot: (agent) =>
-            createMissingAgentRoot(agent) || Boolean(agents[agent].ownsCanonicalDir),
-        };
+                ) {
+                  symlinkAgents.push(agent);
+                }
+              }
+            }
+          }
+          for (const agent of canonicalPluginAgents) {
+            if (!symlinkAgents.includes(agent)) symlinkAgents.push(agent);
+          }
+          const targets = filterProjectTargets(toTargets(symlinkAgents), 'symlink');
+          return {
+            global,
+            targets: refreshTargets(targets),
+            mode: 'symlink',
+            createMissingAgentRoot: (agent) =>
+              createMissingAgentRoot(agent) || Boolean(agents[agent].ownsCanonicalDir),
+          };
+        }
       }
       // Refresh copy-mode installs in place.
       const subagentTargets = hasSubagents
         ? filterProjectTargets(toTargets(subagentAgents), 'copy')
         : undefined;
-      const targets = refreshTargets(existingCopies(name, global, subagentTargets, projectRoot));
+      const targets = refreshTargets(
+        existingCopies(name, global, subagentTargets, projectRoot, targetNames)
+      );
       if (targets.length > 0) {
         return {
           global,
@@ -1212,6 +1410,7 @@ async function processDownloadUpdates(
   items: DownloadUpdateItem[],
   isGlobal: boolean,
   options: UpdateCheckOptions,
+  allLocks: LockMap,
   record: RecordDownloadUpdate
 ): Promise<{
   successCount: number;
@@ -1266,8 +1465,13 @@ async function processDownloadUpdates(
         }
         const locked = asLockedSkill(skill, name, entry.skillName);
         const hash = await sourceSkillHash(locked);
-        const changed = hash !== item.hash;
-        if (!changed && onDisk.has(name)) {
+        const pluginChanged = await hasPluginHashChanged(
+          locked.renamedFrom ? undefined : locked.pluginRoot,
+          entry.pluginHash
+        );
+        const presentOnDisk = await isLockedSkillOnDisk(name, entry, isGlobal, onDisk);
+        const changed = hash !== item.hash || pluginChanged;
+        if (!changed && presentOnDisk) {
           upToDateCount++;
           continue;
         }
@@ -1279,10 +1483,33 @@ async function processDownloadUpdates(
           continue;
         }
         logText(`Updating ${sanitizeMetadata(name)}…`);
-        const placement = await placementFor(name, subagentsOf(entry, isGlobal), entry.installMode);
-        const outcome = targetOutcome(await installToTargets(resolved, [locked], placement));
+        const placement = await placementFor(
+          name,
+          subagentsOf(entry, isGlobal),
+          entry.installMode,
+          entry.targetNames
+        );
+        const checked = await enforceUpdateDestinations(locked, {
+          lockKey: name,
+          entry,
+          allLocks,
+          placement,
+          options,
+        });
+        if (!checked.ok) {
+          reportInstall(counts, name, { ok: false, failed: [], error: checked.reason });
+          continue;
+        }
+        const results = await installToTargets(resolved, [checked.skill], placement);
+        const outcome = targetOutcome(results);
         if (outcome.ok) {
-          await record(item, downloadSkillPath(rootDir, skill.path, skill.skillMdFile), hash);
+          const pluginFields = await lockedPluginFields(checked.skill, results);
+          await record(
+            item,
+            downloadSkillPath(rootDir, skill.path, skill.skillMdFile),
+            hash,
+            pluginFields
+          );
         }
         reportInstall(counts, name, outcome, options.reportResult);
       }
@@ -1318,8 +1545,13 @@ function trackedSourceNewSkillContext(
       ])
     )
   );
+  // Any locked name, plus the original names of this source's renamed skills and
+  // any persisted per-target plugin directory names.
   const lockedNames = new Set([
     ...Object.keys(locks).map(sanitizeName),
+    ...Object.values(locks).flatMap((value) =>
+      Object.values(value.targetNames ?? {}).map(sanitizeName)
+    ),
     ...sourceEntries.map(([name, value]) => sanitizeName(value.skillName ?? name)),
   ]);
   const lockedSourcePaths = new Set([
@@ -1530,30 +1762,58 @@ async function handleNewGitSkills(
       warnSkillSkipped(skill.name, 'multiple discovered skills have the same install name');
       continue;
     }
-    if (!isSkillWithin(realRoot, skill.path, skill.skillMdFile)) {
+    if (
+      !isSkillWithin(realRoot, skill.path, skill.skillMdFile) ||
+      placement.targets.some((target) => {
+        const unit = getSkillInstallUnit(skill, target.agent);
+        return unit.plugin && !isRealpathWithin(realRoot, unit.sourceDir);
+      })
+    ) {
       warnSkillSkipped(skill.name, 'the source resolves outside the repository');
       continue;
     }
 
-    const canonicalPath = getCanonicalPath(skill.name, { global: isGlobal });
-    const writePaths = [
-      canonicalPath,
+    const unitNames = new Set<string>([
+      sanitizedName,
       ...placement.targets.map((target) =>
-        getInstallPath(skill.name, target.agent, { global: isGlobal, subagent: target.subagent })
+        sanitizeName(getSkillInstallUnit(skill, target.agent).name)
       ),
-    ];
-    const checkPaths = new Set<string>(writePaths);
-    // Skip names already installed for any unselected agent.
-    for (const skillsDir of getAgentSkillsDirMap(isGlobal, cwd).values()) {
-      checkPaths.add(join(skillsDir, sanitizedName));
-    }
-    if (!isGlobal) {
-      for (const { dir } of getAllSubagentSkillsDirs(cwd)) {
-        checkPaths.add(join(dir, sanitizedName));
-      }
+    ]);
+    if ([...unitNames].some((unitName) => lockedNames.has(unitName))) {
+      warnSkillSkipped(skill.name, 'an install destination is already locked by another skill');
+      continue;
     }
 
-    if (!isGlobal && writePaths.some((targetPath) => !hasProjectParent(targetPath, projectRoot))) {
+    const writePaths = new Set<string>();
+    const checkPaths = new Set<string>();
+    for (const unitName of unitNames) {
+      const canonicalPath = getCanonicalPath(unitName, { global: isGlobal });
+      writePaths.add(canonicalPath);
+      checkPaths.add(canonicalPath);
+      // Skip names already installed for any unselected agent.
+      for (const skillsDir of getAgentSkillsDirMap(isGlobal, cwd).values()) {
+        checkPaths.add(join(skillsDir, unitName));
+      }
+      if (!isGlobal) {
+        for (const { dir } of getAllSubagentSkillsDirs(cwd)) {
+          checkPaths.add(join(dir, unitName));
+        }
+      }
+    }
+    for (const target of placement.targets) {
+      const unitName = getSkillInstallUnit(skill, target.agent).name;
+      const targetPath = getInstallPath(unitName, target.agent, {
+        global: isGlobal,
+        subagent: target.subagent,
+      });
+      writePaths.add(targetPath);
+      checkPaths.add(targetPath);
+    }
+
+    if (
+      !isGlobal &&
+      [...writePaths].some((targetPath) => !hasProjectParent(targetPath, projectRoot))
+    ) {
       warnSkillSkipped(
         skill.name,
         'an install path resolves outside the project or cannot be inspected'
@@ -1577,7 +1837,8 @@ async function handleNewGitSkills(
     try {
       // Verify lock writeability before copying discovered skills.
       await access(isGlobal ? getSkillLockPath() : getLocalLockPath(), constants.W_OK);
-      const outcome = targetOutcome(await installToTargets(resolved, [skill], placement));
+      const results = await installToTargets(resolved, [skill], placement);
+      const outcome = targetOutcome(results);
       for (const failure of outcome.failed) {
         warnSkillSkipped(skill.name, sanitizeMetadata(failure));
       }
@@ -1592,6 +1853,7 @@ async function handleNewGitSkills(
         continue;
       }
 
+      const pluginFields = await lockedPluginFields(skill, results);
       const commonFields = {
         source: firstEntry.source,
         sourceType: firstEntry.sourceType,
@@ -1600,13 +1862,16 @@ async function handleNewGitSkills(
         commit,
         skillPath,
         ...(firstEntry.installMode && { installMode: firstEntry.installMode }),
+        ...pluginFields,
       };
       if (isGlobal) {
         await addSkillToLock(skill.name, {
           ...commonFields,
           sourceUrl: firstEntry.sourceUrl!,
           skillFolderHash: folderHash,
-          pluginName: skill.pluginNames?.[0] && sanitizeMetadata(skill.pluginNames[0]),
+          pluginName:
+            (skill.pluginName ?? skill.pluginNames?.[0]) &&
+            sanitizeMetadata(skill.pluginName ?? skill.pluginNames?.[0]!),
         });
       } else {
         await addSkillToLocalLock(skill.name, {
@@ -1760,7 +2025,17 @@ async function readLockedSkills(
     validatedPaths.map((skillMdPath) => parseSkillMd(skillMdPath, { includeInternal: true }))
   );
   if (parsed.some((skill) => !skill)) return null;
-  return parsed as Skill[];
+  const skills = parsed as Skill[];
+  await Promise.all(
+    skills.map(async (skill) => {
+      const skillsDirPlugin = await findSkillsDirPlugin(skill.path, tempDir);
+      if (skillsDirPlugin) {
+        skill.pluginName = skillsDirPlugin.name;
+        skill.pluginRoot = skillsDirPlugin.root;
+      }
+    })
+  );
+  return skills;
 }
 
 /** Backfill `commit` on unpinned project Git skills when disk and current ref commit match the lock. */
@@ -1814,7 +2089,9 @@ export async function pinProjectSkillCommits(names: string[], cwd: string): Prom
         const hash = await sourceSkillHash(asLockedSkill(skill, name, entry.skillName)).catch(
           () => null
         );
-        if (hash === entry.computedHash) pins.push({ name, entry, commit });
+        if (hash !== entry.computedHash) continue;
+        if (await hasPluginHashChanged(skill.pluginRoot, entry.pluginHash)) continue;
+        pins.push({ name, entry, commit });
       }
       return pins;
     });
@@ -1901,11 +2178,15 @@ async function applyProjectClone(
       // Match `add` hashing (root blob installs hash SKILL.md only).
       const locked = asLockedSkill(current, item.name, item.entry.skillName);
       const skillFileScope = item.entry.computedHashScope === 'skill-file';
-      const lockedHash = await sourceSkillHash(
-        locked,
-        skillFileScope ? basename(skillPath) : undefined
-      ).catch(() => null);
-      return { item, skillPath, locked, skillFileScope, lockedHash };
+      const [lockedHash, pluginChanged, presentOnDisk] = await Promise.all([
+        sourceSkillHash(locked, skillFileScope ? basename(skillPath) : undefined).catch(() => null),
+        hasPluginHashChanged(
+          locked.renamedFrom ? undefined : locked.pluginRoot,
+          item.entry.pluginHash
+        ),
+        isLockedSkillOnDisk(item.name, item.entry, false, onDisk),
+      ]);
+      return { item, skillPath, locked, skillFileScope, lockedHash, pluginChanged, presentOnDisk };
     })
   );
 
@@ -1920,10 +2201,12 @@ async function applyProjectClone(
 
   for (const hashed of hashedSkills) {
     if (!hashed) continue;
-    const { item, skillPath, locked, skillFileScope, lockedHash } = hashed;
-    const changed = skillPath !== item.entry.skillPath || lockedHash !== item.entry.computedHash;
+    const { item, skillPath, locked, skillFileScope, lockedHash, pluginChanged, presentOnDisk } =
+      hashed;
+    const changed =
+      skillPath !== item.entry.skillPath || lockedHash !== item.entry.computedHash || pluginChanged;
 
-    if (!changed && onDisk.has(item.name)) {
+    if (!changed && presentOnDisk) {
       upToDateCount++;
       if (
         commit &&
@@ -1969,22 +2252,47 @@ async function applyProjectClone(
   for (const { item, skillPath, locked, computedHash: initialHash } of pending) {
     if (!(await approveFlagged([locked], flagged, options))) continue;
     logText(`Updating ${sanitizeMetadata(item.name)}…`);
-    const placement = await placementFor(item.name, item.entry.subagents, item.entry.installMode);
-    const outcome = targetOutcome(await installToTargets(resolved, [locked], placement));
+    const placement = await placementFor(
+      item.name,
+      item.entry.subagents,
+      item.entry.installMode,
+      item.entry.targetNames
+    );
+    const checked = await enforceUpdateDestinations(locked, {
+      lockKey: item.name,
+      entry: item.entry,
+      allLocks: context.locks,
+      placement,
+      options,
+    });
+    if (!checked.ok) {
+      reportInstall(counts, item.name, { ok: false, failed: [], error: checked.reason });
+      continue;
+    }
+    const results = await installToTargets(resolved, [checked.skill], placement);
+    const outcome = targetOutcome(results);
     if (outcome.ok) {
       // Full clone reinstall records folder hash, clearing prior `skill-file` scope.
       const computedHash =
         item.entry.computedHashScope === 'skill-file'
-          ? await sourceSkillHash(locked).catch(() => null)
+          ? await sourceSkillHash(checked.skill).catch(() => null)
           : initialHash;
       if (computedHash) {
+        const pluginFields = await lockedPluginFields(checked.skill, results);
         const { computedHashScope: _scope, ...entry } = item.entry;
-        await addSkillToLocalLock(item.name, {
-          ...entry,
-          skillPath,
-          computedHash,
-          commit,
-        });
+        await addSkillToLocalLock(
+          item.name,
+          applyPluginLockFields(
+            {
+              ...entry,
+              skillPath,
+              computedHash,
+              // Drop a stale commit when the new one cannot be read
+              commit,
+            },
+            pluginFields
+          )
+        );
       }
     }
     reportInstall(counts, item.name, outcome, options.reportResult);
@@ -2045,14 +2353,38 @@ async function applyGlobalUpdates(
       const { name, entry, skillFolderHash } = installable[index]!;
       const source = fetched[index]!;
       if (await approveFlagged(toInstall[index]!, flagged, options)) {
-        const placement = await placementFor(name, undefined, entry.installMode);
-        const outcome = await installFetchedSkill(source, name, entry.skillName, placement);
+        logText(`Updating ${sanitizeMetadata(name)}…`);
+        const placement = await placementFor(name, undefined, entry.installMode, entry.targetNames);
+        const outcome = await installFetched(source, {
+          skills: [entry.skillName ?? name],
+          placement,
+          select: async (skills) => {
+            const enforced: Skill[] = [];
+            for (const skill of skills) {
+              const lockedSkill = asLockedSkill(skill, name, entry.skillName);
+              const check = await enforceUpdateDestinations(lockedSkill, {
+                lockKey: name,
+                entry,
+                allLocks: context.locks,
+                placement,
+                options,
+              });
+              if (!check.ok) throw new Error(check.reason);
+              enforced.push(check.skill);
+            }
+            return enforced;
+          },
+        });
         if (outcome.installed.length > 0) {
-          await addSkillToLock(name, {
-            ...entry,
-            skillFolderHash,
-            commit: source.resolved?.commit,
-          });
+          const installedEntry = outcome.installed[0]!;
+          // Drop a stale commit when the new one is unknown
+          await addSkillToLock(
+            name,
+            applyPluginLockFields(
+              { ...entry, skillFolderHash, commit: source.resolved?.commit },
+              installedEntry
+            )
+          );
         }
         reportInstall(
           counts,
@@ -2094,7 +2426,10 @@ async function findUnchangedProjectGroups(
       if (!allLockedMatchPin) return;
       const allReadyOnDisk = items.every(
         ({ name, entry }) =>
-          Boolean((entry as LocalSkillLockEntry).computedHash) && onDisk.has(name)
+          Boolean((entry as LocalSkillLockEntry).computedHash) &&
+          !entry.pluginHash &&
+          !entry.targetNames &&
+          onDisk.has(name)
       );
       if (!allReadyOnDisk) return;
 
@@ -2228,22 +2563,35 @@ async function updateScopeSkills(
     options,
     allLocked
   );
-  const recordDownload: RecordDownloadUpdate = (item, skillPath, hash) =>
+  const recordDownload: RecordDownloadUpdate = (item, skillPath, hash, pluginFields) =>
     isGlobal
-      ? addSkillToLock(item.name, {
-          ...(item.entry as SkillLockEntry),
-          skillPath,
-          skillFolderHash: hash,
-        })
-      : addSkillToLocalLock(item.name, {
-          ...(item.entry as LocalSkillLockEntry),
-          skillPath,
-          computedHash: hash,
-        });
+      ? addSkillToLock(
+          item.name,
+          applyPluginLockFields(
+            {
+              ...(item.entry as SkillLockEntry),
+              skillPath,
+              skillFolderHash: hash,
+            },
+            pluginFields
+          )
+        )
+      : addSkillToLocalLock(
+          item.name,
+          applyPluginLockFields(
+            {
+              ...(item.entry as LocalSkillLockEntry),
+              skillPath,
+              computedHash: hash,
+            },
+            pluginFields
+          )
+        );
   const downloadResult = await processDownloadUpdates(
     downloadItems,
     isGlobal,
     options,
+    allLocked,
     recordDownload
   );
   counts.successCount += wellKnownResult.successCount + downloadResult.successCount;
@@ -2331,7 +2679,8 @@ async function updateScopeSkills(
     name: string,
     entry: SkillLockEntry,
     skillPath: string,
-    latestHash: string | null
+    latestHash: string | null,
+    pluginChanged = false
   ) {
     const pathChanged = skillPath !== entry.skillPath;
     const relocated =
@@ -2339,9 +2688,10 @@ async function updateScopeSkills(
       (entry.sourceType !== 'github' ||
         skillPath.toLowerCase() !== normalizeSkillPath(entry.skillPath!).toLowerCase());
     const resolved = pathChanged ? { ...entry, skillPath } : entry;
-    if (!relocated && !latestHash) return;
-    const changed = relocated || latestHash !== entry.skillFolderHash;
-    if (changed || !onDisk.has(name)) {
+    if (!relocated && !latestHash && !pluginChanged) return;
+    const changed = relocated || pluginChanged || latestHash !== entry.skillFolderHash;
+    const presentOnDisk = changed ? true : await isLockedSkillOnDisk(name, entry, true, onDisk);
+    if (changed || !presentOnDisk) {
       globalUpdates.push({
         name,
         entry: resolved,
@@ -2505,14 +2855,19 @@ async function updateScopeSkills(
             ) {
               latestHash = commit ?? (await getHeadCommit(tempDir)) ?? latestHash;
             }
-            return { name, entry, skillPath, latestHash };
+            const pluginChanged = entry.pluginHash
+              ? await findSkillsDirPlugin(join(tempDir, dirname(skillPath)), tempDir).then(
+                  (plugin) => hasPluginHashChanged(plugin?.root, entry.pluginHash)
+                )
+              : false;
+            return { name, entry, skillPath, latestHash, pluginChanged };
           })
         );
 
         for (const hashed of hashedItems) {
           if (!hashed) continue;
-          const { name, entry, skillPath, latestHash } = hashed;
-          await compareGlobalSkill(name, entry, skillPath, latestHash);
+          const { name, entry, skillPath, latestHash, pluginChanged } = hashed;
+          await compareGlobalSkill(name, entry, skillPath, latestHash, pluginChanged);
         }
       } catch (error) {
         if (commitPolicyDiagnostics.is(error)) {

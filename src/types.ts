@@ -83,8 +83,22 @@ export interface Skill {
   description: string;
   path: string;
   rawContent?: string;
+  /** Name of the plugin this skill belongs to (if any) */
+  pluginName?: string;
   /** Names of the plugins listing this skill, in manifest order (if any) */
   pluginNames?: string[];
+  /**
+   * Root folder of the skills-dir plugin that contains this skill (a folder with
+   * `.claude-plugin/plugin.json` and no `SKILL.md` of its own). Installed as one
+   * unit so the plugin manifest, hooks and sibling skills survive.
+   */
+  pluginRoot?: string;
+  /**
+   * Per-agent install unit override when enforcing persisted destinations from a
+   * lock entry: a string pins a skills-dir plugin to that directory name, while
+   * `null` forces installing the skill folder itself instead of a plugin root.
+   */
+  lockedTargets?: Readonly<Record<string, string | null>>;
   metadata?: Record<string, unknown>;
   /** Source skill name when installed with `--rename` (`name` holds the installed name). */
   renamedFrom?: string;

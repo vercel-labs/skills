@@ -1,3 +1,4 @@
+import { lstat } from 'fs/promises';
 import {
   p,
   isQuiet,
@@ -22,6 +23,7 @@ import {
   findCategoryDirSkills,
   getCanonicalPath,
   getInstallPath,
+  getSkillInstallUnit,
   isSkillInstalled,
   type InstallMode,
 } from '../../agents/installer.ts';
@@ -99,17 +101,23 @@ export function formatProjectExclusivePromptMessage(agent: AgentType, skills: Sk
   );
 }
 
+function installUnitName(item: SummaryItem | Skill, agent: AgentType): string {
+  return 'path' in item ? getSkillInstallUnit(item, agent).name : item.name;
+}
+
 /** Pre-flight overwrite and category-dir conflict (#1723) checks per skill x target. */
 export async function checkInstallPlan(
-  skillNames: string[],
+  skills: Array<SummaryItem | Skill>,
   targets: InstallTarget[],
-  isGlobal: boolean
+  isGlobal: boolean,
+  mode: InstallMode = 'symlink'
 ): Promise<InstallPlan> {
   const overwriteStatus = new Map<string, Map<string, boolean>>();
   const categoryConflicts: CategoryConflictMap = new Map();
 
   await Promise.all(
-    skillNames.map(async (skillName) => {
+    skills.map(async (skill) => {
+      const skillName = skill.name;
       const overwritesForSkill = new Map<string, boolean>();
       const conflictsForSkill = new Map<string, CategoryConflict>();
       overwriteStatus.set(skillName, overwritesForSkill);
@@ -117,11 +125,22 @@ export async function checkInstallPlan(
 
       await Promise.all(
         targets.map(async (target) => {
+          const installName = installUnitName(skill, target.agent);
           const targetOpts = { global: isGlobal, subagent: target.subagent };
           const key = targetKey(target);
-          overwritesForSkill.set(key, await isSkillInstalled(skillName, target.agent, targetOpts));
+          const agentInstalled = await isSkillInstalled(installName, target.agent, targetOpts);
+          let canonicalInstalled = false;
+          if (!agentInstalled && mode !== 'copy') {
+            try {
+              await lstat(getCanonicalPath(installName, { ...targetOpts, agent: target.agent }));
+              canonicalInstalled = true;
+            } catch {
+              canonicalInstalled = false;
+            }
+          }
+          overwritesForSkill.set(key, agentInstalled || canonicalInstalled);
           try {
-            const installPath = getInstallPath(skillName, target.agent, targetOpts);
+            const installPath = getInstallPath(installName, target.agent, targetOpts);
             const nestedSkills = await findCategoryDirSkills(installPath);
             if (nestedSkills.length > 0) {
               conflictsForSkill.set(key, { path: installPath, skills: nestedSkills });
@@ -232,15 +251,14 @@ export interface SummaryItem {
 }
 
 export async function renderInstallSummary(
-  items: SummaryItem[],
+  items: Array<SummaryItem | Skill>,
   targets: InstallTarget[],
   installMode: InstallMode,
   isGlobal: boolean,
   cwd: string,
   options: { interactive: boolean; byPlugin?: boolean }
 ): Promise<InstallPlan> {
-  const skillNames = items.map((item) => item.name);
-  const plan = await checkInstallPlan(skillNames, targets, isGlobal);
+  const plan = await checkInstallPlan(items, targets, isGlobal, installMode);
   const summaryLines: string[] = [];
 
   const targetLinesByItem = new Map(
@@ -274,12 +292,13 @@ export async function renderInstallSummary(
         : null
       : commonLines(allAgentLines);
 
-  const itemDestPaths = (itemName: string): string[] => {
+  const itemDestPaths = (item: SummaryItem | Skill): string[] => {
     const dests = targets.map(({ agent, subagent }) => {
+      const unitName = installUnitName(item, agent);
       const pathOptions = { global: isGlobal, cwd, subagent };
       return installMode === 'copy'
-        ? getInstallPath(itemName, agent, pathOptions)
-        : getCanonicalPath(itemName, { ...pathOptions, agent });
+        ? getInstallPath(unitName, agent, pathOptions)
+        : getCanonicalPath(unitName, { ...pathOptions, agent });
     });
     return [...new Set(dests)];
   };
@@ -294,7 +313,7 @@ export async function renderInstallSummary(
 
   const byDir = new Map<string, TreeEntry[]>();
   for (const item of orderedItems) {
-    const paths = itemDestPaths(item.name);
+    const paths = itemDestPaths(item);
     const primaryPath = paths[0];
     const dirLabel = primaryPath ? formatDisplayPath(dirname(primaryPath), cwd) : '';
     const leafName = primaryPath ? basename(primaryPath) : item.name;
@@ -310,7 +329,7 @@ export async function renderInstallSummary(
 
     const detailLines = [
       ...(sharedAgentLines ? [] : agentLines),
-      ...(item.extra ?? []),
+      ...('extra' in item && item.extra ? item.extra : []),
       ...formatLabeledLines([['overwrites', pc.yellow, overwritingTargets]]),
     ];
 
@@ -559,7 +578,7 @@ export function pushByPlugin<T extends { pluginName?: string }>(
   }
 }
 
-export type InstallResultRow = Omit<TargetInstallResult, 'agentType'>;
+export type InstallResultRow = Omit<TargetInstallResult, 'agentType'> & { agentType?: AgentType };
 
 export function reportInstallResults(
   results: InstallResultRow[],
@@ -589,10 +608,30 @@ export function reportInstallResults(
       const failedAgents = new Set(
         (failedBySkill.get(firstResult.skill) ?? []).map((r) => r.agent)
       );
-      detailBySkill.set(
-        firstResult.skill,
-        buildResultLines(skillResults, targetAgents, isGlobal, failedAgents)
-      );
+      const canonicalGroups = Map.groupBy(skillResults, (r) => r.canonicalPath ?? '');
+      if (canonicalGroups.size > 1) {
+        const lines: string[] = [];
+        for (const [canonical, group] of canonicalGroups) {
+          const label = canonical ? formatDisplayPath(canonical, cwd) : firstResult.skill;
+          const groupAgents = group
+            .map((r) => r.agentType)
+            .filter((a): a is AgentType => a !== undefined);
+          lines.push(
+            `${pc.dim('→')} ${label}`,
+            ...buildResultLines(
+              group,
+              groupAgents.length > 0 ? groupAgents : targetAgents,
+              isGlobal
+            )
+          );
+        }
+        detailBySkill.set(firstResult.skill, lines);
+      } else {
+        detailBySkill.set(
+          firstResult.skill,
+          buildResultLines(skillResults, targetAgents, isGlobal, failedAgents)
+        );
+      }
     }
 
     const sharedDetails = allSymlink
