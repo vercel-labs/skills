@@ -1,11 +1,17 @@
 import '../env.ts';
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { runConfig } from '../../src/commands/config.ts';
+import { runFind } from '../../src/commands/find.ts';
 import { runList } from '../../src/commands/list.ts';
-import { diagnostics, formatError } from '../../src/diagnostics.ts';
+import { printSkippedSkills } from '../../src/commands/update/update.ts';
+import { diagnostics, formatError, warn } from '../../src/diagnostics.ts';
 import { computeSkillFolderHash, writeLocalLock } from '../../src/lock/local.ts';
-import { BOLD, DIM, RESET } from '../../src/ui/color.ts';
+import { BOLD, DIM, pc, RESET } from '../../src/ui/color.ts';
+import { errorOutro, p, withClackWarnings } from '../../src/ui/prompts.ts';
+import { runCli } from '../../src/utils/test-utils.ts';
 import { captureConsole, normalizeOutput, withIsolatedWorkspace } from '../harness.ts';
 import type { PreviewScene } from '../types.ts';
 
@@ -19,6 +25,107 @@ function createSkill(dir: string, name: string, description: string): void {
 }
 
 export const commandOutputScenes: readonly PreviewScene[] = [
+  {
+    id: 'commands/find-ninth-result',
+    group: 'commands',
+    title: 'skills find (Ninth Result)',
+    description: 'Press Down eight times in ten search results to scroll the ninth into view.',
+    render: () =>
+      execFileSync(process.execPath, [join(import.meta.dirname, 'find-prompt.ts')], {
+        encoding: 'utf-8',
+        env: { DISABLE_TELEMETRY: '1' },
+      }),
+  },
+  {
+    id: 'commands/find-failed',
+    group: 'commands',
+    title: 'skills find (Search unavailable)',
+    description: 'A failed search request must not look like an empty result.',
+    columns: 100,
+    render: () =>
+      withIsolatedWorkspace(async () => {
+        const originalFetch = globalThis.fetch;
+        const exitCode = process.exitCode;
+        globalThis.fetch = async () => new Response(null, { status: 503 });
+        try {
+          return await captureConsole(() => runFind(['testing']));
+        } finally {
+          globalThis.fetch = originalFetch;
+          process.exitCode = exitCode;
+        }
+      }),
+  },
+  {
+    id: 'commands/find-source-fallback',
+    group: 'commands',
+    title: 'skills find (Mixed sources)',
+    description: 'GitHub, well-known URL, bare domain and missing source in one search.',
+    columns: 100,
+    render: () =>
+      withIsolatedWorkspace(async () => {
+        const originalFetch = globalThis.fetch;
+        const originalApiUrl = process.env.SKILLS_API_URL;
+        const originalTelemetry = process.env.DISABLE_TELEMETRY;
+        process.env.SKILLS_API_URL = 'https://skills.sh';
+        process.env.DISABLE_TELEMETRY = '1';
+        globalThis.fetch = async () =>
+          Response.json({
+            skills: [
+              { id: 'owner/repo/demo', source: 'owner/repo', name: 'demo', installs: 4 },
+              { id: 'test', source: 'https://registry.example/catalog', name: 'test', installs: 2 },
+              {
+                id: 'vercel.com/deploy-to-vercel',
+                source: 'vercel.com',
+                name: 'deploy-to-vercel',
+                installs: 1,
+              },
+              { id: 'acme/team-skills/testing', name: 'testing', installs: 1200 },
+            ],
+          });
+        try {
+          return await captureConsole(() => runFind(['test']));
+        } finally {
+          globalThis.fetch = originalFetch;
+          if (originalApiUrl === undefined) delete process.env.SKILLS_API_URL;
+          else process.env.SKILLS_API_URL = originalApiUrl;
+          if (originalTelemetry === undefined) delete process.env.DISABLE_TELEMETRY;
+          else process.env.DISABLE_TELEMETRY = originalTelemetry;
+        }
+      }),
+  },
+  {
+    id: 'commands/update-discover-json',
+    group: 'commands',
+    title: 'skills update --discover --json',
+    description: 'JSON result of discovering a new skill from a tracked local Git source.',
+    columns: 100,
+    render: () =>
+      withIsolatedWorkspace(async ({ rootDir, projectDir, homeDir }) => {
+        const repo = join(rootDir, 'catalog');
+        const url = pathToFileURL(repo).href;
+        mkdirSync(repo);
+        const git = (...args: string[]) =>
+          execFileSync(
+            'git',
+            ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...args],
+            { cwd: repo, stdio: 'ignore' }
+          );
+        git('init', '-q');
+        createSkill(join(repo, 'skills', 'alpha'), 'alpha', 'Existing skill');
+        git('add', '.');
+        git('commit', '-qm', 'alpha');
+        const env = { HOME: homeDir };
+        const added = runCli(['add', url, '-a', 'codex', '-y'], projectDir, env);
+        if (added.exitCode !== 0) throw new Error(added.stderr);
+
+        createSkill(join(repo, 'skills', 'beta'), 'beta', 'New skill');
+        git('add', '.');
+        git('commit', '-qm', 'beta');
+        const updated = runCli(['update', '-p', '-y', '--discover', '--json'], projectDir, env);
+        if (updated.exitCode !== 0) throw new Error(updated.stderr);
+        return normalizeOutput(updated.stdout, [[url, 'file:///demo/catalog']]);
+      }),
+  },
   {
     id: 'commands/list-populated',
     group: 'commands',
@@ -92,6 +199,127 @@ export const commandOutputScenes: readonly PreviewScene[] = [
       }),
   },
   {
+    id: 'commands/list-many-agents',
+    group: 'commands',
+    title: 'skills list (Many Agents)',
+    description:
+      'Real `skills list` when skills are linked across 10+ universal and non-universal agents.',
+    columns: 100,
+    render: () =>
+      withIsolatedWorkspace(async ({ homeDir, projectDir }) => {
+        for (const homeDotDir of [
+          '.codex',
+          '.cursor',
+          '.claude',
+          '.gemini',
+          '.copilot',
+          '.windsurf',
+          '.roo',
+          '.trae',
+          '.continue',
+          '.kilocode',
+        ]) {
+          mkdirSync(join(homeDir, homeDotDir), { recursive: true });
+        }
+
+        const canonicalReact = join(projectDir, '.agents', 'skills', 'vercel-react-best-practices');
+        const canonicalDesign = join(projectDir, '.agents', 'skills', 'web-design-guidelines');
+        createSkill(canonicalReact, 'vercel-react-best-practices', 'React best practices');
+        createSkill(canonicalDesign, 'web-design-guidelines', 'Web design guidelines');
+
+        for (const agentDir of ['.claude', '.windsurf', '.roo', '.trae', '.continue']) {
+          const dir = join(projectDir, agentDir, 'skills');
+          mkdirSync(dir, { recursive: true });
+          for (const [skillName, canonical] of [
+            ['vercel-react-best-practices', canonicalReact],
+            ['web-design-guidelines', canonicalDesign],
+          ] as const) {
+            const target =
+              process.platform === 'win32' ? canonical : `../../.agents/skills/${skillName}`;
+            symlinkSync(
+              target,
+              join(dir, skillName),
+              process.platform === 'win32' ? 'junction' : 'dir'
+            );
+          }
+        }
+
+        const reactHash = await computeSkillFolderHash(canonicalReact);
+        await writeLocalLock(
+          {
+            version: 2,
+            skills: {
+              'vercel-react-best-practices': {
+                source: 'vercel-labs/agent-skills',
+                sourceType: 'github',
+                computedHash: reactHash,
+              },
+              'web-design-guidelines': {
+                source: 'vercel-labs/agent-skills',
+                sourceType: 'github',
+                computedHash: 'b'.repeat(64),
+              },
+            },
+          },
+          projectDir
+        );
+
+        const raw = await captureConsole(async () => {
+          await runList([], undefined);
+        });
+        return normalizeOutput(raw, [
+          [projectDir, '~/project'],
+          [homeDir, '~'],
+        ]);
+      }),
+  },
+  {
+    id: 'commands/list-json',
+    group: 'commands',
+    title: 'skills list --json -a claude-code',
+    description: 'JSON output for a project skill installed in Claude Code.',
+    columns: 100,
+    render: () =>
+      withIsolatedWorkspace(async ({ homeDir, projectDir }) => {
+        createSkill(join(projectDir, '.claude', 'skills', 'demo'), 'demo', 'Demo skill');
+        const raw = await captureConsole(async () => {
+          await runList(['--json', '-a', 'claude-code']);
+        });
+        const rows: { path: string }[] = JSON.parse(raw);
+        for (const row of rows) {
+          row.path = normalizeOutput(row.path, [
+            [projectDir, '~/project'],
+            [homeDir, '~'],
+          ]);
+        }
+        return JSON.stringify(rows, null, 2) + '\n';
+      }),
+  },
+  {
+    id: 'commands/list-shared-agent-dir',
+    group: 'commands',
+    title: 'skills list (Shared Agent Directory)',
+    description: 'List a project skill read by both detected Trae variants.',
+    columns: 100,
+    render: () =>
+      withIsolatedWorkspace(async ({ homeDir, projectDir }) => {
+        mkdirSync(join(homeDir, '.trae'), { recursive: true });
+        mkdirSync(join(homeDir, '.trae-cn'), { recursive: true });
+        createSkill(
+          join(projectDir, '.trae', 'skills', 'shared-skill'),
+          'shared-skill',
+          'Shared skill'
+        );
+        const raw = await captureConsole(async () => {
+          await runList(['-a', 'trae', 'trae-cn'], undefined);
+        });
+        return normalizeOutput(raw, [
+          [projectDir, '~/project'],
+          [homeDir, '~'],
+        ]);
+      }),
+  },
+  {
     id: 'commands/list-empty',
     group: 'commands',
     title: 'skills list (Empty)',
@@ -106,6 +334,46 @@ export const commandOutputScenes: readonly PreviewScene[] = [
           [projectDir, '~/project'],
           [homeDir, '~'],
         ]);
+      }),
+  },
+  {
+    id: 'commands/update-skipped',
+    group: 'commands',
+    title: 'skills update (Skipped skills)',
+    description: 'Reinstall commands for a copied, a linked, and a renamed skill from one source.',
+    columns: 100,
+    render: () =>
+      captureConsole(() => {
+        const skill = {
+          reason: 'Local path',
+          sourceUrl: '/work/team-skills',
+          sourceType: 'local',
+        };
+        printSkippedSkills([
+          { ...skill, name: 'testing', installMode: 'copy' },
+          { ...skill, name: 'review' },
+          { ...skill, name: 'team-docs', skillName: 'docs' },
+        ]);
+      }),
+  },
+  {
+    id: 'commands/config-init-yml',
+    group: 'commands',
+    title: 'skills config init (Existing .yml)',
+    description: 'Initialize a project that already has skills.config.yml.',
+    columns: 100,
+    render: () =>
+      withIsolatedWorkspace(async ({ projectDir }) => {
+        writeFileSync(join(projectDir, 'skills.config.yml'), 'mode: copy\n');
+        const raw = await captureConsole(async () => {
+          try {
+            await runConfig(['init'], projectDir);
+          } catch (error) {
+            if (!diagnostics.SKILLS_CONFIG_FILE_EXISTS.is(error)) throw error;
+            console.error(`Error: ${formatError(error)}`);
+          }
+        });
+        return normalizeOutput(raw, [[projectDir, '~/project']]);
       }),
   },
   {
@@ -181,6 +449,10 @@ export const commandOutputScenes: readonly PreviewScene[] = [
             flagged: ['Gen: high risk', 'Socket: 3 alerts', 'Snyk: high risk'],
             url: 'https://skills.sh/acme/agent-skills/untrusted-shell-macro',
           }),
+          diagnostics.SKILLS_AUDIT_BLOCKED({
+            skills: ['untrusted-shell-macro'],
+            url: 'https://skills.sh/acme/agent-skills/untrusted-shell-macro',
+          }),
           diagnostics.SKILLS_INVALID_PACKAGE_JSON({
             path: 'node_modules/@acme/skills-pack/package.json',
             reason: 'Expected property name or "}" in JSON at position 42',
@@ -195,6 +467,52 @@ export const commandOutputScenes: readonly PreviewScene[] = [
           if (index > 0) console.log();
           console.log(formatError(diag));
         });
+      }),
+  },
+  {
+    id: 'commands/diagnostics-clack-flow',
+    group: 'commands',
+    title: 'Diagnostics in Clack Flow',
+    description:
+      'Real `withClackWarnings`, `p.log.error`, and multiline `errorOutro` keeping `╰▶ fix:` lines aligned inside Clack’s `│` gutter.',
+    columns: 100,
+    render: () =>
+      captureConsole(() => {
+        p.intro(pc.bgCyan(pc.black(' skills ')));
+        p.log.step('Source: vercel-labs/agent-skills');
+        withClackWarnings(() => {
+          warn(
+            diagnostics.SKILLS_CATEGORY_DIR_CONFLICT({
+              path: '.claude/skills/frontend',
+              skills: ['react-perf', 'tailwind-audit'],
+            })
+          );
+          warn(
+            diagnostics.SKILLS_DOWNLOAD_NOT_LOCKED({
+              url: 'https://downloads.example.com/skills/alpha.md',
+              skills: ['alpha'],
+            })
+          );
+        });
+        p.log.error(
+          formatError(
+            diagnostics.SKILLS_GIT_AUTH_FAILED({
+              url: 'https://github.com/acme/private-skills.git',
+              sshUrl: 'git@github.com:acme/private-skills.git',
+              host: 'github.com',
+            })
+          )
+        );
+        errorOutro(
+          pc.red(
+            formatError(
+              diagnostics.SKILLS_INVALID_AGENTS({
+                invalid: ['claud'],
+                valid: ['claude-code', 'codex', 'cursor'],
+              })
+            )
+          )
+        );
       }),
   },
 ];

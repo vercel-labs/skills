@@ -286,13 +286,111 @@ description: Standard location
     const groupings = await getPluginGroupings(testDir);
     const elapsedMs = performance.now() - start;
 
-    const pluginName = groupings.get(resolve(testDir, 'skills/x'));
-    const longPluginName = groupings.get(resolve(testDir, 'skills/z'));
-    expect(pluginName).not.toContain('\x1b');
-    expect(pluginName).toBe('evilplugin');
+    const pluginNames = groupings.get(resolve(testDir, 'skills/x'));
+    const longPluginNames = groupings.get(resolve(testDir, 'skills/z'));
+    expect(pluginNames?.[0]).not.toContain('\x1b');
+    expect(pluginNames).toEqual(['evilplugin']);
     expect(groupings.has(resolve(testDir, 'skills/y'))).toBe(false);
-    expect(longPluginName).not.toContain('\x1b');
-    expect(longPluginName).toBe('long--plugin');
+    expect(longPluginNames?.[0]).not.toContain('\x1b');
+    expect(longPluginNames).toEqual(['long--plugin']);
     expect(elapsedMs).toBeLessThan(500);
+  });
+
+  it('preserves all plugin groups for a skill listed under multiple plugins and merges same-name duplicates', async () => {
+    mkdirSync(join(testDir, '.claude-plugin'), { recursive: true });
+    mkdirSync(join(testDir, 'skills/xlsx'), { recursive: true });
+    mkdirSync(join(testDir, 'skills/docx'), { recursive: true });
+    mkdirSync(join(testDir, 'plugins/nested/skills/deep'), { recursive: true });
+    writeFileSync(
+      join(testDir, 'skills/xlsx/SKILL.md'),
+      '---\nname: xlsx\ndescription: Spreadsheet skill\n---\n'
+    );
+    writeFileSync(
+      join(testDir, 'skills/docx/SKILL.md'),
+      '---\nname: docx\ndescription: Document skill\n---\n'
+    );
+    writeFileSync(
+      join(testDir, 'plugins/nested/skills/deep/SKILL.md'),
+      '---\nname: xlsx\ndescription: Duplicate xlsx in another plugin\n---\n'
+    );
+    writeFileSync(
+      join(testDir, '.claude-plugin/marketplace.json'),
+      JSON.stringify({
+        plugins: [
+          {
+            name: 'document-skills',
+            source: './',
+            skills: ['./skills/xlsx', './skills/docx', './skills/xlsx'],
+          },
+          {
+            name: 'office-tools',
+            source: './',
+            skills: ['./skills/xlsx'],
+          },
+          {
+            name: 'nested-plugin',
+            source: './plugins/nested',
+            skills: ['./skills/deep'],
+          },
+        ],
+      })
+    );
+
+    const groupings = await getPluginGroupings(testDir);
+    expect(groupings.get(resolve(testDir, 'skills/xlsx'))).toEqual([
+      'document-skills',
+      'office-tools',
+    ]);
+    expect(groupings.get(resolve(testDir, 'skills/docx'))).toEqual(['document-skills']);
+    expect(groupings.get(resolve(testDir, 'plugins/nested/skills/deep'))).toEqual([
+      'nested-plugin',
+    ]);
+
+    const skills = await discoverSkills(testDir);
+    const byName = new Map(skills.map((skill) => [skill.name, skill.pluginNames]));
+    expect(byName.get('docx')).toEqual(['document-skills']);
+    expect(byName.get('xlsx')).toEqual(['document-skills', 'office-tools', 'nested-plugin']);
+  });
+
+  it('deduplicates many distinct plugin names in linear time while preserving order across same-name merges', async () => {
+    const countPerDir = 10_000;
+    mkdirSync(join(testDir, '.claude-plugin'), { recursive: true });
+    mkdirSync(join(testDir, 'skills/shared-a'), { recursive: true });
+    mkdirSync(join(testDir, 'skills/shared-b'), { recursive: true });
+    writeFileSync(
+      join(testDir, 'skills/shared-a/SKILL.md'),
+      '---\nname: shared-skill\ndescription: First shared dir\n---\n'
+    );
+    writeFileSync(
+      join(testDir, 'skills/shared-b/SKILL.md'),
+      '---\nname: shared-skill\ndescription: Second shared dir\n---\n'
+    );
+
+    const plugins: Array<{ name: string; source: string; skills: string[] }> = [];
+    for (let i = 0; i < countPerDir; i++) {
+      plugins.push({ name: `plugin-a-${i}`, source: './', skills: ['./skills/shared-a'] });
+    }
+    // Duplicate of first plugin on shared-a must not move or duplicate it.
+    plugins.push({ name: 'plugin-a-0', source: './', skills: ['./skills/shared-a'] });
+    // Overlap with shared-a plus distinct plugins on shared-b to exercise cross-dir merging.
+    plugins.push({ name: 'plugin-a-0', source: './', skills: ['./skills/shared-b'] });
+    for (let i = 0; i < countPerDir; i++) {
+      plugins.push({ name: `plugin-b-${i}`, source: './', skills: ['./skills/shared-b'] });
+    }
+
+    writeFileSync(join(testDir, '.claude-plugin/marketplace.json'), JSON.stringify({ plugins }));
+
+    const start = performance.now();
+    const skills = await discoverSkills(testDir);
+    const elapsedMs = performance.now() - start;
+
+    expect(skills).toHaveLength(1);
+    const merged = skills[0]?.pluginNames;
+    expect(merged).toHaveLength(countPerDir * 2);
+    expect(merged?.[0]).toBe('plugin-a-0');
+    expect(merged?.[countPerDir - 1]).toBe(`plugin-a-${countPerDir - 1}`);
+    expect(merged?.[countPerDir]).toBe('plugin-b-0');
+    expect(merged?.[countPerDir * 2 - 1]).toBe(`plugin-b-${countPerDir - 1}`);
+    expect(elapsedMs).toBeLessThan(3000);
   });
 });

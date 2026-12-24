@@ -1,3 +1,4 @@
+import { stripTerminalEscapes } from '../../skills/sanitize.ts';
 import { isCommitSha } from '../../sources/git.ts';
 import { GITHUB_FULL_NAME, parseSource } from '../../sources/parser.ts';
 
@@ -27,12 +28,13 @@ function deriveSkillFolder(skillPath: string): string {
     .replace(/\/$/, '');
 }
 
-/** True for GitHub/GitLab shorthand or HTTPS URLs that accept an appended subpath (false for SSH/`.git`/other hosts). */
-function supportsAppendedSubpath(source: string): boolean {
+/** Only append folders that the parser can distinguish from the repository and ref. */
+function supportsAppendedSubpath(source: string, skillPath: string): boolean {
+  if (skillPath.includes('#')) return false; // A literal # would start a Git ref fragment.
   if (/^(?:git@|ssh:\/\/)/.test(source) || source.endsWith('.git')) return false;
   if (/^https?:\/\//.test(source)) {
-    const hostname = URL.parse(source)?.hostname;
-    return hostname === 'github.com' || hostname === 'gitlab.com';
+    // GitLab interprets extra path segments as nested groups.
+    return URL.parse(source)?.hostname === 'github.com';
   }
   return true;
 }
@@ -93,7 +95,7 @@ export function matchesUpdateSource(
 }
 
 export function formatSourceInput(sourceUrl: string, ref?: string): string {
-  return ref ? `${sourceUrl}#${ref}` : sourceUrl;
+  return ref ? `${sourceUrl}#${encodeURIComponent(ref)}` : sourceUrl;
 }
 
 export function buildGitHubCompareUrl(
@@ -136,7 +138,7 @@ function formatSourceWithPath(
   ref?: string
 ): string | null {
   if (!source) return null;
-  if (!skillPath || !supportsAppendedSubpath(source)) {
+  if (!skillPath || !supportsAppendedSubpath(source, skillPath)) {
     return formatSourceInput(source, ref);
   }
   const folder = deriveSkillFolder(skillPath);
@@ -155,10 +157,10 @@ export function buildLocalCloneSource(entry: LocalUpdateSourceEntry): string | n
 export function shouldUseFullDepthForUpdate(entry: LocalUpdateSourceEntry): boolean {
   if (!entry.skillPath) return false;
   const source = getSourceForEntry(entry);
-  return source !== null && !supportsAppendedSubpath(source);
+  return source !== null && !supportsAppendedSubpath(source, entry.skillPath);
 }
 
-/** Locked skill folder applied post-clone for generic Git/SSH sources that cannot embed a subpath. */
+/** Locked skill folder applied post-clone when the source cannot embed the subpath. */
 export function lockedSubpathForUpdate(entry: LocalUpdateSourceEntry): string | undefined {
   if (!entry.skillPath || !shouldUseFullDepthForUpdate(entry)) return undefined;
   return deriveSkillFolder(entry.skillPath) || undefined;
@@ -172,4 +174,78 @@ export function buildUpdateInstallSource(entry: UpdateSourceEntry): string | nul
 /** Build update source for project locks; returns `null` for ambiguous legacy Git/GitLab shorthand without host. */
 export function buildLocalUpdateSource(entry: LocalUpdateSourceEntry): string | null {
   return formatSourceWithPath(getLocalSource(entry), entry.skillPath, entry.ref);
+}
+
+const SAFE_UNQUOTED = /^[\w./][\w./:@+-]*$/;
+const SAFE_WIN32_QUOTED = /^[\p{L}\p{N}\p{M} ._:/@+#'\\-]+$/u;
+
+/** Quote a value for copy-paste shell hints, or return `null` when it cannot be safely represented. */
+export function shellQuote(value: string, os: NodeJS.Platform = process.platform): string | null {
+  if (/[\t\r\n\u2028\u2029]/.test(value)) return null;
+  const text = stripTerminalEscapes(value);
+  if (!text) return null;
+  if (SAFE_UNQUOTED.test(text)) return text;
+  if (os !== 'win32') return `'${text.replaceAll("'", `'\\''`)}'`;
+  // Windows users may paste hints into cmd.exe or PowerShell; only double-quote values safe in both.
+  return SAFE_WIN32_QUOTED.test(text) && !text.endsWith('\\') ? `"${text}"` : null;
+}
+
+export interface ReinstallSkill {
+  name: string;
+  skillName?: string;
+  installMode?: 'copy';
+}
+
+export interface ReinstallCommands {
+  commands: string[];
+  omitted: ReinstallSkill[];
+}
+
+function quoteReinstallArg(value: string, os: NodeJS.Platform): string | null {
+  const clean = stripTerminalEscapes(value);
+  // Leading `-` would be parsed as a CLI option (e.g. `--no-config`, `--all`), and `*` selects all skills.
+  if (clean.startsWith('-') || clean === '*') return null;
+  return shellQuote(value, os);
+}
+
+export function buildReinstallCommands(
+  source: string,
+  skills: ReinstallSkill[],
+  isGlobal: boolean,
+  os: NodeJS.Platform = process.platform
+): ReinstallCommands {
+  const quotedSource = quoteReinstallArg(source, os);
+  if (!quotedSource) return { commands: [], omitted: [...skills] };
+  // `--rename` accepts a single skill, so each renamed skill gets its own command.
+  const groups = Map.groupBy(skills, (skill) => (skill.skillName ? skill : skill.installMode));
+  const commands: string[] = [];
+  const omitted: ReinstallSkill[] = [];
+  for (const group of groups.values()) {
+    const { name, skillName, installMode } = group[0]!;
+    const quotedRename = skillName ? quoteReinstallArg(name, os) : undefined;
+    if (skillName && !quotedRename) {
+      omitted.push(...group);
+      continue;
+    }
+    const quotedSkills: string[] = [];
+    for (const skill of group) {
+      const quoted = quoteReinstallArg(skill.skillName ?? skill.name, os);
+      if (quoted) quotedSkills.push(quoted);
+      else omitted.push(skill);
+    }
+    if (quotedSkills.length === 0) continue;
+    commands.push(
+      [
+        'npx skills add',
+        quotedSource,
+        '--skill',
+        ...quotedSkills,
+        ...(quotedRename ? ['--rename', quotedRename] : []),
+        ...(installMode === 'copy' ? ['--copy'] : []),
+        ...(isGlobal ? ['-g'] : []),
+        '-y',
+      ].join(' ')
+    );
+  }
+  return { commands, omitted };
 }

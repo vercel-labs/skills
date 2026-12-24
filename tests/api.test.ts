@@ -35,7 +35,12 @@ const AGENT_HOME_KEYS = [
   'CODEX_HOME',
   'FLATPAK_XDG_CONFIG_HOME',
   'GROK_HOME',
+  'HERMES_DATA_DIR_SUFFIX',
   'HERMES_HOME',
+  'LOCALAPPDATA',
+  'OPENCLAW_HOME',
+  'OPENCLAW_STATE_DIR',
+  'QWEN_HOME',
   'REASONIX_HOME',
   'SARVAM_HOME',
   'VIBE_HOME',
@@ -501,6 +506,13 @@ describe('listSkills and removeSkills', () => {
     const alpha = skills.find(({ name }) => name === 'alpha')!;
     expect(alpha.agents).toEqual(['trae']);
     expect(alpha.targets.map(({ agent }) => agent).sort()).toEqual(['trae', 'trae-cn']);
+
+    mkdirSync(join(process.env.HOME!, '.trae'));
+    mkdirSync(join(process.env.HOME!, '.trae-cn'));
+    const both = await api.listSkills({ cwd, scope: 'project', agents: ['trae', 'trae-cn'] });
+    const shared = both.skills.find(({ name }) => name === 'alpha')!;
+    expect(shared.agents).toEqual(['trae', 'trae-cn']);
+    expect(shared.targets.map(({ agent }) => agent).sort()).toEqual(['trae', 'trae-cn']);
   });
 
   it('reports both targets when the shared skills directory links to a physical agent copy', async () => {
@@ -640,6 +652,30 @@ describe('skill paths and duplicate names', () => {
     await handle.dispose();
   });
 
+  it('keeps a skill whose folder the other scope also locks when cwd is home', async () => {
+    const home = process.env.HOME!;
+    const agents = ['universal'];
+    writeSkill(join(source, 'skills'), 'Code Review');
+    await api.installSkills(source, { cwd: home, agents, skills: ['Code Review'] });
+    await api.installSkills(source, {
+      cwd: home,
+      scope: 'global',
+      agents,
+      skills: ['beta'],
+      rename: { beta: 'code-review' },
+    });
+
+    await expectCode(
+      api.removeSkills(['Code Review'], { cwd: home }),
+      'SKILLS_INSTALL_NAME_COLLISION'
+    );
+    await expectCode(
+      api.removeSkills(['code-review'], { cwd, scope: 'global' }),
+      'SKILLS_INSTALL_NAME_COLLISION'
+    );
+    expect(existsSync(join(home, '.agents/skills/code-review/SKILL.md'))).toBe(true);
+  });
+
   it('rejects colliding skill names against tracked skills and isolates lockfile: false', async () => {
     writeSkill(join(source, 'skills'), 'Code Review');
     const agents = ['universal'];
@@ -772,6 +808,48 @@ describe('git sources', { timeout: 30000 }, () => {
       vi.restoreAllMocks();
       vi.unstubAllEnvs();
     }
+  });
+
+  it('enforces Git verification on direct sources and previously opened handles', async () => {
+    const repo = gitRepo(source);
+    const handle = await api.resolveSource(repo.url, { cwd });
+    try {
+      const options = { cwd, agents: ['universal'], git: { minimumAge: 60 } };
+      await expectCode(api.installSkills(repo.url, options), 'SKILLS_VERIFICATION_UNSUPPORTED');
+      await expectCode(api.installSkills(handle, options), 'SKILLS_VERIFICATION_UNSUPPORTED');
+    } finally {
+      await handle.dispose();
+    }
+  });
+
+  it('defers tempDir cleanup when handle.dispose() is called during an in-flight install', async () => {
+    const repo = gitRepo(source);
+    const handle = await api.resolveSource(repo.url, { cwd });
+    let disposePromise: Promise<void> | undefined;
+    let secondInstallPromise: Promise<unknown> | undefined;
+
+    const result = await api.installSkills(handle, {
+      cwd,
+      agents: ['universal'],
+      skills: ['alpha'],
+      onProgress(event) {
+        if (event.type === 'install:start') {
+          disposePromise = handle.dispose();
+          secondInstallPromise = api
+            .installSkills(handle, { cwd, agents: ['universal'], skills: ['alpha'] })
+            .then(
+              () => undefined,
+              (err) => err
+            );
+        }
+      },
+    });
+
+    await disposePromise;
+    const secondInstallError = await secondInstallPromise;
+    expect(result.failed).toEqual([]);
+    expect(result.installed).toMatchObject([{ skill: 'alpha' }]);
+    expect(api.diagnostics.SKILLS_SOURCE_DISPOSED.is(secondInstallError)).toBe(true);
   });
 
   it('classifies fetch failures and keeps the original error', async () => {

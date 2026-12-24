@@ -94,6 +94,44 @@ describe('parseFrontmatter', () => {
 });
 
 describe('setFrontmatterName', () => {
+  it('renames a skill whose closing delimiter has trailing whitespace', async () => {
+    const raw = '---\r\nname: alpha\r\ndescription: d\r\n---  \t\r\n# Body\r\n';
+    const renamed = setFrontmatterName(raw, 'beta');
+    expect(renamed).toBe(raw.replace('alpha', 'beta'));
+    const expected = { data: { name: 'beta', description: 'd' }, content: '# Body\r\n' };
+    expect(parseFrontmatter(renamed)).toEqual(expected);
+    expect(await parseFrontmatterAsync(renamed)).toEqual(expected);
+  });
+
+  it('updates a quoted name key without touching comments, nested names or the body', () => {
+    const raw =
+      '---\r\n"name": alpha # original\r\nmetadata:\r\n  name: nested\r\n---\r\n# Body\r\n';
+    const renamed = setFrontmatterName(raw, 'beta');
+
+    expect(renamed).toBe(raw.replace('alpha', 'beta'));
+    expect(parseFrontmatter(renamed).data.name).toBe('beta');
+  });
+
+  it('keeps the next key on its own line when replacing a folded name', () => {
+    const raw = '---\n  name: >-\n    alpha\n  description: d\n---\n';
+    const renamed = setFrontmatterName(raw, 'true');
+
+    expect(parseFrontmatter(renamed).data).toEqual({ name: 'true', description: 'd' });
+  });
+
+  it('fills an empty name before its inline comment', () => {
+    expect(setFrontmatterName('---\nname: # placeholder\n---\n', 'beta')).toBe(
+      '---\nname: beta # placeholder\n---\n'
+    );
+  });
+
+  it('keeps long space-separated names on a single line', () => {
+    const longName = 'word '.repeat(25).trim();
+    const renamed = setFrontmatterName('---\nname: alpha\ndescription: d\n---\n', longName);
+
+    expect(parseFrontmatter(renamed).data).toEqual({ name: longName, description: 'd' });
+  });
+
   it('adds a missing name first', () => {
     expect(setFrontmatterName('---\ndescription: d\n---\n', 'beta')).toBe(
       '---\nname: beta\ndescription: d\n---\n'

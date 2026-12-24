@@ -14,6 +14,19 @@ describe('source-parser', () => {
   });
 
   describe('Existing GitHub Support', () => {
+    it('preserves the pinned GitHub host when expanding prefixed shorthand', () => {
+      vi.stubEnv('GH_HOST', 'github.example.com');
+
+      const source = 'github:acme/agent-skills/skills/review#release%2Fv1';
+      expect(parseSource(source).url).toBe('https://github.example.com/acme/agent-skills.git');
+      expect(parseSource(source, { githubHost: 'github.com' })).toEqual({
+        type: 'github',
+        url: 'https://github.com/acme/agent-skills.git',
+        ref: 'release/v1',
+        subpath: 'skills/review',
+      });
+    });
+
     it('parses explicit GitHub Enterprise tree URLs', () => {
       vi.stubEnv('GH_HOST', 'github.example.com');
 

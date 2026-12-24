@@ -1,4 +1,5 @@
 import type { SkillsConfig } from '../api/types.ts';
+import { setCommitPolicy } from '../security/commit-policy.ts';
 import { setAuditPolicy } from '../security/audit-policy.ts';
 import { setSubmodulesPolicy } from '../sources/git.ts';
 import { parseWellKnownMaxIndexBytes, setWellKnownMaxIndexBytes } from '../sources/wellknown.ts';
@@ -54,6 +55,7 @@ export function applyRuntimeConfig(
   }
 
   setSubmodulesPolicy(config.git?.submodules);
+  setCommitPolicy(config.git);
 
   const maxIndexBytes = parseWellKnownMaxIndexBytes(config.wellKnown?.maxIndexSize);
   setWellKnownMaxIndexBytes(maxIndexBytes ?? undefined);

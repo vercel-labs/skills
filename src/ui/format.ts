@@ -14,11 +14,21 @@ export function shortenPath(fullPath: string, cwd: string): string {
   return fullPath;
 }
 
+/** Like `shortenPath`, but omits the leading `./` for project-relative paths (e.g. `.agents/skills`). */
+export function formatDisplayPath(fullPath: string, cwd: string): string {
+  const shortened = shortenPath(fullPath, cwd);
+  return shortened.startsWith(`.${sep}`) ? shortened.slice(2) : shortened;
+}
+
 export function formatList(items: string[], maxShow: number = 5): string {
   if (items.length <= maxShow) {
     return items.join(', ');
   }
   return `${items.slice(0, maxShow).join(', ')} +${items.length - maxShow} more`;
+}
+
+export function pluralize(count: number, singular: string, plural = `${singular}s`): string {
+  return `${count} ${count === 1 ? singular : plural}`;
 }
 
 /** Title-case plugin header name with terminal escapes stripped. */

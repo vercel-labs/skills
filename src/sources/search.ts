@@ -44,14 +44,17 @@ export async function fetchSearchMatches(
     throw diagnostics.SKILLS_SEARCH_FAILED({ detail: `HTTP ${response.status}` });
   }
   const { skills } = (await response.json()) as {
-    skills: Array<{ id: string; name: string; installs: number; source: string }>;
+    skills: Array<{ id: string; name: string; installs: number; source?: string }>;
   };
-  return skills.map((skill) => ({
-    name: sanitizeMetadata(skill.name),
-    slug: sanitizeMetadata(skill.id),
-    source: sanitizeMetadata(skill.source || ''),
-    installs: skill.installs,
-  }));
+  return skills.map((skill) => {
+    const slug = sanitizeMetadata(skill.id);
+    return {
+      name: sanitizeMetadata(skill.name),
+      slug,
+      source: sanitizeMetadata(skill.source || '') || slug.split('/').slice(0, -1).join('/'),
+      installs: skill.installs,
+    };
+  });
 }
 
 export async function searchRankedSkills(

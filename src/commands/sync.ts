@@ -1,11 +1,11 @@
 import * as p from '@clack/prompts';
 import { pc } from '../ui/color.ts';
-import { agentDetectedNote } from '../ui/prompts.ts';
+import { agentDetectedNote, isInClackFlow, withClackWarnings } from '../ui/prompts.ts';
 import { existsSync } from 'fs';
 import { isDeepStrictEqual } from 'node:util';
 import { glob, lstat, readdir, readFile, readlink, realpath, rm } from 'fs/promises';
 import { basename, dirname, join, normalize, posix, relative, resolve, sep } from 'path';
-import { shortenPath } from '../ui/format.ts';
+import { formatList, shortenPath } from '../ui/format.ts';
 import { hasSkillMd, parseSkillMd } from '../skills/discovery.ts';
 import {
   installSkillForAgent,
@@ -694,21 +694,15 @@ function failOnFrozenLock(changes: string[]): boolean {
 }
 
 export async function runSync(_args: string[], options: SyncOptions = {}): Promise<void> {
+  if (!isInClackFlow()) return withClackWarnings(() => runSync(_args, options));
   const cwd = process.cwd();
   const canonicalPathFor = (name: string) => getCanonicalPath(name, { cwd });
   const installPathFor = (name: string, agent: AgentType) => getInstallPath(name, agent, { cwd });
 
   const agentResult = await detectAgent();
-  if (agentResult.isAgent) {
-    options.yes = true;
-    const detectedType = !options.agent?.length ? getAgentType(agentResult.agent.name) : null;
-    if (detectedType) {
-      options.agent = [...new Set([detectedType, ...getUniversalAgents()])];
-    }
-  }
-
   console.log();
   if (agentResult.isAgent) {
+    options.yes = true;
     agentDetectedNote(agentResult.agent.name, 'installing');
   } else {
     p.intro(pc.bgCyan(pc.black(' skills sync ')));
@@ -847,19 +841,26 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
     if (frozen && failOnFrozenLock(staleReasons)) return;
   }
 
-  const isRemoteAlreadyInstalled = (request: FieldRemoteRequest): boolean => {
+  const remoteRequests = (options.remote === false ? [] : filteredRemote).flatMap((request) => {
     const matching = Object.entries(localLock.skills).filter(
-      ([name, entry]) => isFromRequest(entry, request) && existsSync(canonicalPathFor(name))
+      ([name, entry]) =>
+        requestsLockedSkill(request, name, entry) && remoteAllowsSkill(request, name, options)
     );
-    const installedNames = matching.map(([name, entry]) => sanitizeName(entry.skillName ?? name));
-    return request.skills.length === 0
-      ? installedNames.length > 0
-      : request.skills.every((name) => installedNames.includes(sanitizeName(name)));
-  };
+    const byCache = Map.groupBy(matching, ([name]) =>
+      existsSync(join(canonicalPathFor(name), 'SKILL.md'))
+    );
+    const installed = byCache.get(true);
+    if (!installed) return [request];
 
-  const remoteRequests = (options.remote === false ? [] : filteredRemote).filter(
-    (request) => !isRemoteAlreadyInstalled(request)
-  );
+    // A whole-repo declaration can be partially cached. Fetch just the missing skills.
+    const missing = request.skills.length
+      ? request.skills.filter(
+          (selector) =>
+            !installed.some(([name, entry]) => selectsLockedSkill(selector, name, entry))
+        )
+      : (byCache.get(false) ?? []).map(([name, entry]) => entry.skillName ?? name);
+    return missing.length ? [{ ...request, skills: missing }] : [];
+  });
 
   const cachedRemoteSkills: Array<{ skill: Skill; source: string }> = [];
   if (options.remote !== false) {
@@ -867,9 +868,7 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
     for (const [name, entry] of Object.entries(localLock.skills)) {
       const matchesCachedRemote = filteredRemote.some(
         (request) =>
-          !remoteRequests.includes(request) &&
-          requestsLockedSkill(request, name, entry) &&
-          remoteAllowsSkill(request, name, options)
+          requestsLockedSkill(request, name, entry) && remoteAllowsSkill(request, name, options)
       );
       if (shippedNames.has(sanitizeName(name)) || !matchesCachedRemote) continue;
       const skill = await parseSkillMd(join(canonicalPathFor(name), 'SKILL.md'));
@@ -895,11 +894,20 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
   const agentsConfig = options.config?.agents;
   const filterAllowed = <T extends string>(list: T[]): T[] =>
     agentsConfig ? list.filter((agent) => isAgentAllowed(agent, agentsConfig)) : list;
+  const detectedType =
+    agentResult.isAgent && !options.agent?.length ? getAgentType(agentResult.agent.name) : null;
   const requestedAgents =
     options.agent ?? (agentsConfig?.default?.length ? [...agentsConfig.default] : undefined);
 
   if (!hasCandidates) {
     targetAgents = [];
+  } else if (detectedType) {
+    targetAgents = filterAllowed([...new Set([detectedType, ...universalAgents])]);
+    if (targetAgents.length === 0) {
+      p.log.error(formatError(diagnostics.SKILLS_NO_TARGET_AGENTS()));
+      process.exitCode = 1;
+      return;
+    }
   } else if (requestedAgents?.includes('*')) {
     targetAgents = filterAllowed(Object.keys(agents) as AgentType[]);
     p.log.info(`Installing to all ${targetAgents.length} agents`);
@@ -913,7 +921,15 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
   } else {
     spinner.start('Loading agents…');
     const installedAgents = filterAllowed(await detectInstalledAgents());
-    spinner.stop(`${Object.keys(agents).length} agents`);
+    if (installedAgents.length > 1) {
+      spinner.stop(
+        `Detected ${installedAgents.length} agents: ${formatList(installedAgents.map((agent) => agents[agent].displayName))}`
+      );
+    } else if (typeof spinner.clear === 'function') {
+      spinner.clear();
+    } else {
+      spinner.stop();
+    }
 
     if (installedAgents.length === 0 && options.yes) {
       targetAgents = filterAllowed(universalAgents);
@@ -1035,8 +1051,9 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
     );
   }
   for (const cached of cachedToInstall) {
+    const agentNames = formatList(cached.agents.map((agent) => agents[agent].displayName));
     summaryLines.push(
-      `${pc.cyan(cached.skill.name)} ${pc.dim(`← ${cached.source} (cached), link to ${cached.agents.join(', ')}`)}`
+      `${pc.cyan(cached.skill.name)} ${pc.dim(`← ${cached.source} (cached), ${useCopyMode ? 'copy' : 'link'} to ${agentNames}`)}`
     );
   }
 
@@ -1065,7 +1082,7 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
     for (const cached of cachedToInstall) {
       plannedSkillNames.add(sanitizeName(cached.skill.name));
       for (const agent of cached.agents) {
-        await recordPlannedDest(installPathFor(cached.skill.name, agent), false);
+        await recordPlannedDest(installPathFor(cached.skill.name, agent), useCopyMode);
       }
     }
 
@@ -1186,7 +1203,7 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
       await runAgentsByBaseDir(missingAgents, async (agent) => {
         const result = await installSkillForAgent(skill, agent, {
           cwd,
-          mode: 'symlink',
+          mode: useCopyMode ? 'copy' : 'symlink',
           createMissingAgentRoot: true,
         });
         recordInstallResult(skill.name, source, agent, result);
@@ -1314,7 +1331,9 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
   const claimedSkillNames = new Set(discoveredSkills.map((skill) => sanitizeName(skill.name)));
   const remoteFetches = remoteRequests.flatMap((request) => {
     const lockEntries = frozen
-      ? Object.entries(localLock.skills).filter(([, entry]) => isFromRequest(entry, request))
+      ? Object.entries(localLock.skills).filter(([name, entry]) =>
+          requestsLockedSkill(request, name, entry)
+        )
       : [];
     const allLocked =
       lockEntries.length > 0 &&
@@ -1379,6 +1398,7 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
       skills: toFetch.skills,
       agents: targetAgents,
       resolveVia: () => request.via,
+      ...(useCopyMode && { installMode: 'copy' as const }),
       ...(frozen && { frozenLock: localLock }),
       select,
     });

@@ -1,5 +1,7 @@
 import { agents as agentConfigs } from '../agents/definitions.ts';
+import { checkInstallNames } from '../agents/installer.ts';
 import {
+  checkOtherScopeNames,
   findGloballyTrackedSkills,
   findUntrackedSkills,
   removeInstalledSkills,
@@ -58,6 +60,9 @@ export function removeSkills(
     const removeAll = names.includes('*');
     const notFound = removeAll ? [] : names.filter((name) => resolveTargets([name]).length === 0);
     let selected = removeAll ? resolveTargets(lockKeys) : resolveTargets([...names]);
+
+    checkInstallNames(selected, lockKeys);
+    await checkOtherScopeNames(selected, { global: isGlobal, cwd });
 
     if (removeAll) {
       const untracked = findUntrackedSkills(installed, lockKeys);

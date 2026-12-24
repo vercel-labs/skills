@@ -24,7 +24,8 @@ import type { AgentType, Skill } from '../types.ts';
 import { addPathsToGitignore, collectInstalledPathsForGitignore } from '../utils/gitignore.ts';
 import { flushTelemetry, setVersion } from '../utils/telemetry.ts';
 import { assertKnownAgents, isAgentAllowed, resolveConfig } from './config.ts';
-import { getFetchedSource, openSource } from './resolve.ts';
+import { checkCommitPolicy, commitPolicy } from '../security/commit-policy.ts';
+import { acquireFetchedSource, GIT_SOURCE_TYPES, openSource } from './resolve.ts';
 import type {
   InstallFailure,
   InstalledSkillTarget,
@@ -106,8 +107,20 @@ export async function installSkills(
       ? await openSource(source, config, requestedSkills ?? [], options)
       : source;
 
+    let releaseFetched: (() => Promise<void>) | undefined;
     try {
-      const fetched = getFetchedSource(handle);
+      const acquired = acquireFetchedSource(handle);
+      releaseFetched = acquired.release;
+      const { fetched } = acquired;
+      // A pre-resolved handle may have been opened with a weaker policy.
+      const policy =
+        !ownsSourceHandle && GIT_SOURCE_TYPES.has(fetched.parsed.type) && commitPolicy(config.git);
+      if (policy) {
+        const resolved = fetched.resolved!;
+        if (!resolved.tempDir || resolved.blobResult)
+          throw diagnostics.SKILLS_COMMIT_METADATA_UNAVAILABLE();
+        await checkCommitPolicy(resolved.tempDir, fetched.parsed.url, policy);
+      }
       const availableSkills = fetched.resolved!.skills;
       const requestedNames =
         requestedSkills ?? (fetched.parsed.skillFilter ? [fetched.parsed.skillFilter] : undefined);
@@ -376,6 +389,7 @@ export async function installSkills(
 
       return result;
     } finally {
+      await releaseFetched?.();
       if (ownsSourceHandle) await handle.dispose();
     }
   }

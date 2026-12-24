@@ -1,8 +1,23 @@
 import { existsSync } from 'fs';
+import { lstat, realpath } from 'fs/promises';
 import * as p from '@clack/prompts';
 import { pc } from '../ui/color.ts';
-import { getLockedSkillState, readLocalLock } from '../lock/local.ts';
-import { fetchSources, installFromSource, projectPlacement, renameSkill } from './add/pipeline.ts';
+import { formatList } from '../ui/format.ts';
+import { isInClackFlow, withClackWarnings } from '../ui/prompts.ts';
+import {
+  addSkillsToLocalLock,
+  getLockedSkillState,
+  readLocalLock,
+  type LocalSkillLockEntry,
+} from '../lock/local.ts';
+import {
+  fetchSources,
+  getSkillSourcePath,
+  installFromSource,
+  projectPlacement,
+  renameSkill,
+  type ResolvedSkills,
+} from './add/pipeline.ts';
 import { verifyCliArgs } from './args.ts';
 import { runSync } from './sync.ts';
 import {
@@ -12,18 +27,26 @@ import {
   isUniversalAgent,
 } from '../agents/definitions.ts';
 import { diagnostics, formatError } from '../diagnostics.ts';
-import { buildLocalUpdateSource } from './update/source.ts';
+import { buildLocalCloneSource, formatSourceInput } from './update/source.ts';
+import { normalizeSkillPath, resolveSkillLocations } from './update/relocation.ts';
 import { pinProjectSkillCommits } from './update/update.ts';
 import { parseSource } from '../sources/parser.ts';
+import { filterSkills } from '../skills/discovery.ts';
+import { sanitizeMetadata } from '../skills/sanitize.ts';
 import { isCI } from '../utils/ci.ts';
-import { getCanonicalPath, getInstallPath, installSkillForAgent } from '../agents/installer.ts';
+import {
+  getCanonicalPath,
+  getInstallPath,
+  installSkillForAgent,
+  resolveParentSymlinks,
+} from '../agents/installer.ts';
 import { getLastSelectedAgents } from '../lock/global.ts';
 import { isAgentAllowed } from '../api/config.ts';
 import type { AgentsConfig, SkillsConfig } from '../api/types.ts';
 import type { AgentType, Skill } from '../types.ts';
 
 function formatSkillNames(names: string[]): string {
-  return names.map((name) => pc.cyan(name)).join(', ');
+  return names.map((name) => pc.cyan(sanitizeMetadata(name))).join(', ');
 }
 
 function formatSkillCount(count: number): string {
@@ -32,6 +55,7 @@ function formatSkillCount(count: number): string {
 
 export interface InstallFromLockOptions {
   agent?: string[];
+  copy?: boolean;
   dryRun?: boolean;
   frozenLockfile?: boolean;
   force?: boolean;
@@ -39,18 +63,97 @@ export interface InstallFromLockOptions {
   noTelemetry?: boolean;
 }
 
+interface SkillResolution {
+  missing: string[];
+  ambiguous: string[];
+  relocated: Array<{ name: string; from: string; to: string }>;
+}
+
 interface SourceRestoreGroup {
   source: string;
   lockedRef?: { ref?: string };
   copy: boolean;
   download: boolean;
+  wellKnown: boolean;
   subagents?: string[];
   skills: string[];
-  installNames: Map<string, string[]>;
+  entries: Record<string, LocalSkillLockEntry>;
+}
+
+/**
+ * Locked SKILL.md paths to read directly instead of walking the repository.
+ * Only usable when every entry in the group records its `skillPath`.
+ */
+function lockedSkillPaths(group: SourceRestoreGroup): string[] | undefined {
+  if (group.wellKnown) return undefined;
+  const paths = Object.values(group.entries).map((entry) => entry.skillPath);
+  if (paths.length === 0 || !paths.every((path): path is string => Boolean(path))) {
+    return undefined;
+  }
+  return [...new Set(paths)];
+}
+
+/**
+ * Select the locked skills a source should install. Exact locked paths win;
+ * moved skills relocate by unique source name; missing or ambiguous entries
+ * are reported without aborting sibling skills in the same group.
+ */
+function selectLockedSkills(
+  skills: Skill[],
+  resolved: ResolvedSkills,
+  entries: Record<string, LocalSkillLockEntry>
+): { selected: Skill[]; resolution: SkillResolution } {
+  const pathToSkill = new Map<string, Skill>();
+  const discovered: Array<{ name: string; skillPath: string }> = [];
+  for (const skill of skills) {
+    const skillPath = getSkillSourcePath(resolved, skill);
+    if (!skillPath) continue;
+    const normalized = normalizeSkillPath(skillPath);
+    pathToSkill.set(normalized, skill);
+    discovered.push({ name: skill.name, skillPath: normalized });
+  }
+
+  const locations = resolveSkillLocations(Object.keys(entries), entries, discovered);
+  const selected: Skill[] = [];
+  const missing = [...locations.deletedSkills];
+  const ambiguous = [...locations.ambiguousSkills];
+  const relocated: SkillResolution['relocated'] = [];
+
+  // Bind every selected skill to its lock key so upstream frontmatter cannot
+  // retarget another installed skill (and case-only renames stay preserved).
+  for (const [lockKey, skillPath] of locations.resolvedPaths) {
+    const entry = entries[lockKey]!;
+    const skill = pathToSkill.get(normalizeSkillPath(skillPath));
+    if (!skill) {
+      missing.push(lockKey);
+      continue;
+    }
+    selected.push(renameSkill(skill, lockKey));
+    if (entry.skillPath && normalizeSkillPath(entry.skillPath) !== normalizeSkillPath(skillPath)) {
+      relocated.push({ name: lockKey, from: entry.skillPath, to: skillPath });
+    }
+  }
+
+  // Entries without a recorded skillPath (local, well-known, older locks) match by name.
+  for (const [lockKey, entry] of Object.entries(entries)) {
+    if (entry.skillPath) continue;
+    const sourceName = entry.skillName ?? lockKey;
+    const matches = filterSkills(skills, [sourceName]);
+    if (matches.length === 0) {
+      missing.push(lockKey);
+    } else if (matches.length > 1) {
+      ambiguous.push(lockKey);
+    } else {
+      selected.push(renameSkill(matches[0]!, lockKey));
+    }
+  }
+
+  return { selected, resolution: { missing, ambiguous, relocated } };
 }
 
 const INSTALL_OPTIONS = {
   agent: { type: 'list', short: 'a', value: 'an agent name' },
+  copy: { type: 'boolean' },
   'dry-run': { type: 'boolean' },
   'frozen-lockfile': { type: 'boolean' },
   'no-frozen-lockfile': { type: 'boolean' },
@@ -101,6 +204,7 @@ export function parseInstallOptions(args: string[]): { options: InstallFromLockO
   const { values } = verifyCliArgs(args, INSTALL_OPTIONS);
   const options: InstallFromLockOptions = {};
   if (values.agent) options.agent = values.agent;
+  if (values.copy) options.copy = true;
   if (values['dry-run']) options.dryRun = true;
   if (values['frozen-lockfile']) options.frozenLockfile = true;
   if (values['no-frozen-lockfile']) options.frozenLockfile = false;
@@ -116,11 +220,19 @@ export async function runInstallFromLock(
   config?: SkillsConfig,
   parsedOptions?: InstallFromLockOptions
 ): Promise<void> {
+  if (!isInClackFlow()) {
+    return withClackWarnings(() => runInstallFromLock(args, config, parsedOptions));
+  }
   const cwd = process.cwd();
   const installOptions = parsedOptions ?? parseInstallOptions(args).options;
   const frozen = installOptions.frozenLockfile ?? isCI();
   const dryRun = Boolean(installOptions.dryRun);
   const force = Boolean(installOptions.force);
+  const overrideMode: 'copy' | 'symlink' | undefined = installOptions.copy
+    ? 'copy'
+    : config?.mode === 'copy' || config?.mode === 'symlink'
+      ? config.mode
+      : undefined;
 
   const lock = await readLocalLock(cwd, { persistMigration: !frozen && !dryRun });
   const skillEntries = Object.entries(lock.skills);
@@ -171,17 +283,28 @@ export async function runInstallFromLock(
       if (state === 'modified') modifiedSkills.push(skillName);
     }
 
-    // Fetch downloads by URL as-is; fetch Git sources at their locked commit.
+    // Fetch downloads by URL as-is; group Git sources by repository at their locked commit/ref.
     const download = entry.sourceType === 'download';
-    const copy = entry.installMode === 'copy';
+    const wellKnown = entry.sourceType === 'well-known';
+    const copy = overrideMode ? overrideMode === 'copy' : entry.installMode === 'copy';
     const pinned = !download && Boolean(entry.commit);
-    const installSource = download
-      ? (entry.sourceUrl ?? null)
-      : buildLocalUpdateSource({ ...entry, ref: entry.commit ?? entry.ref });
+    let installSource: string | null;
+    if (download) {
+      installSource = entry.sourceUrl ?? null;
+    } else {
+      const cloneSource = buildLocalCloneSource(entry);
+      installSource = cloneSource
+        ? formatSourceInput(cloneSource, entry.commit ?? entry.ref)
+        : null;
+    }
 
     if (!installSource) {
       p.log.error(
-        formatError(diagnostics.SKILLS_LOCK_MISSING_SOURCE_URL({ skill: pc.cyan(skillName) }))
+        formatError(
+          diagnostics.SKILLS_LOCK_MISSING_SOURCE_URL({
+            skill: pc.cyan(sanitizeMetadata(skillName)),
+          })
+        )
       );
       failedSkills.push(skillName);
       continue;
@@ -189,7 +312,7 @@ export async function runInstallFromLock(
 
     const groupKey = JSON.stringify([
       copy,
-      download,
+      entry.sourceType,
       installSource,
       pinned && entry.ref,
       entry.subagents,
@@ -201,16 +324,16 @@ export async function runInstallFromLock(
         ...(pinned && { lockedRef: { ref: entry.ref } }),
         copy,
         download,
+        wellKnown,
         subagents: entry.subagents,
         skills: [],
-        installNames: new Map(),
+        entries: Object.create(null) as Record<string, LocalSkillLockEntry>,
       };
       sourceGroups.set(groupKey, group);
     }
 
     group.skills.push(skillName);
-    const sourceName = (entry.skillName ?? skillName).toLowerCase();
-    group.installNames.set(sourceName, [...(group.installNames.get(sourceName) ?? []), skillName]);
+    group.entries[skillName] = entry;
   }
 
   if (alreadyInstalled.length > 0) {
@@ -235,79 +358,120 @@ export async function runInstallFromLock(
   }
 
   if (linkedAgents.length > 0 && (remoteCount > 0 || alreadyInstalled.length > 0)) {
-    const agentNames = linkedAgents.map((agent) => agents[agent].displayName).join(', ');
-    p.log.info(`${dryRun ? 'Would link' : 'Linking'} to ${agentNames}`);
+    const agentNames = formatList(linkedAgents.map((agent) => agents[agent].displayName));
+    const [planned, active] =
+      overrideMode === 'copy' ? ['Would copy', 'Copying'] : ['Would link', 'Linking'];
+    p.log.info(`${dryRun ? planned : active} to ${agentNames}`);
   }
 
   if (dryRun) {
     for (const { source, copy, skills } of sourceGroups.values()) {
       p.log.message(
-        `${formatSkillNames(skills)} ${pc.dim(`from ${source}${copy ? ' (copy)' : ''}`)}`
+        `${formatSkillNames(skills)} ${pc.dim(`from ${sanitizeMetadata(source)}${copy ? ' (copy)' : ''}`)}`
       );
     }
     sourceGroups.clear();
   } else {
-    await linkInstalledSkills(alreadyInstalled, lock, linkedAgents, cwd);
+    await linkInstalledSkills(alreadyInstalled, lock, linkedAgents, cwd, overrideMode);
   }
 
-  const requests = [...sourceGroups.values()].map((group) => ({
-    group,
-    parsed: group.download
-      ? { type: 'download' as const, url: group.source }
-      : parseSource(group.source),
-    skills: group.skills.map((name) => lock.skills[name]?.skillName ?? name),
-    ...(group.download && { fullDepth: true }),
-  }));
+  const requests = [...sourceGroups.values()].map((group) => {
+    const skillPaths = lockedSkillPaths(group);
+    return {
+      group,
+      parsed: group.download
+        ? { type: 'download' as const, url: group.source }
+        : parseSource(group.source),
+      skills: group.skills.map((name) => group.entries[name]?.skillName ?? name),
+      includeInternal: true,
+      ...(skillPaths && { skillPaths }),
+      ...(group.download && !skillPaths && { fullDepth: true }),
+    };
+  });
 
   const fetched = await fetchSources(requests);
   let restoredCount = 0;
+  const pendingLockUpdates: Array<{ name: string; entry: LocalSkillLockEntry }> = [];
 
-  for (const [index, { group, skills: sourceNames }] of requests.entries()) {
+  for (const [index, { group }] of requests.entries()) {
     const fetchedSource = fetched[index]!;
     const installTarget = group.lockedRef
       ? { ...fetchedSource, parsed: { ...fetchedSource.parsed, ref: group.lockedRef.ref } }
       : fetchedSource;
 
-    const hasRenamedSkill = group.skills.some((name) => lock.skills[name]?.skillName);
-    const selectRenamedSkills = async (found: Skill[]) =>
-      found.flatMap((skill) =>
-        (group.installNames.get(skill.name.toLowerCase()) ?? [skill.name]).map((name) =>
-          name.toLowerCase() === skill.name.toLowerCase() ? skill : renameSkill(skill, name)
-        )
-      );
-
+    let resolution: SkillResolution = { missing: [], ambiguous: [], relocated: [] };
     const result = await installFromSource(installTarget, {
-      skills: sourceNames,
-      ...(hasRenamedSkill && { select: selectRenamedSkills }),
+      skills: [],
+      select: async (found, resolved) => {
+        const selection = selectLockedSkills(found, resolved, group.entries);
+        resolution = selection.resolution;
+        return selection.selected;
+      },
       agents: targetAgents,
       subagents: group.subagents,
       resolveVia: (name) => lock.skills[name]?.via,
+      recordLock: false,
       ...(group.copy && { installMode: 'copy' as const }),
       ...(frozen && { frozenLock: lock }),
     });
 
     if (result.error) {
       p.log.error(
-        `Failed to restore ${formatSkillNames(group.skills)} from ${pc.cyan(group.source)}: ${result.error}`
+        `Failed to restore ${formatSkillNames(group.skills)} from ${pc.cyan(sanitizeMetadata(group.source))}: ${result.error}`
       );
       failedSkills.push(...group.skills);
       continue;
     }
 
-    restoredCount += result.installed.length;
-    p.log.success(`Restored ${formatSkillNames(result.installed)}`);
+    if (result.lockEntries) {
+      for (const { name, entry } of result.lockEntries) {
+        const lockedMode = group.entries[name]?.installMode;
+        pendingLockUpdates.push({
+          name,
+          entry: lockedMode ? { ...entry, installMode: lockedMode } : entry,
+        });
+      }
+    }
 
-    const installedNames = new Set(result.installed.map((name) => name.toLowerCase()));
-    const notFound = group.skills.filter((name) => !installedNames.has(name.toLowerCase()));
-    if (notFound.length > 0) {
-      p.log.error(`${formatSkillNames(notFound)} not found in ${pc.cyan(group.source)}`);
-      failedSkills.push(...notFound);
+    for (const item of resolution.relocated) {
+      p.log.info(
+        `${pc.cyan(sanitizeMetadata(item.name))} moved to ${pc.dim(sanitizeMetadata(item.to))}`
+      );
+    }
+
+    restoredCount += result.installed.length;
+    if (result.installed.length > 0) {
+      p.log.success(`Restored ${formatSkillNames(result.installed)}`);
+    }
+
+    if (resolution.missing.length > 0) {
+      p.log.error(
+        `${formatSkillNames(resolution.missing)} not found in ${pc.cyan(sanitizeMetadata(group.source))}`
+      );
+      failedSkills.push(...resolution.missing);
+    }
+
+    for (const name of resolution.ambiguous) {
+      p.log.error(
+        `Cannot restore ${pc.cyan(sanitizeMetadata(name))} from ${pc.cyan(sanitizeMetadata(group.source))}: more than one skill in the source has that name`
+      );
+      failedSkills.push(name);
     }
 
     for (const failure of result.failed) {
       p.log.error(failure);
     }
     if (result.failed.length > 0) process.exitCode = 1;
+  }
+
+  // One lock write for the whole restore; a frozen lock is never touched.
+  if (!frozen && !dryRun && pendingLockUpdates.length > 0) {
+    try {
+      await addSkillsToLocalLock(pendingLockUpdates, cwd);
+    } catch (error) {
+      p.log.error(`Failed to update skills-lock.json: ${formatError(error)}`);
+      process.exitCode = 1;
+    }
   }
 
   if (!frozen && !dryRun) {
@@ -331,6 +495,7 @@ export async function runInstallFromLock(
         frozenLockfile: frozen,
         yes: true,
         agent: targetAgents,
+        ...(installOptions.copy && { copy: true }),
         ...(config && { config }),
       });
     } catch (error) {
@@ -353,19 +518,38 @@ export async function runInstallFromLock(
   }
 }
 
-/** Add missing agent symlinks/copies for already-installed skills without touching existing agent dirs. */
+async function linksToSharedCopy(installPath: string, sharedPath: string): Promise<boolean> {
+  const stats = await lstat(installPath).catch(() => undefined);
+  if (!stats?.isSymbolicLink()) return false;
+  const [installLocation, sharedLocation, installTarget, sharedTarget] = await Promise.all([
+    resolveParentSymlinks(installPath),
+    resolveParentSymlinks(sharedPath),
+    realpath(installPath),
+    realpath(sharedPath),
+  ]);
+  return installLocation !== sharedLocation && installTarget === sharedTarget;
+}
+
+/** Add missing agent symlinks/copies for already-installed skills. */
 async function linkInstalledSkills(
   skillNames: string[],
   lock: Awaited<ReturnType<typeof readLocalLock>>,
   targetAgents: AgentType[],
-  cwd: string
+  cwd: string,
+  overrideMode?: 'copy' | 'symlink'
 ): Promise<void> {
   for (const name of skillNames) {
     const path = getCanonicalPath(name, { cwd });
-    const mode = lock.skills[name]?.installMode === 'copy' ? 'copy' : 'symlink';
+    const mode = overrideMode ?? (lock.skills[name]?.installMode === 'copy' ? 'copy' : 'symlink');
     const { targets } = projectPlacement(targetAgents, mode, lock.skills[name]?.subagents);
     for (const { agent, subagent } of targets) {
-      if (existsSync(getInstallPath(name, agent, { cwd, subagent }))) continue;
+      const installPath = getInstallPath(name, agent, { cwd, subagent });
+      if (
+        existsSync(installPath) &&
+        !(mode === 'copy' && (await linksToSharedCopy(installPath, path)))
+      ) {
+        continue;
+      }
       const result = await installSkillForAgent({ name, description: '', path }, agent, {
         cwd,
         subagent,
@@ -374,7 +558,7 @@ async function linkInstalledSkills(
       });
       if (!result.success) {
         p.log.error(
-          `Failed to link ${pc.cyan(name)} to ${agents[agent].displayName}: ${result.error}`
+          `Failed to link ${pc.cyan(sanitizeMetadata(name))} to ${agents[agent].displayName}: ${result.error}`
         );
         process.exitCode = 1;
       }

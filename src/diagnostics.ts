@@ -4,6 +4,9 @@ import { ansiFormatter } from 'nostics/formatters/ansi';
 import { sanitizeMetadata } from './skills/sanitize.ts';
 import { pc } from './ui/color.ts';
 
+const verificationHint = (implicit?: boolean) =>
+  implicit ? ' git.minimumAge enables git.verifiedOnly by default.' : '';
+
 // Empty fixes omit the fix line.
 const availableSkills = (names: string[]) =>
   names.length > 0 ? ['Available skills:', ...names.map((name) => `  - ${name}`)].join('\n') : '';
@@ -255,6 +258,20 @@ const baseDiagnostics = defineDiagnostics({
         url: p.url,
       }),
     },
+    SKILLS_UNVERIFIED_COMMIT_AGE: {
+      why: 'git.verifiedOnly is false. The committer can backdate a commit to bypass git.minimumAge.',
+      fix: 'Unset git.verifiedOnly to require GitHub verification.',
+    },
+    SKILLS_AUDIT_BLOCKED: {
+      why: (p: { skills: string[]; url: string }) =>
+        `Blocked due to critical security audit findings on skills.sh: ${p.skills.map(sanitizeMetadata).join(', ')}`,
+      fix: (p: { url: string }) =>
+        `Review the findings at ${p.url}. Re-run with --bypass-audit (or --yes on add/update) to proceed anyway.`,
+      data: (p: { skills: string[]; url: string }) => ({
+        skills: p.skills,
+        url: p.url,
+      }),
+    },
     SKILLS_AUDIT_SKIPPED: {
       why: (p: { source: string }) =>
         `Skipped security assessments for ${p.source}: GitHub did not confirm it is public, often because of a rate limit`,
@@ -467,6 +484,34 @@ const baseDiagnostics = defineDiagnostics({
   },
 });
 
+export const commitPolicyDiagnostics = defineDiagnostics({
+  codes: {
+    SKILLS_COMMIT_METADATA_UNAVAILABLE: {
+      why: 'Could not read the checked-out Git commit and its date.',
+    },
+    SKILLS_VERIFICATION_UNSUPPORTED: {
+      why: (p: { commit: string; implicitVerification?: boolean }) =>
+        `Cannot verify ${p.commit} on this Git host.${verificationHint(p.implicitVerification)}`,
+      fix: 'Use a GitHub source or configure GH_HOST for GitHub Enterprise.',
+    },
+    SKILLS_VERIFICATION_UNAVAILABLE: {
+      why: (p: { commit: string }) =>
+        `Could not obtain the required GitHub verification data for ${p.commit}.`,
+      fix: 'Check GitHub access and rate limits, then retry.',
+    },
+    SKILLS_COMMIT_UNVERIFIED: {
+      why: (p: { commit: string; implicitVerification?: boolean }) =>
+        `GitHub has not verified the signature on ${p.commit}.${verificationHint(p.implicitVerification)}`,
+      fix: 'Pin a GitHub-verified commit or check your policy with `skills config get git.verifiedOnly`.',
+    },
+    SKILLS_COMMIT_AGE_BLOCKED: {
+      why: (p: { commit: string; minutes: number; eligible?: string }) =>
+        `Commit ${p.commit} requires a wait of ${p.minutes} minutes.${p.eligible ? ` Eligible at ${p.eligible}.` : ''}`,
+      fix: 'Wait or pin an older eligible commit.',
+    },
+  },
+});
+
 /** Git clone failures. Raised by `git.ts`, matched as a group with `.is()`. */
 export const gitCloneDiagnostics = defineDiagnostics({
   codes: {
@@ -502,7 +547,11 @@ export const gitCloneDiagnostics = defineDiagnostics({
         `  - Verify access with: gh auth status -h ${p.host} or ssh -T git@${p.host}`,
     },
     SKILLS_GIT_CLONE_FAILED: {
-      why: (p: { url: string; detail: string }) => `Failed to clone ${p.url}: ${p.detail}`,
+      why: (p: { url: string; detail: string }) =>
+        /^(?:Error: )?spawn git ENOENT(?:\r?\n|$)/.test(p.detail)
+          ? `Failed to clone ${p.url}: Git was not found.\n` +
+            'Install Git or add it to your PATH, then run `git --version` to verify.'
+          : `Failed to clone ${p.url}: ${p.detail}`,
     },
   },
 });
@@ -592,6 +641,10 @@ export const configDiagnostics = defineDiagnostics({
       why: (p: { path: string }) => `Config file already exists: ${p.path}`,
       fix: 'Edit it with `skills config edit` or pass `--force` to overwrite.',
     },
+    SKILLS_CONFIG_LOCK_BUSY: {
+      why: (p: { path: string }) =>
+        `Timed out waiting for ${p.path}: another skills process is updating the config file. If none is running, delete the file, then retry.`,
+    },
   },
 });
 
@@ -618,6 +671,7 @@ function mergeCatalogs<const R extends readonly Catalog[]>(
 /** Merged catalog of all user-facing error and warning diagnostics. */
 export const diagnostics = mergeCatalogs(
   baseDiagnostics,
+  commitPolicyDiagnostics,
   gitCloneDiagnostics,
   rejectedArchiveDiagnostics,
   configDiagnostics
@@ -649,9 +703,6 @@ export function warn(warning: Diagnostic<unknown>): void {
 }
 
 /** Route `warn()` calls inside `fn` to `handler` (or discard when omitted). */
-export function withWarnings<T>(
-  handler: WarningHandler | undefined,
-  fn: () => Promise<T>
-): Promise<T> {
+export function withWarnings<T>(handler: WarningHandler | undefined, fn: () => T): T {
   return handlers.run(handler ?? (() => {}), fn);
 }

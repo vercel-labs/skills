@@ -4,11 +4,13 @@ import { mkdir, mkdtemp, readdir, readFile, writeFile } from 'fs/promises';
 import { dirname, join, normalize, relative, resolve, sep } from 'path';
 import { tmpdir } from 'os';
 import { agents, getUseSupportedAgents } from '../agents/definitions.ts';
+import { isRunningInAgent } from '../agents/detect.ts';
 import { tryBlobInstall, type BlobInstallResult, type BlobSkill } from '../sources/blob.ts';
 import type { Diagnostic } from 'nostics';
 import { diagnostics, formatError } from '../diagnostics.ts';
 import { parseCliArgs } from './args.ts';
-import { cloneRepo, cleanupTempDir } from '../sources/git.ts';
+import { checkCommitPolicy, commitPolicy } from '../security/commit-policy.ts';
+import { cloneRepo, cleanupTempDir, fetchSubmodules } from '../sources/git.ts';
 import { copyDirectory, sanitizeName } from '../agents/installer.ts';
 import { getGitHubToken } from '../lock/global.ts';
 import { discoverSkills, filterSkills, getSkillDisplayName } from '../skills/discovery.ts';
@@ -320,7 +322,8 @@ async function resolveUseSkill(
     }
     skills = await discover(localPath!, subpath);
   } else {
-    const ownerRepo = type === 'github' && !fullDepth ? getOwnerRepo(parsed) : null;
+    const policy = commitPolicy();
+    const ownerRepo = type === 'github' && !fullDepth && !policy ? getOwnerRepo(parsed) : null;
     const owner = ownerRepo?.split('/')[0]?.toLowerCase();
     if (ownerRepo && owner && BLOB_ALLOWED_OWNERS.includes(owner)) {
       blobResult = await tryBlobInstall(ownerRepo, {
@@ -337,17 +340,19 @@ async function resolveUseSkill(
     } else {
       const clonedDir = await cloneRepo(url, ref);
       registerTempDir(clonedDir);
+      if (policy) await checkCommitPolicy(clonedDir, url, policy);
+      await fetchSubmodules(clonedDir);
       skills = await discover(clonedDir, subpath);
     }
   }
 
   const selected = pickDiskSkill(skills);
 
-  // Prompt on flagged audits only when launching an agent in a TTY (keep piped stdout clean).
+  // Prompt on flagged audits only when launching an agent in an interactive TTY (keep piped stdout clean).
   if (!options.bypassAudit) {
     const flagged = (await findFlaggedAudits([{ parsed, skills: [selected] }])).get(selected);
     const allowed = await confirmFlaggedSkill(flagged, {
-      prompt: Boolean(useAgent && process.stdin.isTTY),
+      prompt: Boolean(useAgent && process.stdin.isTTY && !(await isRunningInAgent())),
       message: (name) => `Use ${name} with ${agents[useAgent!].displayName} anyway?`,
       onDecline: (name) => console.error(`Skipped ${name}`),
     });

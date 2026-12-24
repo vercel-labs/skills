@@ -307,15 +307,15 @@ function isLocalPath(input: string): boolean {
 }
 
 function looksLikeGitSource(input: string): boolean {
-  if (/^(?:github:|gitlab:|git@|(?:ssh|https?):\/\/.+\.git(?:$|[/?]))/i.test(input)) return true;
+  if (/^(?:github:|gitlab:|git@|ssh:\/\/|https?:\/\/.+\.git(?:$|[/?]))/i.test(input)) return true;
   if (/^https?:\/\//.test(input)) {
     const parsed = tryParseUrl(input);
     if (parsed) {
       const { pathname } = parsed;
-      if (isGitHubHost(parsed.host)) {
+      if (isGitHubHost(parsed.host) || parsed.hostname === 'www.github.com') {
         return /^\/[^/]+\/[^/]+(?:\.git)?(?:\/tree\/[^/]+(?:\/.*)?)?\/?$/.test(pathname);
       }
-      if (parsed.hostname === 'gitlab.com') {
+      if (parsed.hostname === 'gitlab.com' || parsed.hostname === 'www.gitlab.com') {
         return /^\/.+?\/[^/]+(?:\.git)?(?:\/-\/tree\/[^/]+(?:\/.*)?)?\/?$/.test(pathname);
       }
       if (/^\/.+?\/-\/tree\/[^/]+(?:\/.*)?$/.test(pathname) || matchMirroredRepoPath(pathname)) {
@@ -358,6 +358,26 @@ function parseFragmentRef(input: string): {
     ref: ref ? decodePercentEncoded(ref) : undefined,
     skillFilter: skillFilter ? decodePercentEncoded(skillFilter) : undefined,
   };
+}
+
+/** Whether a GitHub repository-root web URL uses its fragment as a ref. */
+export function hasGitHubRootFragmentRef(input: string): boolean {
+  const { inputWithoutFragment, ref } = parseFragmentRef(input);
+  const url = webUrlOnHost(inputWithoutFragment, 'github.com');
+  return !!ref && !!url && url.segments.length === 2 && !/\.git$/i.test(url.segments[1]!);
+}
+
+export function mayHaveUnencodedRefSlash(input: string): boolean {
+  const { inputWithoutFragment } = parseFragmentRef(input);
+  const { url, ref, subpath } = parseSource(inputWithoutFragment);
+  if (!/^https?:/i.test(url) || !ref || !subpath || ref.includes('/') || isCommitSha(ref)) {
+    return false;
+  }
+  const segments = splitWebUrl(inputWithoutFragment, false)?.segments ?? [];
+  return segments.some(
+    (segment, index) =>
+      segment === 'tree' && decodePercentEncoded(segments[index + 1] ?? '') === ref
+  );
 }
 
 /** Treat semver tags (`v1.2`, `1.2.3`) or full SHAs after `@` as ref pins; `v2` stays a skill name (#2526). */
@@ -440,7 +460,7 @@ export function parseSource(
       !fragmentRef && !fragmentSkillFilter
         ? ''
         : `#${fragmentRef ? encodeURIComponent(fragmentRef) : ''}${fragmentSkillFilter ? `@${encodeURIComponent(fragmentSkillFilter)}` : ''}`;
-    return parseSource(`${expanded}${fragment}`);
+    return parseSource(`${expanded}${fragment}`, options);
   }
 
   // Download hosted raw files and release archives instead of cloning their parent repo.
@@ -456,20 +476,23 @@ export function parseSource(
   }
 
   const sshTreeMatch = input.match(
-    /^git@([^:]+):([^/]+)\/([^/]+?)(?:\.git)?\/tree\/([^/]+)(?:\/(.+))?$/
+    /^git@([^:]+):([^/]+)\/([^/]+?)(?:\.git)?\/tree\/([^/]+(?:\/.+)?)$/
   );
   if (sshTreeMatch && isGitHubHost(sshTreeMatch[1]!)) {
-    const [, host, owner, repo, ref, subpath] = sshTreeMatch;
+    const [, host, owner, repo, treePath] = sshTreeMatch;
+    const { ref, subpath } = treeRefAndSubpath(treePath!.split('/'));
     return buildParsedSource(
       'git',
       `git@${host}:${owner}/${repo}.git`,
       ref,
-      subpath ? sanitizeSubpath(subpath) : undefined,
+      subpath,
       fragmentSkillFilter
     );
   }
 
-  // Split web URLs without `new URL` so `..` reaches `sanitizeSubpath` and query/fragment are ignored (#2122).
+  // Web URLs are split by hand rather than with `new URL`, which would drop `..`
+  // segments before `sanitizeSubpath` sees them. Queries are ignored, and a
+  // fragment ref is used only when the path does not provide a ref.
   const githubUrl = webUrlOnHost(input, 'github.com');
   const gitlabComUrl = webUrlOnHost(input, 'gitlab.com');
   const gitlabUrl = gitlabComUrl
@@ -486,7 +509,7 @@ export function parseSource(
   const githubHost = options.githubHost ?? getGitHubHost();
   const shorthandType = githubHost === 'github.com' ? 'github' : 'git';
   if (!input.includes(':') && !/^[./]/.test(input)) {
-    const atSkillMatch = input.match(/^([^/]+)\/([^/@]+)@(.+)$/);
+    const atSkillMatch = input.match(/^([^/]+)\/([^/@]+?)(?:\.git)?@(.+)$/);
     if (atSkillMatch) {
       const [, owner, repo, skillOrPin] = atSkillMatch;
       const url = `https://${githubHost}/${owner}/${repo}.git`;
@@ -502,7 +525,7 @@ export function parseSource(
       );
     }
 
-    const shorthandMatch = input.match(/^([^/]+)\/([^/]+)(?:\/(.+?))?\/?$/);
+    const shorthandMatch = input.match(/^([^/]+)\/([^/]+?)(?:\.git)?(?:\/(.+?))?\/?$/);
     if (shorthandMatch) {
       const [, owner, repo, subpath] = shorthandMatch;
       return {

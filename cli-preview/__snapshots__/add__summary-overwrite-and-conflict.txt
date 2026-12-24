@@ -1,14 +1,11 @@
-
 │
-◇  Installation Summary ───────────────────────────────────────────────────────────────────╮
-│                                                                                          │
-│  ./.agents/skills/vercel-react-best-practices                                            │
-│    universal: Codex, Windsurf                                                            │
-│    symlink → Claude Code                                                                 │
-│    overwrites: Codex, Claude Code, Windsurf                                              │
-│                                                                                          │
-│  ./.agents/skills/frontend                                                               │
-│    universal: Codex, Windsurf                                                            │
-│    conflicts with category: Claude Code (frontend/ contains react-perf, tailwind-audit)  │
-│                                                                                          │
-├──────────────────────────────────────────────────────────────────────────────────────────╯
+◇  Installation Summary
+│    .agents/skills
+│      vercel-react-best-practices
+│        universal: Codex, Windsurf
+│        symlink: Claude Code
+│        overwrites: Codex, Claude Code, Windsurf
+│
+│      frontend
+│        universal: Codex, Windsurf
+│        conflicts with category: Claude Code (frontend/ contains react-perf, tailwind-audit)

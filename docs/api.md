@@ -123,6 +123,8 @@ const loaded = await loadConfig({ cwd, onWarning: (w) => console.warn(w.message)
 await installSkills('vercel-labs/agent-skills', { cwd, config: { ...loaded.config, ...config }, mode: 'copy' });
 ```
 
+For [Git commit age and verification](commands.md#git-commit-age-and-verification), pass `git: { minimumAge: 10080 }` to require a seven-day wait and GitHub verification. Set `verifiedOnly: true` alone to require verification without a wait. Explicitly setting `verifiedOnly: false` with a positive age uses the committer date alone and reports a warning through `onWarning`. Pass the policy to `resolveSource` when opening handles so the CLI can fetch a Git checkout instead of a snapshot.
+
 `config.agents` caps allowed targets; call options can narrow it, never widen it. `installSkills` reports disallowed named agents as `SKILLS_AGENT_NOT_ALLOWED` in `result.failed` and installs into the remaining targets, throwing `SKILLS_NO_TARGET_AGENTS` if none remain. `detectAgents` returns allowed agents only. `removeSkills` modifies allowed agents only and throws `SKILLS_AGENT_NOT_ALLOWED` for a disallowed one. `listSkills` reads everything on disk.
 
 `SkillsConfig` matches the YAML schema of `./skills.config.yaml` and `~/.config/skills/config.yaml`. Operational functions (`installSkills`, `detectAgents`, `resolveSource`, `listSkills`, `removeSkills`, `searchSkills`) ignore YAML files on disk; call `loadConfig()` and merge `loaded.config` when needed.

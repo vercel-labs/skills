@@ -5,14 +5,36 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { installSkills } from '../src/index.ts';
+import { withFileLock } from '../src/lock/file.ts';
 import {
   addSkillToLocalLock,
+  addSkillsToLocalLock,
   computeSkillFolderHash,
   readLocalLock,
   removeSkillFromLocalLock,
 } from '../src/lock/local.ts';
 
 describe('local-lock', () => {
+  describe('readLocalLock', () => {
+    it.each([
+      ['an array of skills', { version: 2, skills: [] }],
+      ['a null entry', { version: 2, skills: { alpha: null } }],
+      ['an array entry', { version: 1, skills: { alpha: [] } }],
+      ['a string entry', { version: 2, skills: { alpha: 'text' } }],
+      ['a boolean entry', { version: 2, skills: { alpha: false } }],
+    ])('rejects a lock with %s', async (_, lock) => {
+      const dir = await mkdtemp(join(tmpdir(), 'lock-invalid-test-'));
+      try {
+        await writeFile(join(dir, 'skills-lock.json'), JSON.stringify(lock));
+        await expect(readLocalLock(dir)).rejects.toMatchObject({
+          code: 'SKILLS_INVALID_LOCAL_LOCK',
+        });
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
+  });
+
   describe('addSkillToLocalLock', () => {
     it('retains all entries when addSkillToLocalLock runs concurrently', async () => {
       const dir = await mkdtemp(join(tmpdir(), 'lock-test-'));
@@ -54,6 +76,88 @@ describe('local-lock', () => {
         expect(Date.now() - started).toBeLessThan(2_000);
         expect((await readLocalLock(dir)).skills.alpha?.source).toBe('org/alpha');
         expect(await readdir(dir)).toEqual(['skills-lock.json']);
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
+
+    it('preserves mutual exclusion across concurrent stale-lock recovery and keeps replacement locks on release', async () => {
+      const dir = await mkdtemp(join(tmpdir(), 'lock-stale-race-test-'));
+      try {
+        const targetPath = join(dir, 'skills-lock.json');
+        const mutexPath = `${targetPath}.lock`;
+        const busy = () => new Error('busy');
+
+        // Seed a stale lock and race 6 waiters to recover it; at most 1 may run at once.
+        await writeFile(mutexPath, 'crashed:0');
+        const old = new Date(Date.now() - 60_000);
+        await utimes(mutexPath, old, old);
+
+        let active = 0;
+        let maxActive = 0;
+        await Promise.all(
+          Array.from({ length: 6 }, () =>
+            withFileLock(targetPath, busy, async () => {
+              active += 1;
+              maxActive = Math.max(maxActive, active);
+              await new Promise((r) => setTimeout(r, 15));
+              active -= 1;
+            })
+          )
+        );
+        expect(maxActive).toBe(1);
+        expect(await readdir(dir)).toEqual([]);
+
+        // If a holder's lock file is replaced by another token before release, finally must not delete it.
+        await withFileLock(targetPath, busy, async () => {
+          await writeFile(mutexPath, 'other-holder:token', 'utf-8');
+        });
+        expect(await readFile(mutexPath, 'utf-8')).toBe('other-holder:token');
+        await rm(mutexPath);
+
+        // Stale non-file lock/recover paths (e.g. a directory committed in a repo) must not hang.
+        const recoverDir = `${mutexPath}.recover`;
+        await mkdir(recoverDir);
+        await utimes(recoverDir, old, old);
+        const started = Date.now();
+        await withFileLock(targetPath, busy, async () => {});
+        expect(Date.now() - started).toBeLessThan(1_000);
+        expect(await readdir(dir)).toEqual(['skills-lock.json.lock.recover']);
+        await rm(recoverDir, { recursive: true });
+
+        await mkdir(mutexPath);
+        await utimes(mutexPath, old, old);
+        await expect(withFileLock(targetPath, busy, async () => {})).rejects.toThrow('busy');
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
+
+    it('preserves concurrent writes when readLocalLock persists a v1 migration', async () => {
+      const dir = await mkdtemp(join(tmpdir(), 'lock-migrate-race-test-'));
+      try {
+        await writeFile(
+          join(dir, 'skills-lock.json'),
+          JSON.stringify({
+            version: 1,
+            skills: {
+              alpha: { source: 'org/alpha', sourceType: 'github', computedHash: 'old-hash' },
+            },
+          })
+        );
+
+        await Promise.all([
+          readLocalLock(dir, { persistMigration: true }),
+          addSkillToLocalLock(
+            'beta',
+            { source: 'org/beta', sourceType: 'github', computedHash: 'hash-beta' },
+            dir
+          ),
+        ]);
+
+        const lock = JSON.parse(await readFile(join(dir, 'skills-lock.json'), 'utf-8'));
+        expect(lock.version).toBe(2);
+        expect(Object.keys(lock.skills).sort()).toEqual(['alpha', 'beta']);
       } finally {
         await rm(dir, { recursive: true, force: true });
       }
@@ -139,6 +243,54 @@ describe('local-lock', () => {
       try {
         const removed = await removeSkillFromLocalLock('no-such-skill', dir);
         expect(removed).toBe(false);
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
+  });
+
+  describe('addSkillsToLocalLock', () => {
+    it('batches entries, preserves __proto__, and skips writing when unchanged', async () => {
+      const dir = await mkdtemp(join(tmpdir(), 'lock-test-'));
+      try {
+        const wrote = await addSkillsToLocalLock(
+          [
+            {
+              name: 'skill-a',
+              entry: { source: 'org/a', sourceType: 'github', computedHash: 'aaa' },
+            },
+            {
+              name: 'local-a',
+              entry: { source: './skills/a', sourceType: 'local', computedHash: 'bbb' },
+            },
+            {
+              name: '__proto__',
+              entry: { source: 'org/p', sourceType: 'github', computedHash: 'ppp' },
+            },
+          ],
+          dir
+        );
+        expect(wrote).toBe(true);
+        const lock = await readLocalLock(dir);
+        expect(Object.hasOwn(lock.skills, '__proto__')).toBe(true);
+        expect(lock.skills['__proto__']?.source).toBe('org/p');
+
+        const before = await readFile(join(dir, 'skills-lock.json'), 'utf-8');
+        const wroteAgain = await addSkillsToLocalLock(
+          [
+            {
+              name: 'skill-a',
+              entry: { source: 'org/a', ref: undefined, sourceType: 'github', computedHash: 'aaa' },
+            },
+            {
+              name: 'local-a',
+              entry: { source: join(dir, 'skills', 'a'), sourceType: 'local', computedHash: 'bbb' },
+            },
+          ],
+          dir
+        );
+        expect(wroteAgain).toBe(false);
+        expect(await readFile(join(dir, 'skills-lock.json'), 'utf-8')).toBe(before);
       } finally {
         await rm(dir, { recursive: true, force: true });
       }

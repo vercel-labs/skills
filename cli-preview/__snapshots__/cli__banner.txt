@@ -8,19 +8,19 @@
 
 The open agent skills ecosystem
 
-  $ npx skills add <package>        Add a new skill
-  $ npx skills use <package>@<skill> Use a skill without installing
-  $ npx skills remove               Remove installed skills
-  $ npx skills list                 List installed skills
-  $ npx skills find [query]         Search for skills
+  skills add <package>          Add a new skill
+  skills use <package>@<skill>  Use a skill without installing
+  skills remove                 Remove installed skills
+  skills list                   List installed skills
+  skills find [query]           Search for skills
 
-  $ npx skills update               Update installed skills
-  $ npx skills migrate              Migrate legacy agent skills to .agents/skills
+  skills update                 Update installed skills
+  skills migrate                Migrate legacy agent skills to .agents/skills
 
-  $ npx skills install              Restore from skills-lock.json
-  $ npx skills init [name]          Create a new skill
-  $ npx skills sync                 Sync skills from node_modules
-  $ npx skills config               View and edit YAML configuration
+  skills install                Restore from skills-lock.json
+  skills init [name]            Create a new skill
+  skills sync                   Sync skills from node_modules
+  skills config                 View and edit YAML configuration
 
 try: npx skills add vercel-labs/agent-skills
 

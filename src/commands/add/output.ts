@@ -1,7 +1,20 @@
-import { p, isQuiet, logInfo, diagnosticDetail, confirmationNote } from '../../ui/prompts.ts';
+import {
+  p,
+  isQuiet,
+  isInClackFlow,
+  logInfo,
+  confirmationNote,
+  formatRailSection,
+} from '../../ui/prompts.ts';
 import { pc } from '../../ui/color.ts';
-import { basename } from 'path';
-import { formatList, kebabToTitle, shortenPath } from '../../ui/format.ts';
+import { basename, dirname } from 'path';
+import {
+  formatDisplayPath,
+  formatList,
+  kebabToTitle,
+  pluralize,
+  shortenPath,
+} from '../../ui/format.ts';
 import { stripTerminalEscapes } from '../../skills/sanitize.ts';
 import { diagnostics, warn } from '../../diagnostics.ts';
 import { getSkillDisplayName } from '../../skills/discovery.ts';
@@ -38,17 +51,24 @@ export interface InstallPlan {
 }
 
 export const DONE_OUTRO =
-  pc.green('Done!') + pc.dim('  Review skills before use; they run with full agent permissions.');
+  pc.green('Done!') + pc.dim(' Review skills before use; they run with full agent permissions.');
 
-type LabeledLine = [label: string, items: string[], suffix?: string];
+type LabeledLine = [
+  label: string,
+  color: (text: string) => string,
+  items: string[],
+  suffix?: string,
+];
 
 const MISSING_AGENT_PROJECT_DIR = 'missing-agent-project-directory';
 const SKIPPED_DIR_SUFFIX = ` ${pc.dim('(project directory not found)')}`;
 
-function formatLabeledLines(rows: LabeledLine[]): string[] {
-  return rows.flatMap(([label, items, suffix = '']) =>
-    items.length > 0 ? [`  ${label} ${formatList(items)}${suffix}`] : []
-  );
+function formatLabeledLines(rows: LabeledLine[], maxShow = 3): string[] {
+  return rows.flatMap(([label, color, items, suffix = '']) => {
+    if (items.length === 0) return [];
+    const countTag = items.length > maxShow ? pc.dim(` (${items.length})`) : '';
+    return [`  ${color(label)}${countTag}${color(':')} ${formatList(items, maxShow)}${suffix}`];
+  });
 }
 
 /** Split agents into universal vs symlinked display groups (global requires canonical global read). */
@@ -125,7 +145,7 @@ export function categoryConflictLine(targetName: string, conflict: CategoryConfl
 export function warnCategoryConflicts(conflictsBySkill: CategoryConflictMap): void {
   const allConflicts = [...conflictsBySkill.values()].flatMap((map) => [...map.values()]);
   if (allConflicts.length === 0) return;
-  logInfo();
+  if (!isInClackFlow()) logInfo();
   const uniqueByPath = new Map(allConflicts.map((conflict) => [conflict.path, conflict]));
   for (const conflict of uniqueByPath.values()) {
     warn(diagnostics.SKILLS_CATEGORY_DIR_CONFLICT(conflict));
@@ -139,12 +159,12 @@ export function buildTargetSummaryLines(
 ): string[] {
   const rootAgents = targets.filter((target) => !target.subagent).map((target) => target.agent);
   const { universal, symlinked } = splitAgentsByCanonical(rootAgents, isGlobal);
-  const modeLabel = pc.dim(installMode === 'symlink' ? 'symlink →' : 'copy →');
+  const modeLabel = installMode === 'symlink' ? 'symlink' : 'copy';
   const subagentNames = targets.filter((target) => target.subagent).map(targetDisplayName);
   return formatLabeledLines([
-    [pc.green('universal:'), universal],
-    [modeLabel, symlinked],
-    [pc.dim('copy →'), subagentNames],
+    ['universal', pc.green, universal],
+    [modeLabel, pc.dim, symlinked],
+    ['copy', pc.dim, subagentNames],
   ]);
 }
 
@@ -153,7 +173,8 @@ export function buildSummaryPathLines(
   targets: InstallTarget[],
   installMode: InstallMode,
   isGlobal: boolean,
-  cwd: string
+  cwd: string,
+  canonicalDir?: string
 ): string[] {
   const pathLines = targets.map(({ agent, subagent }) => {
     const pathOptions = { global: isGlobal, cwd, subagent };
@@ -161,9 +182,47 @@ export function buildSummaryPathLines(
       installMode === 'copy'
         ? getInstallPath(skillName, agent, pathOptions)
         : getCanonicalPath(skillName, { ...pathOptions, agent });
+    if (canonicalDir && dirname(destPath) === canonicalDir) {
+      return pc.cyan(basename(destPath));
+    }
     return pc.cyan(shortenPath(destPath, cwd));
   });
-  return [...new Set(pathLines)];
+  const unique = [...new Set(pathLines)];
+  if (unique.length <= 4) return unique;
+  return [...unique.slice(0, 3), pc.dim(`… +${unique.length - 3} more paths`)];
+}
+
+function commonLines(groups: string[][]): string[] | null {
+  if (groups.length <= 1 || groups[0]!.length === 0) return null;
+  const first = groups[0]!;
+  return groups.every(
+    (lines) => lines.length === first.length && lines.every((line, idx) => line === first[idx])
+  )
+    ? first
+    : null;
+}
+
+function countOverwrittenSkills(plan: InstallPlan): number {
+  let count = 0;
+  for (const [skillName, statusByTarget] of plan.overwriteStatus) {
+    const conflicts = plan.categoryConflicts.get(skillName);
+    const hasOverwrite = [...statusByTarget.entries()].some(
+      ([key, overwrites]) => overwrites && !conflicts?.has(key)
+    );
+    if (hasOverwrite) count += 1;
+  }
+  return count;
+}
+
+export function formatConfirmProceedMessage(plan: InstallPlan, hasFlaggedRisk = false): string {
+  if (hasFlaggedRisk) {
+    return 'Security findings flagged above. Proceed with installation anyway?';
+  }
+  const overwriteCount = countOverwrittenSkills(plan);
+  if (overwriteCount > 0) {
+    return `Proceed with installation? (${pluralize(overwriteCount, 'existing skill')} will be overwritten)`;
+  }
+  return 'Proceed with installation?';
 }
 
 export interface SummaryItem {
@@ -184,39 +243,137 @@ export async function renderInstallSummary(
   const plan = await checkInstallPlan(skillNames, targets, isGlobal);
   const summaryLines: string[] = [];
 
-  const renderItems = (group: SummaryItem[]) => {
-    for (const item of group) {
-      if (summaryLines.length > 0) summaryLines.push('');
-      summaryLines.push(...buildSummaryPathLines(item.name, targets, installMode, isGlobal, cwd));
-
+  const targetLinesByItem = new Map(
+    items.map((item) => {
       const conflictsForSkill = plan.categoryConflicts.get(item.name);
-      const overwritesForSkill = plan.overwriteStatus.get(item.name);
       const plannedTargets = targets.filter((target) => !conflictsForSkill?.has(targetKey(target)));
-      const agentLines = buildTargetSummaryLines(plannedTargets, installMode, isGlobal);
+      return [
+        item,
+        {
+          plannedTargets,
+          agentLines: buildTargetSummaryLines(plannedTargets, installMode, isGlobal),
+        },
+      ];
+    })
+  );
 
-      const overwritingTargets = plannedTargets
-        .filter((target) => overwritesForSkill?.get(targetKey(target)))
-        .map(targetDisplayName);
+  const orderedItems = options.byPlugin
+    ? (() => {
+        const { groups, ungrouped } = groupByPlugin(items);
+        return [...groups.flatMap(([, group]) => group), ...ungrouped];
+      })()
+    : items;
 
-      summaryLines.push(
-        ...agentLines,
-        ...(item.extra ?? []),
-        ...formatLabeledLines([[pc.yellow('overwrites:'), overwritingTargets]])
-      );
+  const allAgentLines = orderedItems.map((item) => targetLinesByItem.get(item)!.agentLines);
+  const sharedAgentLines =
+    orderedItems.length === 1
+      ? allAgentLines[0]!.length > 0 &&
+        !plan.categoryConflicts.get(orderedItems[0]!.name)?.size &&
+        ![...(plan.overwriteStatus.get(orderedItems[0]!.name)?.values() ?? [])].some(Boolean)
+        ? allAgentLines[0]!
+        : null
+      : commonLines(allAgentLines);
 
-      for (const target of targets) {
-        const conflict = conflictsForSkill?.get(targetKey(target));
-        if (conflict) {
-          summaryLines.push(categoryConflictLine(targetDisplayName(target), conflict));
-        }
-      }
-    }
+  const itemDestPaths = (itemName: string): string[] => {
+    const dests = targets.map(({ agent, subagent }) => {
+      const pathOptions = { global: isGlobal, cwd, subagent };
+      return installMode === 'copy'
+        ? getInstallPath(itemName, agent, pathOptions)
+        : getCanonicalPath(itemName, { ...pathOptions, agent });
+    });
+    return [...new Set(dests)];
   };
 
-  if (options.byPlugin) pushByPlugin(summaryLines, items, renderItems);
-  else renderItems(items);
+  type TreeEntry = {
+    item: SummaryItem;
+    leafName: string;
+    extraPaths: string[];
+    pluginLabel?: string;
+    detailLines: string[];
+  };
 
-  logInfo();
+  const byDir = new Map<string, TreeEntry[]>();
+  for (const item of orderedItems) {
+    const paths = itemDestPaths(item.name);
+    const primaryPath = paths[0];
+    const dirLabel = primaryPath ? formatDisplayPath(dirname(primaryPath), cwd) : '';
+    const leafName = primaryPath ? basename(primaryPath) : item.name;
+    const extraPaths = paths.slice(1).map((path) => formatDisplayPath(path, cwd));
+
+    const conflictsForSkill = plan.categoryConflicts.get(item.name);
+    const overwritesForSkill = plan.overwriteStatus.get(item.name);
+    const { plannedTargets, agentLines } = targetLinesByItem.get(item)!;
+
+    const overwritingTargets = plannedTargets
+      .filter((target) => overwritesForSkill?.get(targetKey(target)))
+      .map(targetDisplayName);
+
+    const detailLines = [
+      ...(sharedAgentLines ? [] : agentLines),
+      ...(item.extra ?? []),
+      ...formatLabeledLines([['overwrites', pc.yellow, overwritingTargets]]),
+    ];
+
+    for (const target of targets) {
+      const conflict = conflictsForSkill?.get(targetKey(target));
+      if (conflict) {
+        detailLines.push(categoryConflictLine(targetDisplayName(target), conflict));
+      }
+    }
+
+    const entry: TreeEntry = {
+      item,
+      leafName,
+      extraPaths,
+      ...(options.byPlugin && item.pluginName && { pluginLabel: kebabToTitle(item.pluginName) }),
+      detailLines,
+    };
+    const bucket = byDir.get(dirLabel);
+    if (bucket) bucket.push(entry);
+    else byDir.set(dirLabel, [entry]);
+  }
+
+  let firstDir = true;
+  for (const [dirLabel, entries] of byDir) {
+    if (!firstDir) summaryLines.push('');
+    firstDir = false;
+    if (dirLabel) summaryLines.push(pc.dim(dirLabel));
+
+    const hasPluginTags = entries.some((entry) => entry.pluginLabel);
+    const maxLeafWidth = hasPluginTags
+      ? Math.max(...entries.map((entry) => entry.leafName.length))
+      : 0;
+
+    for (const [index, entry] of entries.entries()) {
+      if (index > 0 && (!sharedAgentLines || entry.detailLines.length > 0)) {
+        summaryLines.push('');
+      }
+      const pluginSuffix = entry.pluginLabel
+        ? `${' '.repeat(Math.max(2, maxLeafWidth - entry.leafName.length + 2))}${pc.dim(entry.pluginLabel)}`
+        : '';
+      summaryLines.push(`  ${pc.cyan(entry.leafName)}${pluginSuffix}`);
+
+      if (entry.extraPaths.length > 0) {
+        const shown =
+          entry.extraPaths.length <= 3 ? entry.extraPaths : entry.extraPaths.slice(0, 2);
+        for (const extraPath of shown) {
+          summaryLines.push(`    ${pc.dim(`+ ${extraPath}`)}`);
+        }
+        if (entry.extraPaths.length > 3) {
+          summaryLines.push(`    ${pc.dim(`… +${entry.extraPaths.length - 2} more paths`)}`);
+        }
+      }
+
+      for (const line of entry.detailLines) {
+        summaryLines.push(`  ${line}`);
+      }
+    }
+  }
+
+  if (sharedAgentLines) {
+    summaryLines.push('', ...sharedAgentLines.map((line) => line.trimStart()));
+  }
+
   confirmationNote(summaryLines.join('\n'), 'Installation Summary', options.interactive);
   return plan;
 }
@@ -227,6 +384,7 @@ export function buildCopyResultLines(
   cwd: string
 ): string[] {
   const lines = [`${pc.green('✓')} ${skillName} ${pc.dim('(copied)')}`];
+  const uniquePaths: string[] = [];
   const seenPaths = new Set<string>();
   const skippedAgents: string[] = [];
 
@@ -238,13 +396,21 @@ export function buildCopyResultLines(
     const shortPath = shortenPath(result.path, cwd);
     if (!seenPaths.has(shortPath)) {
       seenPaths.add(shortPath);
-      lines.push(`  ${pc.dim('→')} ${shortPath}`);
+      uniquePaths.push(shortPath);
     }
+  }
+
+  const shownPaths = uniquePaths.length <= 4 ? uniquePaths : uniquePaths.slice(0, 3);
+  for (const shortPath of shownPaths) {
+    lines.push(`  ${pc.dim('→')} ${shortPath}`);
+  }
+  if (uniquePaths.length > 4) {
+    lines.push(`  ${pc.dim(`… +${uniquePaths.length - 3} more paths`)}`);
   }
 
   return [
     ...lines,
-    ...formatLabeledLines([[pc.yellow('skipped:'), skippedAgents, SKIPPED_DIR_SUFFIX]]),
+    ...formatLabeledLines([['skipped', pc.yellow, skippedAgents, SKIPPED_DIR_SUFFIX]]),
   ];
 }
 
@@ -256,9 +422,13 @@ export function buildResultLines(
     skipReason?: string;
   }>,
   targetAgents: AgentType[],
-  isGlobal: boolean
+  isGlobal: boolean,
+  failedAgents?: ReadonlySet<string>
 ): string[] {
   const { universal, symlinked } = splitAgentsByCanonical(targetAgents, isGlobal);
+  const installedUniversal = failedAgents
+    ? universal.filter((name) => !failedAgents.has(name))
+    : universal;
 
   const symlinkedAgents = results
     .filter((r) => !r.symlinkFailed && !r.skipped && !universal.includes(r.agent))
@@ -271,10 +441,10 @@ export function buildResultLines(
     .map((r) => r.agent);
 
   return formatLabeledLines([
-    [pc.green('universal:'), universal],
-    [pc.dim('symlinked:'), symlinkedAgents],
-    [pc.yellow('copied:'), copiedAgents],
-    [pc.yellow('skipped:'), skippedAgents, SKIPPED_DIR_SUFFIX],
+    ['universal', pc.green, installedUniversal],
+    ['symlinked', pc.dim, symlinkedAgents],
+    ['copied', pc.yellow, copiedAgents],
+    ['skipped', pc.yellow, skippedAgents, SKIPPED_DIR_SUFFIX],
   ]);
 }
 
@@ -293,7 +463,7 @@ export interface SkillListEntry {
   label: string;
   description: string;
   extra?: string;
-  pluginName?: string;
+  pluginNames?: string[];
 }
 
 export function showSkillList(entries: SkillListEntry[], outroMessage: string): void {
@@ -340,14 +510,21 @@ export async function printUpdateNotice(pendingNotice: Promise<string | null>): 
   if (notice) p.log.info(notice);
 }
 
-export function groupByPlugin<T extends { pluginName?: string }>(
+export function groupByPlugin<T extends { pluginName?: string; pluginNames?: string[] }>(
   items: T[]
 ): { groups: Array<[string, T[]]>; ungrouped: T[] } {
   const grouped: Record<string, T[]> = {};
   const ungrouped: T[] = [];
   for (const item of items) {
-    if (item.pluginName) {
-      (grouped[item.pluginName] ??= []).push(item);
+    const names = item.pluginNames?.length
+      ? item.pluginNames
+      : item.pluginName
+        ? [item.pluginName]
+        : [];
+    if (names.length > 0) {
+      for (const pluginName of names) {
+        (grouped[pluginName] ??= []).push(item);
+      }
     } else {
       ungrouped.push(item);
     }
@@ -369,11 +546,15 @@ export function pushByPlugin<T extends { pluginName?: string }>(
 ): void {
   const { groups, ungrouped } = groupByPlugin(items);
   for (const [title, group] of groups) {
-    lines.push('', pc.bold(title));
+    if (lines.length > 0) lines.push('');
+    lines.push(pc.bold(title));
     renderGroup(group);
   }
   if (ungrouped.length > 0) {
-    if (groups.length > 0) lines.push('', pc.bold('General'));
+    if (groups.length > 0) {
+      if (lines.length > 0) lines.push('');
+      lines.push(pc.bold('General'));
+    }
     renderGroup(ungrouped);
   }
 }
@@ -391,59 +572,124 @@ export function reportInstallResults(
 
   if (successful.length > 0) {
     const bySkill = Map.groupBy(successful, (result) => result.skill);
+    const failedBySkill = Map.groupBy(failed, (result) => result.skill);
     const resultLines: string[] = [];
-    const representativeResults = [...bySkill.values()].map((skillResults) => skillResults[0]!);
+    const representativeResults = [...bySkill.values()].map(
+      (skillResults) => skillResults.find((result) => result.canonicalPath) ?? skillResults[0]!
+    );
 
-    pushByPlugin(resultLines, representativeResults, (entries) => {
-      for (const firstResult of entries) {
-        const skillResults = bySkill.get(firstResult.skill)!;
-        if (firstResult.mode === 'copy') {
-          resultLines.push(...buildCopyResultLines(firstResult.skill, skillResults, cwd));
-        } else {
-          const displayPath = firstResult.canonicalPath
-            ? shortenPath(firstResult.canonicalPath, cwd)
-            : firstResult.skill;
-          resultLines.push(
-            `${pc.green('✓')} ${displayPath}`,
-            ...buildResultLines(skillResults, targetAgents, isGlobal)
-          );
+    const detailBySkill = new Map<string, string[]>();
+    let allSymlink = true;
+    for (const firstResult of representativeResults) {
+      if (firstResult.mode === 'copy') {
+        allSymlink = false;
+        continue;
+      }
+      const skillResults = bySkill.get(firstResult.skill)!;
+      const failedAgents = new Set(
+        (failedBySkill.get(firstResult.skill) ?? []).map((r) => r.agent)
+      );
+      detailBySkill.set(
+        firstResult.skill,
+        buildResultLines(skillResults, targetAgents, isGlobal, failedAgents)
+      );
+    }
+
+    const sharedDetails = allSymlink
+      ? commonLines(representativeResults.map((entry) => detailBySkill.get(entry.skill) ?? []))
+      : null;
+
+    const orderedResults = (() => {
+      const { groups, ungrouped } = groupByPlugin(representativeResults);
+      return [...groups.flatMap(([, group]) => group), ...ungrouped];
+    })();
+
+    const symlinkByDir = new Map<string, InstallResultRow[]>();
+    const copyResults: InstallResultRow[] = [];
+
+    for (const firstResult of orderedResults) {
+      if (firstResult.mode === 'copy') {
+        copyResults.push(firstResult);
+        continue;
+      }
+      const dirLabel = firstResult.canonicalPath
+        ? formatDisplayPath(dirname(firstResult.canonicalPath), cwd)
+        : '';
+      const bucket = symlinkByDir.get(dirLabel);
+      if (bucket) bucket.push(firstResult);
+      else symlinkByDir.set(dirLabel, [firstResult]);
+    }
+
+    for (const [dirLabel, entries] of symlinkByDir) {
+      if (resultLines.length > 0) resultLines.push('');
+      if (dirLabel) resultLines.push(pc.dim(dirLabel));
+
+      const hasPluginTags = entries.some((entry) => entry.pluginName);
+      const maxLeafWidth = hasPluginTags
+        ? Math.max(
+            ...entries.map((entry) =>
+              entry.canonicalPath ? basename(entry.canonicalPath).length : entry.skill.length
+            )
+          )
+        : 0;
+
+      for (const [index, firstResult] of entries.entries()) {
+        if (index > 0 && !sharedDetails) resultLines.push('');
+        const leafName = firstResult.canonicalPath
+          ? basename(firstResult.canonicalPath)
+          : firstResult.skill;
+        const pluginSuffix = firstResult.pluginName
+          ? `${' '.repeat(Math.max(2, maxLeafWidth - leafName.length + 2))}${pc.dim(kebabToTitle(firstResult.pluginName))}`
+          : '';
+        resultLines.push(`  ${pc.green('✓')} ${leafName}${pluginSuffix}`);
+        if (!sharedDetails) {
+          for (const line of detailBySkill.get(firstResult.skill) ?? []) {
+            resultLines.push(`  ${line}`);
+          }
         }
       }
-    });
+    }
 
-    const title = pc.green(`Installed ${bySkill.size} skill${bySkill.size !== 1 ? 's' : ''}`);
-    p.note(resultLines.join('\n'), title);
+    for (const firstResult of copyResults) {
+      if (resultLines.length > 0) resultLines.push('');
+      const skillResults = bySkill.get(firstResult.skill)!;
+      resultLines.push(...buildCopyResultLines(firstResult.skill, skillResults, cwd));
+    }
 
-    const symlinkFailures = successful.filter(
-      (result) => result.mode === 'symlink' && result.symlinkFailed
-    );
-    if (symlinkFailures.length > 0) {
+    if (sharedDetails) {
+      resultLines.push('', ...sharedDetails.map((line) => line.trimStart()));
+    }
+
+    const title = pc.green(`Installed ${pluralize(bySkill.size, 'skill')}`);
+    p.log.success(formatRailSection(title, resultLines.join('\n')));
+
+    const symlinkFailureAgents = [
+      ...new Set(
+        successful
+          .filter((result) => result.mode === 'symlink' && result.symlinkFailed)
+          .map((result) => result.agent)
+      ),
+    ];
+    if (symlinkFailureAgents.length > 0) {
       p.log.warn(
-        pc.yellow(`Symlinks failed for: ${formatList(symlinkFailures.map((r) => r.agent))}`)
-      );
-      diagnosticDetail(
-        pc.dim(
-          '  Files were copied instead. On Windows, enable Developer Mode for symlink support.'
-        )
+        `${pc.yellow(`Symlinks failed for: ${formatList(symlinkFailureAgents)}`)}\n${pc.dim(
+          'Files were copied instead. On Windows, enable Developer Mode for symlink support.'
+        )}`
       );
     }
   }
 
   if (failed.length > 0) {
-    logInfo();
-    p.log.error(pc.red(`Failed to install ${failed.length}`));
-    for (const result of failed) {
-      diagnosticDetail(
-        `  ${pc.red('✗')} ${result.skill} → ${result.agent}: ${pc.dim(result.error)}`
-      );
-    }
+    const failureDetails = failed.map(
+      (result) => `${pc.red('✗')} ${result.skill} → ${result.agent}: ${pc.dim(result.error)}`
+    );
+    p.log.error([pc.red(`Failed to install ${failed.length}`), ...failureDetails].join('\n'));
     process.exitCode = 1;
   }
 }
 
 export async function printDone(updateNotice: Promise<string | null>): Promise<void> {
   await printUpdateNotice(updateNotice);
-  logInfo();
   p.outro(DONE_OUTRO);
 }
 
