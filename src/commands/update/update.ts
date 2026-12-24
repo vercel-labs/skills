@@ -1811,9 +1811,11 @@ export async function pinProjectSkillCommits(names: string[], cwd: string): Prom
         if (states.some((state) => state !== 'tracked')) continue;
         const skill = await findRestorableProjectSkill(tempDir, name, entry, commit);
         if (!skill) continue;
-        const hash = await sourceSkillHash(asLockedSkill(skill, name, entry.skillName)).catch(
-          () => null
-        );
+        const skillFileScope = entry.computedHashScope === 'skill-file';
+        const hash = await sourceSkillHash(
+          asLockedSkill(skill, name, entry.skillName),
+          skillFileScope ? basename(entry.skillPath!) : undefined
+        ).catch(() => null);
         if (hash === entry.computedHash) pins.push({ name, entry, commit });
       }
       return pins;
