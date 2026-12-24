@@ -143,6 +143,7 @@ import { isAgentAllowed } from '../../api/config.ts';
 import type { AgentsConfig, SkillsConfig } from '../../api/types.ts';
 import { BOLD, CLEAR_LINE, DIM, RESET, TEXT } from '../../ui/color.ts';
 import { isInClackFlow, startJsonOutput, withClackWarnings } from '../../ui/prompts.ts';
+import { printFileChanges } from './file-changes.ts';
 import { pruneSkipReason, type PruneLockEntry } from './prune.ts';
 
 type AnyLockEntry = SkillLockEntry | LocalSkillLockEntry;
@@ -1179,6 +1180,9 @@ export async function processWellKnownUpdates(
           isGlobal ? undefined : item.subagents,
           item.installMode
         );
+        for (const skill of filterSkills(source.resolved?.skills ?? [], [sourceNameOf(item)])) {
+          await printFileChanges(asLockedSkill(skill, item.name, item.skillName), placement);
+        }
         const outcome = await installFetchedSkill(source, item.name, item.skillName, placement);
         if (isGlobal) {
           await recordGlobalWellKnownLock(baseUrl, outcome.installed, {
@@ -1278,8 +1282,9 @@ async function processDownloadUpdates(
           });
           continue;
         }
-        logText(`Updating ${sanitizeMetadata(name)}…`);
         const placement = await placementFor(name, subagentsOf(entry, isGlobal), entry.installMode);
+        await printFileChanges(locked, placement);
+        logText(`Updating ${sanitizeMetadata(name)}…`);
         const outcome = targetOutcome(await installToTargets(resolved, [locked], placement));
         if (outcome.ok) {
           await record(item, downloadSkillPath(rootDir, skill.path, skill.skillMdFile), hash);
@@ -1967,9 +1972,10 @@ async function applyProjectClone(
   const flagged = await auditSkills(auditInputs, options);
 
   for (const { item, skillPath, locked, computedHash: initialHash } of pending) {
+    const placement = await placementFor(item.name, item.entry.subagents, item.entry.installMode);
+    await printFileChanges(locked, placement);
     if (!(await approveFlagged([locked], flagged, options))) continue;
     logText(`Updating ${sanitizeMetadata(item.name)}…`);
-    const placement = await placementFor(item.name, item.entry.subagents, item.entry.installMode);
     const outcome = targetOutcome(await installToTargets(resolved, [locked], placement));
     if (outcome.ok) {
       // Full clone reinstall records folder hash, clearing prior `skill-file` scope.
@@ -2044,8 +2050,9 @@ async function applyGlobalUpdates(
     for (; index < installable.length; index++) {
       const { name, entry, skillFolderHash } = installable[index]!;
       const source = fetched[index]!;
+      const placement = await placementFor(name, undefined, entry.installMode);
+      for (const skill of toInstall[index]!) await printFileChanges(skill, placement);
       if (await approveFlagged(toInstall[index]!, flagged, options)) {
-        const placement = await placementFor(name, undefined, entry.installMode);
         const outcome = await installFetchedSkill(source, name, entry.skillName, placement);
         if (outcome.installed.length > 0) {
           await addSkillToLock(name, {

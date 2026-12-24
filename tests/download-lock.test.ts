@@ -24,6 +24,7 @@ vi.mock('../src/agents/detect.ts', () => ({
 
 import { runAdd } from '../src/commands/add/add.ts';
 import { runUpdate } from '../src/commands/update/update.ts';
+import { stripAnsi } from '../src/utils/test-utils.ts';
 
 const SKILL_URL = 'https://downloads.example.com/skills/alpha.md';
 const ARCHIVE_URL = 'https://downloads.example.com/skills/pack.tgz';
@@ -114,6 +115,7 @@ describe('direct downloads in the lock', () => {
     process.exitCode = undefined;
     await runUpdate(['-p', '-y']);
     expect(installed('alpha')).toContain('# v2');
+    expect(stripAnsi(output.join('\n'))).toContain('Changes to alpha:\n  ~ SKILL.md\n');
     expect(lock().skills.alpha.computedHash).not.toBe(entry.computedHash);
     expect(process.exitCode).toBeUndefined();
 
