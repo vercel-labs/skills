@@ -371,6 +371,8 @@ In `--gitignore auto` mode (default), sync maintains a `# skills:start` / `# ski
 
 With `--frozen-lockfile` (default when `CI` or `GITHUB_ACTIONS` is set; override with `--no-frozen-lockfile`), sync installs only what `skills-lock.json` records and exits with code `1` without changes if a packaged skill is missing from the lock, its content or version differs, a locked skill is no longer provided, or a remote entry resolves to different content.
 
+Even with a frozen lockfile, `sync` can ask `Proceed with sync?` in CI. If stdin reaches EOF at that prompt, the command can exit with code `0` without installing any skills. For unattended runs, review the planned changes first, then use `npx skills sync --frozen-lockfile --yes`.
+
 Frozen sync fetches each remote skill at its locked `commit` so upstream changes do not break it. Older entries without `commit` (such as v1 locks) fetch the latest commit on `ref`. To backfill `commit`, run `skills update -p` once on `skills` >= 1.9.0, review the lock diff (`commit` added and `computedHash` updated if upstream moved), and verify frozen sync in a clean checkout on a release containing the frozen-sync commit fix (1.9.0 ignores `commit` during frozen sync). Non-frozen sync leaves already-installed remote skills untouched and does not backfill `commit`.
 
 <a id="skills-install"></a>
