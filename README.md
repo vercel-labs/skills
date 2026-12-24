@@ -1,4 +1,8 @@
+
 # skills
+
+npx skills add vercel-labs/skills --skill find-skills
+
 
 CLI for the open agent skills ecosystem. Discover reusable agent instructions at [skills.sh](https://skills.sh).
 
