@@ -116,7 +116,7 @@ describe('add command', () => {
       const linkedDir = join(sourceDir, 'skills', 'candidate-0');
       mkdirSync(join(linkedDir, 'docs'));
       symlinkSync('../SKILL.md', join(linkedDir, 'docs', 'inside.md'));
-      symlinkSync(projectDir, join(linkedDir, 'outside'));
+      symlinkSync(projectDir, join(linkedDir, 'out\nside'));
       const add = (...args: string[]) =>
         runCli(['add', sourceDir, '-a', 'universal', '-y', ...args], projectDir);
       writeFileSync(join(projectDir, 'skills.config.yaml'), 'symlinks: reject\n');
@@ -124,7 +124,7 @@ describe('add command', () => {
       const rejected = add();
       expect(rejected.exitCode).toBe(1);
       expect(rejected.stdout).toContain('linked: docs/inside.md');
-      expect(rejected.stdout).toContain('linked: outside');
+      expect(rejected.stdout).toContain('linked: out side');
       expect(readdirSync(projectDir)).toEqual(['skills.config.yaml']);
 
       expect(add('--skill', 'plain').exitCode).toBe(0);

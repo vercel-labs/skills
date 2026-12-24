@@ -2,6 +2,7 @@ import { lstat, readdir } from 'fs/promises';
 import { join, posix } from 'path';
 import { diagnostics } from '../../diagnostics.ts';
 import { getSkillDisplayName } from '../../skills/discovery.ts';
+import { sanitizeMetadata } from '../../skills/sanitize.ts';
 import type { Skill } from '../../types.ts';
 import type { ResolvedSkills } from './pipeline.ts';
 
@@ -18,7 +19,8 @@ export function rejectDuplicateNames<T>(
   if (duplicates.length > 0) {
     throw diagnostics.SKILLS_DUPLICATE_SKILL_NAME({
       skills: duplicates.map(
-        ([name, skills]) => `${name}: ${skills.map((skill) => locate(skill) ?? '?').join(', ')}`
+        ([name, skills]) =>
+          `${name}: ${skills.map((skill) => sanitizeMetadata(locate(skill) ?? '?')).join(', ')}`
       ),
     });
   }
@@ -31,7 +33,7 @@ export async function rejectSkillSymlinks(
   const foundLinks: string[] = [];
   for (const skill of skills) {
     for (const linkPath of await findSymlinksInSkill(resolved, skill)) {
-      foundLinks.push(`${getSkillDisplayName(skill)}: ${linkPath}`);
+      foundLinks.push(`${getSkillDisplayName(skill)}: ${sanitizeMetadata(linkPath)}`);
     }
   }
   if (foundLinks.length > 0) {
