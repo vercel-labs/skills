@@ -1,0 +1,4 @@
+│
+■  [SKILLS_DUPLICATE_SKILL_NAME] Several folders declare the same skill name:
+│    - twin: skills/a, skills/b
+│  ╰▶ fix: Select another skill, or install with duplicates: 'first'.

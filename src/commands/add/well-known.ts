@@ -27,6 +27,7 @@ import {
 import * as pipeline from './pipeline.ts';
 import type { AddOptions } from './add.ts';
 import * as output from './output.ts';
+import { findSymlinksInSkill, rejectDuplicateNames } from './strict-install.ts';
 import * as targets from './targets.ts';
 
 function isPackUrl(url: string): boolean {
@@ -82,6 +83,7 @@ async function installPackPointerSkills(
     mode: InstallMode;
     createMissingAgentRoot: (agent: AgentType) => boolean;
     metadata?: string;
+    rejectSymlinks: boolean;
   }
 ): Promise<Set<WellKnownSkill>> {
   const byRepo = new Map<
@@ -127,9 +129,23 @@ async function installPackPointerSkills(
     const repo = repos[index]!;
     const group = byRepo.get(repo)!;
     try {
-      const select = async (candidates: Skill[]): Promise<Skill[]> => {
+      const select = async (
+        candidates: Skill[],
+        resolved: pipeline.ResolvedSkills
+      ): Promise<Skill[]> => {
         const matching: Skill[] = [];
         for (const candidate of candidates) {
+          if (
+            options.rejectSymlinks &&
+            (await findSymlinksInSkill(resolved, candidate)).length > 0
+          ) {
+            p.log.message(
+              pc.dim(
+                `  ${getSkillDisplayName(candidate)} contains symlinks in ${repo}; using the pack's copy`
+              )
+            );
+            continue;
+          }
           const pinnedHash = group.pins.get(normalizeSkillName(candidate.name));
           const treeHash = await computeFetchedSkillTreeHash(candidate);
           if (pinnedHash && treeHash === pinnedHash) {
@@ -310,6 +326,15 @@ export async function handleWellKnownSkills(
     selectedEntries = selected as DiscoveredWellKnownSkill[];
   }
 
+  if (options.config?.duplicates === 'error') {
+    rejectDuplicateNames(
+      selectedEntries,
+      discoveredSkills,
+      (skill) => skill.installName,
+      (skill) => skill.sourceUrl
+    );
+  }
+
   let selectedSkills: WellKnownSkill[];
   spinner.start('Downloading skill files...');
   try {
@@ -406,6 +431,7 @@ export async function handleWellKnownSkills(
       mode: installMode,
       createMissingAgentRoot,
       metadata: options.metadata,
+      rejectSymlinks: options.config?.symlinks === 'reject',
     });
     if (shouldUpdateGitignore && !installGlobally && installedFromSource.size > 0) {
       const writtenPaths = [...installedFromSource].flatMap((skill) => [

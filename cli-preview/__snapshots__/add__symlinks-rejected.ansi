@@ -1,0 +1,4 @@
+[90m│[0m
+[31m■[0m  [1;31m[SKILLS_SKILL_CONTAINS_SYMLINKS][0m Skills contain symlinks:
+[90m│[0m    - notes: alias.md
+[90m│[0m  [2m╰▶[0m [2mfix:[0m Remove the symlinks from the source, or install with symlinks: 'follow'.

@@ -43,6 +43,7 @@ src/
 │   │   ├── add.ts        # runAdd, parseAddOptions
 │   │   ├── well-known.ts # Well-known endpoint flow, skills.sh pack pointers
 │   │   ├── pipeline.ts   # Fetch -> install -> lock -> telemetry; shared by add, update, install, sync, API
+│   │   ├── strict-install.ts # `duplicates: error` and `symlinks: reject` checks; shared by add, API
 │   │   ├── targets.ts    # Agent/scope/mode selection and prompts, install targets
 │   │   └── output.ts     # Summary, result and security note rendering
 │   ├── update/
