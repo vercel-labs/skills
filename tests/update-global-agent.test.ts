@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
 import {
+  cpSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -20,7 +21,7 @@ import { updateGlobalSkills } from '../src/commands/update/update.ts';
 import { addSkillToLock, getSkillFromLock } from '../src/lock/global.ts';
 import { computeSkillFolderHash } from '../src/skills/hash.ts';
 import * as gitSource from '../src/sources/git.ts';
-import { createTestHomeEnvironment, runCliAsync } from '../src/utils/test-utils.ts';
+import { createTestHomeEnvironment, runCliAsync, stripAnsi } from '../src/utils/test-utils.ts';
 
 function skillContent(version: string): string {
   return `---\nname: scope-skill\ndescription: Update regression\n---\n\n# ${version}\n`;
@@ -222,6 +223,25 @@ describe('global GitHub updates', () => {
       reason: 'outdated',
       latestHash: expect.any(String),
     });
+  });
+
+  it('lists the files a global update changes before installing it', async () => {
+    const { catalog, file } = await lockContentHash(skillContent('v1'));
+    vi.stubGlobal('fetch', async () => new Response(null, { status: 503 }));
+    vi.spyOn(gitSource, 'cloneRepo').mockImplementation(async () => {
+      const clone = mkdtempSync(join(tmpdir(), 'skills-global-clone-'));
+      cpSync(catalog, clone, { recursive: true });
+      return clone;
+    });
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    writeFileSync(file, skillContent('v2'));
+    writeFileSync(join(file, '..', 'setup.mjs'), '');
+
+    const result = await updateGlobalSkills({ yes: true, bypassAudit: true });
+    expect(result).toMatchObject({ successCount: 1, failCount: 0 });
+    expect(stripAnsi(log.mock.calls.map(([line]) => String(line ?? '')).join('\n'))).toContain(
+      'Changes to scope-skill:\n  ~ SKILL.md\n  + setup.mjs\nUpdating scope-skill…'
+    );
   });
 
   const git = (cwd: string, ...args: string[]) =>

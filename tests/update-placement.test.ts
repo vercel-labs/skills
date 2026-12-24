@@ -15,7 +15,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { runCli, runCliAsync } from '../src/utils/test-utils.ts';
+import { createTestHomeEnvironment, runCli, runCliAsync } from '../src/utils/test-utils.ts';
 
 // #1718: update refreshes a skill where it is installed and adds no agent links.
 describe('update placement', () => {
@@ -77,6 +77,41 @@ describe('update placement', () => {
     );
   });
 
+  it('lists the files an update changes before installing it', () => {
+    const skill = join(repo, 'skills', 'alpha');
+    mkdirSync(join(skill, 'docs'));
+    writeFileSync(join(skill, 'docs', 'old.md'), 'old');
+    writeFileSync(join(skill, 'same.md'), 'same');
+    publish('v1 with files');
+    const env = createTestHomeEnvironment(join(root, 'home'));
+    const added = runCli(
+      ['add', pathToFileURL(repo).href, '-a', 'claude-code', '-y', '--rename', 'beta'],
+      project,
+      env
+    );
+    expect(added.exitCode, added.stdout + added.stderr).toBe(0);
+
+    rmSync(join(skill, 'docs'), { recursive: true });
+    mkdirSync(join(skill, 'scripts', 'node_modules', 'helper'), { recursive: true });
+    writeFileSync(join(skill, 'scripts', 'setup\u001b[2K.mjs'), '');
+    writeFileSync(join(skill, 'scripts', 'node_modules', 'helper', 'index.js'), '');
+    writeFileSync(join(skill, 'scripts', 'node_modules', 'helper', 'package.json'), '{}');
+    publish('v2');
+
+    const updated = runCli(['update', '-p', '-y'], project, env);
+    expect(updated.exitCode, updated.stdout + updated.stderr).toBe(0);
+    expect(updated.stdout).toContain(
+      [
+        'Changes to beta:',
+        '  ~ SKILL.md',
+        '  - docs/old.md',
+        '  + scripts/setup.mjs',
+        '  + scripts/node_modules/ (2 files)',
+        'Updating beta…',
+      ].join('\n')
+    );
+  });
+
   it('refreshes a root-only Eve install alongside Universal without adding other agents', () => {
     mkdirSync(join(project, 'agent'), { recursive: true });
     writeFileSync(join(project, 'package.json'), JSON.stringify({ dependencies: { eve: '1' } }));
@@ -125,6 +160,7 @@ describe('update placement', () => {
       version = 'v2';
       const updated = await runCliAsync(['update', '-p', '-y'], project);
       expect(updated.exitCode, updated.stdout + updated.stderr).toBe(0);
+      expect(updated.stdout).toContain('Changes to alpha:\n  ~ SKILL.md\n');
 
       expect(existsSync(join(project, '.continue', 'skills', 'alpha'))).toBe(false);
       expect(lstatSync(join(project, '.claude', 'skills', 'alpha')).isSymbolicLink()).toBe(false);

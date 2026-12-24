@@ -1554,20 +1554,34 @@ export async function trackSourceInstall(
 
 /** Compute project-lock `computedHash` for `skill` (including renamed `SKILL.md` frontmatter). */
 export async function sourceSkillHash(skill: Skill, skillFileName?: string): Promise<string> {
-  const blobSkill = 'snapshotHash' in skill ? (skill as BlobSkill) : null;
   if (!skill.renamedFrom) {
-    if (blobSkill) return blobSkill.snapshotHash;
+    if ('snapshotHash' in skill) return (skill as BlobSkill).snapshotHash;
     return skillFileName
       ? computeSkillFileHash(skill.path, skillFileName)
       : computeSkillFolderHash(skill.path);
   }
-  const files: HashedFile[] = blobSkill
-    ? blobSkill.files
-        .filter((file) => !isExcludedPath(file.path))
-        .map((file) => ({ path: file.path, content: file.contents }))
+  return hashSkillFiles(await sourceSkillFiles(skill, skillFileName));
+}
+
+/** Read the installable files of `skill`, with the installed name in renamed `SKILL.md` frontmatter. */
+export async function sourceSkillFiles(
+  skill: Skill,
+  skillFileName?: string
+): Promise<HashedFile[]> {
+  const snapshotFiles = isWellKnownSourceSkill(skill)
+    ? [...skill.wellKnown.files].map(([path, content]) => ({
+        path,
+        content: typeof content === 'string' ? content : Buffer.from(content),
+      }))
+    : 'snapshotHash' in skill
+      ? (skill as BlobSkill).files.map((file) => ({ path: file.path, content: file.contents }))
+      : null;
+  const files: HashedFile[] = snapshotFiles
+    ? snapshotFiles.filter((file) => !isExcludedPath(file.path))
     : skillFileName
       ? [{ path: skillFileName, content: await readFile(join(skill.path, skillFileName)) }]
       : await collectSkillFolderFiles(skill.path);
+  if (!skill.renamedFrom) return files;
   // Mirror findSkillMdFile(): rewrite one entrypoint; hash secondary case variants verbatim.
   const entrypoint =
     files.find((file) => file.path === 'SKILL.md')?.path ??
@@ -1575,12 +1589,10 @@ export async function sourceSkillHash(skill: Skill, skillFileName?: string): Pro
       .map((file) => file.path)
       .filter((path) => path.toLowerCase() === 'skill.md')
       .sort()[0];
-  return hashSkillFiles(
-    files.map((file) =>
-      entrypoint && file.path === entrypoint
-        ? { ...file, content: setFrontmatterName(file.content.toString(), skill.name) }
-        : file
-    )
+  return files.map((file) =>
+    entrypoint && file.path === entrypoint
+      ? { ...file, content: setFrontmatterName(file.content.toString(), skill.name) }
+      : file
   );
 }
 

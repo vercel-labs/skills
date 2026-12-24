@@ -127,6 +127,50 @@ export const commandOutputScenes: readonly PreviewScene[] = [
       }),
   },
   {
+    id: 'commands/update-file-changes',
+    group: 'commands',
+    title: 'skills update (File changes)',
+    description: 'An update that adds a script and a bundled node_modules folder to a skill.',
+    columns: 100,
+    render: () =>
+      withIsolatedWorkspace(async ({ rootDir, projectDir, homeDir }) => {
+        const repo = join(rootDir, 'catalog');
+        const skill = join(repo, 'skills', 'alpha');
+        const commit = (message: string) => {
+          execFileSync('git', ['add', '-f', '.'], { cwd: repo, stdio: 'ignore' });
+          execFileSync(
+            'git',
+            [
+              ...['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false'],
+              ...['commit', '-qm', message],
+            ],
+            { cwd: repo, stdio: 'ignore' }
+          );
+        };
+        createSkill(skill, 'alpha', 'Existing skill');
+        execFileSync('git', ['init', '-q'], { cwd: repo, stdio: 'ignore' });
+        commit('alpha');
+        const env = { HOME: homeDir };
+        const added = runCli(
+          ['add', pathToFileURL(repo).href, '-a', 'codex', '-y'],
+          projectDir,
+          env
+        );
+        if (added.exitCode !== 0) throw new Error(added.stderr);
+
+        createSkill(skill, 'alpha', 'Changed skill');
+        mkdirSync(join(skill, 'scripts'));
+        writeFileSync(join(skill, 'scripts', 'setup.mjs'), '');
+        mkdirSync(join(skill, 'node_modules', 'helper'), { recursive: true });
+        writeFileSync(join(skill, 'node_modules', 'helper', 'index.js'), '');
+        writeFileSync(join(skill, 'node_modules', 'helper', 'package.json'), '{}');
+        commit('update alpha');
+        const updated = runCli(['update', '-p', '-y'], projectDir, env);
+        if (updated.exitCode !== 0) throw new Error(updated.stderr);
+        return updated.stdout;
+      }),
+  },
+  {
     id: 'commands/list-populated',
     group: 'commands',
     title: 'skills list (Populated)',
