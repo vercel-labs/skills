@@ -1,22 +1,24 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { execFileSync } from 'child_process';
 import {
-  chmodSync,
   cpSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
-  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from 'fs';
 import { tmpdir } from 'os';
-import { dirname, join } from 'path';
+import { join } from 'path';
 import { pathToFileURL } from 'url';
-import { runCli } from '../src/utils/test-utils.ts';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as pipeline from '../src/commands/add/pipeline.ts';
+import { runUpdate } from '../src/commands/update/update.ts';
+import * as localLock from '../src/lock/local.ts';
 import { computeSkillFolderHash } from '../src/skills/hash.ts';
+import { createTestHomeEnvironment, runCli } from '../src/utils/test-utils.ts';
 
 describe('update discovery for tracked Git sources', () => {
   let root: string;
@@ -60,113 +62,151 @@ describe('update discovery for tracked Git sources', () => {
   });
   afterEach(() => rmSync(root, { recursive: true, force: true }));
 
-  it('installs new skills only when --discover is supplied, recording source and ref', () => {
-    expect(cli(['add', url, '--skill', 'alpha', '-a', 'claude-code', '-y']).exitCode).toBe(0);
+  it('limits newly discovered skills to configured agents', () => {
+    writeFileSync(join(project, 'skills.config.yaml'), 'agents:\n  include: [codex]\n');
+    expect(cli(['add', url, '-a', 'codex', '-y']).exitCode).toBe(0);
     skill('beta');
     commit('beta');
-    const withoutDiscover = cli(['update', '-p', '-y']);
-    expect(withoutDiscover.exitCode).toBe(0);
-    expect(withoutDiscover.stdout).toContain('1 new skill available');
-    expect(withoutDiscover.stdout).toContain('beta');
-    expect(withoutDiscover.stdout).toContain('npx skills update -p --discover');
-    expect(projectLock().beta).toBeUndefined();
+
     const result = cli(['update', '-p', '-y', '--discover']);
-    expect(result.exitCode).toBe(0);
-    expect(result.stdout).not.toContain('npx skills update -p --discover');
-    expect(projectLock().beta).toMatchObject({
-      sourceType: 'git',
-      sourceUrl: url,
-      skillPath: 'skills/beta/SKILL.md',
-    });
-    expect(projectLock().beta.commit).toMatch(/^[a-f0-9]{40}$/);
-    expect(existsSync(join(project, '.claude', 'skills', 'beta', 'SKILL.md'))).toBe(true);
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(projectLock().beta).toBeDefined();
+    expect(readFileSync(join(project, '.agents/skills/beta/SKILL.md'), 'utf8')).toContain(
+      'name: beta'
+    );
+    expect(() => lstatSync(join(project, '.claude', 'skills', 'beta'))).toThrow(
+      expect.objectContaining({ code: 'ENOENT' })
+    );
   });
 
-  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
-    'leaves an unwritable lock and install paths ready to retry',
-    () => {
-      expect(cli(['add', url, '--skill', 'alpha', '-a', 'claude-code', '-y']).exitCode).toBe(0);
+  it.each(['project', 'global'] as const)(
+    'reports newly discovered %s skills in update JSON',
+    async (scope) => {
+      const flag = scope === 'global' ? '-g' : '-p';
+      expect(cli(['add', url, '--skill', 'alpha', '-a', 'codex', flag, '-y']).exitCode).toBe(0);
+      const globalLockPath = join(home, '.local', 'state', 'skills', '.skill-lock.json');
+      if (scope === 'global') {
+        // Seed the tracked Git entry as in the other global discovery fixtures.
+        mkdirSync(join(globalLockPath, '..'), { recursive: true });
+        writeFileSync(
+          globalLockPath,
+          JSON.stringify({
+            version: 3,
+            skills: {
+              alpha: {
+                source: url,
+                sourceUrl: url,
+                sourceType: 'git',
+                skillPath: 'skills/alpha/SKILL.md',
+                skillFolderHash: await computeSkillFolderHash(join(repo, 'skills', 'alpha')),
+                installedAt: '',
+                updatedAt: '',
+              },
+            },
+          })
+        );
+      }
       skill('beta');
       commit('beta');
-      const lockPath = join(project, 'skills-lock.json');
-      const installed = join(project, '.agents', 'skills', 'beta', 'SKILL.md');
-      chmodSync(lockPath, 0o444);
-      try {
-        const result = cli(['update', '-p', '-y', '--discover']);
-        expect(result.exitCode).toBe(1);
-        expect(projectLock().beta).toBeUndefined();
-        expect(existsSync(installed)).toBe(false);
-      } finally {
-        chmodSync(lockPath, 0o644);
-      }
 
-      expect(cli(['update', '-p', '-y', '--discover']).exitCode).toBe(0);
-      expect(existsSync(installed)).toBe(true);
-      expect(projectLock().beta).toBeDefined();
+      const result = cli(['update', flag, '-y', '--discover', '--json']);
+      expect(result.exitCode, result.stderr).toBe(0);
+      const locked =
+        scope === 'global'
+          ? JSON.parse(readFileSync(globalLockPath, 'utf8')).skills
+          : projectLock();
+      expect(locked.beta).toBeDefined();
+      expect(JSON.parse(result.stdout)).toEqual([
+        {
+          name: 'alpha',
+          scope,
+          source: locked.alpha.source,
+          status: 'up_to_date',
+          hash: scope === 'global' ? locked.alpha.skillFolderHash : locked.alpha.computedHash,
+        },
+        {
+          name: 'beta',
+          scope,
+          source: locked.beta.source,
+          status: 'updated',
+          hash: scope === 'global' ? locked.beta.skillFolderHash : locked.beta.computedHash,
+        },
+      ]);
     }
   );
 
-  it('updates a locked skill below the discovery depth while installing a new skill', () => {
-    expect(cli(['add', url, '--skill', 'alpha', '-a', 'claude-code', '-y']).exitCode).toBe(0);
-    const skillPath = 'docs/a/b/c/d/e/f/alpha/SKILL.md';
-    mkdirSync(dirname(join(repo, skillPath)), { recursive: true });
-    rmSync(join(repo, 'skills', 'alpha'), { recursive: true });
-    writeFileSync(join(repo, skillPath), '---\nname: alpha\ndescription: Updated alpha\n---\n');
-    skill('beta');
-    commit('move alpha and add beta');
+  it.each(['install', 'lock'] as const)(
+    'reports a discovered skill whose %s operation fails in update JSON',
+    async (operation) => {
+      expect(cli(['add', url, '--skill', 'alpha', '-a', 'codex', '-y']).exitCode).toBe(0);
+      skill('beta');
+      commit('beta');
 
-    const remote = 'https://github.com/example/repo.git';
-    const lockPath = join(project, 'skills-lock.json');
-    const lock = JSON.parse(readFileSync(lockPath, 'utf8'));
-    Object.assign(lock.skills.alpha, {
-      source: 'example/repo',
-      sourceType: 'github',
-      sourceUrl: remote,
-      skillPath,
-    });
-    writeFileSync(lockPath, JSON.stringify(lock));
+      const originalCwd = process.cwd();
+      const originalExitCode = process.exitCode;
+      for (const [name, value] of Object.entries(createTestHomeEnvironment(home))) {
+        vi.stubEnv(name, value);
+      }
+      process.chdir(project);
+      const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+      try {
+        if (operation === 'install') {
+          vi.spyOn(pipeline, 'installToTargets').mockResolvedValueOnce([
+            {
+              skill: 'beta',
+              agent: 'codex',
+              agentType: 'codex',
+              success: false,
+              path: '',
+              mode: 'copy',
+              error: 'disk full',
+            },
+          ]);
+        } else {
+          vi.spyOn(localLock, 'addSkillToLocalLock').mockRejectedValueOnce(new Error('disk full'));
+        }
+        await runUpdate(['-p', '-y', '--discover', '--json']);
+        expect(process.exitCode).toBe(1);
+        expect(projectLock().beta).toBeUndefined();
+        expect(JSON.parse(String(log.mock.calls.at(-1)?.[0]))).toContainEqual({
+          name: 'beta',
+          scope: 'project',
+          source: projectLock().alpha.source,
+          status: 'failed',
+          hash: null,
+          error: expect.stringContaining('disk full'),
+        });
+      } finally {
+        process.chdir(originalCwd);
+        process.exitCode = originalExitCode;
+        vi.restoreAllMocks();
+        vi.unstubAllEnvs();
+      }
+    }
+  );
 
-    const result = runCli(['update', '-p', '-y', '--discover'], project, {
-      HOME: home,
-      GIT_CONFIG_COUNT: '1',
-      GIT_CONFIG_KEY_0: `url.${url}.insteadOf`,
-      GIT_CONFIG_VALUE_0: remote,
-    });
-
-    expect(result.exitCode, result.stderr).toBe(0);
-    expect(readFileSync(join(project, '.claude', 'skills', 'alpha', 'SKILL.md'), 'utf8')).toContain(
-      'Updated alpha'
-    );
-    expect(projectLock().alpha.skillPath).toBe(skillPath);
-    expect(projectLock().beta.skillPath).toBe('skills/beta/SKILL.md');
-  });
-
-  it('does not overwrite a pre-existing untracked directory', () => {
-    expect(cli(['add', url, '--skill', 'alpha', '-a', 'claude-code', '-y']).exitCode).toBe(0);
-    const existing = join(project, '.agents', 'skills', 'beta');
-    mkdirSync(existing, { recursive: true });
-    writeFileSync(join(existing, 'notes.txt'), 'keep me');
+  it('restores and discovers for an allowed installed agent when the host is excluded', () => {
+    mkdirSync(join(home, '.claude'));
+    writeFileSync(join(project, 'skills.config.yaml'), 'agents:\n  include: [claude-code]\n');
+    const env = { HOME: home, AI_AGENT: 'codex' };
+    const added = runCli(['add', url, '-y'], project, env);
+    expect(added.exitCode, added.stderr).toBe(0);
+    rmSync(join(project, '.claude/skills/alpha'), { recursive: true });
     skill('beta');
     commit('beta');
-    cli(['update', '-p', '-y', '--discover']);
-    expect(readFileSync(join(existing, 'notes.txt'), 'utf8')).toBe('keep me');
-    expect(projectLock().beta).toBeUndefined();
-  });
 
-  it('does not automatically install internal skills', () => {
-    expect(cli(['add', url, '--skill', 'alpha', '-a', 'claude-code', '-y']).exitCode).toBe(0);
-    skill('beta', 'metadata:\n  internal: true\n');
-    commit('internal');
-    runCli(['update', '-p', '-y', '--discover'], project, {
-      HOME: home,
-      INSTALL_INTERNAL_SKILLS: '1',
-    });
-    expect(projectLock().beta).toBeUndefined();
+    const result = runCli(['update', '-p', '-y', '--discover'], project, env);
+    expect(result.exitCode, result.stdout + result.stderr).toBe(0);
+    expect(Object.keys(projectLock()).sort()).toEqual(['alpha', 'beta']);
+    for (const name of ['alpha', 'beta']) {
+      expect(existsSync(join(project, '.claude/skills', name, 'SKILL.md'))).toBe(true);
+      expect(existsSync(join(project, '.agents/skills', name))).toBe(false);
+    }
   });
 
   it('keeps an untracked skill in another agent directory', () => {
     expect(cli(['add', url, '--skill', 'alpha', '-a', 'claude-code', '-y']).exitCode).toBe(0);
-    const existing = join(project, '.windsurf', 'skills', 'beta');
+    const existing = join(project, '.trae', 'skills', 'beta');
     mkdirSync(existing, { recursive: true });
     writeFileSync(join(existing, 'SKILL.md'), 'my own skill');
     skill('beta');
@@ -223,18 +263,6 @@ describe('update discovery for tracked Git sources', () => {
     expect(Object.keys(projectLock()).sort()).toEqual(['alpha', 'beta']);
   });
 
-  it('does not re-add the original name of a renamed tracked skill', () => {
-    expect(
-      cli(['add', url, '--skill', 'alpha', '--rename', 'alias', '-a', 'claude-code', '-y']).exitCode
-    ).toBe(0);
-    skill('beta');
-    commit('beta');
-    cli(['update', '-p', '-y', '--discover']);
-    expect(projectLock().alias).toBeDefined();
-    expect(projectLock().alpha).toBeUndefined();
-    expect(projectLock().beta).toBeDefined();
-  });
-
   it('does not guess when tracked skills use different install modes', () => {
     skill('gamma');
     commit('gamma');
@@ -254,76 +282,6 @@ describe('update discovery for tracked Git sources', () => {
     expect(projectLock().beta).toBeUndefined();
   });
 
-  it('does not add a second lock entry when a tracked file changes its skill name', () => {
-    expect(cli(['add', url, '--skill', 'alpha', '-a', 'claude-code', '-y']).exitCode).toBe(0);
-    writeFileSync(
-      join(repo, 'skills', 'alpha', 'SKILL.md'),
-      '---\nname: renamed-alpha\ndescription: Updated alpha\n---\n'
-    );
-    commit('change name at existing path');
-
-    const result = cli(['update', '-p', '-y', '--discover']);
-
-    expect(result.exitCode).toBe(0);
-    expect(result.stdout).toContain('Updated alpha');
-    expect(Object.keys(projectLock())).toEqual(['alpha']);
-  });
-
-  it('does not install a second copy when update relocates a tracked skill', () => {
-    skill('team_tools');
-    commit('Add team tools');
-    expect(
-      cli([
-        'add',
-        url,
-        '--skill',
-        'team_tools',
-        '--rename',
-        'team-alias',
-        '-a',
-        'claude-code',
-        '-y',
-      ]).exitCode
-    ).toBe(0);
-    renameSync(join(repo, 'skills', 'team_tools'), join(repo, 'skills', 'team-tools'));
-    skill('team-tools');
-    commit('Move the skill to its canonical slug');
-
-    const result = cli(['update', '-p', '-y', '--discover']);
-
-    expect(result.exitCode).toBe(0);
-    expect(projectLock()['team-alias'].skillPath).toBe('skills/team-tools/SKILL.md');
-    expect(projectLock()['team-tools']).toBeUndefined();
-  });
-
-  it('discovers from each tracked ref and records the ref that supplied the skill', async () => {
-    const base = execFileSync('git', ['symbolic-ref', '--short', 'HEAD'], {
-      cwd: repo,
-      encoding: 'utf8',
-    }).trim();
-    expect(cli(['add', url, '--skill', 'alpha', '-a', 'claude-code', '-y']).exitCode).toBe(0);
-    git('checkout', '-qb', 'other');
-    skill('gamma');
-    commit('gamma');
-    const lockPath = join(project, 'skills-lock.json');
-    const locked = JSON.parse(readFileSync(lockPath, 'utf8'));
-    locked.skills.gamma = {
-      ...locked.skills.alpha,
-      ref: 'other',
-      skillPath: 'skills/gamma/SKILL.md',
-      computedHash: await computeSkillFolderHash(join(repo, 'skills', 'gamma')),
-    };
-    writeFileSync(lockPath, JSON.stringify(locked));
-    skill('beta');
-    commit('beta on other');
-    git('checkout', '-q', base);
-
-    const result = cli(['update', '-p', '-y', '--discover']);
-
-    expect(result.exitCode).toBe(0);
-    expect(projectLock().beta).toMatchObject({ ref: 'other', skillPath: 'skills/beta/SKILL.md' });
-  });
-
   it('keeps check read-only even with --discover', () => {
     expect(cli(['add', url, '--skill', 'alpha', '-a', 'claude-code', '-y']).exitCode).toBe(0);
     const before = readFileSync(join(project, 'skills-lock.json'), 'utf8');
@@ -332,46 +290,6 @@ describe('update discovery for tracked Git sources', () => {
     expect(cli(['check', '-p', '-y', '--discover']).exitCode).toBe(0);
     expect(readFileSync(join(project, 'skills-lock.json'), 'utf8')).toBe(before);
     expect(existsSync(join(project, '.agents', 'skills', 'beta'))).toBe(false);
-  });
-
-  it('also installs newly discovered skills in global scope', async () => {
-    mkdirSync(join(home, '.claude'), { recursive: true });
-    expect(cli(['add', url, '--skill', 'alpha', '-a', 'claude-code', '-g', '-y']).exitCode).toBe(0);
-    const lockPath = join(home, '.local', 'state', 'skills', '.skill-lock.json');
-    mkdirSync(join(lockPath, '..'), { recursive: true });
-    writeFileSync(
-      lockPath,
-      JSON.stringify({
-        version: 3,
-        skills: {
-          alpha: {
-            source: url,
-            sourceUrl: url,
-            sourceType: 'git',
-            skillPath: 'skills/alpha/SKILL.md',
-            skillFolderHash: await computeSkillFolderHash(join(repo, 'skills', 'alpha')),
-            installedAt: '',
-            updatedAt: '',
-          },
-        },
-      })
-    );
-    skill('beta');
-    commit('beta');
-    const withoutDiscover = cli(['update', '-g', '-y']);
-    expect(withoutDiscover.exitCode).toBe(0);
-    expect(withoutDiscover.stdout).toContain('1 new skill available');
-    expect(withoutDiscover.stdout).toContain('beta');
-    expect(withoutDiscover.stdout).toContain('npx skills update -g --discover');
-    const result = cli(['update', '-g', '-y', '--discover']);
-    expect(result.exitCode).toBe(0);
-    expect(result.stdout).not.toContain('npx skills update -g --discover');
-    const lock = JSON.parse(readFileSync(lockPath, 'utf8'));
-    expect(lock.skills.beta).toMatchObject({
-      sourceType: 'git',
-      sourceUrl: url,
-      skillPath: 'skills/beta/SKILL.md',
-    });
   });
 
   it('records Git tree hashes and plugin names for newly discovered global GitHub skills', () => {

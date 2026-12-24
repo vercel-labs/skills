@@ -1,4 +1,3 @@
-import * as p from '@clack/prompts';
 import type { Diagnostic } from 'nostics';
 import { isAuditExcluded } from '../config/schema.ts';
 import { diagnostics, warn } from '../diagnostics.ts';
@@ -7,6 +6,7 @@ import { sanitizeMetadata, stripTerminalEscapes } from '../skills/sanitize.ts';
 import { getOwnerRepo, lookupGitHubRepo } from '../sources/parser.ts';
 import type { ParsedSource, Skill } from '../types.ts';
 import { pc } from '../ui/color.ts';
+import { clackWarnDetail, isInClackFlow, p, withClackWarnings } from '../ui/prompts.ts';
 import { httpConcurrency, mapConcurrent } from '../utils/concurrency.ts';
 import { isEnabled as isTelemetryEnabled } from '../utils/telemetry.ts';
 import { getAuditPolicy, setAuditPolicy, type AuditPolicy } from './audit-policy.ts';
@@ -82,6 +82,7 @@ export interface JsonSecurityInfo {
 
 export interface ConfirmFlaggedOptions {
   prompt: boolean;
+  explicitYes?: boolean;
   message: (skillName: string) => string;
   onDecline?: (skillName: string) => void;
 }
@@ -101,7 +102,7 @@ function encodeSourcePath(source: string): string {
   return source.split('/').map(encodeURIComponent).join('/');
 }
 
-function sourceAuditBaseUrl(source: string): string {
+export function sourceAuditBaseUrl(source: string): string {
   return `https://skills.sh/${encodeSourcePath(source)}`;
 }
 
@@ -129,13 +130,19 @@ export function isAuditEnabled(): boolean {
   return isTelemetryEnabled();
 }
 
+export function isCriticalAudit(audit: PartnerAudit | undefined): boolean {
+  if (!audit) return false;
+  return audit.risk === 'critical' || audit.riskLevel?.toLowerCase() === 'critical';
+}
+
 export function isFlaggedAudit(audit: PartnerAudit | undefined): audit is PartnerAudit {
   if (!audit) return false;
   return (
     audit.status === 'warn' ||
     audit.status === 'fail' ||
     (audit.alerts ?? 0) > 0 ||
-    FLAGGED_RISKS.has(audit.risk)
+    FLAGGED_RISKS.has(audit.risk) ||
+    isCriticalAudit(audit)
   );
 }
 
@@ -153,6 +160,16 @@ export function hasFlaggedAudits(data: AuditResponse | null, slugs: readonly str
   );
 }
 
+export function hasCriticalAudits(data: AuditResponse | null, slugs: readonly string[]): boolean {
+  return Boolean(
+    data && slugs.some((slug) => Object.values(data[slug] ?? {}).some(isCriticalAudit))
+  );
+}
+
+export function hasCriticalFindings(findings: readonly Pick<AuditFinding, 'severity'>[]): boolean {
+  return findings.some((finding) => finding.severity.toLowerCase() === 'critical');
+}
+
 export function extractSkillFindings(
   data: SkillAuditData | undefined,
   source: string | null,
@@ -167,7 +184,10 @@ export function extractSkillFindings(
     const alertCount = partnerAudit.alerts ?? 0;
     const status = sanitizeMetadata((partnerAudit.status ?? 'warn').toLowerCase()) || 'warn';
     const severity =
-      sanitizeMetadata((partnerAudit.riskLevel ?? partnerAudit.risk).toLowerCase()) || 'unknown';
+      partnerAudit.risk === 'critical'
+        ? 'critical'
+        : sanitizeMetadata((partnerAudit.riskLevel ?? partnerAudit.risk).toLowerCase()) ||
+          'unknown';
     const upperStatus = status.toUpperCase();
     const upperSeverity = severity.toUpperCase();
 
@@ -218,11 +238,7 @@ async function fetchJsonWithTimeout<T>(url: string, timeoutMs: number): Promise<
   }
 }
 
-/**
- * Fetch security audit results for skills from the audit API.
- * Enriches flagged skills with provider details; returns null on error or
- * timeout so security checks remain advisory and fail-open.
- */
+/** Fetch advisory security audits from skills.sh; fails open (`null`) on error or timeout. */
 export async function fetchAuditData(
   source: string,
   skillSlugs: string[],
@@ -273,11 +289,7 @@ export async function fetchAuditData(
   return auditData;
 }
 
-/**
- * Find security audit findings for every flagged skill in `sources`.
- * Audits are only requested for repos GitHub confirms are public, once per
- * repo, and a failed request is skipped.
- */
+/** Collect flagged audits once per confirmed-public GitHub repo; skips failed requests. */
 export async function findFlaggedAudits(
   sources: Array<{ parsed: ParsedSource; skills: Skill[] }>
 ): Promise<Map<Skill, FlaggedSkillAudit>> {
@@ -294,7 +306,9 @@ export async function findFlaggedAudits(
   const found = await mapConcurrent(
     [...byRepo],
     async ([repo, { parsed, skills }]) => {
-      if ((await lookupGitHubRepo(parsed))?.private !== false) return [];
+      const isPrivate = (await lookupGitHubRepo(parsed))?.private;
+      if (isPrivate === null) warn(diagnostics.SKILLS_AUDIT_SKIPPED({ source: repo }));
+      if (isPrivate !== false) return [];
       const audits = await fetchAuditData(repo, skills.map(auditSkillSlug));
       return skills.flatMap((skill): Array<[Skill, FlaggedSkillAudit]> => {
         const slug = auditSkillSlug(skill);
@@ -320,10 +334,10 @@ function formatAuditCell(audit?: PartnerAudit, isSocket = false): string {
   if (isSocket) {
     return (audit.alerts ?? 0) > 0 ? pc.red(formatAlertCount(audit.alerts!)) : pc.green('0 alerts');
   }
-  if (audit.risk === 'critical') return pc.red(pc.bold('Critical Risk'));
-  if (audit.risk === 'high') return pc.red('High Risk');
-  if (audit.risk === 'medium') return pc.yellow('Med Risk');
-  if (audit.risk === 'low') return pc.green('Low Risk');
+  if (audit.risk === 'critical') return pc.red(pc.bold('Critical'));
+  if (audit.risk === 'high') return pc.red('High');
+  if (audit.risk === 'medium') return pc.yellow('Medium');
+  if (audit.risk === 'low') return pc.green('Low');
   return audit.risk === 'safe' ? pc.green('Safe') : pc.dim('--');
 }
 
@@ -331,7 +345,7 @@ function padVisible(text: string, width: number): string {
   return text + ' '.repeat(Math.max(0, width - stripTerminalEscapes(text).length));
 }
 
-function wrapText(text: string, maxWidth = 88): string[] {
+function wrapText(text: string, maxWidth = 80): string[] {
   const lines: string[] = [];
   let currentLine = '';
   for (const word of stripTerminalEscapes(text).replace(/\s+/g, ' ').trim().split(' ')) {
@@ -346,30 +360,60 @@ function wrapText(text: string, maxWidth = 88): string[] {
   return currentLine ? [...lines, currentLine] : lines;
 }
 
+function formatSeverityBadge(finding: Pick<AuditFinding, 'status' | 'severity'>): string {
+  const sev = finding.severity.toLowerCase();
+  const text =
+    sev && sev !== 'unknown'
+      ? `${sev[0]!.toUpperCase()}${sev.slice(1)}`
+      : `${finding.status[0]!.toUpperCase()}${finding.status.slice(1)}`;
+  if (sev === 'critical') return pc.red(pc.bold(text));
+  if (sev === 'high' || finding.status.toLowerCase() === 'fail') return pc.red(text);
+  return pc.yellow(text);
+}
+
 export function formatFlaggedFindings(
-  entries: Array<{ displayName: string; findings: AuditFinding[] }>,
+  entries: Array<{ displayName: string; findings: AuditFinding[]; reviewUrl?: string }>,
   options: { heading?: string } = {}
 ): string[] {
-  const items = entries.flatMap((entry) =>
-    entry.findings.map((finding) => ({ displayName: entry.displayName, finding }))
-  );
-  if (items.length === 0) return [];
+  const flaggedEntries = entries.filter((entry) => entry.findings.length > 0);
+  if (flaggedEntries.length === 0) return [];
 
-  const heading = options.heading ? [pc.yellow(pc.bold(options.heading))] : [];
-  return [
-    ...heading,
-    ...items.flatMap(({ displayName, finding }) => {
-      const categorySuffix =
-        finding.categories.length > 0
-          ? pc.dim(` · ${finding.categories.join(', ').replaceAll('_', ' ')}`)
-          : '';
-      return [
-        `${pc.cyan(sanitizeMetadata(displayName))} ${pc.dim('·')} ${finding.provider} ${pc.dim('·')} ${pc.yellow(finding.label)}${categorySuffix}`,
-        ...wrapText(finding.summary).map((line) => `  ${line}`),
-        ...(finding.reviewUrl ? [`  ${pc.dim('Review:')} ${pc.dim(finding.reviewUrl)}`] : []),
-      ];
-    }),
-  ];
+  const maxLineWidth = 80;
+  const lines: string[] = options.heading ? [pc.yellow(pc.bold(options.heading))] : [];
+
+  for (const [index, entry] of flaggedEntries.entries()) {
+    if (index > 0 || options.heading) lines.push('');
+    lines.push(pc.cyan(sanitizeMetadata(entry.displayName)));
+
+    for (const finding of entry.findings) {
+      const head = `  ${finding.provider} ${pc.dim('·')} ${formatSeverityBadge(finding)}`;
+      const categories = finding.categories.join(', ').replaceAll('_', ' ');
+      if (categories) {
+        const headWidth = stripTerminalEscapes(head).length;
+        if (headWidth + 3 + categories.length <= maxLineWidth) {
+          lines.push(`${head}${pc.dim(` · ${categories}`)}`);
+        } else {
+          lines.push(head);
+          for (const catLine of wrapText(categories, maxLineWidth - 4)) {
+            lines.push(`    ${pc.dim(catLine)}`);
+          }
+        }
+      } else {
+        lines.push(head);
+      }
+
+      for (const line of wrapText(finding.summary, maxLineWidth - 4)) {
+        lines.push(`    ${pc.dim(line)}`);
+      }
+    }
+
+    const url = entry.reviewUrl ?? entry.findings[0]?.reviewUrl;
+    if (url) {
+      lines.push(`  ${pc.dim(url)}`);
+    }
+  }
+
+  return lines;
 }
 
 export function buildSecurityLines(
@@ -388,14 +432,15 @@ export function buildSecurityLines(
     skills.map((skill) => ({
       displayName: skill.displayName,
       findings: extractSkillFindings(data[skill.slug], source, skill.slug),
+      reviewUrl: skillAuditUrl(source, skill.slug),
     })),
     { heading: 'Review before installing:' }
   );
 
   return [
     padVisible('', nameColumnWidth + 2) +
-      padVisible(pc.dim('Gen'), 18) +
-      padVisible(pc.dim('Socket'), 18) +
+      padVisible(pc.dim('Gen'), 11) +
+      padVisible(pc.dim('Socket'), 12) +
       pc.dim('Snyk'),
     ...skills.map((skill, index) => {
       const skillAudit = data[skill.slug];
@@ -406,14 +451,14 @@ export function buildSecurityLines(
           : rawName;
       return (
         padVisible(pc.cyan(label), nameColumnWidth + 2) +
-        padVisible(formatAuditCell(skillAudit?.ath), 18) +
-        padVisible(formatAuditCell(skillAudit?.socket, true), 18) +
+        padVisible(formatAuditCell(skillAudit?.ath), 11) +
+        padVisible(formatAuditCell(skillAudit?.socket, true), 12) +
         formatAuditCell(skillAudit?.snyk)
       );
     }),
-    ...(flaggedLines.length > 0 ? ['', ...flaggedLines] : []),
-    '',
-    `${pc.dim('Details:')} ${pc.dim(sourceAuditBaseUrl(source))}`,
+    ...(flaggedLines.length > 0
+      ? ['', ...flaggedLines]
+      : ['', `${pc.dim('Details:')} ${pc.dim(sourceAuditBaseUrl(source))}`]),
   ];
 }
 
@@ -443,12 +488,26 @@ export function buildJsonSecurity(
   };
 }
 
+function formatCompactFinding(finding: AuditFinding): string[] {
+  const cleanSummary = finding.summary.replace(/^Risk:\s*[A-Za-z]+\s*[·:-]\s*/i, '').trim();
+  const categories = finding.categories.join(', ').replaceAll('_', ' ');
+  const parts = [finding.provider];
+  if (categories) parts.push(pc.dim(categories));
+  if (cleanSummary && cleanSummary.length <= 56 && !categories) {
+    return [`${finding.provider} ${pc.dim('·')} ${pc.dim(cleanSummary)}`];
+  }
+  const head = parts.join(` ${pc.dim('·')} `);
+  return cleanSummary
+    ? [head, ...wrapText(cleanSummary, 76).map((line) => `  ${pc.dim(line)}`)]
+    : [head];
+}
+
 export function reportFlaggedAudit(flaggedAudit: FlaggedSkillAudit): void {
   warn(flaggedAudit.diagnostic);
-  const lines = formatFlaggedFindings([
-    { displayName: auditSkillDisplayName(flaggedAudit.skill), findings: flaggedAudit.findings },
-  ]);
-  if (lines.length > 0) console.warn(lines.join('\n'));
+  const lines = flaggedAudit.findings.flatMap(formatCompactFinding);
+  if (lines.length === 0) return;
+  if (isInClackFlow()) clackWarnDetail(lines.join('\n'));
+  else console.warn(lines.join('\n'));
 }
 
 export async function confirmFlaggedSkill(
@@ -456,15 +515,26 @@ export async function confirmFlaggedSkill(
   options: ConfirmFlaggedOptions
 ): Promise<boolean> {
   if (!flaggedAudit) return true;
-  reportFlaggedAudit(flaggedAudit);
-  if (!options.prompt) return true;
-
   const skillName = sanitizeMetadata(auditSkillDisplayName(flaggedAudit.skill));
-  const confirmed = await p.confirm({
-    message: options.message(skillName),
-    initialValue: false,
-  });
-  if (confirmed === true) return true;
-  options.onDecline?.(skillName);
-  return false;
+
+  if (options.prompt) {
+    withClackWarnings(() => reportFlaggedAudit(flaggedAudit));
+    const confirmed = await p.confirm({
+      message: options.message(skillName),
+      initialValue: false,
+    });
+    if (confirmed === true) return true;
+    options.onDecline?.(skillName);
+    return false;
+  }
+
+  reportFlaggedAudit(flaggedAudit);
+  if (!options.explicitYes && hasCriticalFindings(flaggedAudit.findings)) {
+    throw diagnostics.SKILLS_AUDIT_BLOCKED({
+      skills: [skillName],
+      url: flaggedAudit.url,
+    });
+  }
+
+  return true;
 }

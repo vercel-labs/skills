@@ -6,16 +6,20 @@ import type {
   AgentsConfig,
   AuditConfig,
   ConfigValueSource,
+  GitConfig,
   LoadConfigOptions,
   LoadConfigResult,
   SkillsConfig,
+  WellKnownConfig,
 } from '../api/types.ts';
 import { diagnostics, warn } from '../diagnostics.ts';
 import { stripTerminalEscapes } from '../skills/sanitize.ts';
 import { discoverConfigFile, getGlobalConfigPath, getLocalConfigPath } from './paths.ts';
 import {
   DEFAULT_CONFIG_VALUES,
+  GIT_SUBKEYS,
   normalizeAuditFields,
+  requiresVerifiedCommit,
   validateRawConfig,
   type ConfigLayer,
 } from './schema.ts';
@@ -46,11 +50,7 @@ export interface ParsedConfigFile {
   warnings: Diagnostic<unknown>[];
 }
 
-/**
- * Read, parse, and validate one YAML config file.
- * Throws `SKILLS_CONFIG_PARSE_ERROR` on syntax errors, non-mapping roots,
- * oversized files, YAML alias bombs, or local symlinks escaping `cwd`.
- */
+/** Read and validate one YAML config file (guards size, alias bombs, and escaping local symlinks). */
 export async function readConfigFile(
   filePath: string,
   layer: ConfigLayer,
@@ -112,11 +112,21 @@ function freezeAudit(audit: boolean | AuditConfig): boolean | AuditConfig {
   });
 }
 
+function freezeGit(git: GitConfig): GitConfig {
+  return Object.freeze({ ...git });
+}
+
 function freezeAgents(agents: AgentsConfig): AgentsConfig {
   return Object.freeze({
     ...(agents.include !== undefined && { include: Object.freeze([...agents.include]) }),
     ...(agents.exclude !== undefined && { exclude: Object.freeze([...agents.exclude]) }),
     ...(agents.default !== undefined && { default: Object.freeze([...agents.default]) }),
+  });
+}
+
+function freezeWellKnown(wellKnown: WellKnownConfig): WellKnownConfig {
+  return Object.freeze({
+    ...(wellKnown.maxIndexSize !== undefined && { maxIndexSize: wellKnown.maxIndexSize }),
   });
 }
 
@@ -145,6 +155,11 @@ function mergeLayerInto(
     }
   }
 
+  if (incoming.exclude !== undefined) {
+    target.exclude = [...incoming.exclude];
+    origins.exclude = source;
+  }
+
   if (incoming.audit !== undefined) {
     const prev = normalizeAuditFields(target.audit);
     const next = normalizeAuditFields(incoming.audit);
@@ -159,9 +174,15 @@ function mergeLayerInto(
       origins['audit.exclude'] = source;
       origins.audit = source;
     }
-    // Preserve boolean shorthand when only `enabled` is set and no `exclude` exists
     target.audit =
       merged.exclude === undefined && merged.enabled !== undefined ? merged.enabled : merged;
+  }
+
+  if (incoming.git !== undefined) {
+    target.git = { ...target.git, ...incoming.git };
+    for (const key of GIT_SUBKEYS) {
+      if (incoming.git[key] !== undefined) origins[`git.${key}`] = source;
+    }
   }
 
   if (incoming.agents !== undefined) {
@@ -179,6 +200,15 @@ function mergeLayerInto(
       origins['agents.default'] = source;
     }
     target.agents = merged;
+  }
+
+  if (incoming.wellKnown !== undefined) {
+    const merged: WellKnownConfig = { ...(target.wellKnown ?? {}) };
+    if (incoming.wellKnown.maxIndexSize !== undefined) {
+      merged.maxIndexSize = incoming.wellKnown.maxIndexSize;
+      origins['wellKnown.maxIndexSize'] = source;
+    }
+    target.wellKnown = merged;
   }
 }
 
@@ -204,7 +234,8 @@ function applyCuratedEnvOverrides(
 }
 
 export interface InternalLoadConfigOptions extends LoadConfigOptions {
-  /** Process environment override (primarily for tests). @default process.env */
+  disableFiles?: boolean;
+  /** @default process.env */
   processEnv?: NodeJS.ProcessEnv;
 }
 
@@ -212,11 +243,7 @@ export interface LoadedConfigInternal extends LoadConfigResult {
   readonly warnings: readonly Diagnostic<unknown>[];
 }
 
-/**
- * Load, validate, and merge config layers (`global` -> `local` -> curated `env`).
- * Reports non-fatal diagnostics via `warn()` (which routes to `onWarning` inside
- * `withWarnings()` or prints in the CLI) and also returns them in `warnings`.
- */
+/** Load and merge `global` -> `local` -> env config layers, emitting non-fatal diagnostics via `warn()`. */
 export async function loadConfigLayers(
   options: InternalLoadConfigOptions = {}
 ): Promise<LoadedConfigInternal> {
@@ -242,15 +269,20 @@ export async function loadConfigLayers(
     'audit.exclude': 'default',
     fullDepth: 'default',
     includeInternal: 'default',
+    exclude: 'default',
     duplicates: 'default',
     symlinks: 'default',
+    'git.submodules': 'default',
+    'git.minimumAge': 'default',
+    'git.verifiedOnly': 'default',
     'agents.include': 'default',
     'agents.exclude': 'default',
     'agents.default': 'default',
+    'wellKnown.maxIndexSize': 'default',
   };
   const sources: { local?: string; global?: string; file?: string } = {};
 
-  const disableFiles = useEnv && isTruthyEnv(env.SKILLS_NO_CONFIG);
+  const disableFiles = options.disableFiles || (useEnv && isTruthyEnv(env.SKILLS_NO_CONFIG));
   const explicitPath =
     options.path ?? (useEnv && env.SKILLS_CONFIG?.trim() ? env.SKILLS_CONFIG.trim() : undefined);
 
@@ -301,9 +333,12 @@ export async function loadConfigLayers(
     ...(merged.audit !== undefined && { audit: freezeAudit(merged.audit) }),
     ...(merged.fullDepth !== undefined && { fullDepth: merged.fullDepth }),
     ...(merged.includeInternal !== undefined && { includeInternal: merged.includeInternal }),
+    ...(merged.exclude !== undefined && { exclude: Object.freeze([...merged.exclude]) }),
     ...(merged.duplicates !== undefined && { duplicates: merged.duplicates }),
     ...(merged.symlinks !== undefined && { symlinks: merged.symlinks }),
+    ...(merged.git !== undefined && { git: freezeGit(merged.git) }),
     ...(merged.agents !== undefined && { agents: freezeAgents(merged.agents) }),
+    ...(merged.wellKnown !== undefined && { wellKnown: freezeWellKnown(merged.wellKnown) }),
   });
 
   return Object.freeze({
@@ -314,7 +349,6 @@ export async function loadConfigLayers(
   });
 }
 
-/** Return effective value for a dot-path key with built-in defaults applied. */
 export function getEffectiveConfigValue(config: SkillsConfig, key: string): unknown {
   switch (key) {
     case 'scope':
@@ -344,22 +378,31 @@ export function getEffectiveConfigValue(config: SkillsConfig, key: string): unkn
       return config.fullDepth ?? DEFAULT_CONFIG_VALUES.fullDepth;
     case 'includeInternal':
       return config.includeInternal ?? DEFAULT_CONFIG_VALUES.includeInternal;
+    case 'exclude':
+      return config.exclude ?? DEFAULT_CONFIG_VALUES.exclude;
     case 'duplicates':
       return config.duplicates ?? DEFAULT_CONFIG_VALUES.duplicates;
     case 'symlinks':
       return config.symlinks ?? DEFAULT_CONFIG_VALUES.symlinks;
+    case 'git.minimumAge':
+      return config.git?.minimumAge ?? 0;
+    case 'git.verifiedOnly':
+      return requiresVerifiedCommit(config.git);
+    case 'git.submodules':
+      return config.git?.submodules ?? DEFAULT_CONFIG_VALUES.git.submodules;
     case 'agents.include':
       return config.agents?.include ?? [];
     case 'agents.exclude':
       return config.agents?.exclude ?? [];
     case 'agents.default':
       return config.agents?.default ?? [];
+    case 'wellKnown.maxIndexSize':
+      return config.wellKnown?.maxIndexSize ?? DEFAULT_CONFIG_VALUES.wellKnown.maxIndexSize;
     default:
       return undefined;
   }
 }
 
-/** Return raw (unset -> undefined) value for a dot-path key within a single layer. */
 export function getRawConfigValue(config: SkillsConfig, key: string): unknown {
   switch (key) {
     case 'scope':
@@ -382,16 +425,26 @@ export function getRawConfigValue(config: SkillsConfig, key: string): unknown {
       return config.fullDepth;
     case 'includeInternal':
       return config.includeInternal;
+    case 'exclude':
+      return config.exclude;
     case 'duplicates':
       return config.duplicates;
     case 'symlinks':
       return config.symlinks;
+    case 'git.minimumAge':
+      return config.git?.minimumAge;
+    case 'git.verifiedOnly':
+      return config.git?.verifiedOnly;
+    case 'git.submodules':
+      return config.git?.submodules;
     case 'agents.include':
       return config.agents?.include;
     case 'agents.exclude':
       return config.agents?.exclude;
     case 'agents.default':
       return config.agents?.default;
+    case 'wellKnown.maxIndexSize':
+      return config.wellKnown?.maxIndexSize;
     default:
       return undefined;
   }

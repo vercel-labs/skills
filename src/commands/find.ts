@@ -1,5 +1,6 @@
 import * as readline from 'readline';
 import type { Diagnostic } from 'nostics';
+import type { SkillsConfig } from '../api/types.ts';
 import { runAdd, parseAddOptions } from './add/add.ts';
 import { diagnostics, formatError } from '../diagnostics.ts';
 import { parseCliArgs } from './args.ts';
@@ -11,9 +12,22 @@ import {
   type SearchSkill,
 } from '../sources/search.ts';
 import { track } from '../utils/telemetry.ts';
-import { isRepoPrivate } from '../sources/parser.ts';
+import { isRepoPrivate, parseSource } from '../sources/parser.ts';
 import { isRunningInAgent } from '../agents/detect.ts';
 import { BOLD, CYAN, DIM, RESET, TEXT } from '../ui/color.ts';
+
+function formatInstallArg(skill: SearchSkill): string {
+  const pkg = skill.source || skill.slug;
+  try {
+    const source = parseSource(pkg);
+    if (source.type === 'well-known') {
+      return `${source.url.split('#', 1)[0]}#@${encodeURIComponent(skill.name)}`;
+    }
+  } catch {
+    // A malformed search result should not prevent rendering the remaining rows.
+  }
+  return `${pkg}@${skill.name}`;
+}
 
 function formatInstalls(count: number): string {
   if (!count || count <= 0) return '';
@@ -58,12 +72,24 @@ export function parseFindOptions(args: string[]): ParseFindOptionsResult {
   return { query: positionals.join(' '), options, errors };
 }
 
-export function searchSkillsAPI(query: string, owner?: string): Promise<SearchSkill[]> {
-  return fetchSearchMatches(query, owner).catch(() => []);
+export function searchSkillsAPI(
+  query: string,
+  owner?: string,
+  signal?: AbortSignal
+): Promise<SearchSkill[]> {
+  if (signal?.aborted) return Promise.resolve([]);
+  return fetchSearchMatches(query, owner, signal);
 }
 
-export function searchSkills(query: string, owner?: string) {
-  return searchRankedSkills(query, (term) => searchSkillsAPI(term, owner));
+export function searchSkills(query: string, owner?: string, signal?: AbortSignal) {
+  return searchRankedSkills(query, (term) => searchSkillsAPI(term, owner, signal));
+}
+
+function formatSearchFailure(error: unknown): string {
+  if (diagnostics.SKILLS_SEARCH_FAILED.is(error)) return formatError(error);
+  // Avoid printing response bodies from JSON parse errors or proxy pages.
+  const detail = error instanceof SyntaxError ? 'Invalid search response' : 'Search request failed';
+  return formatError(diagnostics.SKILLS_SEARCH_FAILED({ detail, cause: error }));
 }
 
 const HIDE_CURSOR = '\x1b[?25l';
@@ -72,12 +98,16 @@ const CLEAR_DOWN = '\x1b[J';
 const moveUp = (lines: number) => `\x1b[${lines}A`;
 const moveToColumn = (column: number) => `\x1b[${column}G`;
 
-// Custom fzf-style search prompt using raw readline
 async function runSearchPrompt(initialQuery = '', owner?: string): Promise<SearchSkill | null> {
+  const controller = new AbortController();
+  const { signal } = controller;
   let results: SearchSkill[] = [];
   let selectedIndex = 0;
-  let query = initialQuery;
+  // Keep one Unicode code point per element for editing and search thresholds.
+  const query = [...initialQuery];
   let loading = false;
+  let failure: string | undefined;
+  let queryVersion = 0;
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
   let lastRenderedLines = 0;
 
@@ -88,45 +118,63 @@ async function runSearchPrompt(initialQuery = '', owner?: string): Promise<Searc
   stdout.write(HIDE_CURSOR);
 
   function render(): void {
-    // Move cursor up to overwrite previous render and clear ghost trails
     if (lastRenderedLines > 0) {
       stdout.write(moveUp(lastRenderedLines) + moveToColumn(1));
     }
     stdout.write(CLEAR_DOWN);
 
-    const lines = [`${TEXT}Search skills:${RESET} ${query}${BOLD}_${RESET}`, ''];
+    const lines = [`${TEXT}Search skills:${RESET} ${query.join('')}${BOLD}_${RESET}`, ''];
 
-    // Keep showing existing results while loading new ones
     if (query.length < 2) {
       lines.push(`${DIM}Start typing to search (min 2 chars)${RESET}`);
+    } else if (failure) {
+      lines.push(failure);
     } else if (results.length === 0) {
       lines.push(`${DIM}${loading ? 'Searching…' : 'No skills found'}${RESET}`);
     } else {
-      for (const [index, skill] of results.slice(0, 8).entries()) {
-        const isSelected = index === selectedIndex;
-        const arrow = isSelected ? `${BOLD}>${RESET}` : ' ';
-        const name = `${isSelected ? BOLD : TEXT}${skill.name}${RESET}`;
-        const source = skill.source ? ` ${DIM}${skill.source}${RESET}` : '';
+      const maxRows = 8;
+      const start = Math.max(0, selectedIndex - maxRows + 1);
+      const visible = results.slice(start, start + maxRows);
+      const nameWidth = Math.min(Math.max(...visible.map((s) => s.name.length)), 32);
+      const sourceWidth = Math.min(Math.max(...visible.map((s) => (s.source ?? '').length)), 32);
+      for (const [index, skill] of visible.entries()) {
+        const isSelected = start + index === selectedIndex;
+        const arrow = isSelected ? `${CYAN}❯${RESET}` : ' ';
+        const namePad = ' '.repeat(Math.max(0, nameWidth - skill.name.length));
+        const name = `${isSelected ? BOLD : TEXT}${skill.name}${RESET}${namePad}`;
+        const rawSource = skill.source ?? '';
+        const sourcePad = ' '.repeat(Math.max(0, sourceWidth - rawSource.length));
+        const source = sourceWidth > 0 ? `  ${DIM}${rawSource}${RESET}${sourcePad}` : '';
         const installs = formatInstalls(skill.installs);
-        const installsBadge = installs ? ` ${CYAN}${installs}${RESET}` : '';
+        const installsBadge = installs ? `  ${CYAN}${installs}${RESET}` : '';
         const loadingIndicator = loading && index === 0 ? ` ${DIM}…${RESET}` : '';
         lines.push(`  ${arrow} ${name}${source}${installsBadge}${loadingIndicator}`);
       }
+      const hiddenBefore = start;
+      const hiddenAfter = results.length - (start + visible.length);
+      if (hiddenBefore > 0 || hiddenAfter > 0) {
+        const parts: string[] = [];
+        if (hiddenBefore > 0) parts.push(`↑ ${hiddenBefore} more`);
+        if (hiddenAfter > 0) parts.push(`↓ ${hiddenAfter} more`);
+        lines.push(`    ${DIM}${parts.join('  ')}${RESET}`);
+      }
     }
 
-    lines.push('', `${DIM}up/down navigate | enter select | esc cancel${RESET}`);
+    lines.push('', `${DIM}↑↓ navigate · enter select · esc cancel${RESET}`);
     stdout.write(lines.join('\n') + '\n');
     lastRenderedLines = lines.length;
   }
 
-  function triggerSearch(nextQuery: string): void {
+  function triggerSearch(): void {
+    const version = ++queryVersion;
+    failure = undefined;
     if (debounceTimer) {
       clearTimeout(debounceTimer);
       debounceTimer = null;
     }
     loading = false;
 
-    if (nextQuery.length < 2) {
+    if (query.length < 2) {
       results = [];
       selectedIndex = 0;
       render();
@@ -136,32 +184,37 @@ async function runSearchPrompt(initialQuery = '', owner?: string): Promise<Searc
     loading = true;
     render();
 
-    // Adaptive debounce: shorter queries wait longer while the user is still typing
-    // (2 chars: 250ms, 3 chars: 200ms, 4+ chars: 150ms).
-    const debounceMs = Math.max(150, 350 - nextQuery.length * 50);
+    // Adaptive debounce: 2 chars = 250ms, 3 = 200ms, 4+ = 150ms.
+    const nextQuery = query.join('');
+    const debounceMs = Math.max(150, 350 - query.length * 50);
     debounceTimer = setTimeout(async () => {
+      debounceTimer = null;
       try {
-        results = (await searchSkills(nextQuery, owner)).skills;
+        const response = await searchSkills(nextQuery, owner, signal);
+        if (signal.aborted || version !== queryVersion) return;
+        results = response.skills;
         selectedIndex = 0;
-      } catch {
+      } catch (error) {
+        if (signal.aborted || version !== queryVersion) return;
+        failure = formatSearchFailure(error);
         results = [];
-      } finally {
-        loading = false;
-        debounceTimer = null;
-        render();
       }
+      loading = false;
+      render();
     }, debounceMs);
   }
 
-  if (initialQuery) triggerSearch(initialQuery);
+  if (initialQuery) triggerSearch();
   render();
 
   return new Promise((resolve) => {
     function finish(selected: SearchSkill | null): void {
+      if (debounceTimer) clearTimeout(debounceTimer);
+      controller.abort();
       stdin.removeListener('keypress', handleKeypress);
       if (stdin.isTTY) stdin.setRawMode(false);
       stdout.write(SHOW_CURSOR);
-      // Pause stdin to fully release it for child processes
+      // Pause stdin to release it for child processes.
       stdin.pause();
       resolve(selected);
     }
@@ -173,7 +226,7 @@ async function runSearchPrompt(initialQuery = '', owner?: string): Promise<Searc
         return;
       }
       if (key.name === 'return') {
-        finish(results[selectedIndex] || null);
+        if (!loading) finish(results[selectedIndex] || null);
         return;
       }
       if (key.name === 'up' || (key.ctrl && key.name === 'p')) {
@@ -188,20 +241,19 @@ async function runSearchPrompt(initialQuery = '', owner?: string): Promise<Searc
       }
       if (key.name === 'backspace') {
         if (query.length > 0) {
-          query = query.slice(0, -1);
-          triggerSearch(query);
+          query.pop();
+          triggerSearch();
         }
         return;
       }
       if (
-        key.sequence?.length === 1 &&
+        key.sequence &&
         !key.ctrl &&
         !key.meta &&
-        key.sequence >= ' ' &&
-        key.sequence <= '~'
+        !/[\p{Cc}\p{Cs}\p{Zl}\p{Zp}]/u.test(key.sequence)
       ) {
-        query += key.sequence;
-        triggerSearch(query);
+        query.push(...key.sequence);
+        triggerSearch();
       }
     }
 
@@ -218,7 +270,8 @@ function parseOwnerRepoFromPackage(pkg: string): { owner: string; repo: string }
 
 export async function runFind(
   args: string[],
-  parsed: ParseFindOptionsResult = parseFindOptions(args)
+  parsed: ParseFindOptionsResult = parseFindOptions(args),
+  config?: SkillsConfig
 ): Promise<void> {
   const { query, options, errors } = parsed;
   const { owner } = options;
@@ -230,9 +283,16 @@ export async function runFind(
     return;
   }
 
-  // Non-interactive mode: print results and exit
   if (query) {
-    const { skills: results, exactCount } = await searchSkills(query, owner);
+    let response;
+    try {
+      response = await searchSkills(query, owner);
+    } catch (error) {
+      console.error(formatSearchFailure(error));
+      process.exitCode = 1;
+      return;
+    }
+    const { skills: results, exactCount } = response;
     track({ event: 'find', query, resultCount: String(results.length) });
 
     if (results.length === 0) {
@@ -242,7 +302,7 @@ export async function runFind(
     }
 
     const searchApiBase = getSearchApiBase();
-    console.log(`${DIM}Install with${RESET} npx skills add <owner/repo@skill>\n`);
+    console.log(`${DIM}Install with${RESET} npx skills add <source>\n`);
     for (const [index, skill] of results.entries()) {
       if (index === exactCount) {
         const heading =
@@ -251,17 +311,15 @@ export async function runFind(
             : `Partial matches (some terms of "${query}"):`;
         console.log(`${DIM}${heading}${RESET}\n`);
       }
-      const pkg = skill.source || skill.slug;
       const installs = formatInstalls(skill.installs);
       const badge = installs ? ` ${CYAN}${installs}${RESET}` : '';
       console.log(
-        `${TEXT}${pkg}@${skill.name}${RESET}${badge}\n${DIM}└ ${searchApiBase}/${skill.slug}${RESET}\n`
+        `${TEXT}${formatInstallArg(skill)}${RESET}${badge}\n${DIM}└ ${searchApiBase}/${skill.slug}${RESET}\n`
       );
     }
     return;
   }
 
-  // Skip interactive search when running inside an AI agent or non-TTY
   if (!process.stdin.isTTY || (await isRunningInAgent())) {
     console.log(
       `${DIM}Tip: if running in a coding agent, follow these steps:${RESET}
@@ -285,9 +343,9 @@ ${DIM}Usage: npx skills find <query> [--owner <owner>]${RESET}`
   console.log(`\n${TEXT}Installing ${BOLD}${selected.name}${RESET} from ${DIM}${pkg}${RESET}…\n`);
 
   const { source, options: addOptions } = parseAddOptions([pkg, '--skill', selected.name]);
-  await runAdd(source, addOptions);
+  await runAdd(source, { ...addOptions, config });
 
-  // Only link to <base>/<slug> when the repository is confirmed public (isPrivate === false)
+  // Link to <base>/<slug> only for confirmed-public repos.
   const ownerRepo = parseOwnerRepoFromPackage(pkg);
   const isPublic = ownerRepo && (await isRepoPrivate(ownerRepo.owner, ownerRepo.repo)) === false;
   const searchApiBase = getSearchApiBase();

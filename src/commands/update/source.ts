@@ -1,3 +1,4 @@
+import { stripTerminalEscapes } from '../../skills/sanitize.ts';
 import { isCommitSha } from '../../sources/git.ts';
 import { GITHUB_FULL_NAME, parseSource } from '../../sources/parser.ts';
 
@@ -19,10 +20,6 @@ function isGenericGitOrGitLab(sourceType?: string): boolean {
   return sourceType === 'git' || sourceType === 'gitlab';
 }
 
-/**
- * Derive the skill's folder path from a SKILL.md-terminated skillPath.
- * Returns '' when the skill lives at the repo root.
- */
 function deriveSkillFolder(skillPath: string): string {
   return skillPath
     .replace(/\\/g, '/')
@@ -31,19 +28,13 @@ function deriveSkillFolder(skillPath: string): string {
     .replace(/\/$/, '');
 }
 
-/**
- * Whether a skill folder can be safely appended to the given source as a
- * subpath. Only true for sources the source-parser can resolve as a
- * GitHub/GitLab tree URL — owner/repo shorthand or an HTTPS URL on those
- * hosts. Full SSH URLs (`git@host:owner/repo.git` or `ssh://...`) and generic Git URLs
- * (anything ending in `.git`, or hosts other than github.com/gitlab.com)
- * cannot have a subpath appended without producing an unclonable URL.
- */
-function supportsAppendedSubpath(source: string): boolean {
+/** Only append folders that the parser can distinguish from the repository and ref. */
+function supportsAppendedSubpath(source: string, skillPath: string): boolean {
+  if (skillPath.includes('#')) return false; // A literal # would start a Git ref fragment.
   if (/^(?:git@|ssh:\/\/)/.test(source) || source.endsWith('.git')) return false;
   if (/^https?:\/\//.test(source)) {
-    const hostname = URL.parse(source)?.hostname;
-    return hostname === 'github.com' || hostname === 'gitlab.com';
+    // GitLab interprets extra path segments as nested groups.
+    return URL.parse(source)?.hostname === 'github.com';
   }
   return true;
 }
@@ -73,7 +64,6 @@ function normalizeGitHubSource(source: string, allowShorthand = true): string | 
   return GITHUB_FULL_NAME.test(repoName) ? repoName.toLowerCase() : undefined;
 }
 
-/** Match a source without replacing the repository URL or ref in the lock. */
 export function matchesUpdateSource(
   entry: Partial<UpdateSourceEntry> & { sourceBaseUrl?: string },
   source?: string
@@ -81,8 +71,7 @@ export function matchesUpdateSource(
   if (source === undefined) return true;
   if (source === entry.sourceUrl || source === entry.sourceBaseUrl) return true;
 
-  // Older generic Git and GitLab locks could record an ambiguous owner/repo
-  // in `source`. Match those entries using the original full URL instead.
+  // Match legacy generic Git/GitLab shorthand entries via `sourceUrl`.
   const isAmbiguous = isGenericGitOrGitLab(entry.sourceType) && isBareShorthand(source);
   if (!isAmbiguous && source === entry.source) return true;
 
@@ -106,10 +95,9 @@ export function matchesUpdateSource(
 }
 
 export function formatSourceInput(sourceUrl: string, ref?: string): string {
-  return ref ? `${sourceUrl}#${ref}` : sourceUrl;
+  return ref ? `${sourceUrl}#${encodeURIComponent(ref)}` : sourceUrl;
 }
 
-/** Compare the two checked revisions, even if the upstream branch has since moved. */
 export function buildGitHubCompareUrl(
   cloneSource: string,
   installed?: string,
@@ -130,9 +118,7 @@ export function buildGitHubCompareUrl(
 
 function getLocalSource(entry: LocalUpdateSourceEntry): string | null {
   if (entry.sourceUrl) return entry.sourceUrl;
-  // Older project locks normalized both generic Git and GitLab sources to an
-  // owner/repo shorthand. Without the original URL, treating either one as a
-  // source would incorrectly redirect the operation to GitHub.
+  // Reject legacy generic Git/GitLab shorthand without `sourceUrl` so it cannot redirect to GitHub.
   if (isGenericGitOrGitLab(entry.sourceType) && isBareShorthand(entry.source)) {
     return null;
   }
@@ -152,14 +138,13 @@ function formatSourceWithPath(
   ref?: string
 ): string | null {
   if (!source) return null;
-  if (!skillPath || !supportsAppendedSubpath(source)) {
+  if (!skillPath || !supportsAppendedSubpath(source, skillPath)) {
     return formatSourceInput(source, ref);
   }
   const folder = deriveSkillFolder(skillPath);
   return formatSourceInput(folder ? `${source}/${folder}` : source, ref);
 }
 
-/** Build a cloneable repository URL for project update source checks. */
 export function buildLocalCloneSource(entry: LocalUpdateSourceEntry): string | null {
   const source = getLocalSource(entry);
   if (!source) return null;
@@ -172,35 +157,95 @@ export function buildLocalCloneSource(entry: LocalUpdateSourceEntry): string | n
 export function shouldUseFullDepthForUpdate(entry: LocalUpdateSourceEntry): boolean {
   if (!entry.skillPath) return false;
   const source = getSourceForEntry(entry);
-  return source !== null && !supportsAppendedSubpath(source);
+  return source !== null && !supportsAppendedSubpath(source, entry.skillPath);
 }
 
-/**
- * The locked skill folder to discover from when the install source cannot
- * carry it (generic Git and SSH URLs). The whole repository is cloned, so the
- * folder is applied after cloning instead, and a same-name mirror elsewhere in
- * the repository is never picked up.
- */
+/** Locked skill folder applied post-clone when the source cannot embed the subpath. */
 export function lockedSubpathForUpdate(entry: LocalUpdateSourceEntry): string | undefined {
   if (!entry.skillPath || !shouldUseFullDepthForUpdate(entry)) return undefined;
   return deriveSkillFolder(entry.skillPath) || undefined;
 }
 
-/**
- * Build the source argument for `skills add` during update.
- * Uses shorthand form for path-targeted updates to avoid branch/path ambiguity.
- */
 export function buildUpdateInstallSource(entry: UpdateSourceEntry): string | null {
   const source = getSourceForEntry(entry, !entry.skillPath);
   return formatSourceWithPath(source, entry.skillPath, entry.ref);
 }
 
-/**
- * Build the source argument for `skills add` during project-level update.
- * Returns null for legacy generic-Git or GitLab lock entries whose source was
- * normalized to an ambiguous owner/repo shorthand. Those entries lack the
- * original host, so reinterpreting them as GitHub would be unsafe.
- */
+/** Build update source for project locks; returns `null` for ambiguous legacy Git/GitLab shorthand without host. */
 export function buildLocalUpdateSource(entry: LocalUpdateSourceEntry): string | null {
   return formatSourceWithPath(getLocalSource(entry), entry.skillPath, entry.ref);
+}
+
+const SAFE_UNQUOTED = /^[\w./][\w./:@+-]*$/;
+const SAFE_WIN32_QUOTED = /^[\p{L}\p{N}\p{M} ._:/@+#'\\-]+$/u;
+
+/** Quote a value for copy-paste shell hints, or return `null` when it cannot be safely represented. */
+export function shellQuote(value: string, os: NodeJS.Platform = process.platform): string | null {
+  if (/[\t\r\n\u2028\u2029]/.test(value)) return null;
+  const text = stripTerminalEscapes(value);
+  if (!text) return null;
+  if (SAFE_UNQUOTED.test(text)) return text;
+  if (os !== 'win32') return `'${text.replaceAll("'", `'\\''`)}'`;
+  // Windows users may paste hints into cmd.exe or PowerShell; only double-quote values safe in both.
+  return SAFE_WIN32_QUOTED.test(text) && !text.endsWith('\\') ? `"${text}"` : null;
+}
+
+export interface ReinstallSkill {
+  name: string;
+  skillName?: string;
+  installMode?: 'copy';
+}
+
+export interface ReinstallCommands {
+  commands: string[];
+  omitted: ReinstallSkill[];
+}
+
+function quoteReinstallArg(value: string, os: NodeJS.Platform): string | null {
+  const clean = stripTerminalEscapes(value);
+  // Leading `-` would be parsed as a CLI option (e.g. `--no-config`, `--all`), and `*` selects all skills.
+  if (clean.startsWith('-') || clean === '*') return null;
+  return shellQuote(value, os);
+}
+
+export function buildReinstallCommands(
+  source: string,
+  skills: ReinstallSkill[],
+  isGlobal: boolean,
+  os: NodeJS.Platform = process.platform
+): ReinstallCommands {
+  const quotedSource = quoteReinstallArg(source, os);
+  if (!quotedSource) return { commands: [], omitted: [...skills] };
+  // `--rename` accepts a single skill, so each renamed skill gets its own command.
+  const groups = Map.groupBy(skills, (skill) => (skill.skillName ? skill : skill.installMode));
+  const commands: string[] = [];
+  const omitted: ReinstallSkill[] = [];
+  for (const group of groups.values()) {
+    const { name, skillName, installMode } = group[0]!;
+    const quotedRename = skillName ? quoteReinstallArg(name, os) : undefined;
+    if (skillName && !quotedRename) {
+      omitted.push(...group);
+      continue;
+    }
+    const quotedSkills: string[] = [];
+    for (const skill of group) {
+      const quoted = quoteReinstallArg(skill.skillName ?? skill.name, os);
+      if (quoted) quotedSkills.push(quoted);
+      else omitted.push(skill);
+    }
+    if (quotedSkills.length === 0) continue;
+    commands.push(
+      [
+        'npx skills add',
+        quotedSource,
+        '--skill',
+        ...quotedSkills,
+        ...(quotedRename ? ['--rename', quotedRename] : []),
+        ...(installMode === 'copy' ? ['--copy'] : []),
+        ...(isGlobal ? ['-g'] : []),
+        '-y',
+      ].join(' ')
+    );
+  }
+  return { commands, omitted };
 }

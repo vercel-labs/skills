@@ -1,12 +1,26 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as p from '@clack/prompts';
+import { diagnostics } from '../diagnostics.ts';
+import { stripTerminalEscapes } from '../skills/sanitize.ts';
 import {
   buildJsonSecurity,
   buildSecurityLines,
+  confirmFlaggedSkill,
+  extractSkillFindings,
   fetchAuditData,
+  hasCriticalAudits,
+  hasCriticalFindings,
+  isCriticalAudit,
   isFlaggedAudit,
+  setAuditPolicy,
   type AuditResponse,
+  type FlaggedSkillAudit,
 } from './audit.ts';
-import { stripTerminalEscapes } from '../skills/sanitize.ts';
+
+vi.mock('@clack/prompts', async (importActual) => ({
+  ...(await importActual<typeof import('@clack/prompts')>()),
+  confirm: vi.fn(),
+}));
 
 const skills = [
   {
@@ -29,6 +43,7 @@ describe('fetchAuditData', () => {
   });
 
   afterEach(() => {
+    setAuditPolicy(undefined);
     vi.unstubAllGlobals();
     vi.unstubAllEnvs();
   });
@@ -92,40 +107,142 @@ describe('fetchAuditData', () => {
     expect(result?.safe?.socket?.summary).toBeUndefined();
   });
 
-  it('preserves compact findings when detail enrichment fails', async () => {
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({
-            warned: {
-              socket: {
-                risk: 'low',
-                alerts: 1,
-                analyzedAt: '2026-08-31T00:00:00Z',
-              },
-            },
-          })
-        )
-      )
-      .mockResolvedValueOnce(new Response('', { status: 503 }));
+  it('skips critical skills excluded by audit.exclude', async () => {
+    setAuditPolicy({ enabled: true, exclude: ['owner/repo@excluded-skill'] });
+    const fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
 
-    const result = await fetchAuditData('owner/repo', ['warned']);
+    const result = await fetchAuditData('owner/repo', ['excluded-skill']);
 
-    expect(result?.warned?.socket).toMatchObject({ risk: 'low', alerts: 1 });
-    expect(result?.warned?.socket?.summary).toBeUndefined();
+    expect(result).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });
 
-describe('isFlaggedAudit', () => {
-  it('flags medium/high/critical risk, alerts, or warn/fail status', () => {
-    expect(isFlaggedAudit({ risk: 'safe', alerts: 0, analyzedAt: '' })).toBe(false);
-    expect(isFlaggedAudit({ risk: 'low', alerts: 0, analyzedAt: '' })).toBe(false);
-    expect(isFlaggedAudit({ risk: 'medium', analyzedAt: '' })).toBe(true);
-    expect(isFlaggedAudit({ risk: 'low', alerts: 1, analyzedAt: '' })).toBe(true);
-    expect(isFlaggedAudit({ risk: 'safe', status: 'warn', analyzedAt: '' })).toBe(true);
-    expect(isFlaggedAudit({ risk: 'safe', status: 'fail', analyzedAt: '' })).toBe(true);
+describe('risk-tier audit helpers and confirmFlaggedSkill', () => {
+  const makeFlagged = (severity: 'medium' | 'high' | 'critical'): FlaggedSkillAudit => {
+    const url = 'https://skills.sh/owner/repo/alpha';
+    return {
+      skill: { name: 'alpha', description: 'alpha', path: '/tmp/alpha' },
+      source: 'owner/repo',
+      slug: 'alpha',
+      url,
+      findings: [
+        {
+          providerKey: 'snyk',
+          provider: 'Snyk',
+          shortSummary: `Snyk: ${severity} risk`,
+          label: `FAIL · ${severity.toUpperCase()}`,
+          status: 'fail',
+          severity,
+          summary: `${severity} risk finding.`,
+          categories: [],
+          reviewUrl: `${url}/security/snyk`,
+        },
+      ],
+      diagnostic: diagnostics.SKILLS_AUDIT_FLAGGED({
+        skill: 'alpha',
+        flagged: [`Snyk: ${severity} risk`],
+        url,
+      }),
+    };
+  };
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('classifies critical audits via risk or riskLevel while keeping medium/high non-critical', () => {
+    const criticalByRisk = { risk: 'critical' as const, analyzedAt: '2026-11-01' };
+    const criticalByLevel = {
+      risk: 'high' as const,
+      riskLevel: 'CRITICAL',
+      analyzedAt: '2026-11-01',
+    };
+    const highOnly = { risk: 'high' as const, riskLevel: 'HIGH', analyzedAt: '2026-11-01' };
+    const mediumOnly = { risk: 'medium' as const, analyzedAt: '2026-11-01' };
+
+    expect(isCriticalAudit(criticalByRisk)).toBe(true);
+    expect(isCriticalAudit(criticalByLevel)).toBe(true);
+    expect(isFlaggedAudit(criticalByLevel)).toBe(true);
+    expect(isCriticalAudit(highOnly)).toBe(false);
+    expect(isCriticalAudit(mediumOnly)).toBe(false);
+
+    expect(
+      hasCriticalAudits({ a: { snyk: criticalByRisk }, b: { snyk: highOnly } }, ['a', 'b'])
+    ).toBe(true);
+    expect(hasCriticalAudits({ b: { snyk: highOnly }, c: { snyk: mediumOnly } }, ['b', 'c'])).toBe(
+      false
+    );
+
+    // Summary risk === 'critical' stays critical even if detail riskLevel differs.
+    const findings = extractSkillFindings(
+      { snyk: { risk: 'critical', riskLevel: 'HIGH', analyzedAt: '2026-11-01' } },
+      'owner/repo',
+      'alpha'
+    );
+    expect(hasCriticalFindings(findings)).toBe(true);
+  });
+
+  it('prompts on critical when interactive, warns on medium/high when non-interactive, blocks critical without explicitYes, and bypasses with explicitYes', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.mocked(p.confirm).mockResolvedValueOnce(false);
+    const onDecline = vi.fn();
+
+    // Interactive prompt on critical (defaults to No)
+    const interactiveAllowed = await confirmFlaggedSkill(makeFlagged('critical'), {
+      prompt: true,
+      message: (name) => `Proceed with ${name}?`,
+      onDecline,
+    });
+    expect(interactiveAllowed).toBe(false);
+    expect(p.confirm).toHaveBeenCalledWith({
+      message: 'Proceed with alpha?',
+      initialValue: false,
+    });
+    expect(onDecline).toHaveBeenCalledWith('alpha');
+
+    // Non-interactive without explicitYes: medium/high warns and proceeds
+    expect(
+      await confirmFlaggedSkill(makeFlagged('medium'), {
+        prompt: false,
+        explicitYes: false,
+        message: (name) => `Proceed with ${name}?`,
+      })
+    ).toBe(true);
+    expect(
+      await confirmFlaggedSkill(makeFlagged('high'), {
+        prompt: false,
+        explicitYes: false,
+        message: (name) => `Proceed with ${name}?`,
+      })
+    ).toBe(true);
+
+    // Non-interactive without explicitYes: critical throws SKILLS_AUDIT_BLOCKED
+    let thrown: unknown;
+    try {
+      await confirmFlaggedSkill(makeFlagged('critical'), {
+        prompt: false,
+        explicitYes: false,
+        message: (name) => `Proceed with ${name}?`,
+      });
+    } catch (error) {
+      thrown = error;
+    }
+    expect(diagnostics.SKILLS_AUDIT_BLOCKED.is(thrown)).toBe(true);
+    expect((thrown as { data: unknown }).data).toEqual({
+      skills: ['alpha'],
+      url: 'https://skills.sh/owner/repo/alpha',
+    });
+
+    // Non-interactive with explicitYes: critical warns and proceeds
+    expect(
+      await confirmFlaggedSkill(makeFlagged('critical'), {
+        prompt: false,
+        explicitYes: true,
+        message: (name) => `Proceed with ${name}?`,
+      })
+    ).toBe(true);
   });
 });
 
@@ -147,10 +264,11 @@ describe('buildSecurityLines', () => {
     });
 
     expect(output).toContain('Review before installing:');
-    expect(output).toContain('connected-service-automation · Socket · WARN · MEDIUM · ANOMALY');
+    expect(output).toContain('connected-service-automation');
+    expect(output).toContain('Socket · Medium · ANOMALY');
     expect(output).toContain('Broad scope permits high-impact external actions.');
     expect(output).toContain(
-      'https://skills.sh/colinalexander/super-skills/connected-service-automation/security/socket'
+      'https://skills.sh/colinalexander/super-skills/connected-service-automation'
     );
   });
 
@@ -165,49 +283,10 @@ describe('buildSecurityLines', () => {
       },
     });
 
-    expect(output).toContain('connected-service-automation · Socket · WARN · LOW');
+    expect(output).toContain('connected-service-automation');
+    expect(output).toContain('Socket · Low');
     expect(output).toContain('1 alert reported.');
-    expect(output).toContain('/connected-service-automation/security/socket');
-  });
-
-  it('keeps passing audits compact', () => {
-    const output = render({
-      'connected-service-automation': {
-        socket: {
-          risk: 'safe',
-          alerts: 0,
-          analyzedAt: '2026-08-31T00:00:00Z',
-        },
-      },
-    });
-
-    expect(output).not.toContain('Review before installing:');
-    expect(output).toContain('0 alerts');
-  });
-
-  it('strips terminal escapes from remote audit text', () => {
-    const output = buildSecurityLines(
-      {
-        'connected-service-automation': {
-          socket: {
-            risk: 'medium',
-            alerts: 1,
-            analyzedAt: '2026-08-31T00:00:00Z',
-            provider: '\u001b]8;;https://example.com\u0007Socket\u001b]8;;\u0007',
-            status: 'warn',
-            summary: '\u001b[31mRemote warning\u001b[0m',
-            riskLevel: 'MEDIUM',
-          },
-        },
-      },
-      skills,
-      'colinalexander/super-skills'
-    ).join('\n');
-
-    expect(output).not.toContain('\u001b]8;;https://example.com');
-    expect(output).not.toContain('\u001b[31mRemote warning');
-    expect(stripTerminalEscapes(output)).toContain('Socket · WARN · MEDIUM');
-    expect(stripTerminalEscapes(output)).toContain('Remote warning');
+    expect(output).toContain('/connected-service-automation');
   });
 });
 

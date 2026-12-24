@@ -1,10 +1,17 @@
 import { agents as agentConfigs } from '../agents/definitions.ts';
 import type { AgentType } from '../types.ts';
 import { diagnostics } from '../diagnostics.ts';
+import {
+  DEFAULT_MAX_INDEX_BYTES,
+  WELLKNOWN_MAX_INDEX_EXPECTED,
+  parseWellKnownMaxIndexBytes,
+} from '../sources/wellknown.ts';
 import type {
   AgentsConfig,
   AuditConfig,
+  WellKnownConfig,
   BaseOptions,
+  GitConfig,
   GitignoreMode,
   InstallMode,
   Scope,
@@ -21,8 +28,11 @@ export interface ResolvedConfig {
   audit: { enabled: boolean; exclude: readonly string[] };
   fullDepth: boolean;
   includeInternal: boolean;
+  exclude: readonly string[];
+  wellKnown: { maxIndexSize: number };
   duplicates: 'first' | 'error';
   symlinks: 'follow' | 'reject';
+  git: GitConfig & { submodules: 'same-host' | 'all' };
   telemetry: boolean;
   agents: AgentsConfig;
 }
@@ -73,15 +83,109 @@ function normalizeAuditOption(value: boolean | AuditConfig | undefined): {
   };
 }
 
-/**
- * Merge settings for one call. Precedence per key: the call's options, then
- * `options.config`, then defaults. Config files are never loaded implicitly;
- * callers can load them with `loadConfig()` and pass `options.config`.
- */
+function normalizeExcludeList(value: readonly string[] | undefined): readonly string[] {
+  if (value === undefined) return [];
+  if (
+    !Array.isArray(value) ||
+    value.some((item) => typeof item !== 'string' || item.trim() === '')
+  ) {
+    throw diagnostics.SKILLS_INVALID_OPTION_VALUE({
+      option: 'exclude',
+      expected: 'an array of non-empty strings',
+    });
+  }
+  return value.map((item) => item.trim());
+}
+
+function validateGitOption(value: GitConfig | undefined): GitConfig | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw diagnostics.SKILLS_INVALID_OPTION_VALUE({
+      option: 'git',
+      expected: "an object { submodules?: 'same-host' | 'all' }",
+    });
+  }
+  if (
+    value.submodules !== undefined &&
+    value.submodules !== 'same-host' &&
+    value.submodules !== 'all'
+  ) {
+    throw diagnostics.SKILLS_INVALID_OPTION_VALUE({
+      option: 'git.submodules',
+      expected: "'same-host' or 'all'",
+    });
+  }
+  if (
+    value.minimumAge !== undefined &&
+    (!Number.isSafeInteger(value.minimumAge) || value.minimumAge < 0)
+  ) {
+    throw diagnostics.SKILLS_INVALID_OPTION_VALUE({
+      option: 'git.minimumAge',
+      expected: 'a non-negative integer in minutes',
+    });
+  }
+  if (value.verifiedOnly !== undefined && typeof value.verifiedOnly !== 'boolean') {
+    throw diagnostics.SKILLS_INVALID_OPTION_VALUE({
+      option: 'git.verifiedOnly',
+      expected: 'true or false',
+    });
+  }
+  return value;
+}
+
+function normalizeGitOption(
+  optionGit: GitConfig | undefined,
+  configGit: GitConfig | undefined
+): ResolvedConfig['git'] {
+  const validConfig = validateGitOption(configGit);
+  const validOption = validateGitOption(optionGit);
+  return {
+    minimumAge: validOption?.minimumAge ?? validConfig?.minimumAge,
+    verifiedOnly: validOption?.verifiedOnly ?? validConfig?.verifiedOnly,
+    submodules: validOption?.submodules ?? validConfig?.submodules ?? 'same-host',
+  };
+}
+
+function assertPlainWellKnown(value: unknown): WellKnownConfig | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw diagnostics.SKILLS_INVALID_OPTION_VALUE({
+      option: 'wellKnown',
+      expected: 'an object ({ maxIndexSize?: string | number })',
+    });
+  }
+  return value as WellKnownConfig;
+}
+
+function normalizeWellKnownOption(
+  optionValue: WellKnownConfig | undefined,
+  configValue: WellKnownConfig | undefined
+): { maxIndexSize: number } {
+  const fromOption = assertPlainWellKnown(optionValue);
+  const fromConfig = assertPlainWellKnown(configValue);
+  const rawMax =
+    fromOption?.maxIndexSize !== undefined ? fromOption.maxIndexSize : fromConfig?.maxIndexSize;
+  if (rawMax === undefined) {
+    return { maxIndexSize: DEFAULT_MAX_INDEX_BYTES };
+  }
+  const bytes = parseWellKnownMaxIndexBytes(rawMax);
+  if (bytes === null) {
+    throw diagnostics.SKILLS_INVALID_OPTION_VALUE({
+      option: 'wellKnown.maxIndexSize',
+      expected: WELLKNOWN_MAX_INDEX_EXPECTED,
+    });
+  }
+  return { maxIndexSize: bytes };
+}
+
+/** Merge per-call options > `options.config` > defaults (`exclude` unions both). Never reads config files on disk. */
 export function resolveConfig(options: BaseOptions & Overrides = {}): ResolvedConfig {
   const config = options.config ?? {};
   const pick = <K extends keyof Overrides>(key: K): Overrides[K] =>
     options[key] !== undefined ? options[key] : config[key];
+
+  const configExclude = normalizeExcludeList(config.exclude);
+  const optionExclude = normalizeExcludeList(options.exclude);
 
   const resolved: ResolvedConfig = {
     cwd: options.cwd ?? process.cwd(),
@@ -92,8 +196,11 @@ export function resolveConfig(options: BaseOptions & Overrides = {}): ResolvedCo
     audit: normalizeAuditOption(pick('audit')),
     fullDepth: pick('fullDepth') ?? false,
     includeInternal: pick('includeInternal') ?? false,
+    exclude: [...new Set([...configExclude, ...optionExclude])],
+    wellKnown: normalizeWellKnownOption(options.wellKnown, config.wellKnown),
     duplicates: pick('duplicates') ?? 'first',
     symlinks: pick('symlinks') ?? 'follow',
+    git: normalizeGitOption(options.git, config.git),
     telemetry: pick('telemetry') ?? true,
     agents: config.agents ?? {},
   };
@@ -132,7 +239,7 @@ function isKnownAgent(id: string): id is AgentType {
   return Object.hasOwn(agentConfigs, id);
 }
 
-/** Throw UNKNOWN_AGENT for any id that is not a supported agent. */
+/** Throw `SKILLS_INVALID_AGENTS` for any unsupported agent id. */
 export function assertKnownAgents(
   ids: readonly string[] | undefined
 ): asserts ids is readonly AgentType[] | undefined {
@@ -142,7 +249,6 @@ export function assertKnownAgents(
   }
 }
 
-/** Whether `config.agents` allows targeting `agent`. */
 export function isAgentAllowed(agent: string, config: AgentsConfig): boolean {
   if (config.include && !config.include.includes(agent)) return false;
   return !config.exclude?.includes(agent);

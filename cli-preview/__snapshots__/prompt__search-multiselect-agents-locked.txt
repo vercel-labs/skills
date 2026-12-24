@@ -1,0 +1,9 @@
+◆  Which agents do you want to install to?
+│  ● Universal (.agents/skills) · Codex, Cursor +5 more
+│  Search: cl 
+│
+│ ❯ ● Claude Code  .claude/skills
+│   ○ Cline        .cline/skills
+│
+│  7 universal + 1 selected
+└  ↑↓ move · space toggle · ctrl+a all · enter confirm

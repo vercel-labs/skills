@@ -1,0 +1,9 @@
+│
+◇  Installation Summary
+│    .agents/skills
+│      vercel-react-best-practices  Vercel Web
+│      web-design-guidelines        Vercel Web
+│      release-notes
+│
+│    universal: Codex, Cursor, Windsurf
+│    symlink: Claude Code

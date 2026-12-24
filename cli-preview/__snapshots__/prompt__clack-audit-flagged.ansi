@@ -1,0 +1,10 @@
+[32m◇[0m  Downloaded 2 sources
+[90m│[0m
+[33m▲[0m  [1;31m[SKILLS_AUDIT_FLAGGED][0m Security audits on skills.sh flag agent-browser: Snyk: medium risk
+[90m│[0m  [2m╰▶[0m [2mfix:[0m Review the findings before an agent uses it: https://skills.sh/vercel-labs/agent-browser/agent-browser
+[90m│[0m
+[90m│[0m  Snyk [2m·[0m [2m2 issues[0m
+[90m│[0m
+[36m◆[0m  Install the update for agent-browser anyway?
+[36m│[0m  [2m○[0m [2mYes[0m [2m/[0m [32m●[0m No
+[36m└[0m

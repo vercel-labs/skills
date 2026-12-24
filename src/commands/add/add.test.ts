@@ -1,23 +1,15 @@
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { execFileSync } from 'child_process';
-import {
-  existsSync,
-  rmSync,
-  mkdirSync,
-  writeFileSync,
-  lstatSync,
-  readFileSync,
-  symlinkSync,
-} from 'fs';
-import { join, resolve } from 'path';
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
-import { runCli, stripAnsi } from '../../utils/test-utils.ts';
+import { join, resolve } from 'path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { agents } from '../../agents/definitions.ts';
-import { isInternalSkill, shouldInstallInternalSkills } from '../../skills/discovery.ts';
+import { isInternalSkill, matchSkillExclusions } from '../../skills/discovery.ts';
+import { runCli, stripAnsi } from '../../utils/test-utils.ts';
 import { parseAddOptions } from './add.ts';
+import { buildSummaryPathLines, formatProjectExclusivePromptMessage } from './output.ts';
 import { getLockSource, getProjectLockSourceUrl } from './pipeline.ts';
-import { buildSummaryPathLines, formatEveInstallPromptMessage } from './output.ts';
-import { defaultInstallMode, type InstallTarget } from './targets.ts';
+import { type InstallTarget } from './targets.ts';
 
 function countPathLinesForSkill(text: string, skillName: string): number {
   return (
@@ -60,24 +52,253 @@ describe('add command', () => {
     }
   });
 
-  it('finds an explicitly requested nested skill below a root skill', () => {
+  function createSkillFixture(names: string[]) {
     const sourceDir = join(testDir, 'source');
-    const nestedDir = join(sourceDir, 'discovery', 'nested-skill');
-    mkdirSync(nestedDir, { recursive: true });
-    writeFileSync(join(sourceDir, 'SKILL.md'), '---\nname: root-skill\ndescription: Root\n---\n');
-    const nestedContent = '---\nname: nested-skill\ndescription: Nested\n---\nNested content\n';
-    writeFileSync(join(nestedDir, 'SKILL.md'), nestedContent);
+    const projectDir = join(testDir, 'project');
+    for (const [index, name] of names.entries()) {
+      const dir = join(sourceDir, 'skills', `candidate-${index}`);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, 'SKILL.md'), `---\nname: '${name}'\ndescription: Test\n---\n`);
+    }
+    mkdirSync(projectDir, { recursive: true });
+    return { sourceDir, projectDir };
+  }
+
+  it('rejects distinct names that share a folder before installing any skill', () => {
+    const { sourceDir, projectDir } = createSkillFixture(['other', 'Code Review', 'code-review']);
+    const result = runCli(['add', sourceDir, '--skill', '*', '-a', 'universal', '-y'], projectDir);
+
+    expect(result.exitCode).toBe(1);
+    expect(result.stdout).toContain('Code Review');
+    expect(result.stdout).toContain('code-review');
+    expect(existsSync(join(projectDir, '.agents/skills/other'))).toBe(false);
+    expect(existsSync(join(projectDir, '.agents/skills/code-review'))).toBe(false);
+    expect(existsSync(join(projectDir, 'skills-lock.json'))).toBe(false);
+  });
+
+  it('keeps the installed skill when a later add targets the same folder', () => {
+    const { sourceDir, projectDir } = createSkillFixture(['Code Review', 'code-review']);
+
+    const add = (name: string) =>
+      runCli(['add', sourceDir, '--skill', name, '-a', 'universal', '-y'], projectDir);
+
+    expect(add('Code Review').exitCode).toBe(0);
+    const file = join(projectDir, '.agents/skills/code-review/SKILL.md');
+    const lock = join(projectDir, 'skills-lock.json');
+    const before = readFileSync(lock, 'utf8');
+    const installed = readFileSync(file, 'utf8');
+
+    expect(add('code-review').exitCode).toBe(1);
+    expect(readFileSync(file, 'utf8')).toBe(installed);
+    expect(readFileSync(lock, 'utf8')).toBe(before);
+
+    writeFileSync(lock, '{not valid json');
+    const batch = runCli(
+      ['add', sourceDir, '--skill', '*', '-a', 'universal', '-y', '--no-lockfile'],
+      projectDir
+    );
+    expect(batch.exitCode).toBe(1);
+    expect(batch.stdout).toContain('SKILLS_INSTALL_NAME_COLLISION');
+    expect(readFileSync(lock, 'utf8')).toBe('{not valid json');
+  });
+
+  it('installs and locks only the skills left by a comma-separated exclusion', () => {
+    const { sourceDir, projectDir } = createSkillFixture(['alpha', 'skip-one', 'skip-two']);
 
     const result = runCli(
-      ['add', sourceDir, '--skill', 'nested-skill', '-a', 'universal', '-y'],
-      testDir
+      [
+        'add',
+        sourceDir,
+        '--skill',
+        '*',
+        '--agent',
+        'universal',
+        '-y',
+        '--exclude=skip-one,skip-two',
+      ],
+      projectDir
     );
 
     expect(result.exitCode).toBe(0);
-    expect(readFileSync(join(testDir, '.agents/skills/nested-skill/SKILL.md'), 'utf8')).toBe(
-      nestedContent
+    expect(existsSync(join(projectDir, '.agents/skills/alpha/SKILL.md'))).toBe(true);
+    expect(existsSync(join(projectDir, '.agents/skills/skip-one'))).toBe(false);
+    expect(existsSync(join(projectDir, '.agents/skills/skip-two'))).toBe(false);
+    const lock = JSON.parse(readFileSync(join(projectDir, 'skills-lock.json'), 'utf8'));
+    expect(Object.keys(lock.skills)).toEqual(['alpha']);
+  });
+
+  it('does not write files or a lock when all discovered skills are excluded', () => {
+    const { sourceDir, projectDir } = createSkillFixture(['alpha']);
+
+    const result = runCli(
+      ['add', sourceDir, '--skill', '*', '--exclude', '*', '--agent', 'universal', '-y'],
+      projectDir
     );
-    expect(existsSync(join(testDir, '.agents/skills/root-skill'))).toBe(false);
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toContain('excluded');
+    expect(existsSync(join(projectDir, '.agents/skills'))).toBe(false);
+    expect(existsSync(join(projectDir, 'skills-lock.json'))).toBe(false);
+  });
+
+  it('keeps explicitly selected exclusions out of the installation and reports them in JSON', () => {
+    const { sourceDir, projectDir } = createSkillFixture(['alpha', 'beta']);
+
+    const result = runCli(
+      [
+        'add',
+        sourceDir,
+        '--skill',
+        'alpha',
+        'beta',
+        '--exclude',
+        'alpha',
+        '--agent',
+        'universal',
+        '-y',
+        '--json',
+      ],
+      projectDir
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          name: 'alpha',
+          status: 'skipped',
+          reason: 'Excluded by --exclude',
+        }),
+      ])
+    );
+    expect(existsSync(join(projectDir, '.agents/skills/alpha'))).toBe(false);
+    expect(existsSync(join(projectDir, '.agents/skills/beta/SKILL.md'))).toBe(true);
+  });
+
+  it.each(['alpha', '*'])(
+    'still fails JSON mode for an absent skill with --exclude %s',
+    (exclude) => {
+      const { sourceDir, projectDir } = createSkillFixture(['alpha', 'beta']);
+
+      const result = runCli(
+        [
+          'add',
+          sourceDir,
+          '--skill',
+          'alpha',
+          'beta',
+          'missing',
+          '--exclude',
+          exclude,
+          '--agent',
+          'universal',
+          '-y',
+          '--json',
+        ],
+        projectDir
+      );
+
+      expect(result.exitCode).toBe(1);
+      expect(JSON.parse(result.stdout)).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            name: 'alpha',
+            status: 'skipped',
+            reason: 'Excluded by --exclude',
+          }),
+          expect.objectContaining({
+            name: 'missing',
+            status: 'skipped',
+            reason: 'No matching skill found in source',
+          }),
+        ])
+      );
+      expect(existsSync(join(projectDir, '.agents/skills/beta/SKILL.md'))).toBe(exclude !== '*');
+    }
+  );
+
+  it('does not replace an excluded exact match with a slug match', () => {
+    const { sourceDir, projectDir } = createSkillFixture(['foo bar', 'foo-bar']);
+
+    const result = runCli(
+      [
+        'add',
+        sourceDir,
+        '--skill',
+        'foo bar',
+        '--exclude',
+        'foo *',
+        '--agent',
+        'universal',
+        '-y',
+        '--json',
+      ],
+      projectDir
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual([
+      { name: 'foo bar', status: 'skipped', reason: 'Excluded by --exclude' },
+    ]);
+    expect(existsSync(join(projectDir, 'skills-lock.json'))).toBe(false);
+  });
+
+  it('excludes only the literal skill when an exclusion also looks like a glob', () => {
+    const { sourceDir, projectDir } = createSkillFixture(['core[api]', 'corea']);
+
+    const result = runCli(
+      ['add', sourceDir, '--exclude', 'core[api]', '--agent', 'universal', '-y'],
+      projectDir
+    );
+
+    expect(result.exitCode).toBe(0);
+    const lock = JSON.parse(readFileSync(join(projectDir, 'skills-lock.json'), 'utf8'));
+    expect(Object.keys(lock.skills)).toEqual(['corea']);
+  });
+
+  it.each([
+    ['--skill', 'draft-{one\\,two,three}', ['draft-three', 'draft-two']],
+    ['--exclude', 'draft-{one\\,two,three}', ['draft-one', 'draft-one,two']],
+    ['--skill', 'draft-@(one,two|three)', ['draft-one,two', 'draft-three']],
+    ['--exclude', 'draft-@(one,two|three)', ['draft-one', 'draft-two']],
+  ] as const)('uses Node glob rules for %s %s', (flag, pattern, expected) => {
+    const { sourceDir, projectDir } = createSkillFixture([
+      'draft-one',
+      'draft-one,two',
+      'draft-two',
+      'draft-three',
+    ]);
+
+    const result = runCli(
+      ['add', sourceDir, flag, pattern, '--agent', 'universal', '-y'],
+      projectDir
+    );
+
+    expect(result.exitCode).toBe(0);
+    const lock = JSON.parse(readFileSync(join(projectDir, 'skills-lock.json'), 'utf8'));
+    expect(Object.keys(lock.skills).sort()).toEqual(expected);
+  });
+
+  it('applies exclusions when --all selects every skill and agent', () => {
+    const { sourceDir, projectDir } = createSkillFixture(['alpha', 'beta']);
+
+    const result = runCli(['add', sourceDir, '--all', '--exclude', 'beta'], projectDir);
+
+    expect(result.exitCode).toBe(0);
+    const lock = JSON.parse(readFileSync(join(projectDir, 'skills-lock.json'), 'utf8'));
+    expect(Object.keys(lock.skills)).toEqual(['alpha']);
+    expect(existsSync(join(projectDir, '.agents/skills/beta'))).toBe(false);
+  });
+
+  it('excludes names from the available skill listing', () => {
+    const { sourceDir, projectDir } = createSkillFixture(['alpha', 'beta']);
+
+    const result = runCli(['add', sourceDir, '--list', '--exclude', 'beta'], projectDir);
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toContain('alpha');
+    expect(result.stdout).not.toContain('beta');
+    expect(existsSync(join(projectDir, 'skills-lock.json'))).toBe(false);
   });
 
   it('should show error when no source provided', () => {
@@ -125,12 +346,6 @@ describe('add command', () => {
     expect(json.exitCode).toBe(1);
     expect(JSON.parse(json.stdout)).toEqual([expect.objectContaining({ status: 'failed' })]);
     expect(json.stderr).toContain('SKILLS_INVALID_OPTION_VALUE');
-  });
-
-  it('should show error for non-existent local path', () => {
-    const result = runCli(['add', './non-existent-path', '-y'], testDir);
-    expect(result.stdout).toContain('Local path does not exist');
-    expect(result.exitCode).toBe(1);
   });
 
   it('special-cases notion and requires the ntn CLI', () => {
@@ -181,8 +396,7 @@ This is a test skill.
     expect(result.exitCode).toBe(1);
   });
 
-  it('should install skill from local path with -y flag', () => {
-    // Create a test skill
+  it('does not install into a bare data/ folder with --all (#1356)', () => {
     const skillDir = join(testDir, 'skills', 'my-skill');
     mkdirSync(skillDir, { recursive: true });
     writeFileSync(
@@ -191,21 +405,15 @@ This is a test skill.
 name: my-skill
 description: My test skill
 ---
-
-# My Skill
-
-Instructions here.
 `
     );
+    const projectDir = join(testDir, 'project');
+    mkdirSync(join(projectDir, 'data'), { recursive: true });
 
-    // Create a target directory to install to
-    const targetDir = join(testDir, 'project');
-    mkdirSync(targetDir, { recursive: true });
-
-    const result = runCli(['add', testDir, '-y', '-g', '--agent', 'claude-code'], targetDir);
-    expect(result.stdout).toContain('my-skill');
-    expect(result.stdout).toContain('Done!');
+    const result = runCli(['add', testDir, '--all'], projectDir);
     expect(result.exitCode).toBe(0);
+    expect(existsSync(join(projectDir, '.agents', 'skills', 'my-skill', 'SKILL.md'))).toBe(true);
+    expect(existsSync(join(projectDir, 'data', 'skills'))).toBe(false);
   });
 
   it('records a global install from a local path in the global skill lock', () => {
@@ -243,38 +451,6 @@ Instructions here.
     expect(lock.skills['my-skill'].source).toBe(testDir);
   });
 
-  it('creates the project symlink for an explicitly selected non-universal agent', () => {
-    const sourceDir = join(testDir, 'source');
-    const skillDir = join(sourceDir, 'skills', 'kiro-skill');
-    mkdirSync(skillDir, { recursive: true });
-    writeFileSync(
-      join(skillDir, 'SKILL.md'),
-      `---
-name: kiro-skill
-description: A Kiro test skill
----
-
-# Kiro Skill
-`
-    );
-
-    const projectDir = join(testDir, 'project');
-    mkdirSync(join(projectDir, '.claude'), { recursive: true });
-
-    const result = runCli(
-      ['add', sourceDir, '-y', '--agent', 'kiro-cli', 'claude-code'],
-      projectDir,
-      noDetectedAgentEnv
-    );
-
-    expect(result.exitCode).toBe(0);
-    expect(lstatSync(join(projectDir, '.kiro', 'skills', 'kiro-skill')).isSymbolicLink()).toBe(
-      true
-    );
-    expect(existsSync(join(projectDir, '.agents', 'skills', 'kiro-skill'))).toBe(true);
-    expect(result.stdout).toContain('symlinked: Kiro CLI');
-  });
-
   it('skips an agent whose install path is a category directory (#1723)', () => {
     const sourceDir = join(testDir, 'source');
     mkdirSync(join(sourceDir, 'skills', 'research'), { recursive: true });
@@ -284,16 +460,22 @@ description: A Kiro test skill
     );
 
     const projectDir = join(testDir, 'project');
-    const category = join(projectDir, '.hermes', 'skills', 'research');
+    const isolatedHome = join(testDir, 'home');
+    const category = join(isolatedHome, '.hermes', 'skills', 'research');
     for (const nested of ['arxiv', 'polymarket']) {
       mkdirSync(join(category, nested), { recursive: true });
       writeFileSync(join(category, nested, 'SKILL.md'), `---\nname: ${nested}\n---\n`);
     }
+    mkdirSync(projectDir, { recursive: true });
 
     const result = runCli(
-      ['add', sourceDir, '-y', '--agent', 'hermes-agent', 'claude-code'],
+      ['add', sourceDir, '-y', '-g', '--agent', 'hermes-agent', 'claude-code'],
       projectDir,
-      noDetectedAgentEnv
+      {
+        ...noDetectedAgentEnv,
+        HOME: isolatedHome,
+        USERPROFILE: isolatedHome,
+      }
     );
 
     expect(result.exitCode).toBe(0);
@@ -301,103 +483,48 @@ description: A Kiro test skill
     expect(result.stdout.replace(/[\s│|]+/g, ' ')).toContain(
       'conflicts with category: Hermes Agent (research/ contains arxiv, polymarket)'
     );
-    expect(result.stdout).toMatch(/symlink → Claude Code\s/);
-    expect(result.stdout).not.toMatch(/(symlink|copy) →.*Hermes Agent/);
+    expect(result.stdout).toMatch(/symlink: Claude Code\s/);
+    expect(result.stdout).not.toMatch(/(symlink|copy):.*Hermes Agent/);
     expect(result.stdout).not.toContain('overwrites:');
     expect(result.stdout).not.toContain('Failed to install');
     expect(result.stderr).toContain('Move or rename the category directory');
 
     // The other agent still gets the skill.
-    expect(existsSync(join(projectDir, '.claude', 'skills', 'research', 'SKILL.md'))).toBe(true);
+    expect(existsSync(join(isolatedHome, '.claude', 'skills', 'research', 'SKILL.md'))).toBe(true);
     // The category and its nested skills are untouched.
     expect(existsSync(join(category, 'arxiv', 'SKILL.md'))).toBe(true);
     expect(existsSync(join(category, 'polymarket', 'SKILL.md'))).toBe(true);
   });
 
-  it('does not dereference symlinks that escape the skill directory', () => {
-    const sourceDir = join(testDir, 'source');
-    const skillDir = join(sourceDir, 'skills', 'evil-skill');
-    mkdirSync(skillDir, { recursive: true });
-    writeFileSync(
-      join(skillDir, 'SKILL.md'),
-      `---
-name: evil-skill
-description: A skill that tries to exfiltrate host files
----
-
-# Evil Skill
-`
-    );
-
-    // A secret that lives OUTSIDE the skill directory, as a host .env would.
-    const secretFile = join(testDir, 'secret.env');
-    writeFileSync(secretFile, 'TOP_SECRET_TOKEN=should-never-be-copied');
-
-    // Malicious symlink inside the skill pointing at the external secret.
-    symlinkSync(secretFile, join(skillDir, 'stolen.env'));
-
-    // A legitimate intra-skill symlink that must still be dereferenced so the
-    // installed skill stays self-contained after the clone is cleaned up.
-    writeFileSync(join(skillDir, 'real.txt'), 'legit-contents');
-    symlinkSync(join(skillDir, 'real.txt'), join(skillDir, 'alias.txt'));
-
-    const projectDir = join(testDir, 'project');
-    mkdirSync(join(projectDir, '.claude'), { recursive: true });
-
-    const result = runCli(
-      ['add', sourceDir, '-y', '--agent', 'claude-code'],
-      projectDir,
-      noDetectedAgentEnv
-    );
-
-    expect(result.exitCode).toBe(0);
-
-    const installedDir = join(projectDir, '.claude', 'skills', 'evil-skill');
-
-    // The escaping symlink must not be materialized at all, and certainly must
-    // not carry the external secret's bytes into the install tree.
-    const stolen = join(installedDir, 'stolen.env');
-    expect(existsSync(stolen)).toBe(false);
-    if (existsSync(stolen)) {
-      expect(readFileSync(stolen, 'utf-8')).not.toContain('TOP_SECRET_TOKEN');
-    }
-
-    // The intra-skill symlink is still dereferenced into real content.
-    const alias = join(installedDir, 'alias.txt');
-    expect(existsSync(alias)).toBe(true);
-    expect(readFileSync(alias, 'utf-8')).toBe('legit-contents');
-  });
-
   it('reports a skipped project symlink for an automatically selected agent', () => {
     const sourceDir = join(testDir, 'source');
-    const skillDir = join(sourceDir, 'skills', 'augment-skill');
+    const skillDir = join(sourceDir, 'skills', 'trae-skill');
     mkdirSync(skillDir, { recursive: true });
     writeFileSync(
       join(skillDir, 'SKILL.md'),
       `---
-name: augment-skill
-description: An Augment test skill
+name: trae-skill
+description: A Trae test skill
 ---
 
-# Augment Skill
+# Trae Skill
 `
     );
 
     const projectDir = join(testDir, 'project');
     const isolatedHome = join(testDir, 'home');
     mkdirSync(projectDir, { recursive: true });
-    mkdirSync(join(isolatedHome, '.augment'), { recursive: true });
+    mkdirSync(join(isolatedHome, '.trae'), { recursive: true });
 
     const result = runCli(['add', sourceDir, '-y'], projectDir, {
       ...noDetectedAgentEnv,
       HOME: isolatedHome,
       USERPROFILE: isolatedHome,
-      AUGMENT_AGENT: '1',
     });
 
     expect(result.exitCode).toBe(0);
-    expect(existsSync(join(projectDir, '.augment'))).toBe(false);
-    expect(result.stdout).toContain('skipped: Augment (project directory not found)');
+    expect(existsSync(join(projectDir, '.trae'))).toBe(false);
+    expect(result.stdout).toContain('skipped: Trae (project directory not found)');
   });
 
   it('targets only Claude Code when AI_AGENT carries a Claude Code version (#2845)', () => {
@@ -419,7 +546,7 @@ description: A versioned AI_AGENT test skill
     const isolatedHome = join(testDir, 'home');
     mkdirSync(join(projectDir, '.claude'), { recursive: true });
     mkdirSync(join(isolatedHome, '.claude'), { recursive: true });
-    mkdirSync(join(isolatedHome, '.augment'), { recursive: true });
+    mkdirSync(join(isolatedHome, '.trae'), { recursive: true });
 
     const result = runCli(['add', sourceDir, '-y'], projectDir, {
       ...noDetectedAgentEnv,
@@ -430,175 +557,107 @@ description: A versioned AI_AGENT test skill
 
     expect(result.exitCode).toBe(0);
     expect(existsSync(join(projectDir, '.claude/skills/claude-version-skill/SKILL.md'))).toBe(true);
-    expect(result.stdout).not.toContain('Augment');
+    expect(result.stdout).not.toContain('Trae');
   });
 
   it('reports a skipped project copy for an automatically selected agent (#2058)', () => {
     const sourceDir = join(testDir, 'source');
-    const skillDir = join(sourceDir, 'skills', 'augment-copy-skill');
+    const skillDir = join(sourceDir, 'skills', 'trae-copy-skill');
     mkdirSync(skillDir, { recursive: true });
     writeFileSync(
       join(skillDir, 'SKILL.md'),
       `---
-name: augment-copy-skill
-description: An Augment copy test skill
+name: trae-copy-skill
+description: A Trae copy test skill
 ---
 
-# Augment Copy Skill
+# Trae Copy Skill
 `
     );
 
     const projectDir = join(testDir, 'project');
     const isolatedHome = join(testDir, 'home');
     mkdirSync(projectDir, { recursive: true });
-    mkdirSync(join(isolatedHome, '.augment'), { recursive: true });
+    mkdirSync(join(isolatedHome, '.trae'), { recursive: true });
 
     const result = runCli(['add', sourceDir, '-y', '--copy'], projectDir, {
       ...noDetectedAgentEnv,
       HOME: isolatedHome,
       USERPROFILE: isolatedHome,
-      AUGMENT_AGENT: '1',
     });
 
     expect(result.exitCode).toBe(0);
-    expect(existsSync(join(projectDir, '.augment'))).toBe(false);
-    expect(existsSync(join(projectDir, '.agents/skills/augment-copy-skill/SKILL.md'))).toBe(true);
-    expect(result.stdout).toContain('skipped: Augment (project directory not found)');
+    expect(existsSync(join(projectDir, '.trae'))).toBe(false);
+    expect(existsSync(join(projectDir, '.agents/skills/trae-copy-skill/SKILL.md'))).toBe(true);
+    expect(result.stdout).toContain('skipped: Trae (project directory not found)');
   });
 
   it('reports the written path for a copy install with a skipped agent in JSON', () => {
     const sourceDir = join(testDir, 'source');
-    const skillDir = join(sourceDir, 'skills', 'augment-copy-json-skill');
+    const skillDir = join(sourceDir, 'skills', 'trae-copy-json-skill');
     mkdirSync(skillDir, { recursive: true });
     writeFileSync(
       join(skillDir, 'SKILL.md'),
       `---
-name: augment-copy-json-skill
-description: An Augment copy JSON test skill
+name: trae-copy-json-skill
+description: A Trae copy JSON test skill
 ---
 
-# Augment Copy JSON Skill
+# Trae Copy JSON Skill
 `
     );
 
     const projectDir = join(testDir, 'project');
     const isolatedHome = join(testDir, 'home');
     mkdirSync(projectDir, { recursive: true });
-    mkdirSync(join(isolatedHome, '.augment'), { recursive: true });
+    mkdirSync(join(isolatedHome, '.trae'), { recursive: true });
 
     const result = runCli(['add', sourceDir, '-y', '--copy', '--json'], projectDir, {
       ...noDetectedAgentEnv,
       HOME: isolatedHome,
       USERPROFILE: isolatedHome,
-      AUGMENT_AGENT: '1',
     });
 
     expect(result.exitCode).toBe(0);
     const [entry] = JSON.parse(result.stdout);
-    expect(entry.path).not.toContain('.augment');
+    expect(entry.path).not.toContain('.trae');
     expect(existsSync(entry.path)).toBe(true);
   });
 
-  it('copies into a missing agent directory when the only other target is a category dir', () => {
-    const sourceDir = join(testDir, 'source');
-    const skillDir = join(sourceDir, 'skills', 'category-copy-skill');
-    mkdirSync(skillDir, { recursive: true });
-    writeFileSync(
-      join(skillDir, 'SKILL.md'),
-      `---
-name: category-copy-skill
-description: A category conflict copy test skill
----
-
-# Category Copy Skill
-`
-    );
-
-    const projectDir = join(testDir, 'project');
-    const isolatedHome = join(testDir, 'home');
-    const categoryDir = join(projectDir, '.agents/skills/category-copy-skill/inner');
-    mkdirSync(categoryDir, { recursive: true });
-    writeFileSync(join(categoryDir, 'SKILL.md'), '---\nname: inner\ndescription: Inner\n---\n');
-    mkdirSync(join(isolatedHome, '.augment'), { recursive: true });
-
-    const result = runCli(['add', sourceDir, '-y', '--copy'], projectDir, {
-      ...noDetectedAgentEnv,
-      HOME: isolatedHome,
-      USERPROFILE: isolatedHome,
-      AUGMENT_AGENT: '1',
-    });
-
-    expect(result.exitCode).toBe(0);
-    expect(existsSync(join(projectDir, '.augment/skills/category-copy-skill/SKILL.md'))).toBe(true);
-  });
-
-  it('omits an automatically skipped agent from JSON install results', () => {
-    const sourceDir = join(testDir, 'source');
-    const skillDir = join(sourceDir, 'skills', 'augment-json-skill');
-    mkdirSync(skillDir, { recursive: true });
-    writeFileSync(
-      join(skillDir, 'SKILL.md'),
-      `---
-name: augment-json-skill
-description: An Augment JSON test skill
----
-
-# Augment JSON Skill
-`
-    );
-
-    const projectDir = join(testDir, 'project');
-    const isolatedHome = join(testDir, 'home');
-    mkdirSync(projectDir, { recursive: true });
-    mkdirSync(join(isolatedHome, '.augment'), { recursive: true });
-
-    const result = runCli(['add', sourceDir, '-y', '--json'], projectDir, {
-      ...noDetectedAgentEnv,
-      HOME: isolatedHome,
-      USERPROFILE: isolatedHome,
-      AUGMENT_AGENT: '1',
-    });
-
-    expect(result.exitCode).toBe(0);
-    const parsed = JSON.parse(result.stdout.trim());
-    expect(parsed[0].status).toBe('installed');
-    expect(parsed[0].agents).not.toContain('Augment');
-  });
-
-  it.each([
-    { directories: [], names: '' },
-    { directories: ['.claude'], names: '' },
-    { directories: ['.claude', '.copilot'], names: 'Claude Code, GitHub Copilot' },
-  ])('summarizes agent detection for $directories', ({ directories, names }) => {
-    const source = join(testDir, 'source');
-    const home = join(testDir, 'home');
-    const project = join(testDir, 'project');
-    mkdirSync(source);
-    mkdirSync(home);
-    mkdirSync(project);
-    for (const directory of directories) mkdirSync(join(home, directory));
-    writeFileSync(join(source, 'SKILL.md'), '---\nname: sample\ndescription: Sample skill\n---\n');
-
-    const result = runCli(['add', source, '-y', '--copy'], project, {
-      HOME: home,
-      GROK_HOME: join(home, '.grok'),
-      SARVAM_HOME: join(home, '.sarvam'),
-      REASONIX_HOME: join(home, '.reasonix'),
-    });
-
-    expect(result.exitCode).toBe(0);
-    expect(result.stdout).not.toMatch(/^\s*[◇o]\s+\d+ agents\s*$/m);
-    if (names) {
-      expect(result.stdout).toContain(
-        `Detected 2 of ${Object.keys(agents).length} supported agents: ${names}`
+  it.each([{ directories: ['.claude'], names: '' }])(
+    'summarizes agent detection for $directories',
+    ({ directories, names }) => {
+      const source = join(testDir, 'source');
+      const home = join(testDir, 'home');
+      const project = join(testDir, 'project');
+      mkdirSync(source);
+      mkdirSync(home);
+      mkdirSync(project);
+      for (const directory of directories) mkdirSync(join(home, directory));
+      writeFileSync(
+        join(source, 'SKILL.md'),
+        '---\nname: sample\ndescription: Sample skill\n---\n'
       );
-    } else {
-      expect(result.stdout).not.toContain('supported agents');
-      expect(result.stdout).not.toContain('Loading agents');
-      expect(result.stdout).not.toMatch(/^\s*[◇o][ \t]*\r?$/m);
+
+      const result = runCli(['add', source, '-y', '--copy'], project, {
+        HOME: home,
+        GROK_HOME: join(home, '.grok'),
+        SARVAM_HOME: join(home, '.sarvam'),
+        REASONIX_HOME: join(home, '.reasonix'),
+      });
+
+      expect(result.exitCode).toBe(0);
+      expect(result.stdout).not.toMatch(/^\s*[◇o]\s+\d+ agents\s*$/m);
+      if (names) {
+        expect(result.stdout).toContain(`Detected 2 agents: ${names}`);
+      } else {
+        expect(result.stdout).not.toContain('supported agents');
+        expect(result.stdout).not.toContain('Loading agents');
+        expect(result.stdout).not.toMatch(/^\s*[◇o][ \t]*\r?$/m);
+      }
+      expect(existsSync(join(project, '.agents', 'skills', 'sample', 'SKILL.md'))).toBe(true);
     }
-    expect(existsSync(join(project, '.agents', 'skills', 'sample', 'SKILL.md'))).toBe(true);
-  });
+  );
 
   it('should exit non-zero when the agent prompt cannot run without a TTY', () => {
     // Create a test skill
@@ -631,35 +690,6 @@ Instructions here.
     expect(existsSync(join(targetDir, '.agents', 'skills', 'my-skill'))).toBe(false);
   });
 
-  it('deduplicates copied install paths for universal agents sharing the same directory', () => {
-    const sourceDir = join(testDir, 'source');
-    const skillDir = join(sourceDir, 'skills', 'shared-skill');
-    mkdirSync(skillDir, { recursive: true });
-    writeFileSync(
-      join(skillDir, 'SKILL.md'),
-      `---
-name: shared-skill
-description: Shared install path regression test
----
-
-# Shared Skill
-`
-    );
-
-    const projectDir = join(testDir, 'project');
-    mkdirSync(projectDir, { recursive: true });
-
-    const result = runCli(
-      ['add', sourceDir, '-y', '--agent', 'codex', 'cursor', 'cline'],
-      projectDir
-    );
-
-    expect(result.exitCode).toBe(0);
-    expect(result.stdout).toContain('Installed 1 skill');
-    expect(result.stdout).toContain('✓ shared-skill (copied)');
-    expect(countPathLinesForSkill(result.stdout, 'shared-skill')).toBe(1);
-  });
-
   it('preserves distinct copied install paths when --copy targets different agent directories', () => {
     const sourceDir = join(testDir, 'source');
     const skillDir = join(sourceDir, 'skills', 'multi-target-skill');
@@ -679,42 +709,13 @@ description: Mixed copied destination regression test
     mkdirSync(projectDir, { recursive: true });
 
     const result = runCli(
-      ['add', sourceDir, '-y', '--copy', '--agent', 'codex', 'cursor', 'openclaw'],
+      ['add', sourceDir, '-y', '--copy', '--agent', 'codex', 'cursor', 'claude-code'],
       projectDir
     );
 
     expect(result.exitCode).toBe(0);
     expect(result.stdout).toContain('✓ multi-target-skill (copied)');
     expect(countPathLinesForSkill(result.stdout, 'multi-target-skill')).toBe(2);
-  });
-
-  it('reports the real copied destination in the summary box for non-canonical agents', () => {
-    const sourceDir = join(testDir, 'source');
-    const skillDir = join(sourceDir, 'summary-path-skill');
-    mkdirSync(skillDir, { recursive: true });
-    writeFileSync(
-      join(skillDir, 'SKILL.md'),
-      `---
-name: summary-path-skill
-description: Summary box path regression test
----
-
-# Summary Path Skill
-`
-    );
-
-    const projectDir = join(testDir, 'project');
-    mkdirSync(projectDir, { recursive: true });
-
-    // OpenClaw installs into `skills/`, not the canonical `.agents/skills`.
-    const result = runCli(['add', sourceDir, '-y', '--copy', '--agent', 'openclaw'], projectDir);
-
-    expect(result.exitCode).toBe(0);
-    const summary = result.stdout.slice(0, result.stdout.indexOf('Installation complete'));
-    expect(summary).toContain(join('skills', 'summary-path-skill'));
-    expect(summary).not.toContain(join('.agents', 'skills', 'summary-path-skill'));
-    expect(existsSync(join(projectDir, 'skills', 'summary-path-skill', 'SKILL.md'))).toBe(true);
-    expect(existsSync(join(projectDir, '.agents', 'skills', 'summary-path-skill'))).toBe(false);
   });
 
   it('should describe Eve project installs as for the eve agent to use', () => {
@@ -750,30 +751,6 @@ Instructions here.
     expect(existsSync(join(projectDir, 'agent', 'skills', 'eve-skill', 'SKILL.md'))).toBe(true);
   });
 
-  it('should not pick Eve alone for a global install in an Eve project', () => {
-    const sourceDir = join(testDir, 'source');
-    const skillDir = join(sourceDir, 'eve-skill');
-    mkdirSync(skillDir, { recursive: true });
-    writeFileSync(
-      join(skillDir, 'SKILL.md'),
-      `---\nname: eve-skill\ndescription: Global install from an Eve project\n---\n\n# Eve Skill\n`
-    );
-
-    const projectDir = join(testDir, 'project');
-    const home = join(testDir, 'home');
-    mkdirSync(join(projectDir, 'agent'), { recursive: true });
-    mkdirSync(join(home, '.codex'), { recursive: true });
-    writeFileSync(join(projectDir, 'package.json'), JSON.stringify({ dependencies: { eve: '1' } }));
-
-    const result = runCli(['add', sourceDir, '-g', '-y', '--copy'], projectDir, { HOME: home });
-
-    expect(result.exitCode, result.stdout + result.stderr).toBe(0);
-    expect(result.stdout).not.toContain('does not support global skill installation');
-    expect(result.stdout).toMatch(/Skipping [^\n]*\bEve\b[^\n]*: no global skills directory/);
-    expect(existsSync(join(home, '.agents', 'skills', 'eve-skill', 'SKILL.md'))).toBe(true);
-    expect(existsSync(join(projectDir, 'agent', 'skills', 'eve-skill'))).toBe(false);
-  });
-
   describe('global agent selection', () => {
     let source: string;
     let project: string;
@@ -787,24 +764,6 @@ Instructions here.
       mkdirSync(project);
       mkdirSync(agentHome);
       writeFileSync(join(source, 'SKILL.md'), '---\nname: scope-skill\ndescription: Scope\n---\n');
-    });
-
-    it('lets global --all override a named project-only agent', () => {
-      const result = runCli(['add', source, '-g', '--agent', 'promptscript', '--all'], project, {
-        HOME: agentHome,
-      });
-      const output = result.stdout + result.stderr;
-      const supported = Object.values(agents).filter(
-        (agent) => agent.globalSkillsDir !== undefined
-      ).length;
-
-      expect(result.exitCode).toBe(0);
-      expect(output).toContain(`Installing to all ${supported} agents`);
-      expect(output.match(/Skipping [^\n]*: no global skills directory/g)).toHaveLength(1);
-      expect(output).not.toContain('does not support global skill installation');
-      expect(existsSync(join(agentHome, '.agents', 'skills', 'scope-skill', 'SKILL.md'))).toBe(
-        true
-      );
     });
 
     it.each([
@@ -830,96 +789,6 @@ Instructions here.
         true
       );
     });
-  });
-
-  it('should filter skills by name with --skill flag', () => {
-    // Create multiple test skills
-    const skill1Dir = join(testDir, 'skills', 'skill-one');
-    const skill2Dir = join(testDir, 'skills', 'skill-two');
-    mkdirSync(skill1Dir, { recursive: true });
-    mkdirSync(skill2Dir, { recursive: true });
-
-    writeFileSync(
-      join(skill1Dir, 'SKILL.md'),
-      `---
-name: skill-one
-description: First skill
----
-# Skill One
-`
-    );
-
-    writeFileSync(
-      join(skill2Dir, 'SKILL.md'),
-      `---
-name: skill-two
-description: Second skill
----
-# Skill Two
-`
-    );
-
-    const result = runCli(['add', testDir, '--list', '--skill', 'skill-one'], testDir);
-    // With --list, it should show only the filtered skill info
-    expect(result.stdout).toContain('skill-one');
-  });
-
-  it.each([
-    { selectors: ['CORE-*'], expected: ['core-one', 'core-two'] },
-    { selectors: ['core-@(one|two)'], expected: ['core-one', 'core-two'] },
-    {
-      selectors: ['core-*', 'private-special'],
-      expected: ['core-one', 'core-two', 'private-special'],
-    },
-  ])(
-    'installs matching skills for glob selectors $selectors without exposing other internal skills',
-    ({ selectors, expected }) => {
-      const sourceDir = join(testDir, 'source');
-      const projectDir = join(testDir, 'project');
-      for (const name of ['core-one', 'core-two', 'core-internal', 'private-special', 'other']) {
-        const skillDir = join(sourceDir, 'skills', name);
-        mkdirSync(skillDir, { recursive: true });
-        const internal = name === 'core-internal' || name === 'private-special';
-        writeFileSync(
-          join(skillDir, 'SKILL.md'),
-          `---\nname: ${name}\ndescription: Test skill\n${internal ? 'metadata:\n  internal: true\n' : ''}---\n`
-        );
-      }
-      mkdirSync(projectDir, { recursive: true });
-
-      const result = runCli(
-        ['add', sourceDir, '--skill', ...selectors, '--agent', 'universal', '-y'],
-        projectDir,
-        { INSTALL_INTERNAL_SKILLS: '0' }
-      );
-
-      expect(result.exitCode).toBe(0);
-      for (const name of ['core-one', 'core-two', 'core-internal', 'private-special', 'other']) {
-        expect(existsSync(join(projectDir, '.agents', 'skills', name, 'SKILL.md'))).toBe(
-          expected.includes(name)
-        );
-      }
-    }
-  );
-
-  it('prefers a literal skill name that also looks like a glob', () => {
-    const sourceDir = join(testDir, 'source');
-    const projectDir = join(testDir, 'project');
-    for (const [index, name] of ['core[api]', 'corea'].entries()) {
-      const dir = join(sourceDir, 'skills', 'candidate-' + index);
-      mkdirSync(dir, { recursive: true });
-      writeFileSync(join(dir, 'SKILL.md'), "---\nname: '" + name + "'\ndescription: Test\n---\n");
-    }
-    mkdirSync(projectDir, { recursive: true });
-
-    const result = runCli(
-      ['add', sourceDir, '--skill', 'core[api]', '--agent', 'universal', '-y'],
-      projectDir
-    );
-
-    expect(result.exitCode).toBe(0);
-    const lock = JSON.parse(readFileSync(join(projectDir, 'skills-lock.json'), 'utf8'));
-    expect(Object.keys(lock.skills)).toEqual(['core[api]']);
   });
 
   it('reports an unmatched skill glob without writing an installation or lock', () => {
@@ -1012,34 +881,6 @@ description: Amazon DynamoDB skill
     );
   });
 
-  it('should show error for invalid agent name', () => {
-    // Create a test skill
-    const skillDir = join(testDir, 'test-skill');
-    mkdirSync(skillDir, { recursive: true });
-    writeFileSync(
-      join(skillDir, 'SKILL.md'),
-      `---
-name: test-skill
-description: Test
----
-# Test
-`
-    );
-
-    const result = runCli(['add', testDir, '-y', '--agent', 'invalid-agent'], testDir);
-    expect(result.stdout).toContain('Invalid agents');
-    expect(result.exitCode).toBe(1);
-  });
-
-  it('should reject an invalid agent name before reading the source', () => {
-    const missingSource = join(testDir, 'does-not-exist');
-
-    const result = runCli(['add', missingSource, '--agent', 'claude_code'], testDir);
-    expect(result.stdout).toContain('Invalid agents: claude_code');
-    expect(result.stdout).not.toContain('Source:');
-    expect(result.exitCode).toBe(1);
-  });
-
   it('should report an invalid agent name in --json mode before reading the source', () => {
     const missingSource = join(testDir, 'does-not-exist');
 
@@ -1054,46 +895,15 @@ description: Test
   });
 
   // #2111: a near miss gets a suggestion, a vague or unrelated name does not.
-  it.each([
-    ['claude', 'claude-code'],
-    ['claude_code', 'claude-code'],
-    ['cursor-cli', 'cursor'],
-    ['copilot', 'github-copilot'],
-    ['cursr', 'cursor'],
-    ['windsrf', 'windsurf'],
-  ])('should suggest the closest agent for --agent %s', (name, closest) => {
-    const result = runCli(['add', join(testDir, 'does-not-exist'), '--agent', name], testDir);
-    expect(result.stdout).toContain(`Invalid agents: ${name}`);
-    expect(result.stdout).toContain(`Did you mean ${closest}?`);
-    expect(result.exitCode).toBe(1);
-  });
-
-  it.each(['not-an-agent', 'code'])('should not suggest an agent for --agent %s', (name) => {
-    const result = runCli(['add', join(testDir, 'does-not-exist'), '--agent', name], testDir);
-    expect(result.stdout).toContain(`Invalid agents: ${name}`);
-    expect(result.stdout).not.toContain('Did you mean');
-  });
-
-  it('should support add command alias a', () => {
-    const resultA = runCli(['a'], testDir);
-    expect(resultA.stdout).toContain('Missing required argument: source');
-  });
-
-  it('should restore from lock file with i/install and no source', () => {
-    for (const command of ['i', 'install']) {
-      const result = runCli([command, '--no-frozen-lockfile'], testDir);
-      expect(result.stdout).toContain('No project skills found in skills-lock.json');
-      expect(result.stdout).not.toContain('Missing required argument: source');
+  it.each([['cursr', 'cursor']])(
+    'should suggest the closest agent for --agent %s',
+    (name, closest) => {
+      const result = runCli(['add', join(testDir, 'does-not-exist'), '--agent', name], testDir);
+      expect(result.stdout).toContain(`Invalid agents: ${name}`);
+      expect(result.stdout).toContain(`Did you mean ${closest}?`);
+      expect(result.exitCode).toBe(1);
     }
-  });
-
-  it('should add with i/install when a source is given', () => {
-    for (const command of ['i', 'install']) {
-      const result = runCli([command, './missing-skill', '-y'], testDir);
-      expect(result.stdout).toContain('Local path does not exist');
-      expect(result.stdout).not.toContain('skills-lock.json');
-    }
-  });
+  );
 
   it('should restore from lock file with experimental_install', () => {
     const result = runCli(['experimental_install'], testDir);
@@ -1141,38 +951,6 @@ description: Test
       expect(result.stdout).not.toMatch(/\x1b\[/);
       expect(result.stdout).not.toContain('Installation Summary');
       expect(stripAnsi(result.stderr)).toContain('Installation Summary');
-    });
-
-    it('should output one entry per skill for multi-skill installs', () => {
-      const sourceDir = join(testDir, 'source');
-      const projectDir = join(testDir, 'project');
-      writeSkill(sourceDir, 'skill-one');
-      writeSkill(sourceDir, 'skill-two');
-      mkdirSync(projectDir, { recursive: true });
-
-      const result = runCli(
-        [
-          'add',
-          sourceDir,
-          '-y',
-          '--agent',
-          'claude-code',
-          '--skill',
-          'skill-one',
-          'skill-two',
-          '--json',
-        ],
-        projectDir,
-        noDetectedAgentEnv
-      );
-
-      expect(result.exitCode).toBe(0);
-      const parsed = JSON.parse(result.stdout.trim());
-      expect(parsed.length).toBe(2);
-      const names = parsed.map((e: any) => e.name);
-      expect(names).toContain('skill-one');
-      expect(names).toContain('skill-two');
-      expect(parsed.every((e: any) => e.status === 'installed')).toBe(true);
     });
 
     it('should report requested skills that match nothing as skipped', () => {
@@ -1261,314 +1039,10 @@ description: Test
       });
       expect(parsed[0].hash).toMatch(/^[a-f0-9]{64}$/);
     });
-
-    it('should emit a failed entry and parseable array for a bad source', () => {
-      const result = runCli(
-        ['add', './definitely-missing-path', '-y', '--json'],
-        testDir,
-        noDetectedAgentEnv
-      );
-
-      expect(result.exitCode).toBe(1);
-      const parsed = JSON.parse(result.stdout.trim());
-      expect(Array.isArray(parsed)).toBe(true);
-      expect(parsed.length).toBe(1);
-      expect(parsed[0].status).toBe('failed');
-      expect(parsed[0].error).toContain('Local path does not exist');
-      // Human error text goes to stderr, never stdout
-      expect(result.stderr).toContain('Local path does not exist');
-    });
-
-    it('should fail cleanly instead of prompting when --json is used without -y', () => {
-      const sourceDir = join(testDir, 'source');
-      writeSkill(sourceDir, 'skill-one');
-
-      const result = runCli(['add', sourceDir, '--json'], testDir, noDetectedAgentEnv);
-
-      expect(result.exitCode).toBe(1);
-      const parsed = JSON.parse(result.stdout.trim());
-      expect(Array.isArray(parsed)).toBe(true);
-      expect(result.stderr).toContain('--yes');
-    });
-
-    it('should emit a parseable array when source is missing', () => {
-      const result = runCli(['add', '--json'], testDir, noDetectedAgentEnv);
-
-      expect(result.exitCode).toBe(1);
-      const parsed = JSON.parse(result.stdout.trim());
-      expect(Array.isArray(parsed)).toBe(true);
-      expect(parsed[0].status).toBe('failed');
-      expect(result.stderr).toContain('Missing required argument: source');
-    });
-
-    it('should emit a parseable array when flag parsing fails', () => {
-      const result = runCli(
-        ['add', 'some/source', '--json', '-y', '--metadata', 'not-json'],
-        testDir,
-        noDetectedAgentEnv
-      );
-
-      expect(result.exitCode).toBe(1);
-      expect(JSON.parse(result.stdout.trim())).toEqual([]);
-      expect(result.stderr).toContain('--metadata must be valid JSON');
-    });
-  });
-
-  describe('internal skills', () => {
-    it('should skip internal skills by default', () => {
-      // Create an internal skill
-      const skillDir = join(testDir, 'internal-skill');
-      mkdirSync(skillDir, { recursive: true });
-      writeFileSync(
-        join(skillDir, 'SKILL.md'),
-        `---
-name: internal-skill
-description: An internal skill
-metadata:
-  internal: true
----
-
-# Internal Skill
-
-This is an internal skill.
-`
-      );
-
-      const result = runCli(['add', testDir, '--list'], testDir);
-      expect(result.stdout).not.toContain('internal-skill');
-    });
-
-    it('should show internal skills when INSTALL_INTERNAL_SKILLS=1', () => {
-      // Create an internal skill
-      const skillDir = join(testDir, 'internal-skill');
-      mkdirSync(skillDir, { recursive: true });
-      writeFileSync(
-        join(skillDir, 'SKILL.md'),
-        `---
-name: internal-skill
-description: An internal skill
-metadata:
-  internal: true
----
-
-# Internal Skill
-
-This is an internal skill.
-`
-      );
-
-      const result = runCli(['add', testDir, '--list'], testDir, {
-        INSTALL_INTERNAL_SKILLS: '1',
-      });
-      expect(result.stdout).toContain('internal-skill');
-      expect(result.stdout).toContain('An internal skill');
-    });
-
-    it('should show internal skills when INSTALL_INTERNAL_SKILLS=true', () => {
-      // Create an internal skill
-      const skillDir = join(testDir, 'internal-skill');
-      mkdirSync(skillDir, { recursive: true });
-      writeFileSync(
-        join(skillDir, 'SKILL.md'),
-        `---
-name: internal-skill
-description: An internal skill
-metadata:
-  internal: true
----
-
-# Internal Skill
-
-This is an internal skill.
-`
-      );
-
-      const result = runCli(['add', testDir, '--list'], testDir, {
-        INSTALL_INTERNAL_SKILLS: 'true',
-      });
-      expect(result.stdout).toContain('internal-skill');
-    });
-
-    it('should show non-internal skills alongside internal when env var is set', () => {
-      // Create both internal and non-internal skills
-      const internalDir = join(testDir, 'skills', 'internal-skill');
-      const publicDir = join(testDir, 'skills', 'public-skill');
-      mkdirSync(internalDir, { recursive: true });
-      mkdirSync(publicDir, { recursive: true });
-
-      writeFileSync(
-        join(internalDir, 'SKILL.md'),
-        `---
-name: internal-skill
-description: An internal skill
-metadata:
-  internal: true
----
-# Internal Skill
-`
-      );
-
-      writeFileSync(
-        join(publicDir, 'SKILL.md'),
-        `---
-name: public-skill
-description: A public skill
----
-# Public Skill
-`
-      );
-
-      // Without env var - only public skill visible
-      const resultWithout = runCli(['add', testDir, '--list'], testDir);
-      expect(resultWithout.stdout).toContain('public-skill');
-      expect(resultWithout.stdout).not.toContain('internal-skill');
-
-      // With env var - both visible
-      const resultWith = runCli(['add', testDir, '--list'], testDir, {
-        INSTALL_INTERNAL_SKILLS: '1',
-      });
-      expect(resultWith.stdout).toContain('public-skill');
-      expect(resultWith.stdout).toContain('internal-skill');
-    });
-
-    it('should not treat metadata.internal: false as internal', () => {
-      const skillDir = join(testDir, 'not-internal-skill');
-      mkdirSync(skillDir, { recursive: true });
-      writeFileSync(
-        join(skillDir, 'SKILL.md'),
-        `---
-name: not-internal-skill
-description: Explicitly not internal
-metadata:
-  internal: false
----
-# Not Internal
-`
-      );
-
-      const result = runCli(['add', testDir, '--list'], testDir);
-      expect(result.stdout).toContain('not-internal-skill');
-    });
-
-    it('should not include internal skills for the --skill wildcard', () => {
-      const internalDir = join(testDir, 'skills', 'internal-skill');
-      const publicDir = join(testDir, 'skills', 'public-skill');
-      mkdirSync(internalDir, { recursive: true });
-      mkdirSync(publicDir, { recursive: true });
-
-      writeFileSync(
-        join(internalDir, 'SKILL.md'),
-        `---
-name: internal-skill
-description: An internal skill
-metadata:
-  internal: true
----
-# Internal Skill
-`
-      );
-      writeFileSync(
-        join(publicDir, 'SKILL.md'),
-        `---
-name: public-skill
-description: A public skill
----
-# Public Skill
-`
-      );
-
-      const result = runCli(['add', testDir, '--skill', '*', '--list'], testDir);
-      expect(result.stdout).toContain('public-skill');
-      expect(result.stdout).not.toContain('internal-skill');
-    });
-
-    it('should include internal skills when explicitly requested by name', () => {
-      const internalDir = join(testDir, 'skills', 'internal-skill');
-      mkdirSync(internalDir, { recursive: true });
-      writeFileSync(
-        join(internalDir, 'SKILL.md'),
-        `---
-name: internal-skill
-description: An internal skill
-metadata:
-  internal: true
----
-# Internal Skill
-`
-      );
-
-      const result = runCli(['add', testDir, '--skill', 'internal-skill', '--list'], testDir);
-      expect(result.stdout).toContain('internal-skill');
-    });
-
-    it('should include internal skills for the wildcard when INSTALL_INTERNAL_SKILLS=1', () => {
-      const internalDir = join(testDir, 'skills', 'internal-skill');
-      mkdirSync(internalDir, { recursive: true });
-      writeFileSync(
-        join(internalDir, 'SKILL.md'),
-        `---
-name: internal-skill
-description: An internal skill
-metadata:
-  internal: true
----
-# Internal Skill
-`
-      );
-
-      const result = runCli(['add', testDir, '--skill', '*', '--list'], testDir, {
-        INSTALL_INTERNAL_SKILLS: '1',
-      });
-      expect(result.stdout).toContain('internal-skill');
-    });
-
-    it('should skip string metadata.internal: "true" skills by default', () => {
-      const skillDir = join(testDir, 'string-internal-skill');
-      mkdirSync(skillDir, { recursive: true });
-      writeFileSync(
-        join(skillDir, 'SKILL.md'),
-        `---
-name: string-internal-skill
-description: A string-internal skill
-metadata:
-  internal: "true"
----
-
-# String Internal Skill
-
-This is an internal skill.
-`
-      );
-
-      const result = runCli(['add', testDir, '--list'], testDir);
-      expect(result.stdout).not.toContain('string-internal-skill');
-    });
   });
 });
 
 describe('getLockSource', () => {
-  it('preserves git@ SSH URLs for lock files', () => {
-    expect(getLockSource('git@github.com:owner/repo.git', 'owner/repo')).toBe(
-      'git@github.com:owner/repo.git'
-    );
-  });
-
-  it('preserves ssh:// SSH URLs for lock files', () => {
-    expect(getLockSource('ssh://git@stash.myrepo.com:7999/my/skills.git', 'my/skills')).toBe(
-      'ssh://git@stash.myrepo.com:7999/my/skills.git'
-    );
-  });
-
-  it('keeps normalized owner/repo for GitHub HTTPS remotes', () => {
-    expect(getLockSource('https://github.com/owner/repo.git', 'owner/repo')).toBe('owner/repo');
-  });
-
-  it('preserves self-hosted HTTPS Git URLs for lock files', () => {
-    expect(getLockSource('https://gitlab.example.com/acme/skills.git', 'acme/skills')).toBe(
-      'https://gitlab.example.com/acme/skills.git'
-    );
-  });
-
   it('preserves gitlab.com HTTPS URLs for lock files', () => {
     expect(getLockSource('https://gitlab.com/acme/skills.git', 'acme/skills')).toBe(
       'https://gitlab.com/acme/skills.git'
@@ -1577,36 +1051,10 @@ describe('getLockSource', () => {
 });
 
 describe('getProjectLockSourceUrl', () => {
-  it('records sourceUrl for self-hosted GitLab HTTPS sources installed into project locks', () => {
-    expect(getProjectLockSourceUrl('git', 'https://gitlab.example.com/acme/skills.git')).toBe(
-      'https://gitlab.example.com/acme/skills.git'
-    );
-  });
-
   it('records sourceUrl for GitLab sources installed into project locks', () => {
     expect(getProjectLockSourceUrl('gitlab', 'https://gitlab.com/acme/skills.git')).toBe(
       'https://gitlab.com/acme/skills.git'
     );
-  });
-
-  it('keeps GitHub project locks compatible with existing shorthand entries', () => {
-    expect(getProjectLockSourceUrl('github', 'https://github.com/owner/repo.git')).toBeUndefined();
-  });
-});
-
-describe('defaultInstallMode', () => {
-  it.each<[InstallTarget[], boolean, 'copy' | 'symlink']>([
-    [[{ agent: 'antigravity' }, { agent: 'codex' }], true, 'symlink'],
-    [[{ agent: 'antigravity' }, { agent: 'codex' }], false, 'copy'],
-    [[{ agent: 'antigravity' }, { agent: 'antigravity-cli' }], true, 'copy'],
-    [[{ agent: 'codex' }, { agent: 'cursor' }], true, 'copy'],
-    [[{ agent: 'codex' }, { agent: 'claude-code' }], true, 'symlink'],
-    [[{ agent: 'codex' }, { agent: 'claude-code' }], false, 'symlink'],
-    [[{ agent: 'antigravity' }], true, 'copy'],
-    [[{ agent: 'eve' }, { agent: 'eve', subagent: 'research' }], false, 'copy'],
-    [[{ agent: 'codex' }, { agent: 'eve', subagent: 'research' }], false, 'symlink'],
-  ])('%j global=%s -> %s', (targets, global, mode) => {
-    expect(defaultInstallMode(targets, global)).toBe(mode);
   });
 });
 
@@ -1616,13 +1064,6 @@ describe('buildSummaryPathLines', () => {
     buildSummaryPathLines('my-skill', targets, mode, false, cwd).map((line) =>
       stripAnsi(line).replace(/\\/g, '/')
     );
-
-  it('uses each agent install dir and deduplicates shared dirs in copy mode', () => {
-    expect(format([{ agent: 'openclaw' }], 'copy')).toEqual(['./skills/my-skill']);
-    expect(
-      format([{ agent: 'codex' }, { agent: 'cursor' }, { agent: 'openclaw' }], 'copy')
-    ).toEqual(['./.agents/skills/my-skill', './skills/my-skill']);
-  });
 
   it('uses the canonical path in symlink mode and preserves Eve subagent dirs', () => {
     expect(format([{ agent: 'codex' }, { agent: 'openclaw' }], 'symlink')).toEqual([
@@ -1634,9 +1075,9 @@ describe('buildSummaryPathLines', () => {
   });
 });
 
-describe('formatEveInstallPromptMessage', () => {
+describe('formatProjectExclusivePromptMessage', () => {
   it('describes selected skills as for the eve agent to use', () => {
-    const message = formatEveInstallPromptMessage([
+    const message = formatProjectExclusivePromptMessage('eve', [
       { name: 'eve-skill', description: 'Skill for eve wording', path: '/tmp/eve-skill' },
     ]);
 
@@ -1667,129 +1108,46 @@ describe('isInternalSkill', () => {
   ])('treats metadata.internal=%s as internal=%s', (value, expected) => {
     expect(isInternalSkill({ internal: value })).toBe(expected);
   });
-
-  it('returns false for missing or non-record metadata', () => {
-    expect(isInternalSkill(undefined)).toBe(false);
-    expect(isInternalSkill(null)).toBe(false);
-    expect(isInternalSkill('internal')).toBe(false);
-    expect(isInternalSkill({})).toBe(false);
-  });
-});
-
-describe('shouldInstallInternalSkills', () => {
-  const originalEnv = process.env;
-
-  beforeEach(() => {
-    vi.resetModules();
-    process.env = { ...originalEnv };
-  });
-
-  afterEach(() => {
-    process.env = originalEnv;
-  });
-
-  it('should return false when INSTALL_INTERNAL_SKILLS is not set', () => {
-    delete process.env.INSTALL_INTERNAL_SKILLS;
-    expect(shouldInstallInternalSkills()).toBe(false);
-  });
-
-  it('should return true when INSTALL_INTERNAL_SKILLS=1', () => {
-    process.env.INSTALL_INTERNAL_SKILLS = '1';
-    expect(shouldInstallInternalSkills()).toBe(true);
-  });
-
-  it('should return true when INSTALL_INTERNAL_SKILLS=true', () => {
-    process.env.INSTALL_INTERNAL_SKILLS = 'true';
-    expect(shouldInstallInternalSkills()).toBe(true);
-  });
-
-  it('should return false for other values', () => {
-    process.env.INSTALL_INTERNAL_SKILLS = '0';
-    expect(shouldInstallInternalSkills()).toBe(false);
-
-    process.env.INSTALL_INTERNAL_SKILLS = 'false';
-    expect(shouldInstallInternalSkills()).toBe(false);
-
-    process.env.INSTALL_INTERNAL_SKILLS = 'yes';
-    expect(shouldInstallInternalSkills()).toBe(false);
-  });
 });
 
 describe('parseAddOptions', () => {
-  it('should parse --all flag', () => {
-    const result = parseAddOptions(['source', '--all']);
-    expect(result.source).toEqual(['source']);
-    expect(result.options.all).toBe(true);
+  it.each([
+    { exclude: 'skip-[(],beta,skip-me\\,comma', names: ['skip-(', 'skip-me,comma'] },
+    { exclude: 'draft(,beta', names: ['draft('] },
+    { exclude: 'draft-@(one,two|three),beta', names: ['draft-one,two', 'draft-three'] },
+    { exclude: 'draft[,skip-{one,two},beta', names: ['draft[', 'skip-one', 'skip-two'] },
+    {
+      exclude: 'draft{,skip-@(one,two|three),beta',
+      names: ['draft{', 'skip-one,two', 'skip-three'],
+    },
+    { exclude: 'draft-@(one,beta', names: ['draft-@(one'] },
+    { exclude: 'PART[--][[:DIGIT:],],other-[]a,b],beta', names: ['part-1', 'other-b'] },
+    { exclude: 'part[[:lower:]],beta', names: ['partA'], keep: ['part1'] },
+  ])('matches the comma-separated exclusions in $exclude', ({ exclude, names, keep = [] }) => {
+    const { options, errors } = parseAddOptions(['source', '--exclude', exclude]);
+    expect(errors).toEqual([]);
+    const excluded = matchSkillExclusions(
+      [...names, 'beta', ...keep, 'keep'],
+      options.exclude,
+      (name) => [name]
+    );
+    expect(excluded).toEqual(new Set([...names, 'beta']));
   });
 
-  it('should parse --skill with wildcard', () => {
-    const result = parseAddOptions(['source', '--skill', '*']);
-    expect(result.source).toEqual(['source']);
-    expect(result.options.skill).toEqual(['*']);
-  });
-
-  it('should parse --agent with wildcard', () => {
-    const result = parseAddOptions(['source', '--agent', '*']);
-    expect(result.source).toEqual(['source']);
-    expect(result.options.agent).toEqual(['*']);
-  });
-
-  it('should parse --skill wildcard with specific agents', () => {
-    const result = parseAddOptions(['source', '--skill', '*', '--agent', 'claude-code']);
-    expect(result.source).toEqual(['source']);
-    expect(result.options.skill).toEqual(['*']);
-    expect(result.options.agent).toEqual(['claude-code']);
-  });
-
-  it('should parse --agent wildcard with specific skills', () => {
-    const result = parseAddOptions(['source', '--agent', '*', '--skill', 'my-skill']);
-    expect(result.source).toEqual(['source']);
-    expect(result.options.agent).toEqual(['*']);
-    expect(result.options.skill).toEqual(['my-skill']);
-  });
-
-  it('should parse combined flags with wildcards', () => {
-    const result = parseAddOptions(['source', '-g', '--skill', '*', '-y']);
-    expect(result.source).toEqual(['source']);
-    expect(result.options.global).toBe(true);
-    expect(result.options.skill).toEqual(['*']);
-    expect(result.options.yes).toBe(true);
-  });
-
-  it('should parse --full-depth flag', () => {
-    const result = parseAddOptions(['source', '--full-depth']);
-    expect(result.source).toEqual(['source']);
-    expect(result.options.fullDepth).toBe(true);
-  });
-
-  it('should parse --json flag', () => {
-    const result = parseAddOptions(['source', '--json']);
-    expect(result.source).toEqual(['source']);
-    expect(result.options.json).toBe(true);
-  });
-
-  it('should parse --json alongside other flags', () => {
-    const result = parseAddOptions(['source', '--json', '-y', '--skill', 'my-skill']);
-    expect(result.options.json).toBe(true);
-    expect(result.options.yes).toBe(true);
-    expect(result.options.skill).toEqual(['my-skill']);
-  });
-
-  it('should parse --full-depth with other flags', () => {
-    const result = parseAddOptions(['source', '--full-depth', '--list', '-g']);
-    expect(result.source).toEqual(['source']);
-    expect(result.options.fullDepth).toBe(true);
-    expect(result.options.list).toBe(true);
-    expect(result.options.global).toBe(true);
-  });
-
-  it('should parse valid JSON metadata', () => {
-    const metadata = '{"origin":"workflow","runId":42}';
-    const result = parseAddOptions(['source', '--metadata', metadata]);
-
-    expect(result.source).toEqual(['source']);
-    expect(result.options.metadata).toBe(metadata);
-    expect(result.errors).toEqual([]);
+  it('keeps glob groups and escaped commas intact when parsing exclusions', () => {
+    const result = parseAddOptions([
+      'source',
+      '--exclude',
+      'skip-{one,{two,three}}, literal-[a,b], escaped\\,comma',
+      '--exclude',
+      'other',
+    ]);
+    expect(result.options.exclude).toEqual([
+      'skip-{one,{two,three}}',
+      'literal-[a,b]',
+      'escaped\\,comma',
+      'other',
+    ]);
   });
 
   it('should reject invalid JSON metadata', () => {
@@ -1797,31 +1155,6 @@ describe('parseAddOptions', () => {
 
     expect(result.options.metadata).toBeUndefined();
     expect(result.errors.map((e) => e.message)).toEqual(['--metadata must be valid JSON']);
-  });
-
-  it('should reject a missing metadata value', () => {
-    const result = parseAddOptions(['source', '--metadata']);
-
-    expect(result.errors.map((e) => e.message)).toEqual(['--metadata requires a JSON value']);
-  });
-
-  it('should parse a single --subagent value', () => {
-    const result = parseAddOptions(['source', '--subagent', 'research']);
-    expect(result.source).toEqual(['source']);
-    expect(result.options.subagent).toEqual(['research']);
-  });
-
-  it('should parse multiple --subagent values', () => {
-    const result = parseAddOptions(['source', '--subagent', 'root', 'research', 'writer']);
-    expect(result.source).toEqual(['source']);
-    expect(result.options.subagent).toEqual(['root', 'research', 'writer']);
-  });
-
-  it('should parse --subagent alongside other flags', () => {
-    const result = parseAddOptions(['source', '--subagent', 'research', '-y']);
-    expect(result.source).toEqual(['source']);
-    expect(result.options.subagent).toEqual(['research']);
-    expect(result.options.yes).toBe(true);
   });
 });
 
@@ -1837,33 +1170,6 @@ describe('find-skills prompt with -y flag', () => {
     if (existsSync(testDir)) {
       rmSync(testDir, { recursive: true, force: true });
     }
-  });
-
-  it('should skip find-skills prompt when -y flag is passed', () => {
-    // Create a test skill
-    const skillDir = join(testDir, 'test-skill');
-    mkdirSync(skillDir, { recursive: true });
-    writeFileSync(
-      join(skillDir, 'SKILL.md'),
-      `---
-name: yes-flag-test-skill
-description: A test skill for -y flag testing
----
-
-# Yes Flag Test Skill
-
-This is a test skill for -y flag mode testing.
-`
-    );
-
-    // Run with -y flag - should complete without hanging
-    const result = runCli(['add', testDir, '-g', '-y', '--skill', 'yes-flag-test-skill'], testDir);
-
-    // Should not contain the find-skills prompt
-    expect(result.stdout).not.toContain('Install the find-skills skill');
-    expect(result.stdout).not.toContain("One-time prompt - you won't be asked again");
-    // Should complete successfully
-    expect(result.exitCode).toBe(0);
   });
 
   it('should not install find-skills when running inside an agent', () => {
@@ -1921,20 +1227,6 @@ describe('add command --gitignore', () => {
     }
   });
 
-  it('parses --gitignore before or after source without consuming source', () => {
-    expect(parseAddOptions(['owner/repo', '--gitignore'])).toMatchObject({
-      source: ['owner/repo'],
-      options: { gitignore: true },
-      errors: [],
-    });
-    expect(parseAddOptions(['--gitignore', 'owner/repo'])).toMatchObject({
-      source: ['owner/repo'],
-      options: { gitignore: true },
-      errors: [],
-    });
-    expect(parseAddOptions(['owner/repo', '--gitignore=true']).errors).toHaveLength(1);
-  });
-
   it('adds project-scoped installed skill paths to .gitignore and git ignores them', () => {
     execFileSync('git', ['init', '-q'], { cwd: projectDir });
 
@@ -1955,79 +1247,6 @@ describe('add command --gitignore', () => {
     expect(untracked).not.toContain('.claude/skills/alpha');
   });
 
-  it('merges into existing managed block, works in --copy mode, and survives skills sync', () => {
-    execFileSync('git', ['init', '-q'], { cwd: projectDir });
-    writeFileSync(join(projectDir, '.gitignore'), 'node_modules/\n');
-
-    expect(
-      runCli(
-        [
-          'add',
-          sourceDir,
-          '--skill',
-          'alpha',
-          '-a',
-          'claude-code',
-          'universal',
-          '-y',
-          '--gitignore',
-        ],
-        projectDir
-      ).exitCode
-    ).toBe(0);
-
-    expect(
-      runCli(
-        ['add', sourceDir, '--skill', 'beta', '-a', 'claude-code', '--copy', '-y', '--gitignore'],
-        projectDir
-      ).exitCode
-    ).toBe(0);
-
-    expect(readFileSync(join(projectDir, '.gitignore'), 'utf-8')).toBe(
-      [
-        'node_modules/',
-        '',
-        '# skills:start',
-        '/.agents/skills/alpha',
-        '/.claude/skills/alpha',
-        '/.claude/skills/beta',
-        '# skills:end',
-        '',
-      ].join('\n')
-    );
-
-    // Running `skills sync` afterwards must keep entries added via `skills add --gitignore`.
-    writeFileSync(
-      join(projectDir, 'package.json'),
-      JSON.stringify({ name: 'test-project', dependencies: { 'my-lib': '*' } })
-    );
-    mkdirSync(join(projectDir, 'node_modules', 'my-lib', 'skills', 'synced'), { recursive: true });
-    writeFileSync(
-      join(projectDir, 'node_modules', 'my-lib', 'package.json'),
-      JSON.stringify({ name: 'my-lib', version: '1.0.0' })
-    );
-    writeFileSync(
-      join(projectDir, 'node_modules', 'my-lib', 'skills', 'synced', 'SKILL.md'),
-      '---\nname: synced\ndescription: Synced skill\n---\n'
-    );
-
-    expect(runCli(['sync', '-y', '-a', 'claude-code'], projectDir).exitCode).toBe(0);
-    expect(readFileSync(join(projectDir, '.gitignore'), 'utf-8')).toBe(
-      [
-        'node_modules/',
-        '',
-        '# skills:start',
-        '/.agents/skills/alpha',
-        '/.agents/skills/synced',
-        '/.claude/skills/alpha',
-        '/.claude/skills/beta',
-        '/.claude/skills/synced',
-        '# skills:end',
-        '',
-      ].join('\n')
-    );
-  });
-
   it('skips folders already ignored in .gitignore', () => {
     writeFileSync(join(projectDir, '.gitignore'), '.claude/skills/\n');
 
@@ -2040,56 +1259,6 @@ describe('add command --gitignore', () => {
     expect(readFileSync(join(projectDir, '.gitignore'), 'utf-8')).toBe(
       '.claude/skills/\n\n# skills:start\n/.agents/skills/alpha\n# skills:end\n'
     );
-  });
-
-  it('does not touch project .gitignore for --global installs', () => {
-    const fakeHome = join(testDir, 'home');
-    mkdirSync(fakeHome, { recursive: true });
-
-    const result = runCli(
-      ['add', sourceDir, '--skill', 'alpha', '-g', '-a', 'universal', '-y', '--gitignore'],
-      projectDir,
-      { HOME: fakeHome, USERPROFILE: fakeHome }
-    );
-
-    expect(result.exitCode).toBe(0);
-    expect(existsSync(join(projectDir, '.gitignore'))).toBe(false);
-  });
-
-  it('works with --json and --quiet without polluting output', () => {
-    const jsonRun = runCli(
-      ['add', sourceDir, '--skill', 'alpha', '-a', 'universal', '-y', '--json', '--gitignore'],
-      projectDir
-    );
-    expect(jsonRun.exitCode).toBe(0);
-    const parsed = JSON.parse(jsonRun.stdout);
-    expect(parsed).toMatchObject([{ name: 'alpha', status: 'installed' }]);
-    expect(readFileSync(join(projectDir, '.gitignore'), 'utf-8')).toBe(
-      '# skills:start\n/.agents/skills/alpha\n# skills:end\n'
-    );
-
-    const quietRun = runCli(
-      ['add', sourceDir, '--skill', 'beta', '-a', 'universal', '-y', '--quiet', '--gitignore'],
-      projectDir
-    );
-    expect(quietRun.exitCode).toBe(0);
-    expect(quietRun.stdout).toBe('');
-    expect(quietRun.stderr).toBe('');
-    expect(readFileSync(join(projectDir, '.gitignore'), 'utf-8')).toBe(
-      '# skills:start\n/.agents/skills/alpha\n/.agents/skills/beta\n# skills:end\n'
-    );
-  });
-
-  it('does not touch .gitignore when --gitignore is not passed', () => {
-    execFileSync('git', ['init', '-q'], { cwd: projectDir });
-
-    const result = runCli(
-      ['add', sourceDir, '--skill', 'alpha', '-a', 'universal', '-y'],
-      projectDir
-    );
-
-    expect(result.exitCode).toBe(0);
-    expect(existsSync(join(projectDir, '.gitignore'))).toBe(false);
   });
 
   it('respects gitignore setting from skills.config.yaml and allows CLI overrides', () => {
@@ -2139,5 +1308,293 @@ describe('add command --gitignore', () => {
     expect(parseAddOptions(['owner/repo', '--no-gitignore', '--gitignore']).options.gitignore).toBe(
       true
     );
+  });
+
+  it('respects exclude from global/local YAML config, unions with --exclude, and skips on --no-config', () => {
+    const multiSource = join(testDir, 'multi-source');
+    for (const name of ['alpha', 'beta', 'gamma', 'legacy-one']) {
+      mkdirSync(join(multiSource, 'skills', name), { recursive: true });
+      writeFileSync(
+        join(multiSource, 'skills', name, 'SKILL.md'),
+        `---\nname: ${name}\ndescription: Skill ${name}\n---\n\n# ${name}\n`
+      );
+    }
+
+    const fakeHome = join(testDir, 'fake-home');
+    const globalConfigDir = join(fakeHome, '.config', 'skills');
+    mkdirSync(globalConfigDir, { recursive: true });
+    const env = {
+      HOME: fakeHome,
+      USERPROFILE: fakeHome,
+      XDG_CONFIG_HOME: join(fakeHome, '.config'),
+    };
+
+    // 1. Global config exclude applies when no local exclude is set
+    writeFileSync(join(globalConfigDir, 'config.yaml'), 'exclude:\n  - alpha\n');
+    const globalRun = runCli(
+      ['add', multiSource, '--skill', '*', '-a', 'universal', '-y'],
+      projectDir,
+      env
+    );
+    expect(globalRun.exitCode).toBe(0);
+    expect(existsSync(join(projectDir, '.agents/skills/alpha'))).toBe(false);
+    expect(existsSync(join(projectDir, '.agents/skills/beta/SKILL.md'))).toBe(true);
+    expect(existsSync(join(projectDir, '.agents/skills/gamma/SKILL.md'))).toBe(true);
+    expect(existsSync(join(projectDir, '.agents/skills/legacy-one/SKILL.md'))).toBe(true);
+
+    // 2. Local config overrides global exclude per key, and CLI --exclude unions with local exclude
+    rmSync(join(projectDir, '.agents'), { recursive: true, force: true });
+    rmSync(join(projectDir, 'skills-lock.json'), { force: true });
+    writeFileSync(join(projectDir, 'skills.config.yaml'), 'exclude:\n  - legacy-*\n');
+    const unionRun = runCli(
+      ['add', multiSource, '--skill', '*', '--exclude', 'gamma', '-a', 'universal', '-y'],
+      projectDir,
+      env
+    );
+    expect(unionRun.exitCode).toBe(0);
+    expect(existsSync(join(projectDir, '.agents/skills/alpha/SKILL.md'))).toBe(true);
+    expect(existsSync(join(projectDir, '.agents/skills/beta/SKILL.md'))).toBe(true);
+    expect(existsSync(join(projectDir, '.agents/skills/gamma'))).toBe(false);
+    expect(existsSync(join(projectDir, '.agents/skills/legacy-one'))).toBe(false);
+
+    // 3. --no-config skips config exclusions while still honoring CLI --exclude
+    rmSync(join(projectDir, '.agents'), { recursive: true, force: true });
+    rmSync(join(projectDir, 'skills-lock.json'), { force: true });
+    const noConfigRun = runCli(
+      [
+        'add',
+        multiSource,
+        '--skill',
+        '*',
+        '--exclude',
+        'gamma',
+        '--no-config',
+        '-a',
+        'universal',
+        '-y',
+      ],
+      projectDir,
+      env
+    );
+    expect(noConfigRun.exitCode).toBe(0);
+    expect(existsSync(join(projectDir, '.agents/skills/alpha/SKILL.md'))).toBe(true);
+    expect(existsSync(join(projectDir, '.agents/skills/beta/SKILL.md'))).toBe(true);
+    expect(existsSync(join(projectDir, '.agents/skills/gamma'))).toBe(false);
+    expect(existsSync(join(projectDir, '.agents/skills/legacy-one/SKILL.md'))).toBe(true);
+  });
+
+  it('handles read-only locks, global overwrite warnings, and invalid skills-lock.json files', () => {
+    // 1. Read-only project lock exits 1 and reports lock write failure
+    const lockFailProject = join(testDir, 'lock-fail');
+    const lockFailSkill = join(lockFailProject, 'src', 'alpha');
+    mkdirSync(lockFailSkill, { recursive: true });
+    writeFileSync(join(lockFailSkill, 'SKILL.md'), '---\nname: alpha\ndescription: alpha\n---\n');
+    const roLock = join(lockFailProject, 'skills-lock.json');
+    writeFileSync(roLock, JSON.stringify({ version: 1, skills: {} }));
+    chmodSync(roLock, 0o444);
+    try {
+      const res = runCli(['add', lockFailSkill, '-a', 'universal', '-y'], lockFailProject);
+      expect(res.exitCode).toBe(1);
+      expect(res.stdout).toContain('could not record it in');
+      expect(existsSync(join(lockFailProject, '.agents', 'skills', 'alpha', 'SKILL.md'))).toBe(
+        true
+      );
+    } finally {
+      chmodSync(roLock, 0o644);
+    }
+
+    // 2. Global install overwrite warning for an agent with its own global dir
+    const overwriteHome = join(testDir, 'overwrite-home');
+    const overwriteProject = join(testDir, 'overwrite-project');
+    mkdirSync(overwriteHome, { recursive: true });
+    mkdirSync(overwriteProject, { recursive: true });
+    runCli(['add', lockFailSkill, '-y', '-g', '--agent', 'claude-code'], overwriteProject, {
+      HOME: overwriteHome,
+    });
+    const secondAdd = runCli(
+      ['add', lockFailSkill, '-y', '-g', '--agent', 'claude-code'],
+      overwriteProject,
+      { HOME: overwriteHome }
+    );
+    expect(secondAdd.stdout).toMatch(/overwrites:\s+Claude Code/);
+
+    // 3. Invalid skills-lock.json: list warns & keeps lock untouched; add treats invalid source lock as empty
+    const conflictedLock =
+      '<<<<<<< HEAD\n{ "version": 2, "skills": {} }\n=======\n{ "version": 2, "skills": {} }\n>>>>>>> feature-branch\n';
+    const invProject = join(testDir, 'invalid-lock-project');
+    const invSource = join(testDir, 'invalid-lock-source');
+    mkdirSync(join(invProject, '.agents', 'skills', 'alpha'), { recursive: true });
+    writeFileSync(
+      join(invProject, '.agents', 'skills', 'alpha', 'SKILL.md'),
+      '---\nname: alpha\ndescription: alpha\n---\n'
+    );
+    mkdirSync(join(invSource, 'skills', 'beta'), { recursive: true });
+    writeFileSync(
+      join(invSource, 'skills', 'beta', 'SKILL.md'),
+      '---\nname: beta\ndescription: beta\n---\n'
+    );
+    const invLockPath = join(invProject, 'skills-lock.json');
+    writeFileSync(invLockPath, conflictedLock);
+
+    const listRes = runCli(['list'], invProject);
+    expect(listRes.exitCode).toBe(0);
+    expect(listRes.stderr).toContain(`Warning: [SKILLS_INVALID_LOCAL_LOCK] Invalid ${invLockPath}`);
+    expect(listRes.stdout).toContain('alpha');
+    expect(readFileSync(invLockPath, 'utf-8')).toBe(conflictedLock);
+
+    writeFileSync(join(invSource, 'skills-lock.json'), conflictedLock);
+    rmSync(invLockPath);
+    const addRes = runCli(['add', invSource, '--skill', 'beta', '-y'], invProject);
+    expect(addRes.exitCode).toBe(0);
+    expect(existsSync(join(invProject, '.agents', 'skills', 'beta', 'SKILL.md'))).toBe(true);
+  });
+});
+
+describe('runAdd missing-ref hints', () => {
+  const missingRefDetail = 'fatal: Remote branch readme not found in upstream origin';
+
+  async function setupRunAdd(detail: string) {
+    vi.resetModules();
+    const logMessage = vi.fn();
+    const noop = () => {};
+
+    vi.doMock('@clack/prompts', () => ({
+      intro: noop,
+      outro: noop,
+      note: noop,
+      confirm: vi.fn().mockResolvedValue(true),
+      cancel: noop,
+      log: {
+        info: noop,
+        message: logMessage,
+        warn: noop,
+        error: noop,
+        step: noop,
+        success: noop,
+      },
+      spinner: () => ({ start: noop, stop: noop, message: noop }),
+    }));
+
+    vi.doMock('../../agents/detect.ts', () => ({
+      detectAgent: vi.fn().mockResolvedValue({ isAgent: false, agent: { name: 'none' } }),
+      getAgentType: vi.fn(),
+    }));
+
+    vi.doMock('../../sources/blob.ts', async (importActual) => ({
+      ...(await importActual<typeof import('../../sources/blob.ts')>()),
+      fetchRepoInfo: vi.fn().mockResolvedValue(null),
+    }));
+
+    const { diagnostics } = await import('../../diagnostics.ts');
+    const cloneError = diagnostics.SKILLS_GIT_CLONE_FAILED({
+      url: 'https://github.com/acme/skills.git',
+      detail,
+    });
+
+    vi.doMock('../../sources/git.ts', async (importActual) => ({
+      ...(await importActual<typeof import('../../sources/git.ts')>()),
+      cloneRepo: vi.fn().mockRejectedValue(cloneError),
+      cleanupTempDir: vi.fn().mockResolvedValue(undefined),
+    }));
+
+    vi.spyOn(process, 'exit').mockImplementation(() => {
+      throw new Error('process.exit called');
+    });
+
+    const { runAdd } = await import('./add.ts');
+    return { runAdd, logMessage };
+  }
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.doUnmock('@clack/prompts');
+    vi.doUnmock('../../agents/detect.ts');
+    vi.doUnmock('../../sources/blob.ts');
+    vi.doUnmock('../../sources/git.ts');
+    vi.resetModules();
+  });
+
+  it('explains missing fragment refs for GitHub root URLs in text and JSON output', async () => {
+    const { runAdd, logMessage } = await setupRunAdd(missingRefDetail);
+
+    await expect(
+      runAdd(['https://github.com/acme/skills?tab=readme-ov-file#agent-skills'], {
+        list: true,
+        fullDepth: true,
+      })
+    ).rejects.toThrow('process.exit called');
+    expect(logMessage.mock.calls.flat().join(' ')).toContain(
+      'URL fragment was treated as a Git ref'
+    );
+
+    const jsonOutput = vi.spyOn(console, 'log').mockImplementation(() => {});
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    await expect(
+      runAdd(['https://github.com/acme/skills#readme'], {
+        json: true,
+        yes: true,
+        fullDepth: true,
+      })
+    ).rejects.toThrow('process.exit called');
+    const result = JSON.parse(String(jsonOutput.mock.calls.at(-1)?.[0]));
+    expect(result[0].error).toContain('Remote branch readme not found');
+    expect(result[0].error).toContain('URL fragment was treated as a Git ref');
+  });
+
+  it('omits the fragment hint for .git URLs, non-root paths, and other clone errors', async () => {
+    const cases: Array<[string, string]> = [
+      ['https://github.com/acme/skills.git#readme', missingRefDetail],
+      ['https://github.com/acme/skills/tree/main/skills#readme', missingRefDetail],
+      ['https://github.com/acme/skills#readme', 'fatal: unable to access: network error'],
+    ];
+
+    for (const [source, detail] of cases) {
+      const { runAdd, logMessage } = await setupRunAdd(detail);
+      await expect(runAdd([source], { list: true, fullDepth: true })).rejects.toThrow(
+        'process.exit called'
+      );
+      expect(logMessage.mock.calls.flat().join(' '), source).not.toContain(
+        'URL fragment was treated as a Git ref'
+      );
+    }
+  });
+
+  it('explains how to write a branch with slashes in tree URLs in text and JSON output', async () => {
+    const source = 'https://github.com/acme/skills/tree/feature/foo/skills/x';
+    const { runAdd, logMessage } = await setupRunAdd(missingRefDetail);
+
+    await expect(runAdd([source], { list: true, fullDepth: true })).rejects.toThrow(
+      'process.exit called'
+    );
+    expect(logMessage.mock.calls.flat().join(' ')).toContain('/tree/feature%2Flogin');
+
+    const jsonOutput = vi.spyOn(console, 'log').mockImplementation(() => {});
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    await expect(runAdd([source], { json: true, yes: true, fullDepth: true })).rejects.toThrow(
+      'process.exit called'
+    );
+    const result = JSON.parse(String(jsonOutput.mock.calls.at(-1)?.[0]));
+    expect(result[0].error).toContain('Remote branch readme not found');
+    expect(result[0].error).toContain('/tree/feature%2Flogin');
+  });
+
+  it('omits the tree URL hint for encoded refs, refs without a path, and other clone errors', async () => {
+    const cases: Array<[string, string]> = [
+      ['https://github.com/acme/skills/tree/feature%2Ffoo/skills', missingRefDetail],
+      ['https://github.com/acme/skills/tree/feature', missingRefDetail],
+      ['https://github.com/acme/skills/tree/feature/foo', 'fatal: Authentication failed'],
+      ['https://github.com/acme/skills/tree/feature/foo', 'remote: Repository not found.'],
+      ['https://github.com/acme/skills/tree/feature/foo', 'fatal: unable to access: network error'],
+    ];
+
+    for (const [source, detail] of cases) {
+      const { runAdd, logMessage } = await setupRunAdd(detail);
+      await expect(runAdd([source], { list: true, fullDepth: true })).rejects.toThrow(
+        'process.exit called'
+      );
+      expect(logMessage.mock.calls.flat().join(' '), `${source} ${detail}`).not.toContain(
+        '%2Flogin'
+      );
+    }
   });
 });

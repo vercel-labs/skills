@@ -1,0 +1,16 @@
+◆  Select skills to install
+│  Search: Type to filter…
+│
+│ ❯ ▾ ◐ Engineering
+│   ├─ ● ask-matt
+│   └─ ○ tdd
+│   ▾ ○ Team Mobile
+│   ├─ ○ kmp-module-setup
+│   └─ ○ kmp-test-seams
+│   ○ release-notes
+│
+│  Select all 2 skills in Engineering.
+│
+│
+│  Selected: ask-matt
+└  ↑↓ move · ←→ collapse/expand · space toggle · ctrl+a all · enter confirm

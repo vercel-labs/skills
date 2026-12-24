@@ -1,8 +1,21 @@
 import { lstat } from 'fs/promises';
-import { p, isQuiet, logInfo, diagnosticDetail, confirmationNote } from '../../ui/prompts.ts';
+import {
+  p,
+  isQuiet,
+  isInClackFlow,
+  logInfo,
+  confirmationNote,
+  formatRailSection,
+} from '../../ui/prompts.ts';
 import { pc } from '../../ui/color.ts';
-import { basename } from 'path';
-import { formatList, kebabToTitle, shortenPath } from '../../ui/format.ts';
+import { basename, dirname } from 'path';
+import {
+  formatDisplayPath,
+  formatList,
+  kebabToTitle,
+  pluralize,
+  shortenPath,
+} from '../../ui/format.ts';
 import { stripTerminalEscapes } from '../../skills/sanitize.ts';
 import { diagnostics, warn } from '../../diagnostics.ts';
 import { getSkillDisplayName } from '../../skills/discovery.ts';
@@ -17,7 +30,7 @@ import {
 import { agents, isUniversalAgent, readsCanonicalGlobally } from '../../agents/definitions.ts';
 import type { Skill, AgentType } from '../../types.ts';
 import { getUpdateNotice } from '../update/notice.ts';
-import { EVE_AGENT_LABEL, targetDisplayName, targetKey, type InstallTarget } from './targets.ts';
+import { targetDisplayName, targetKey, type InstallTarget } from './targets.ts';
 import type { TargetInstallResult } from './pipeline.ts';
 import {
   addPathsToGitignore,
@@ -26,7 +39,7 @@ import {
   GITIGNORE_START_MARKER,
 } from '../../utils/gitignore.ts';
 
-/** An agent category directory (#1723) at a planned install path, with its nested skills. */
+/** Agent category dir (#1723) blocking an install path. */
 export interface CategoryConflict {
   path: string;
   skills: string[];
@@ -40,24 +53,27 @@ export interface InstallPlan {
 }
 
 export const DONE_OUTRO =
-  pc.green('Done!') + pc.dim('  Review skills before use; they run with full agent permissions.');
+  pc.green('Done!') + pc.dim(' Review skills before use; they run with full agent permissions.');
 
-type LabeledLine = [label: string, items: string[], suffix?: string];
+type LabeledLine = [
+  label: string,
+  color: (text: string) => string,
+  items: string[],
+  suffix?: string,
+];
 
 const MISSING_AGENT_PROJECT_DIR = 'missing-agent-project-directory';
 const SKIPPED_DIR_SUFFIX = ` ${pc.dim('(project directory not found)')}`;
 
-function formatLabeledLines(rows: LabeledLine[]): string[] {
-  return rows.flatMap(([label, items, suffix = '']) =>
-    items.length > 0 ? [`  ${label} ${formatList(items)}${suffix}`] : []
-  );
+function formatLabeledLines(rows: LabeledLine[], maxShow = 3): string[] {
+  return rows.flatMap(([label, color, items, suffix = '']) => {
+    if (items.length === 0) return [];
+    const countTag = items.length > maxShow ? pc.dim(` (${items.length})`) : '';
+    return [`  ${color(label)}${countTag}${color(':')} ${formatList(items, maxShow)}${suffix}`];
+  });
 }
 
-/**
- * Splits agents into universal and non-universal (symlinked) groups.
- * Returns display names for each group. On a global install an agent counts as
- * universal only if it reads the canonical directory; others get their own link.
- */
+/** Split agents into universal vs symlinked display groups (global requires canonical global read). */
 function splitAgentsByCanonical(
   agentList: AgentType[],
   isGlobal: boolean
@@ -73,26 +89,23 @@ function splitAgentsByCanonical(
   return { universal, symlinked };
 }
 
-export function formatEveInstallPromptMessage(skills: Skill[]): string {
+export function formatProjectExclusivePromptMessage(agent: AgentType, skills: Skill[]): string {
   const names = skills.map((skill) => pc.cyan(getSkillDisplayName(skill)));
   const formatted = formatList(names, 3);
   const subject =
     stripTerminalEscapes(formatted).length <= 80 ? formatted : `${skills.length} selected skills`;
-  return `Detected an eve project. Install ${subject} for your ${EVE_AGENT_LABEL} to use?`;
+  const config = agents[agent];
+  return (
+    config.projectExclusive?.formatInstallPrompt(subject) ??
+    `Detected a ${config.displayName} project. Install ${subject} for ${config.displayName}?`
+  );
 }
 
-/**
- * What installing each skill to each target would run into. Both maps are keyed
- * by skill name, then target key: whether a skill is already installed there
- * (it will be overwritten), and the category directory in the way, if any.
- *
- * Installing over a category directory (#1723) would delete its nested skills,
- * so the plan records the conflict and skips that target.
- */
 function installUnitName(item: SummaryItem | Skill, agent: AgentType): string {
   return 'path' in item ? getSkillInstallUnit(item, agent).name : item.name;
 }
 
+/** Pre-flight overwrite and category-dir conflict (#1723) checks per skill x target. */
 export async function checkInstallPlan(
   skills: Array<SummaryItem | Skill>,
   targets: InstallTarget[],
@@ -113,7 +126,7 @@ export async function checkInstallPlan(
       await Promise.all(
         targets.map(async (target) => {
           const installName = installUnitName(skill, target.agent);
-          const targetOpts = { global: isGlobal, eveSubagent: target.subagent };
+          const targetOpts = { global: isGlobal, subagent: target.subagent };
           const key = targetKey(target);
           const agentInstalled = await isSkillInstalled(installName, target.agent, targetOpts);
           let canonicalInstalled = false;
@@ -148,18 +161,16 @@ export function categoryConflictLine(targetName: string, conflict: CategoryConfl
   return `  ${pc.red('conflicts with category:')} ${targetName} ${pc.dim(`(${basename(conflict.path)}/ contains ${listed})`)}`;
 }
 
-/** After install: one warning (with the fix) per category directory that was skipped. */
 export function warnCategoryConflicts(conflictsBySkill: CategoryConflictMap): void {
   const allConflicts = [...conflictsBySkill.values()].flatMap((map) => [...map.values()]);
   if (allConflicts.length === 0) return;
-  logInfo();
+  if (!isInClackFlow()) logInfo();
   const uniqueByPath = new Map(allConflicts.map((conflict) => [conflict.path, conflict]));
   for (const conflict of uniqueByPath.values()) {
     warn(diagnostics.SKILLS_CATEGORY_DIR_CONFLICT(conflict));
   }
 }
 
-/** Builds summary lines showing universal vs symlinked agents and Eve subagents. */
 export function buildTargetSummaryLines(
   targets: InstallTarget[],
   installMode: InstallMode,
@@ -167,37 +178,70 @@ export function buildTargetSummaryLines(
 ): string[] {
   const rootAgents = targets.filter((target) => !target.subagent).map((target) => target.agent);
   const { universal, symlinked } = splitAgentsByCanonical(rootAgents, isGlobal);
-  const modeLabel = pc.dim(installMode === 'symlink' ? 'symlink →' : 'copy →');
+  const modeLabel = installMode === 'symlink' ? 'symlink' : 'copy';
   const subagentNames = targets.filter((target) => target.subagent).map(targetDisplayName);
   return formatLabeledLines([
-    [pc.green('universal:'), universal],
-    [modeLabel, symlinked],
-    [pc.dim('copy →'), subagentNames],
+    ['universal', pc.green, universal],
+    [modeLabel, pc.dim, symlinked],
+    ['copy', pc.dim, subagentNames],
   ]);
 }
 
-/**
- * Builds the path lines shown above the agent list in the installation summary.
- * Copy mode writes straight into each agent's own skills directory, while
- * symlink/link mode materializes at the canonical path. Shared paths collapse
- * to a single line.
- */
 export function buildSummaryPathLines(
   skillName: string,
   targets: InstallTarget[],
   installMode: InstallMode,
   isGlobal: boolean,
-  cwd: string
+  cwd: string,
+  canonicalDir?: string
 ): string[] {
   const pathLines = targets.map(({ agent, subagent }) => {
-    const pathOptions = { global: isGlobal, cwd, eveSubagent: subagent };
+    const pathOptions = { global: isGlobal, cwd, subagent };
     const destPath =
       installMode === 'copy'
         ? getInstallPath(skillName, agent, pathOptions)
         : getCanonicalPath(skillName, { ...pathOptions, agent });
+    if (canonicalDir && dirname(destPath) === canonicalDir) {
+      return pc.cyan(basename(destPath));
+    }
     return pc.cyan(shortenPath(destPath, cwd));
   });
-  return [...new Set(pathLines)];
+  const unique = [...new Set(pathLines)];
+  if (unique.length <= 4) return unique;
+  return [...unique.slice(0, 3), pc.dim(`… +${unique.length - 3} more paths`)];
+}
+
+function commonLines(groups: string[][]): string[] | null {
+  if (groups.length <= 1 || groups[0]!.length === 0) return null;
+  const first = groups[0]!;
+  return groups.every(
+    (lines) => lines.length === first.length && lines.every((line, idx) => line === first[idx])
+  )
+    ? first
+    : null;
+}
+
+function countOverwrittenSkills(plan: InstallPlan): number {
+  let count = 0;
+  for (const [skillName, statusByTarget] of plan.overwriteStatus) {
+    const conflicts = plan.categoryConflicts.get(skillName);
+    const hasOverwrite = [...statusByTarget.entries()].some(
+      ([key, overwrites]) => overwrites && !conflicts?.has(key)
+    );
+    if (hasOverwrite) count += 1;
+  }
+  return count;
+}
+
+export function formatConfirmProceedMessage(plan: InstallPlan, hasFlaggedRisk = false): string {
+  if (hasFlaggedRisk) {
+    return 'Security findings flagged above. Proceed with installation anyway?';
+  }
+  const overwriteCount = countOverwrittenSkills(plan);
+  if (overwriteCount > 0) {
+    return `Proceed with installation? (${pluralize(overwriteCount, 'existing skill')} will be overwritten)`;
+  }
+  return 'Proceed with installation?';
 }
 
 export interface SummaryItem {
@@ -217,71 +261,149 @@ export async function renderInstallSummary(
   const plan = await checkInstallPlan(items, targets, isGlobal, installMode);
   const summaryLines: string[] = [];
 
-  const renderItems = (group: Array<SummaryItem | Skill>) => {
-    for (const item of group) {
+  const targetLinesByItem = new Map(
+    items.map((item) => {
       const conflictsForSkill = plan.categoryConflicts.get(item.name);
-      const overwritesForSkill = plan.overwriteStatus.get(item.name);
+      const plannedTargets = targets.filter((target) => !conflictsForSkill?.has(targetKey(target)));
+      return [
+        item,
+        {
+          plannedTargets,
+          agentLines: buildTargetSummaryLines(plannedTargets, installMode, isGlobal),
+        },
+      ];
+    })
+  );
 
-      // Group targets by effective install unit so plugin destinations show
-      // their real path and overwrite status even in multi-target installs.
-      const byUnitName = new Map<string, InstallTarget[]>();
-      for (const target of targets) {
-        const unitName = installUnitName(item, target.agent);
-        const unitTargets = byUnitName.get(unitName) ?? [];
-        unitTargets.push(target);
-        byUnitName.set(unitName, unitTargets);
-      }
+  const orderedItems = options.byPlugin
+    ? (() => {
+        const { groups, ungrouped } = groupByPlugin(items);
+        return [...groups.flatMap(([, group]) => group), ...ungrouped];
+      })()
+    : items;
 
-      const extra = 'extra' in item ? item.extra : undefined;
-      for (const [unitName, unitTargets] of byUnitName) {
-        if (summaryLines.length > 0) summaryLines.push('');
-        summaryLines.push(
-          ...buildSummaryPathLines(unitName, unitTargets, installMode, isGlobal, cwd)
-        );
+  const allAgentLines = orderedItems.map((item) => targetLinesByItem.get(item)!.agentLines);
+  const sharedAgentLines =
+    orderedItems.length === 1
+      ? allAgentLines[0]!.length > 0 &&
+        !plan.categoryConflicts.get(orderedItems[0]!.name)?.size &&
+        ![...(plan.overwriteStatus.get(orderedItems[0]!.name)?.values() ?? [])].some(Boolean)
+        ? allAgentLines[0]!
+        : null
+      : commonLines(allAgentLines);
 
-        const plannedTargets = unitTargets.filter(
-          (target) => !conflictsForSkill?.has(targetKey(target))
-        );
-        const agentLines = buildTargetSummaryLines(plannedTargets, installMode, isGlobal);
-
-        const overwritingTargets = plannedTargets
-          .filter((target) => overwritesForSkill?.get(targetKey(target)))
-          .map(targetDisplayName);
-
-        summaryLines.push(
-          ...agentLines,
-          ...(extra ?? []),
-          ...formatLabeledLines([[pc.yellow('overwrites:'), overwritingTargets]])
-        );
-
-        for (const target of unitTargets) {
-          const conflict = conflictsForSkill?.get(targetKey(target));
-          if (conflict) {
-            summaryLines.push(categoryConflictLine(targetDisplayName(target), conflict));
-          }
-        }
-      }
-    }
+  const itemDestPaths = (item: SummaryItem | Skill): string[] => {
+    const dests = targets.map(({ agent, subagent }) => {
+      const unitName = installUnitName(item, agent);
+      const pathOptions = { global: isGlobal, cwd, subagent };
+      return installMode === 'copy'
+        ? getInstallPath(unitName, agent, pathOptions)
+        : getCanonicalPath(unitName, { ...pathOptions, agent });
+    });
+    return [...new Set(dests)];
   };
 
-  if (options.byPlugin) pushByPlugin(summaryLines, items, renderItems);
-  else renderItems(items);
+  type TreeEntry = {
+    item: SummaryItem;
+    leafName: string;
+    extraPaths: string[];
+    pluginLabel?: string;
+    detailLines: string[];
+  };
 
-  logInfo();
+  const byDir = new Map<string, TreeEntry[]>();
+  for (const item of orderedItems) {
+    const paths = itemDestPaths(item);
+    const primaryPath = paths[0];
+    const dirLabel = primaryPath ? formatDisplayPath(dirname(primaryPath), cwd) : '';
+    const leafName = primaryPath ? basename(primaryPath) : item.name;
+    const extraPaths = paths.slice(1).map((path) => formatDisplayPath(path, cwd));
+
+    const conflictsForSkill = plan.categoryConflicts.get(item.name);
+    const overwritesForSkill = plan.overwriteStatus.get(item.name);
+    const { plannedTargets, agentLines } = targetLinesByItem.get(item)!;
+
+    const overwritingTargets = plannedTargets
+      .filter((target) => overwritesForSkill?.get(targetKey(target)))
+      .map(targetDisplayName);
+
+    const detailLines = [
+      ...(sharedAgentLines ? [] : agentLines),
+      ...('extra' in item && item.extra ? item.extra : []),
+      ...formatLabeledLines([['overwrites', pc.yellow, overwritingTargets]]),
+    ];
+
+    for (const target of targets) {
+      const conflict = conflictsForSkill?.get(targetKey(target));
+      if (conflict) {
+        detailLines.push(categoryConflictLine(targetDisplayName(target), conflict));
+      }
+    }
+
+    const entry: TreeEntry = {
+      item,
+      leafName,
+      extraPaths,
+      ...(options.byPlugin && item.pluginName && { pluginLabel: kebabToTitle(item.pluginName) }),
+      detailLines,
+    };
+    const bucket = byDir.get(dirLabel);
+    if (bucket) bucket.push(entry);
+    else byDir.set(dirLabel, [entry]);
+  }
+
+  let firstDir = true;
+  for (const [dirLabel, entries] of byDir) {
+    if (!firstDir) summaryLines.push('');
+    firstDir = false;
+    if (dirLabel) summaryLines.push(pc.dim(dirLabel));
+
+    const hasPluginTags = entries.some((entry) => entry.pluginLabel);
+    const maxLeafWidth = hasPluginTags
+      ? Math.max(...entries.map((entry) => entry.leafName.length))
+      : 0;
+
+    for (const [index, entry] of entries.entries()) {
+      if (index > 0 && (!sharedAgentLines || entry.detailLines.length > 0)) {
+        summaryLines.push('');
+      }
+      const pluginSuffix = entry.pluginLabel
+        ? `${' '.repeat(Math.max(2, maxLeafWidth - entry.leafName.length + 2))}${pc.dim(entry.pluginLabel)}`
+        : '';
+      summaryLines.push(`  ${pc.cyan(entry.leafName)}${pluginSuffix}`);
+
+      if (entry.extraPaths.length > 0) {
+        const shown =
+          entry.extraPaths.length <= 3 ? entry.extraPaths : entry.extraPaths.slice(0, 2);
+        for (const extraPath of shown) {
+          summaryLines.push(`    ${pc.dim(`+ ${extraPath}`)}`);
+        }
+        if (entry.extraPaths.length > 3) {
+          summaryLines.push(`    ${pc.dim(`… +${entry.extraPaths.length - 2} more paths`)}`);
+        }
+      }
+
+      for (const line of entry.detailLines) {
+        summaryLines.push(`  ${line}`);
+      }
+    }
+  }
+
+  if (sharedAgentLines) {
+    summaryLines.push('', ...sharedAgentLines.map((line) => line.trimStart()));
+  }
+
   confirmationNote(summaryLines.join('\n'), 'Installation Summary', options.interactive);
   return plan;
 }
 
-/**
- * Builds result lines for a copied skill: one line per distinct path, then the
- * agents skipped because their project directory doesn't exist.
- */
 export function buildCopyResultLines(
   skillName: string,
   results: Array<{ agent: string; path: string; skipReason?: string }>,
   cwd: string
 ): string[] {
   const lines = [`${pc.green('✓')} ${skillName} ${pc.dim('(copied)')}`];
+  const uniquePaths: string[] = [];
   const seenPaths = new Set<string>();
   const skippedAgents: string[] = [];
 
@@ -293,17 +415,24 @@ export function buildCopyResultLines(
     const shortPath = shortenPath(result.path, cwd);
     if (!seenPaths.has(shortPath)) {
       seenPaths.add(shortPath);
-      lines.push(`  ${pc.dim('→')} ${shortPath}`);
+      uniquePaths.push(shortPath);
     }
+  }
+
+  const shownPaths = uniquePaths.length <= 4 ? uniquePaths : uniquePaths.slice(0, 3);
+  for (const shortPath of shownPaths) {
+    lines.push(`  ${pc.dim('→')} ${shortPath}`);
+  }
+  if (uniquePaths.length > 4) {
+    lines.push(`  ${pc.dim(`… +${uniquePaths.length - 3} more paths`)}`);
   }
 
   return [
     ...lines,
-    ...formatLabeledLines([[pc.yellow('skipped:'), skippedAgents, SKIPPED_DIR_SUFFIX]]),
+    ...formatLabeledLines([['skipped', pc.yellow, skippedAgents, SKIPPED_DIR_SUFFIX]]),
   ];
 }
 
-/** Builds result lines from symlink installation results, splitting by universal vs symlinked. */
 export function buildResultLines(
   results: Array<{
     agent: string;
@@ -312,11 +441,14 @@ export function buildResultLines(
     skipReason?: string;
   }>,
   targetAgents: AgentType[],
-  isGlobal: boolean
+  isGlobal: boolean,
+  failedAgents?: ReadonlySet<string>
 ): string[] {
   const { universal, symlinked } = splitAgentsByCanonical(targetAgents, isGlobal);
+  const installedUniversal = failedAgents
+    ? universal.filter((name) => !failedAgents.has(name))
+    : universal;
 
-  // Track symlinked agents that succeeded vs fell back to copy, excluding skipped project dirs
   const symlinkedAgents = results
     .filter((r) => !r.symlinkFailed && !r.skipped && !universal.includes(r.agent))
     .map((r) => r.agent);
@@ -328,10 +460,10 @@ export function buildResultLines(
     .map((r) => r.agent);
 
   return formatLabeledLines([
-    [pc.green('universal:'), universal],
-    [pc.dim('symlinked:'), symlinkedAgents],
-    [pc.yellow('copied:'), copiedAgents],
-    [pc.yellow('skipped:'), skippedAgents, SKIPPED_DIR_SUFFIX],
+    ['universal', pc.green, installedUniversal],
+    ['symlinked', pc.dim, symlinkedAgents],
+    ['copied', pc.yellow, copiedAgents],
+    ['skipped', pc.yellow, skippedAgents, SKIPPED_DIR_SUFFIX],
   ]);
 }
 
@@ -350,7 +482,7 @@ export interface SkillListEntry {
   label: string;
   description: string;
   extra?: string;
-  pluginName?: string;
+  pluginNames?: string[];
 }
 
 export function showSkillList(entries: SkillListEntry[], outroMessage: string): void {
@@ -379,11 +511,7 @@ export function showSkillList(entries: SkillListEntry[], outroMessage: string): 
   p.outro(outroMessage);
 }
 
-/**
- * Start checking whether the other skills in the scope being installed into
- * have upstream updates. It runs while the install does; the skills being
- * installed are left out because their lock entries are about to be rewritten.
- */
+/** Background update check for other locked skills while install runs. */
 export function startUpdateNotice(
   isGlobal: boolean,
   installingSkills: Array<{ name: string; installName?: string }>
@@ -401,15 +529,21 @@ export async function printUpdateNotice(pendingNotice: Promise<string | null>): 
   if (notice) p.log.info(notice);
 }
 
-/** Split items into titled plugin groups (sorted by plugin name) and the ungrouped rest. */
-export function groupByPlugin<T extends { pluginName?: string }>(
+export function groupByPlugin<T extends { pluginName?: string; pluginNames?: string[] }>(
   items: T[]
 ): { groups: Array<[string, T[]]>; ungrouped: T[] } {
   const grouped: Record<string, T[]> = {};
   const ungrouped: T[] = [];
   for (const item of items) {
-    if (item.pluginName) {
-      (grouped[item.pluginName] ??= []).push(item);
+    const names = item.pluginNames?.length
+      ? item.pluginNames
+      : item.pluginName
+        ? [item.pluginName]
+        : [];
+    if (names.length > 0) {
+      for (const pluginName of names) {
+        (grouped[pluginName] ??= []).push(item);
+      }
     } else {
       ungrouped.push(item);
     }
@@ -424,7 +558,6 @@ export function groupByPlugin<T extends { pluginName?: string }>(
   };
 }
 
-/** Render items under a bold header per plugin group; the ungrouped rest goes under "General". */
 export function pushByPlugin<T extends { pluginName?: string }>(
   lines: string[],
   items: T[],
@@ -432,18 +565,21 @@ export function pushByPlugin<T extends { pluginName?: string }>(
 ): void {
   const { groups, ungrouped } = groupByPlugin(items);
   for (const [title, group] of groups) {
-    lines.push('', pc.bold(title));
+    if (lines.length > 0) lines.push('');
+    lines.push(pc.bold(title));
     renderGroup(group);
   }
   if (ungrouped.length > 0) {
-    if (groups.length > 0) lines.push('', pc.bold('General'));
+    if (groups.length > 0) {
+      if (lines.length > 0) lines.push('');
+      lines.push(pc.bold('General'));
+    }
     renderGroup(ungrouped);
   }
 }
 
 export type InstallResultRow = Omit<TargetInstallResult, 'agentType'> & { agentType?: AgentType };
 
-/** Print the "Installed N skills" note and any failures; failures set a non-zero exit code. */
 export function reportInstallResults(
   results: InstallResultRow[],
   targetAgents: AgentType[],
@@ -455,80 +591,144 @@ export function reportInstallResults(
 
   if (successful.length > 0) {
     const bySkill = Map.groupBy(successful, (result) => result.skill);
+    const failedBySkill = Map.groupBy(failed, (result) => result.skill);
     const resultLines: string[] = [];
-    // One entry per skill (its first result) drives plugin grouping.
-    const representativeResults = [...bySkill.values()].map((skillResults) => skillResults[0]!);
+    const representativeResults = [...bySkill.values()].map(
+      (skillResults) => skillResults.find((result) => result.canonicalPath) ?? skillResults[0]!
+    );
 
-    pushByPlugin(resultLines, representativeResults, (entries) => {
-      for (const firstResult of entries) {
-        const skillResults = bySkill.get(firstResult.skill)!;
-        if (firstResult.mode === 'copy') {
-          // Copy mode: show skill name and list all agent paths
-          resultLines.push(...buildCopyResultLines(firstResult.skill, skillResults, cwd));
-        } else {
-          // Symlink mode: group by canonical path when targets install different
-          // units (e.g. a skills-dir plugin for Claude Code vs nested skill).
-          const byCanonical = new Map<string, InstallResultRow[]>();
-          for (const r of skillResults) {
-            const key = r.canonicalPath ?? '';
-            const group = byCanonical.get(key) ?? [];
-            group.push(r);
-            byCanonical.set(key, group);
-          }
-          for (const [canonical, group] of byCanonical) {
-            const label = canonical ? shortenPath(canonical, cwd) : firstResult.skill;
-            const groupAgents =
-              byCanonical.size > 1
-                ? group.map((r) => r.agentType).filter((a): a is AgentType => a !== undefined)
-                : targetAgents;
-            resultLines.push(
-              `${pc.green('✓')} ${label}`,
-              ...buildResultLines(
-                group,
-                groupAgents.length > 0 ? groupAgents : targetAgents,
-                isGlobal
-              )
-            );
+    const detailBySkill = new Map<string, string[]>();
+    let allSymlink = true;
+    for (const firstResult of representativeResults) {
+      if (firstResult.mode === 'copy') {
+        allSymlink = false;
+        continue;
+      }
+      const skillResults = bySkill.get(firstResult.skill)!;
+      const failedAgents = new Set(
+        (failedBySkill.get(firstResult.skill) ?? []).map((r) => r.agent)
+      );
+      const canonicalGroups = Map.groupBy(skillResults, (r) => r.canonicalPath ?? '');
+      if (canonicalGroups.size > 1) {
+        const lines: string[] = [];
+        for (const [canonical, group] of canonicalGroups) {
+          const label = canonical ? formatDisplayPath(canonical, cwd) : firstResult.skill;
+          const groupAgents = group
+            .map((r) => r.agentType)
+            .filter((a): a is AgentType => a !== undefined);
+          lines.push(
+            `${pc.dim('→')} ${label}`,
+            ...buildResultLines(
+              group,
+              groupAgents.length > 0 ? groupAgents : targetAgents,
+              isGlobal
+            )
+          );
+        }
+        detailBySkill.set(firstResult.skill, lines);
+      } else {
+        detailBySkill.set(
+          firstResult.skill,
+          buildResultLines(skillResults, targetAgents, isGlobal, failedAgents)
+        );
+      }
+    }
+
+    const sharedDetails = allSymlink
+      ? commonLines(representativeResults.map((entry) => detailBySkill.get(entry.skill) ?? []))
+      : null;
+
+    const orderedResults = (() => {
+      const { groups, ungrouped } = groupByPlugin(representativeResults);
+      return [...groups.flatMap(([, group]) => group), ...ungrouped];
+    })();
+
+    const symlinkByDir = new Map<string, InstallResultRow[]>();
+    const copyResults: InstallResultRow[] = [];
+
+    for (const firstResult of orderedResults) {
+      if (firstResult.mode === 'copy') {
+        copyResults.push(firstResult);
+        continue;
+      }
+      const dirLabel = firstResult.canonicalPath
+        ? formatDisplayPath(dirname(firstResult.canonicalPath), cwd)
+        : '';
+      const bucket = symlinkByDir.get(dirLabel);
+      if (bucket) bucket.push(firstResult);
+      else symlinkByDir.set(dirLabel, [firstResult]);
+    }
+
+    for (const [dirLabel, entries] of symlinkByDir) {
+      if (resultLines.length > 0) resultLines.push('');
+      if (dirLabel) resultLines.push(pc.dim(dirLabel));
+
+      const hasPluginTags = entries.some((entry) => entry.pluginName);
+      const maxLeafWidth = hasPluginTags
+        ? Math.max(
+            ...entries.map((entry) =>
+              entry.canonicalPath ? basename(entry.canonicalPath).length : entry.skill.length
+            )
+          )
+        : 0;
+
+      for (const [index, firstResult] of entries.entries()) {
+        if (index > 0 && !sharedDetails) resultLines.push('');
+        const leafName = firstResult.canonicalPath
+          ? basename(firstResult.canonicalPath)
+          : firstResult.skill;
+        const pluginSuffix = firstResult.pluginName
+          ? `${' '.repeat(Math.max(2, maxLeafWidth - leafName.length + 2))}${pc.dim(kebabToTitle(firstResult.pluginName))}`
+          : '';
+        resultLines.push(`  ${pc.green('✓')} ${leafName}${pluginSuffix}`);
+        if (!sharedDetails) {
+          for (const line of detailBySkill.get(firstResult.skill) ?? []) {
+            resultLines.push(`  ${line}`);
           }
         }
       }
-    });
+    }
 
-    const title = pc.green(`Installed ${bySkill.size} skill${bySkill.size !== 1 ? 's' : ''}`);
-    p.note(resultLines.join('\n'), title);
+    for (const firstResult of copyResults) {
+      if (resultLines.length > 0) resultLines.push('');
+      const skillResults = bySkill.get(firstResult.skill)!;
+      resultLines.push(...buildCopyResultLines(firstResult.skill, skillResults, cwd));
+    }
 
-    // Show symlink failure warning (only for symlink mode)
-    const symlinkFailures = successful.filter(
-      (result) => result.mode === 'symlink' && result.symlinkFailed
-    );
-    if (symlinkFailures.length > 0) {
+    if (sharedDetails) {
+      resultLines.push('', ...sharedDetails.map((line) => line.trimStart()));
+    }
+
+    const title = pc.green(`Installed ${pluralize(bySkill.size, 'skill')}`);
+    p.log.success(formatRailSection(title, resultLines.join('\n')));
+
+    const symlinkFailureAgents = [
+      ...new Set(
+        successful
+          .filter((result) => result.mode === 'symlink' && result.symlinkFailed)
+          .map((result) => result.agent)
+      ),
+    ];
+    if (symlinkFailureAgents.length > 0) {
       p.log.warn(
-        pc.yellow(`Symlinks failed for: ${formatList(symlinkFailures.map((r) => r.agent))}`)
-      );
-      diagnosticDetail(
-        pc.dim(
-          '  Files were copied instead. On Windows, enable Developer Mode for symlink support.'
-        )
+        `${pc.yellow(`Symlinks failed for: ${formatList(symlinkFailureAgents)}`)}\n${pc.dim(
+          'Files were copied instead. On Windows, enable Developer Mode for symlink support.'
+        )}`
       );
     }
   }
 
   if (failed.length > 0) {
-    logInfo();
-    p.log.error(pc.red(`Failed to install ${failed.length}`));
-    for (const result of failed) {
-      diagnosticDetail(
-        `  ${pc.red('✗')} ${result.skill} → ${result.agent}: ${pc.dim(result.error)}`
-      );
-    }
+    const failureDetails = failed.map(
+      (result) => `${pc.red('✗')} ${result.skill} → ${result.agent}: ${pc.dim(result.error)}`
+    );
+    p.log.error([pc.red(`Failed to install ${failed.length}`), ...failureDetails].join('\n'));
     process.exitCode = 1;
   }
 }
 
-/** Print the pending update notice and the closing "Done!" line. */
 export async function printDone(updateNotice: Promise<string | null>): Promise<void> {
   await printUpdateNotice(updateNotice);
-  logInfo();
   p.outro(DONE_OUTRO);
 }
 
@@ -555,6 +755,12 @@ export function logGitignoreResult(
     );
     return;
   }
+  if (result.status === 'unsafe') {
+    p.log.warn(
+      `Skipped updating ${pc.cyan('.gitignore')}: target is a symlink or not a regular file`
+    );
+    return;
+  }
   if (result.status !== 'created' && result.status !== 'updated') return;
 
   const summaryParts: string[] = [];
@@ -573,7 +779,6 @@ export function logGitignoreResult(
   p.log.info(`${verb} ${pc.cyan('.gitignore')}${suffix}`);
 }
 
-/** Add project-scoped installed paths to `.gitignore` when `skills add --gitignore` is used. */
 export async function applyAddGitignore(
   cwd: string,
   writtenPaths: readonly string[]

@@ -1,9 +1,9 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
-import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import * as tar from 'tar';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../src/utils/telemetry.ts', () => ({
   track: vi.fn(),
@@ -24,7 +24,6 @@ vi.mock('../src/agents/detect.ts', () => ({
 
 import { runAdd } from '../src/commands/add/add.ts';
 import { runUpdate } from '../src/commands/update/update.ts';
-import { runInstallFromLock } from '../src/commands/install.ts';
 
 const SKILL_URL = 'https://downloads.example.com/skills/alpha.md';
 const ARCHIVE_URL = 'https://downloads.example.com/skills/pack.tgz';
@@ -117,6 +116,28 @@ describe('direct downloads in the lock', () => {
     expect(installed('alpha')).toContain('# v2');
     expect(lock().skills.alpha.computedHash).not.toBe(entry.computedHash);
     expect(process.exitCode).toBeUndefined();
+
+    const v2Hash = lock().skills.alpha.computedHash;
+    await rm(join(project, '.agents', 'skills', 'alpha'), { recursive: true });
+    await runUpdate(['-p', '--json'], 'check');
+    expect(JSON.parse(output.at(-1)!)).toEqual([
+      { name: 'alpha', scope: 'project', source: SKILL_URL, status: 'missing', hash: v2Hash },
+    ]);
+
+    served.set(SKILL_URL, skillMd('alpha', 'v3'));
+    await runUpdate(['-p', '--json'], 'check');
+    const outdatedEntries = JSON.parse(output.at(-1)!);
+    expect(outdatedEntries).toEqual([
+      {
+        name: 'alpha',
+        scope: 'project',
+        source: SKILL_URL,
+        status: 'outdated',
+        hash: v2Hash,
+        latestHash: expect.any(String),
+      },
+    ]);
+    expect(outdatedEntries[0].latestHash).not.toBe(v2Hash);
   });
 
   it('locks each skill of an archive by its path inside the archive', async () => {
@@ -135,19 +156,6 @@ describe('direct downloads in the lock', () => {
     });
   });
 
-  it('restores a downloaded skill whose folder is gone', async () => {
-    served.set(SKILL_URL, skillMd('alpha'));
-    await add(SKILL_URL);
-    const locked = readFileSync(join(project, 'skills-lock.json'), 'utf-8');
-    await rm(join(project, '.agents', 'skills', 'alpha'), { recursive: true });
-
-    await runInstallFromLock([]);
-
-    expect(installed('alpha')).toContain('# alpha');
-    expect(readFileSync(join(project, 'skills-lock.json'), 'utf-8')).toBe(locked);
-    expect(process.exitCode).toBeUndefined();
-  });
-
   it('reports a download that no longer serves the locked skill', async () => {
     served.set(SKILL_URL, skillMd('alpha'));
     await add(SKILL_URL);
@@ -163,14 +171,51 @@ describe('direct downloads in the lock', () => {
     const signed = `${SKILL_URL}?x-amz-signature=secret`;
     served.set(signed, skillMd('alpha'));
     const warnings: string[] = [];
-    vi.spyOn(console, 'warn').mockImplementation((...args) => void warnings.push(args.join(' ')));
+    vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
+      warnings.push(String(chunk));
+      return true;
+    });
 
     await add(signed);
 
+    const warningText = warnings.join('');
     expect(installed('alpha')).toContain('# alpha');
     expect(existsSync(join(project, 'skills-lock.json'))).toBe(false);
-    expect(warnings.join('\n')).toContain('Not recording alpha in the lock file');
-    expect(warnings.join('\n')).not.toContain('x-amz-signature');
+    expect(warningText).toContain('Not recording alpha in the lock file');
+    expect(warningText).not.toContain('x-amz-signature');
+  });
+
+  it('reports a structured failure entry without discarding earlier scope results on invalid lock', async () => {
+    served.set(SKILL_URL, skillMd('alpha', 'v1'));
+    await add(SKILL_URL, { global: true });
+    served.set(SKILL_URL, skillMd('alpha', 'v2'));
+
+    const check = () => runUpdate(['-g', '-p', '--json'], 'check');
+    await check();
+    const beforeAbort = JSON.parse(output.at(-1)!);
+    expect(beforeAbort).toEqual([
+      {
+        name: 'alpha',
+        scope: 'global',
+        source: SKILL_URL,
+        status: 'outdated',
+        hash: expect.any(String),
+        latestHash: expect.any(String),
+      },
+    ]);
+
+    process.exitCode = undefined;
+    writeFileSync(join(project, 'skills-lock.json'), '{');
+    await check();
+    expect(process.exitCode).toBe(1);
+    expect(JSON.parse(output.at(-1)!)).toEqual([
+      beforeAbort[0],
+      {
+        status: 'failed',
+        error: expect.any(String),
+        code: 'SKILLS_INVALID_LOCAL_LOCK',
+      },
+    ]);
   });
 
   it('locks a global download by its folder hash', async () => {

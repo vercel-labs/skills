@@ -22,9 +22,9 @@ const REPOS = [
     // Many small skills nested one level deeper (`skills/<group>/<name>`).
     source: 'mattpocock/skills',
     minSkills: 20,
-    known: ['tdd', 'grill-me', 'setup-pre-commit'],
+    known: ['tdd', 'grill-me', 'code-review'],
     one: 'tdd',
-    two: ['grill-me', 'setup-pre-commit'],
+    two: ['grill-me', 'code-review'],
   },
   {
     // Small, served through the skills.sh blob fast path (see blob.e2e.ts).

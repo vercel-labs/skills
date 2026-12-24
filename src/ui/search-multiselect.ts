@@ -2,8 +2,8 @@ import * as readline from 'readline';
 import { stripVTControlCharacters } from 'node:util';
 import { Writable } from 'stream';
 import { pc } from './color.ts';
+import { formatList } from './format.ts';
 
-// Silent writable stream to prevent readline from echoing input
 const silentOutput = new Writable({
   write(_chunk, _encoding, callback) {
     callback();
@@ -14,9 +14,7 @@ export interface SearchItem<T> {
   value: T;
   label: string;
   hint?: string;
-  /** Optional group heading shown before this item. */
   group?: string;
-  /** Optional detail rendered in a fixed pane for the highlighted item. */
   detail?: string;
 }
 
@@ -31,21 +29,17 @@ export interface SearchMultiselectOptions<T> {
   items: SearchItem<T>[];
   maxVisible?: number;
   initialSelected?: T[];
-  /** If true, require at least one item to be selected before submitting */
   required?: boolean;
-  /** Locked section shown above the searchable list - items are always selected and can't be toggled */
+  /** Always-selected locked items shown above the searchable list. */
   lockedSection?: LockedSection<T>;
-  /** Whether to render a search input and accept text input. Defaults to true. */
+  /** @default true */
   searchable?: boolean;
-  /** Whether to render a fixed-height detail pane for the highlighted item. */
   showDetail?: boolean;
-  /** Number of rows reserved for the detail pane. Defaults to two. */
+  /** @default 2 */
   detailLines?: number;
-  /** Whether to display the selected-item summary. Defaults to true. */
+  /** @default true */
   showSelectedSummary?: boolean;
-  /** Whether group headings are selectable and toggle every item in the group. */
   selectGroups?: boolean;
-  /** Whether to show a distinct Select All row above the selectable items. */
   selectAll?: boolean;
 }
 
@@ -53,21 +47,19 @@ export type SearchEntry<T> =
   | { type: 'item'; item: SearchItem<T> }
   | { type: 'group'; group: string; items: SearchItem<T>[]; collapsed: boolean };
 
-const S_STEP_ACTIVE = pc.green('◆');
+const S_STEP_ACTIVE = pc.cyan('◆');
 const S_STEP_CANCEL = pc.red('■');
 const S_STEP_SUBMIT = pc.green('◇');
 const S_RADIO_ACTIVE = pc.green('●');
 const S_RADIO_INACTIVE = pc.dim('○');
-const S_BULLET = pc.green('•');
 const S_BAR = pc.dim('│');
+const S_BAR_ACTIVE = pc.cyan('│');
+const S_BAR_END_ACTIVE = pc.cyan('└');
 const S_BAR_H = pc.dim('─');
 
 export const cancelSymbol = Symbol('cancel');
 
-/**
- * Approximate terminal display width (cells) for a string with no ANSI sequences.
- * Matches common East Asian / emoji double-width behavior used by modern terminals.
- */
+/** Approximate terminal cell width for plain text (handles East Asian / emoji double-width). */
 export function approxStringWidth(plain: string): number {
   let width = 0;
   for (const ch of plain) {
@@ -123,9 +115,6 @@ export function approxStringWidth(plain: string): number {
   return width;
 }
 
-/**
- * How many physical terminal rows one logical line occupies after soft-wrapping.
- */
 export function visualRowsForLine(line: string, columns: number): number {
   const plain = stripVTControlCharacters(line);
   const cols = Math.max(1, columns);
@@ -133,9 +122,6 @@ export function visualRowsForLine(line: string, columns: number): number {
   return Math.max(1, Math.ceil(w / cols));
 }
 
-/**
- * Total physical rows for a block of logical lines (used to erase/redraw TUI output).
- */
 export function countVisualRowsForLines(lines: string[], columns: number | undefined): number {
   const cols =
     columns !== undefined && columns > 0
@@ -155,11 +141,7 @@ function truncateToWidth(text: string, width: number): string {
   return truncated;
 }
 
-/**
- * Wrap description text into a fixed number of terminal-width-safe lines.
- * Empty lines are appended so changing the highlighted item never changes the
- * prompt's logical height.
- */
+/** Wrap detail text into fixed row count so prompt height stays constant across selection changes. */
 export function formatDetailLines(
   detail: string | undefined,
   width: number,
@@ -197,7 +179,6 @@ export function formatDetailLines(
   return lines;
 }
 
-/** Build the navigable rows for a prompt, including selectable group headings. */
 export function buildSearchEntries<T>(
   items: SearchItem<T>[],
   selectGroups: boolean,
@@ -232,7 +213,6 @@ export function buildSearchEntries<T>(
   return entries;
 }
 
-/** Narrow a list to items whose label or value matches the query (case-insensitive). */
 export function filterSearchItems<T>(items: SearchItem<T>[], query: string): SearchItem<T>[] {
   if (!query) return items;
   const lowerQuery = query.toLowerCase();
@@ -243,7 +223,6 @@ export function filterSearchItems<T>(items: SearchItem<T>[], query: string): Sea
   );
 }
 
-/** Toggle one item, or every item represented by a selectable group heading. */
 export function toggleSearchEntry<T>(selected: Set<T>, entry: SearchEntry<T> | undefined): void {
   if (entry?.type === 'group') {
     const allSelected = entry.items.every((item) => selected.has(item.value));
@@ -262,9 +241,15 @@ export function toggleSearchEntry<T>(selected: Set<T>, entry: SearchEntry<T> | u
     }
   }
 }
+
+/** Items with one entry per value; an item shown under several groups counts once. */
+function distinctItems<T>(items: SearchItem<T>[]): SearchItem<T>[] {
+  const seen = new Set<T>();
+  return items.filter((item) => !seen.has(item.value) && seen.add(item.value));
+}
+
 export type SelectAllState = 'none' | 'partial' | 'all';
 
-/** Return the aggregate selection state represented by a Select All row. */
 export function getSelectAllState<T>(
   selected: ReadonlySet<T>,
   items: SearchItem<T>[]
@@ -275,7 +260,6 @@ export function getSelectAllState<T>(
   return 'partial';
 }
 
-/** Select every item unless they are all selected, in which case clear them all. */
 export function toggleAllItems<T>(selected: Set<T>, items: SearchItem<T>[]): void {
   const shouldClear = getSelectAllState(selected, items) === 'all';
   for (const item of items) {
@@ -287,11 +271,6 @@ export function toggleAllItems<T>(selected: Set<T>, items: SearchItem<T>[]): voi
   }
 }
 
-/**
- * Interactive search multiselect prompt.
- * Allows users to filter a long list by typing and select multiple items.
- * Optionally supports a "locked" section that displays always-selected items.
- */
 export async function searchMultiselect<T>(
   options: SearchMultiselectOptions<T>
 ): Promise<T[] | symbol> {
@@ -317,7 +296,6 @@ export async function searchMultiselect<T>(
       terminal: false,
     });
 
-    // Enable raw mode for keypress detection
     if (process.stdin.isTTY) {
       process.stdin.setRawMode(true);
     }
@@ -327,15 +305,35 @@ export async function searchMultiselect<T>(
     let cursor = 0;
     const selected = new Set<T>(initialSelected);
     const collapsedGroups = new Set<string>();
+    let validationError: string | null = null;
     let lastRenderHeight = 0;
 
-    // Locked items are always included in the result
     const lockedValues = lockedSection ? lockedSection.items.map((i) => i.value) : [];
+    const uniqueItems = distinctItems(items);
+
+    const formatSelectionSummary = (maxExtra: number): string => {
+      const extraLabels = uniqueItems
+        .filter((item) => selected.has(item.value))
+        .map((item) => item.label);
+      if (lockedSection && lockedSection.items.length > 0) {
+        const lockedTotal = lockedSection.items.length + (lockedSection.hiddenCount ?? 0);
+        const lockedLabel =
+          lockedSection.hiddenCount && lockedSection.hiddenCount > 0
+            ? `${lockedSection.title.replace(/\s*\([^)]*\)\s*$/, '')} (${lockedTotal})`
+            : formatList(
+                lockedSection.items.map((i) => i.label),
+                3
+              );
+        return extraLabels.length > 0
+          ? `${lockedLabel} + ${formatList(extraLabels, maxExtra)}`
+          : lockedLabel;
+      }
+      return formatList(extraLabels, maxExtra);
+    };
 
     const getFiltered = (): SearchItem<T>[] => filterSearchItems(items, query);
 
-    // While filtering, groups stay temporarily expanded so matches inside
-    // collapsed groups remain visible without mutating the user's collapse set.
+    // Expand groups while filtering without mutating the user's collapsed set.
     const canCollapse = (): boolean => selectGroups && !query;
 
     const render = (state: 'active' | 'submit' | 'cancel' = 'active'): void => {
@@ -349,45 +347,43 @@ export async function searchMultiselect<T>(
       const hasSelectAll = selectAll && items.length > 0;
       const entryCursor = cursor - (hasSelectAll ? 1 : 0);
 
-      // Header
       const icon =
-        state === 'active' ? S_STEP_ACTIVE : state === 'cancel' ? S_STEP_CANCEL : S_STEP_SUBMIT;
+        state === 'active'
+          ? validationError
+            ? pc.yellow('▲')
+            : S_STEP_ACTIVE
+          : state === 'cancel'
+            ? S_STEP_CANCEL
+            : S_STEP_SUBMIT;
+      const activeBar = validationError ? pc.yellow('│') : S_BAR_ACTIVE;
+      const activeEnd = validationError ? pc.yellow('└') : S_BAR_END_ACTIVE;
       lines.push(`${icon}  ${pc.bold(message)}`);
 
       if (state === 'active') {
-        // Locked section (universal agents)
         if (lockedSection && lockedSection.items.length > 0) {
-          lines.push(`${S_BAR}`);
-          const lockedTitle = `${pc.bold(lockedSection.title)} ${pc.dim('── always included')}`;
-          lines.push(`${S_BAR}  ${S_BAR_H}${S_BAR_H} ${lockedTitle} ${S_BAR_H.repeat(12)}`);
-          for (const item of lockedSection.items) {
-            lines.push(`${S_BAR}    ${S_BULLET} ${pc.bold(item.label)}`);
-          }
-          if (lockedSection.hiddenCount && lockedSection.hiddenCount > 0) {
-            lines.push(`${S_BAR}    ${pc.dim(`…and ${lockedSection.hiddenCount} more`)}`);
-          }
-          lines.push(`${S_BAR}`);
+          const shownLocked = lockedSection.items.slice(0, 2).map((i) => i.label);
+          const lockedTotal = lockedSection.items.length + (lockedSection.hiddenCount ?? 0);
+          const remainingLocked = lockedTotal - shownLocked.length;
+          const lockedList =
+            remainingLocked > 0
+              ? `${shownLocked.join(', ')} +${remainingLocked} more`
+              : shownLocked.join(', ');
           lines.push(
-            `${S_BAR}  ${S_BAR_H}${S_BAR_H} ${pc.bold('Additional agents')} ${S_BAR_H.repeat(29)}`
+            `${activeBar}  ${S_RADIO_ACTIVE} ${pc.dim(lockedSection.title)} ${pc.dim(`· ${lockedList}`)}`
           );
         }
 
         if (searchable) {
-          const searchLine = `${S_BAR}  ${pc.dim('Search:')} ${query}${pc.inverse(' ')}`;
-          lines.push(searchLine);
-          lines.push(
-            `${S_BAR}  ${pc.dim(
-              canCollapse()
-                ? '↑↓ move, ←→ collapse/expand, space select, ctrl+a select all, enter confirm'
-                : '↑↓ move, space select, ctrl+a select all, enter confirm'
-            )}`
-          );
-          lines.push(`${S_BAR}`);
+          const searchInput = query
+            ? `${query}${pc.inverse(' ')}`
+            : `${pc.inverse('T')}${pc.dim('ype to filter…')}`;
+          lines.push(`${activeBar}  ${pc.dim('Search:')} ${searchInput}`);
+          lines.push(`${activeBar}`);
         }
 
         if (hasSelectAll) {
-          const selectedCount = items.filter((item) => selected.has(item.value)).length;
-          const selectAllState = getSelectAllState(selected, items);
+          const selectedCount = uniqueItems.filter((item) => selected.has(item.value)).length;
+          const selectAllState = getSelectAllState(selected, uniqueItems);
           const radio =
             selectAllState === 'all'
               ? S_RADIO_ACTIVE
@@ -398,13 +394,19 @@ export async function searchMultiselect<T>(
           const prefix = isCursor ? pc.cyan('❯') : ' ';
           const label = isCursor ? pc.underline(pc.bold('Select All')) : pc.bold('Select All');
           lines.push(
-            `${S_BAR} ${prefix} ${radio} ${label} ${pc.dim(`(${selectedCount}/${items.length})`)}`
+            `${activeBar} ${prefix} ${radio} ${label} ${pc.dim(`(${selectedCount}/${uniqueItems.length})`)}`
           );
-          lines.push(`${S_BAR}   ${S_BAR_H.repeat(36)}`);
+          lines.push(`${activeBar}   ${S_BAR_H.repeat(36)}`);
         }
 
         const columns =
           process.stdout.columns && process.stdout.columns > 0 ? process.stdout.columns : 80;
+
+        const keybindHint = searchable
+          ? canCollapse()
+            ? '↑↓ move · ←→ collapse/expand · space toggle · ctrl+a all · enter confirm'
+            : '↑↓ move · space toggle · ctrl+a all · enter confirm'
+          : '↑↓ move · ←→ collapse/expand · space toggle · enter confirm';
 
         const buildFooterLines = (
           includeDetail: boolean,
@@ -416,44 +418,45 @@ export async function searchMultiselect<T>(
             const entry = entries[entryCursor];
             const detail =
               hasSelectAll && cursor === 0
-                ? `Select or clear all ${items.length} skills.`
+                ? `Select or clear all ${uniqueItems.length} skills.`
                 : entry?.type === 'group'
                   ? `Select all ${entry.items.length} skills in ${entry.group}.`
                   : entry?.item.detail;
-            // Keep a small margin for the left rail and terminal wrapping behavior.
             const detailWidth = Math.max(1, columns - 5);
-            footerLines.push(`${S_BAR}`);
-            footerLines.push(`${S_BAR}  ${pc.dim('Description')}`);
+            footerLines.push(`${activeBar}`);
             for (const line of formatDetailLines(detail, detailWidth, detailLines)) {
-              footerLines.push(`${S_BAR}  ${pc.dim(line)}`);
+              footerLines.push(`${activeBar}  ${pc.dim(line)}`);
             }
           }
 
           if (includeSelectedSummary) {
-            // Selected summary (include locked items)
-            footerLines.push(`${S_BAR}`);
-            const allSelectedLabels = [
-              ...(lockedSection ? lockedSection.items.map((i) => i.label) : []),
-              ...items.filter((item) => selected.has(item.value)).map((item) => item.label),
-            ];
-            if (allSelectedLabels.length === 0) {
-              footerLines.push(`${S_BAR}  ${pc.dim('Selected: (none)')}`);
+            if (lockedSection && lockedSection.items.length > 0) {
+              const lockedTotal = lockedSection.items.length + (lockedSection.hiddenCount ?? 0);
+              const extraCount = uniqueItems.filter((item) => selected.has(item.value)).length;
+              const countLine =
+                extraCount > 0
+                  ? `${lockedTotal} universal + ${extraCount} selected`
+                  : `${lockedTotal} universal`;
+              footerLines.push(`${activeBar}`);
+              footerLines.push(`${activeBar}  ${pc.dim(countLine)}`);
             } else {
-              const summary =
-                allSelectedLabels.length <= 3
-                  ? allSelectedLabels.join(', ')
-                  : `${allSelectedLabels.slice(0, 3).join(', ')} +${allSelectedLabels.length - 3} more`;
-              footerLines.push(`${S_BAR}  ${pc.green('Selected:')} ${summary}`);
+              const extraLabels = uniqueItems
+                .filter((item) => selected.has(item.value))
+                .map((item) => item.label);
+              if (extraLabels.length > 0) {
+                footerLines.push(`${activeBar}`);
+                footerLines.push(
+                  `${activeBar}  ${pc.green('Selected:')} ${formatList(extraLabels, 3)}`
+                );
+              }
             }
           }
 
-          if (!searchable) {
-            footerLines.push(`${S_BAR}`);
-            footerLines.push(
-              `${S_BAR}  ${pc.dim('↑↓ move, ←→ collapse/expand, space select, enter confirm')}`
-            );
+          if (validationError) {
+            footerLines.push(`${activeEnd}  ${pc.yellow(validationError)}`);
+          } else {
+            footerLines.push(`${activeEnd}  ${pc.dim(keybindHint)}`);
           }
-          footerLines.push(`${pc.dim('└')}`);
           return footerLines;
         };
 
@@ -464,7 +467,7 @@ export async function searchMultiselect<T>(
             const emptyMessage = lockedMatches?.length
               ? `Already included: ${lockedMatches.map((item) => item.label).join(', ')}`
               : 'No matches found';
-            return [`${S_BAR}  ${pc.dim(emptyMessage)}`];
+            return [`${activeBar}  ${pc.dim(emptyMessage)}`];
           }
 
           const itemLines: string[] = [];
@@ -474,6 +477,21 @@ export async function searchMultiselect<T>(
           );
           const visibleEnd = Math.min(entries.length, visibleStart + visibleLimit);
           const visibleEntries = entries.slice(visibleStart, visibleEnd);
+
+          const hasVisibleHints = visibleEntries.some(
+            (entry) => entry.type === 'item' && Boolean(entry.item.hint)
+          );
+          const maxLabelWidth = hasVisibleHints
+            ? Math.min(
+                Math.max(
+                  0,
+                  ...visibleEntries.map((entry) =>
+                    entry.type === 'item' ? approxStringWidth(entry.item.label) : 0
+                  )
+                ),
+                32
+              )
+            : 0;
 
           for (let i = 0; i < visibleEntries.length; i++) {
             const entry = visibleEntries[i]!;
@@ -491,7 +509,7 @@ export async function searchMultiselect<T>(
               const label = isCursor ? pc.underline(pc.bold(entry.group)) : pc.bold(entry.group);
               const prefix = isCursor ? pc.cyan('❯') : ' ';
               const disclosure = pc.dim(entry.collapsed ? '▸' : '▾');
-              itemLines.push(`${S_BAR} ${prefix} ${disclosure} ${radio} ${label}`);
+              itemLines.push(`${activeBar} ${prefix} ${disclosure} ${radio} ${label}`);
               continue;
             }
 
@@ -499,14 +517,17 @@ export async function searchMultiselect<T>(
             const isSelected = selected.has(item.value);
             const radio = isSelected ? S_RADIO_ACTIVE : S_RADIO_INACTIVE;
             const label = isCursor ? pc.underline(item.label) : item.label;
-            const hint = item.hint ? pc.dim(` (${item.hint})`) : '';
+            const hintPad = item.hint
+              ? ' '.repeat(Math.max(2, maxLabelWidth - approxStringWidth(item.label) + 2))
+              : '';
+            const hint = item.hint ? `${hintPad}${pc.dim(item.hint)}` : '';
 
             const prefix = isCursor ? pc.cyan('❯') : ' ';
             const groupItems =
               selectGroups && item.group ? filtered.filter((i) => i.group === item.group) : [];
             const isLastInGroup = groupItems.at(-1) === item;
             const tree = groupItems.length > 0 ? `${pc.dim(isLastInGroup ? '└─' : '├─')} ` : '';
-            itemLines.push(`${S_BAR} ${prefix} ${tree}${radio} ${label}${hint}`);
+            itemLines.push(`${activeBar} ${prefix} ${tree}${radio} ${label}${hint}`);
           }
 
           const hiddenBefore = visibleStart;
@@ -515,7 +536,7 @@ export async function searchMultiselect<T>(
             const parts: string[] = [];
             if (hiddenBefore > 0) parts.push(`↑ ${hiddenBefore} more`);
             if (hiddenAfter > 0) parts.push(`↓ ${hiddenAfter} more`);
-            itemLines.push(`${S_BAR}  ${pc.dim(parts.join('  '))}`);
+            itemLines.push(`${activeBar}  ${pc.dim(parts.join('  '))}`);
           }
 
           return itemLines;
@@ -550,8 +571,7 @@ export async function searchMultiselect<T>(
         let includeSelectedSummary = showSelectedSummary;
         let fitted = fitFrame(includeDetail, includeSelectedSummary);
 
-        // On very short terminals, preserve controls and selectable rows before
-        // optional context panes. The detail returns automatically when space grows.
+        // Drop optional detail pane on short terminals before shrinking selectable rows.
         if (maxFrameRows && fitted.frameRows > maxFrameRows && includeDetail) {
           includeDetail = false;
           fitted = fitFrame(includeDetail, includeSelectedSummary);
@@ -563,23 +583,15 @@ export async function searchMultiselect<T>(
 
         lines.push(...fitted.itemLines, ...fitted.footerLines);
       } else if (state === 'submit') {
-        // Final state - show what was selected (including locked)
-        const allSelectedLabels = [
-          ...(lockedSection ? lockedSection.items.map((i) => i.label) : []),
-          ...items.filter((item) => selected.has(item.value)).map((item) => item.label),
-        ];
-        lines.push(`${S_BAR}  ${pc.dim(allSelectedLabels.join(', '))}`);
+        lines.push(`${S_BAR}  ${pc.dim(formatSelectionSummary(5))}`);
       } else if (state === 'cancel') {
         lines.push(`${S_BAR}  ${pc.strikethrough(pc.dim('Cancelled'))}`);
       }
 
-      // Write the clear sequence and next frame together. Clearing individual rows first
-      // makes larger prompts visibly flash between redraws in some terminals.
+      // Emit clear sequence and next frame together to avoid redraw flicker.
       const clearPreviousFrame = lastRenderHeight > 0 ? `\x1b[${lastRenderHeight}A\x1b[J` : '';
       process.stdout.write(clearPreviousFrame + lines.join('\n') + '\n');
-      // Use wrapped row count: logical lines can span multiple terminal rows when hints
-      // or labels exceed column width. Using lines.length alone under-counts and fails to
-      // clear the full previous frame, causing the prompt to re-print stale rows on redraw.
+      // Track wrapped physical rows so redraw clears the full previous frame.
       lastRenderHeight = countVisualRowsForLines(lines, process.stdout.columns);
     };
 
@@ -596,14 +608,15 @@ export async function searchMultiselect<T>(
 
     const submit = (): void => {
       if (settled) return;
-      // If required and no locked items, don't allow submitting with no selection
       if (required && selected.size === 0 && lockedValues.length === 0) {
+        validationError = 'Select at least one option';
+        render();
         return;
       }
+      validationError = null;
       settled = true;
       render('submit');
       cleanup();
-      // Include locked values in the result
       resolve([...lockedValues, ...Array.from(selected)]);
     };
 
@@ -615,14 +628,11 @@ export async function searchMultiselect<T>(
       resolve(cancelSymbol);
     };
 
-    // Treat end of input as a cancel. Without this, a non-TTY stdin (CI,
-    // piped input) that reaches EOF leaves the promise pending forever and
-    // the process exits 0 as if the prompt had succeeded.
+    // Cancel on stdin EOF so non-TTY/piped runs do not hang or exit 0.
     const closeHandler = (): void => {
       cancel();
     };
 
-    // Handle keypresses
     const keypressHandler = (_str: string, key: readline.Key): void => {
       if (!key) return;
 
@@ -640,6 +650,8 @@ export async function searchMultiselect<T>(
         return;
       }
 
+      validationError = null;
+
       if (key.name === 'escape' || (key.ctrl && key.name === 'c')) {
         cancel();
         return;
@@ -652,7 +664,7 @@ export async function searchMultiselect<T>(
       }
 
       if (key.name === 'down' || (key.ctrl && key.name === 'n')) {
-        cursor = Math.min(entries.length + cursorOffset - 1, cursor + 1);
+        cursor = Math.max(0, Math.min(entries.length + cursorOffset - 1, cursor + 1));
         render();
         return;
       }
@@ -700,14 +712,21 @@ export async function searchMultiselect<T>(
       }
 
       if (key.name === 'backspace') {
-        query = query.slice(0, -1);
+        // Remove a whole code point: an astral character takes two UTF-16
+        // units, and slicing a single pair in half corrupts the query.
+        query = [...query].slice(0, -1).join('');
         cursor = 0;
         render();
         return;
       }
 
-      // Regular character input
-      if (searchable && key.sequence && !key.ctrl && !key.meta && key.sequence.length === 1) {
+      if (
+        searchable &&
+        key.sequence &&
+        !key.ctrl &&
+        !key.meta &&
+        !/[\p{Cc}\p{Cs}\p{Zl}\p{Zp}]/u.test(key.sequence)
+      ) {
         query += key.sequence;
         cursor = 0;
         render();
@@ -718,15 +737,12 @@ export async function searchMultiselect<T>(
     process.stdin.on('keypress', keypressHandler);
     rl.on('close', closeHandler);
 
-    // stdin may have already reached EOF before this prompt attached (an
-    // earlier readline consumer, such as a spinner, reads the stream), in
-    // which case the interface above never emits 'close'.
+    // Guard against stdin already at EOF (e.g. consumed by an earlier spinner) where 'close' never fires.
     if (process.stdin.readableEnded || process.stdin.destroyed) {
       cancel();
       return;
     }
 
-    // Initial render
     render();
   });
 }

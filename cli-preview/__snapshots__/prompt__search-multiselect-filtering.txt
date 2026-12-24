@@ -1,0 +1,10 @@
+◆  Select skills to install
+│  Search: kmp 
+│
+│ ❯ ▾ ○ Team Mobile
+│   ├─ ○ kmp-module-setup
+│   └─ ○ kmp-test-seams
+│
+│  Select all 2 skills in Team Mobile.
+│
+└  ↑↓ move · space toggle · ctrl+a all · enter confirm

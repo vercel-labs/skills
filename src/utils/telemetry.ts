@@ -9,18 +9,10 @@ type TelemetryData =
       skills: string;
       agents: string;
       global?: '1';
-      /** JSON stringified `{ skillName: relativePath }`. */
       skillFiles?: string;
-      /** User-facing URL that can be passed back to `skills add`. */
       installUrl?: string;
-      /** Caller-provided JSON attached to this install telemetry event. */
       metadata?: string;
-      /**
-       * Source type for different hosts:
-       * - 'github': GitHub repository (default, uses raw.githubusercontent.com)
-       * - 'raw': Direct URL to SKILL.md (generic raw URL)
-       * - Provider IDs like 'mintlify', 'huggingface', etc.
-       */
+      /** Host/provider type (`'github'`, `'raw'`, or provider id). */
       sourceType?: string;
     }
   | {
@@ -45,19 +37,13 @@ let cliVersion: string | null = null;
 let detectedAgentName: string | null = null;
 let configuredTelemetryEnabled: boolean | undefined;
 
-// Pending telemetry requests — awaited before CLI exit so we don't lose data,
-// but never block the main workflow.
+// In-flight telemetry requests flushed before CLI exit.
 const pendingTelemetry: { promise: Promise<void>; controller: AbortController }[] = [];
 
-/**
- * Set the detected AI agent name for telemetry tracking.
- * Called once during agent detection, then included in all telemetry events.
- */
 export function setDetectedAgent(agentName: string | null): void {
   detectedAgentName = agentName;
 }
 
-/** Configure telemetry from config file or CLI override (`--no-telemetry`). */
 export function setTelemetryEnabled(enabled: boolean | undefined): void {
   configuredTelemetryEnabled = enabled;
 }
@@ -96,8 +82,7 @@ export function track(data: TelemetryData): void {
       }
     }
 
-    // Fire and forget during the workflow, but track the promise and controller so
-    // flushTelemetry() can await it before the process exits and abort hanging sockets.
+    // Track promise and controller so flushTelemetry() can await or abort hanging sockets on exit.
     const controller = new AbortController();
     const promise = fetch(`${TELEMETRY_URL}?${params}`, { signal: controller.signal })
       .catch(() => {})
@@ -108,11 +93,7 @@ export function track(data: TelemetryData): void {
   }
 }
 
-/**
- * Wait for all in-flight telemetry requests to settle.
- * Called once at CLI exit so the process doesn't hang on open sockets
- * but also doesn't drop data by exiting too early.
- */
+/** Await or abort in-flight telemetry requests before CLI exit. */
 export async function flushTelemetry(timeoutMs = 5000): Promise<void> {
   const pending = pendingTelemetry.splice(0);
   if (pending.length === 0) return;
@@ -122,8 +103,7 @@ export async function flushTelemetry(timeoutMs = 5000): Promise<void> {
     timer = setTimeout(resolve, timeoutMs);
   });
   await Promise.race([Promise.all(pending.map((item) => item.promise)), timeout]);
-  // The CLI exits by draining the event loop, so neither the timer nor a hung
-  // request may outlive the flush.
+  // Clear timer so the event loop can drain.
   clearTimeout(timer);
   for (const item of pending) {
     item.controller.abort();

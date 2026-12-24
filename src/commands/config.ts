@@ -15,7 +15,7 @@ import {
   unsetConfigValue,
 } from '../config/index.ts';
 import { diagnostics, formatError } from '../diagnostics.ts';
-import { sanitizeMetadata } from '../skills/sanitize.ts';
+import { sanitizeMetadata, stripTerminalEscapes } from '../skills/sanitize.ts';
 import { BOLD, CYAN, DIM, pc, RESET, YELLOW } from '../ui/color.ts';
 import { parseCliArgs, throwFirstError } from './args.ts';
 
@@ -56,11 +56,16 @@ ${BOLD}Keys:${RESET}
   audit.exclude             <owner/repo | owner/repo@skill>... (global only)
   fullDepth                 true | false
   includeInternal           true | false
+  exclude                   <skill | glob>...
   duplicates                'first' | 'error'
   symlinks                  'follow' | 'reject'
+  git.submodules            'same-host' | 'all' (global only)
+  git.minimumAge            Whole minutes, enables verification when positive (global only)
+  git.verifiedOnly          Require GitHub-verified commits (global only)
   agents.include            <agent>...
   agents.exclude            <agent>...
   agents.default            <agent>...
+  wellKnown.maxIndexSize    <size> (e.g. '8MiB', '512KiB', or bytes; max 64MiB)
 
 ${BOLD}Examples:${RESET}
   ${DIM}$${RESET} skills config
@@ -114,7 +119,7 @@ function resolveTargetScope(values: { local?: true; global?: true }): 'local' | 
 
 function resolveTargetWritePath(scope: 'local' | 'global', cwd: string): string {
   const canonical = scope === 'global' ? getGlobalConfigPath() : getLocalConfigPath(cwd);
-  // If user already has a `.yml` file (and no `.yaml`), edit it in place rather than creating a duplicate.
+  // Edit existing `.yml` in place instead of creating a duplicate `.yaml`.
   const discovered = discoverConfigFile(canonical);
   return discovered?.path ?? canonical;
 }
@@ -129,11 +134,16 @@ const DISPLAY_KEYS = [
   'audit.exclude',
   'fullDepth',
   'includeInternal',
+  'exclude',
   'duplicates',
   'symlinks',
+  'git.submodules',
+  'git.minimumAge',
+  'git.verifiedOnly',
   'agents.include',
   'agents.exclude',
   'agents.default',
+  'wellKnown.maxIndexSize',
 ] as const;
 
 async function handleList(options: {
@@ -224,19 +234,36 @@ async function handleList(options: {
     loaded.sources.global ? `global: ${loaded.sources.global}` : null,
   ].filter(Boolean);
 
-  console.log(
-    `${BOLD}Effective config${RESET}` +
-      (sourceList.length > 0
-        ? ` ${DIM}(${sourceList.join(', ')})${RESET}`
-        : ` ${DIM}(defaults)${RESET}`)
-  );
-  const width = Math.max(...DISPLAY_KEYS.map((k) => k.length));
-  for (const key of DISPLAY_KEYS) {
+  console.log(`${BOLD}Effective config${RESET}`);
+  if (sourceList.length > 0) {
+    for (const sourceEntry of sourceList) {
+      console.log(`  ${DIM}${sourceEntry}${RESET}`);
+    }
+  } else {
+    console.log(`  ${DIM}(defaults)${RESET}`);
+  }
+  console.log();
+
+  const rows = DISPLAY_KEYS.map((key) => {
     const value = getEffectiveConfigValue(loaded.config, key);
     const origin = loaded.origins[key] ?? 'default';
-    console.log(
-      `  ${key.padEnd(width)}  ${formatDisplayValue(value)}  ${DIM}[${RESET}${formatOriginBadge(origin)}${DIM}]${RESET}`
-    );
+    const displayValue = formatDisplayValue(value);
+    const plainValueLen = stripTerminalEscapes(displayValue).length;
+    return { key, origin, displayValue, plainValueLen };
+  });
+  const keyWidth = Math.max(...rows.map((r) => r.key.length));
+  const valueWidth = Math.min(Math.max(...rows.map((r) => r.plainValueLen)), 32);
+
+  for (const { key, origin, displayValue, plainValueLen } of rows) {
+    const isDefault = origin === 'default';
+    const keyCol = isDefault
+      ? `${DIM}${key.padEnd(keyWidth)}${RESET}`
+      : `${BOLD}${key.padEnd(keyWidth)}${RESET}`;
+    const valuePad = ' '.repeat(Math.max(2, valueWidth - plainValueLen + 2));
+    const valueCol = isDefault
+      ? `${DIM}${stripTerminalEscapes(displayValue)}${RESET}`
+      : displayValue;
+    console.log(`  ${keyCol}  ${valueCol}${valuePad}${formatOriginBadge(origin)}`);
   }
 }
 
@@ -268,10 +295,10 @@ async function handleGet(
     } else if (value !== undefined) {
       console.log(
         Array.isArray(value)
-          ? value.join('\n')
-          : typeof value === 'object'
-            ? JSON.stringify(value)
-            : String(value)
+          ? value.map((item) => sanitizeMetadata(String(item))).join('\n')
+          : typeof value === 'object' && value !== null
+            ? sanitizeMetadata(JSON.stringify(value))
+            : sanitizeMetadata(String(value))
       );
     } else {
       process.exitCode = 1;
@@ -288,11 +315,11 @@ async function handleGet(
   if (options.json) {
     console.log(JSON.stringify({ key, value, source }));
   } else if (Array.isArray(value)) {
-    for (const item of value) console.log(item);
+    for (const item of value) console.log(sanitizeMetadata(String(item)));
   } else if (typeof value === 'object' && value !== null) {
-    console.log(JSON.stringify(value, null, 2));
+    console.log(stripTerminalEscapes(JSON.stringify(value, null, 2)));
   } else {
-    console.log(String(value));
+    console.log(sanitizeMetadata(String(value)));
   }
 }
 
@@ -313,6 +340,18 @@ async function handleSet(
   console.log(
     `${pc.green('Set')} ${BOLD}${key}${RESET} = ${formatDisplayValue(value)} ${DIM}(${targetPath})${RESET}`
   );
+  if (key === 'git.minimumAge' || key === 'git.verifiedOnly') {
+    const { config } = await readConfigFile(targetPath, scope, options.cwd);
+    if (config.git?.minimumAge) {
+      if (config.git.verifiedOnly === false) {
+        console.warn(formatError(diagnostics.SKILLS_UNVERIFIED_COMMIT_AGE()));
+      } else {
+        console.log(
+          'GitHub verification is required because commit dates can be backdated. Check with `skills config get git.verifiedOnly`.'
+        );
+      }
+    }
+  }
 }
 
 async function handleUnset(
@@ -401,7 +440,7 @@ async function handleInit(options: {
   cwd: string;
 }): Promise<void> {
   const scope = resolveTargetScope(options);
-  const targetPath = scope === 'global' ? getGlobalConfigPath() : getLocalConfigPath(options.cwd);
+  const targetPath = resolveTargetWritePath(scope, options.cwd);
   await initConfigFile(targetPath, { scope, force: options.force });
   console.log(`${pc.green('Created')} ${scope} config at ${CYAN}${targetPath}${RESET}`);
 }
@@ -508,7 +547,6 @@ async function handleEdit(options: { local?: true; global?: true; cwd: string })
     return;
   }
 
-  // Validate immediately on editor close so mistakes surface right away.
   await handleValidate({
     cwd: options.cwd,
     ...(scope === 'global' ? { global: true } : { local: true }),
