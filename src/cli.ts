@@ -369,7 +369,7 @@ async function runCommand(command: string, restArgs: string[], inAgent: boolean)
       ]);
       const parsedFind = parseFindOptions(restArgs);
       const loaded = parsedFind.errors.length === 0 ? await loadCliConfig(restArgs) : undefined;
-      if (loaded && !inAgent) {
+      if (loaded && !parsedFind.query && process.stdin.isTTY && !inAgent) {
         showLogo();
         console.log();
       }

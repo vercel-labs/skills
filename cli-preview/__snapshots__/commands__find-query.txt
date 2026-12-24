@@ -1,0 +1,7 @@
+Install with npx skills add <source>
+
+acme/skills@e2e 1.2K installs
+└ https://skills.sh/acme/skills/e2e
+
+acme/skills@e2e-debug 85 installs
+└ https://skills.sh/acme/skills/e2e-debug

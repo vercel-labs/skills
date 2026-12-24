@@ -187,7 +187,10 @@ export async function captureConsole(
  * Execute the real `src/cli.ts` entrypoint in a clean, agent-free environment
  * with `FORCE_COLOR=1` and capture its exact ANSI output.
  */
-export function captureCli(args: string[], options: { columns?: number } = {}): string {
+export function captureCli(
+  args: string[],
+  options: { columns?: number; env?: Record<string, string> } = {}
+): string {
   const columns = options.columns ?? DEFAULT_COLUMNS;
   const env: NodeJS.ProcessEnv = {};
   for (const key of CLI_ENV_PASSTHROUGH) {
@@ -199,6 +202,7 @@ export function captureCli(args: string[], options: { columns?: number } = {}): 
   env.TERM = 'xterm-256color';
   env.WT_SESSION = '1';
   env.COLUMNS = String(columns);
+  Object.assign(env, options.env);
 
   const scratch = mkdtempSync(join(tmpdir(), 'skills-cli-preview-'));
   try {
