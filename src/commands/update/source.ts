@@ -31,7 +31,7 @@ function deriveSkillFolder(skillPath: string): string {
 /** Only append folders that the parser can distinguish from the repository and ref. */
 function supportsAppendedSubpath(source: string, skillPath: string): boolean {
   if (skillPath.includes('#')) return false; // A literal # would start a Git ref fragment.
-  if (/^(?:git@|ssh:\/\/)/.test(source) || source.endsWith('.git')) return false;
+  if (/^(?:[^@/:]+@[^/:]+:|ssh:\/\/)/.test(source) || source.endsWith('.git')) return false;
   if (/^https?:\/\//.test(source)) {
     // GitLab interprets extra path segments as nested groups.
     return URL.parse(source)?.hostname === 'github.com';

@@ -108,6 +108,22 @@ describe('parseSource', () => {
     });
   });
 
+  describe('scp-style SSH sources', () => {
+    it('#fragment is a git ref for any SSH user, not only git@', () => {
+      expect(parseSource('org-123@github.com:owner/repo.git#v1')).toEqual({
+        type: 'git',
+        url: 'org-123@github.com:owner/repo.git',
+        ref: 'v1',
+      });
+      expect(parseSource('deploy@git.example.com:team/skills#v1@review')).toEqual({
+        type: 'git',
+        url: 'deploy@git.example.com:team/skills',
+        ref: 'v1',
+        skillFilter: 'review',
+      });
+    });
+  });
+
   describe('Azure Repos URL tests', () => {
     it('Azure DevOps Services web URL with path and branch query', () => {
       const result = parseSource(
