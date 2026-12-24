@@ -7,11 +7,20 @@ import {
   type CategoryConflictMap,
   type InstallResultRow,
 } from '../../src/commands/add/output.ts';
+import { resolveSkills, warnSkippedDuplicates } from '../../src/commands/add/pipeline.ts';
 import type { InstallTarget } from '../../src/commands/add/targets.ts';
 import { diagnostics, formatError } from '../../src/diagnostics.ts';
 import { buildSecurityLines, type AuditResponse } from '../../src/security/audit.ts';
 import { pc } from '../../src/ui/color.ts';
-import { agentDetectedNote, diagnosticDetail, p, securityNote } from '../../src/ui/prompts.ts';
+import { parseAddSource } from '../../src/sources/parser.ts';
+import {
+  agentDetectedNote,
+  diagnosticDetail,
+  p,
+  securityNote,
+  silentSpinner,
+  withClackWarnings,
+} from '../../src/ui/prompts.ts';
 import { captureConsole, normalizeOutput, withIsolatedWorkspace } from '../harness.ts';
 import type { PreviewScene } from '../types.ts';
 
@@ -537,6 +546,34 @@ export const addOutputScenes: readonly PreviewScene[] = [
             })
           )
         );
+      }),
+  },
+  {
+    id: 'add/duplicate-skill-skipped',
+    group: 'add',
+    title: 'Duplicate Skill Name',
+    description:
+      'Real warnSkippedDuplicates on a source where two folders declare the same skill name.',
+    columns: 100,
+    render: () =>
+      withIsolatedWorkspace(async ({ projectDir, homeDir }) => {
+        const sourceDir = join(projectDir, 'source');
+        writeSkillFixture(join(sourceDir, 'skills/release'), 'deploy', 'Deploy a release');
+        writeSkillFixture(join(sourceDir, 'skills/staging'), 'deploy', 'Deploy to staging');
+        const raw = await captureConsole(() =>
+          withClackWarnings(async () => {
+            const resolved = await resolveSkills(
+              parseAddSource(sourceDir),
+              { includeInternal: false },
+              silentSpinner
+            );
+            await warnSkippedDuplicates(resolved, resolved.skills);
+          })
+        );
+        return normalizeOutput(raw, [
+          [projectDir, '~/project'],
+          [homeDir, '~'],
+        ]);
       }),
   },
 ];

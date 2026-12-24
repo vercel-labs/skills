@@ -498,6 +498,7 @@ export async function discoverSkills(
     const kept = keptByName.get(skill.name);
     if (!kept) return false;
     addPluginNames(kept, skill.path);
+    (kept.duplicates ??= []).push(skill);
     return true;
   };
 

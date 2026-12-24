@@ -1,0 +1,4 @@
+│
+▲  [SKILLS_DUPLICATE_SKILL_SKIPPED] Several folders declare the same skill name with different content. Only the first is used:
+│    - deploy: skills/release/SKILL.md (skipped skills/staging/SKILL.md)
+│  ╰▶ fix: Compare the folders. To use a skipped one, pass its path as the source.

@@ -399,6 +399,7 @@ export async function runAdd(args: string[], inputOptions: AddOptions = {}): Pro
     }
 
     if (options.list) {
+      await pipeline.warnSkippedDuplicates(resolved, skills);
       output.showSkillList(
         skills.map((skill) => ({
           label: getSkillDisplayName(skill),
@@ -503,6 +504,8 @@ export async function runAdd(args: string[], inputOptions: AddOptions = {}): Pro
           isPrivate === false ? fetchAuditData(auditRepo, auditSlugs) : null
         )
       : Promise.resolve(null);
+
+    await pipeline.warnSkippedDuplicates(resolved, selectedSkills);
 
     try {
       selectedSkills = pipeline.applyRename(selectedSkills, options.rename);

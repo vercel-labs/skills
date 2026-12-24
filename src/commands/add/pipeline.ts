@@ -4,7 +4,7 @@ import { lstat, mkdtemp, readFile, readlink, realpath, rm } from 'fs/promises';
 import { tmpdir } from 'os';
 import { sep, join, dirname, basename, relative, resolve, isAbsolute } from 'path';
 import { getOwnerRepo, parseOwnerRepo, isRepoPrivate } from '../../sources/parser.ts';
-import { stripTerminalEscapes } from '../../skills/sanitize.ts';
+import { sanitizeMetadata, stripTerminalEscapes } from '../../skills/sanitize.ts';
 import type { Diagnostic } from 'nostics';
 import { diagnostics, warn, withWarnings } from '../../diagnostics.ts';
 import type { GitConfig } from '../../api/types.ts';
@@ -1550,6 +1550,30 @@ export async function trackSourceInstall(
     skills: skills.map(sourceSkillName).join(','),
     skillFiles: JSON.stringify(skillFiles),
   });
+}
+
+export async function warnSkippedDuplicates(
+  resolved: ResolvedSkills,
+  skills: Skill[]
+): Promise<void> {
+  const describePath = (skill: Skill): string =>
+    sanitizeMetadata(getSkillSourcePath(resolved, skill) ?? skill.path);
+
+  const conflicts = await Promise.all(
+    skills.map(async (skill) => {
+      if (!skill.duplicates) return [];
+      const usedHash = await sourceSkillHash(skill).catch(() => null);
+      const hashes = await Promise.all(
+        skill.duplicates.map((duplicate) => sourceSkillHash(duplicate).catch(() => undefined))
+      );
+      const skipped = skill.duplicates.filter((_, index) => hashes[index] !== usedHash);
+      if (skipped.length === 0) return [];
+      return `${getSkillDisplayName(skill)}: ${describePath(skill)} (skipped ${skipped.map(describePath).join(', ')})`;
+    })
+  );
+
+  const lines = conflicts.flat();
+  if (lines.length > 0) warn(diagnostics.SKILLS_DUPLICATE_SKILL_SKIPPED({ skills: lines }));
 }
 
 /** Compute project-lock `computedHash` for `skill` (including renamed `SKILL.md` frontmatter). */

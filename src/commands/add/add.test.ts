@@ -102,6 +102,28 @@ describe('add command', () => {
     expect(readFileSync(lock, 'utf8')).toBe('{not valid json');
   });
 
+  it('warns about a selected skill whose name is reused by a folder with different content', () => {
+    const { sourceDir, projectDir } = createSkillFixture(['twin', 'twin', 'twin', 'solo']);
+    const changed = join(sourceDir, 'skills/candidate-2/SKILL.md');
+    writeFileSync(changed, "---\nname: 'twin'\ndescription: Changed\n---\n");
+
+    const add = (...args: string[]) =>
+      runCli(['add', sourceDir, '-a', 'universal', '-y', ...args], projectDir);
+
+    const installed = add('--skill', 'twin', '--rename', 'renamed', '--json');
+    expect(installed.exitCode).toBe(0);
+    expect(JSON.parse(installed.stdout)).toHaveLength(1);
+    expect(installed.stderr).toContain(
+      'twin: skills/candidate-0/SKILL.md (skipped skills/candidate-2/SKILL.md)'
+    );
+
+    expect(add('--list').stderr).toContain('SKILLS_DUPLICATE_SKILL_SKIPPED');
+    expect(add('--skill', 'solo').stderr).toBe('');
+
+    rmSync(changed);
+    expect(add('--skill', 'twin').stderr).toBe('');
+  });
+
   it('installs and locks only the skills left by a comma-separated exclusion', () => {
     const { sourceDir, projectDir } = createSkillFixture(['alpha', 'skip-one', 'skip-two']);
 
