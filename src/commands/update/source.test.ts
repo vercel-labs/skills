@@ -68,6 +68,17 @@ describe('update-source', () => {
   });
 
   describe('shouldUseFullDepthForUpdate', () => {
+    it('does not append the skill folder to scp-style sources with any SSH user', () => {
+      const entry = {
+        source: 'deploy@git.example.com:team/skills',
+        sourceType: 'git',
+        ref: 'release',
+        skillPath: 'skills/review/SKILL.md',
+      };
+      expect(shouldUseFullDepthForUpdate(entry)).toBe(true);
+      expect(buildLocalUpdateSource(entry)).toBe('deploy@git.example.com:team/skills#release');
+    });
+
     it('returns true for ssh:// sources without a .git suffix', () => {
       expect(
         shouldUseFullDepthForUpdate({
