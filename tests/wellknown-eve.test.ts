@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@clack/prompts', () => {
@@ -44,6 +45,7 @@ import { readLocalLock } from '../src/lock/local.ts';
 const baseUrl = 'https://skills.example.com';
 const content = '---\nname: remote-eve\ndescription: Remote Eve fixture\n---\n# Remote fixture\n';
 let remoteContent: string;
+let remoteNote: string;
 let project: string;
 let originalCwd: string;
 
@@ -60,6 +62,7 @@ async function install(options: AddOptions = {}): Promise<void> {
 beforeEach(async () => {
   vi.clearAllMocks();
   remoteContent = content;
+  remoteNote = 'Reference fixture\n';
   vi.stubEnv('DISABLE_TELEMETRY', '1');
   process.exitCode = undefined;
   project = await mkdtemp(join(tmpdir(), 'wellknown-eve-'));
@@ -84,7 +87,7 @@ beforeEach(async () => {
       if (url.endsWith('/.well-known/skills/remote-eve/SKILL.md'))
         return new Response(remoteContent);
       if (url.endsWith('/.well-known/skills/remote-eve/references/note.md'))
-        return new Response('Reference fixture\n');
+        return new Response(remoteNote);
       return new Response(null, { status: 404 });
     })
   );
@@ -149,6 +152,22 @@ describe('well-known Eve subagents', () => {
       'research',
       'writing',
     ]);
+  });
+
+  it('does not list SKILL.md as changed when only the frontmatter Eve drops differs', async () => {
+    remoteContent = content.replace('\n---\n#', '\nallowed-tools: Read\n---\n#');
+    await install();
+    expect(await readFile(location(), 'utf8')).not.toContain('allowed-tools');
+    remoteNote = 'Changed reference\n';
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+    await updateProjectSkills({ yes: true });
+
+    const output = stripVTControlCharacters(log.mock.calls.flat().join('\n'));
+    expect(output).toContain('Changes to remote-eve:\n  ~ references/note.md\n');
+    expect(await readFile(join(dirname(location()), 'references/note.md'), 'utf8')).toBe(
+      remoteNote
+    );
   });
 
   it('records only Eve targets that installed successfully', async () => {

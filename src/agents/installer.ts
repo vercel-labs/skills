@@ -731,7 +731,7 @@ export function installWellKnownSkillForAgent(
 ): Promise<InstallResult> {
   return installFilesForAgent(
     skill.installName,
-    () => skill.files,
+    () => [...skill.files].filter(([path]) => !isExcludedPath(path)),
     skill.executables,
     agentType,
     options

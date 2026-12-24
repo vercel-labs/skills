@@ -1,3 +1,5 @@
+import { basename } from 'path';
+import { agents } from '../../agents/definitions.ts';
 import { getCanonicalPath, getInstallPath } from '../../agents/installer.ts';
 import { collectSkillFolderFiles, hashSkillFiles, type HashedFile } from '../../skills/hash.ts';
 import { sanitizeMetadata } from '../../skills/sanitize.ts';
@@ -41,7 +43,18 @@ export async function printFileChanges(skill: Skill, placement: InstallPlacement
       ? getInstallPath(skill.name, target.agent, { global, cwd, subagent: target.subagent })
       : getCanonicalPath(skill.name, { global, cwd, ...target });
   const installed = await collectSkillFolderFiles(installedPath).catch(() => []);
-  const incoming = await sourceSkillFiles(skill).catch(() => null);
+  const { transformSkillMd } = agents[target.agent];
+  const incoming = await sourceSkillFiles(skill)
+    .then((files) =>
+      Promise.all(
+        files.map(async (file) =>
+          transformSkillMd && basename(file.path).toLowerCase() === 'skill.md'
+            ? { ...file, content: await transformSkillMd(file.content.toString()) }
+            : file
+        )
+      )
+    )
+    .catch(() => null);
   if (!incoming) return;
 
   const changes = describeFileChanges(installed, incoming);

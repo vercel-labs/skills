@@ -4,6 +4,7 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -129,17 +130,21 @@ describe('update placement', () => {
 
   it('refreshes independent copies for well-known --copy installs', async () => {
     let version = 'v1';
+    let files = ['SKILL.md'];
     const server = createServer((req, res) => {
       if (req.url === '/.well-known/agent-skills/index.json') {
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(
           JSON.stringify({
-            skills: [{ name: 'alpha', description: 'alpha', files: ['SKILL.md'] }],
+            skills: [{ name: 'alpha', description: 'alpha', files }],
           })
         );
       } else if (req.url === '/.well-known/agent-skills/alpha/SKILL.md') {
         res.writeHead(200, { 'Content-Type': 'text/plain' });
         res.end(`---\nname: alpha\ndescription: alpha\n---\n${version}\n`);
+      } else if (files.some((file) => req.url === `/.well-known/agent-skills/alpha/${file}`)) {
+        res.writeHead(200, { 'Content-Type': 'text/plain' });
+        res.end('added');
       } else {
         res.writeHead(404);
         res.end();
@@ -158,9 +163,15 @@ describe('update placement', () => {
 
       mkdirSync(join(project, '.continue'));
       version = 'v2';
+      files = ['SKILL.md', 'notes.txt', 'metadata.json', '__pycache__/helper.txt'];
       const updated = await runCliAsync(['update', '-p', '-y'], project);
       expect(updated.exitCode, updated.stdout + updated.stderr).toBe(0);
-      expect(updated.stdout).toContain('Changes to alpha:\n  ~ SKILL.md\n');
+      expect(updated.stdout).toContain(
+        'Changes to alpha:\n  ~ SKILL.md\n  + notes.txt\nUpdating alpha…'
+      );
+      for (const dir of ['.claude/skills/alpha', '.agents/skills/alpha']) {
+        expect(readdirSync(join(project, dir)).sort()).toEqual(['SKILL.md', 'notes.txt']);
+      }
 
       expect(existsSync(join(project, '.continue', 'skills', 'alpha'))).toBe(false);
       expect(lstatSync(join(project, '.claude', 'skills', 'alpha')).isSymbolicLink()).toBe(false);
