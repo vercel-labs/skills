@@ -567,7 +567,7 @@ export const addOutputScenes: readonly PreviewScene[] = [
               { includeInternal: false },
               silentSpinner
             );
-            await warnSkippedDuplicates(resolved, resolved.skills);
+            warnSkippedDuplicates(resolved, resolved.skills);
           })
         );
         return normalizeOutput(raw, [

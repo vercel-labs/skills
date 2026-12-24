@@ -399,7 +399,7 @@ export async function runAdd(args: string[], inputOptions: AddOptions = {}): Pro
     }
 
     if (options.list) {
-      await pipeline.warnSkippedDuplicates(resolved, skills);
+      pipeline.warnSkippedDuplicates(resolved, skills);
       output.showSkillList(
         skills.map((skill) => ({
           label: getSkillDisplayName(skill),
@@ -505,7 +505,7 @@ export async function runAdd(args: string[], inputOptions: AddOptions = {}): Pro
         )
       : Promise.resolve(null);
 
-    await pipeline.warnSkippedDuplicates(resolved, selectedSkills);
+    pipeline.warnSkippedDuplicates(resolved, selectedSkills);
 
     try {
       selectedSkills = pipeline.applyRename(selectedSkills, options.rename);

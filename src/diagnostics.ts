@@ -454,7 +454,7 @@ const baseDiagnostics = defineDiagnostics({
     SKILLS_DUPLICATE_SKILL_SKIPPED: {
       why: (p: { skills: string[] }) =>
         [
-          'Several folders declare the same skill name with different content. Only the first is used:',
+          'Several folders declare the same skill name with a different SKILL.md. Only the first is used:',
           ...p.skills.map((s) => `  - ${s}`),
         ].join('\n'),
       fix: 'Compare the folders. To use a skipped one, pass its path as the source.',

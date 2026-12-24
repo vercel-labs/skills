@@ -1552,27 +1552,18 @@ export async function trackSourceInstall(
   });
 }
 
-export async function warnSkippedDuplicates(
-  resolved: ResolvedSkills,
-  skills: Skill[]
-): Promise<void> {
+export function warnSkippedDuplicates(resolved: ResolvedSkills, skills: Skill[]): void {
   const describePath = (skill: Skill): string =>
     sanitizeMetadata(getSkillSourcePath(resolved, skill) ?? skill.path);
 
-  const conflicts = await Promise.all(
-    skills.map(async (skill) => {
-      if (!skill.duplicates) return [];
-      const usedHash = await sourceSkillHash(skill).catch(() => null);
-      const hashes = await Promise.all(
-        skill.duplicates.map((duplicate) => sourceSkillHash(duplicate).catch(() => undefined))
-      );
-      const skipped = skill.duplicates.filter((_, index) => hashes[index] !== usedHash);
-      if (skipped.length === 0) return [];
-      return `${getSkillDisplayName(skill)}: ${describePath(skill)} (skipped ${skipped.map(describePath).join(', ')})`;
-    })
-  );
+  const lines = skills.flatMap((skill) => {
+    const skipped = (skill.duplicates ?? []).filter(
+      (duplicate) => duplicate.rawContent !== skill.rawContent
+    );
+    if (skipped.length === 0) return [];
+    return `${getSkillDisplayName(skill)}: ${describePath(skill)} (skipped ${skipped.map(describePath).join(', ')})`;
+  });
 
-  const lines = conflicts.flat();
   if (lines.length > 0) warn(diagnostics.SKILLS_DUPLICATE_SKILL_SKIPPED({ skills: lines }));
 }
 

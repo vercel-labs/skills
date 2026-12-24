@@ -119,4 +119,4 @@ List extra container directories in `skills.sh.json` at the repository root:
 }
 ```
 
-Each entry must start with `./` and point to a repository subdirectory (`skills` ignores other entries and the repository root). `skills` walks these directories up to 3 levels deep alongside standard locations. When two skills share a name, the first match wins, and `skills add` warns if their content differs.
+Each entry must start with `./` and point to a repository subdirectory (`skills` ignores other entries and the repository root). `skills` walks these directories up to 3 levels deep alongside standard locations. When two skills share a name, the first match wins, and `skills add` warns if their `SKILL.md` files differ.
