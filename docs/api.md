@@ -188,7 +188,7 @@ Per-skill failures in `result.failed` carry the same `code` and `message`. Fetch
 
 Codes are permanent. Minor releases may add new codes, so include a fallback branch for unknown codes.
 
-`onWarning` receives diagnostics too: `SKILLS_SKILL_SKIPPED` (invalid `SKILL.md`), `SKILLS_BROKEN_SYMLINK`, `SKILLS_SYMLINK_OUTSIDE_SKILL`, and `SKILLS_SYMLINK_CYCLE` (unsafe symlink skipped; `data.path` holds the file path, which may lie inside a temporary clone), plus `SKILLS_SUBMODULE_OTHER_HOST` (cross-host submodule skipped; `data.url` holds its URL).
+`onWarning` receives diagnostics too: `SKILLS_SKILL_SKIPPED` (invalid `SKILL.md`), `SKILLS_BROKEN_SYMLINK`, `SKILLS_SYMLINK_OUTSIDE_SKILL`, and `SKILLS_SYMLINK_CYCLE` (unsafe symlink skipped; `data.path` holds the file path, which may lie inside a temporary clone), plus `SKILLS_SUBMODULE_OTHER_HOST` (cross-host submodule skipped; `data.url` holds its URL) and `SKILLS_SUBMODULE_FETCH_FAILED` (submodules could not be initialized, so skills may be incomplete).
 
 ## Stability
 

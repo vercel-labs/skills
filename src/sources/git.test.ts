@@ -969,15 +969,26 @@ describe('git clone fallbacks', () => {
   it('warns instead of failing when a submodule cannot be fetched', async () => {
     const submoduleClient = createGitClientMock(vi.fn());
     submoduleClient.submoduleUpdate.mockRejectedValue(new Error('submodule access denied'));
-    simpleGitMock.mockReturnValueOnce(submoduleClient);
-    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    simpleGitMock.mockReturnValue(submoduleClient);
+    const consoleWarn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const warnings: unknown[] = [];
 
+    // API callers get the diagnostic through onWarning, with nothing printed.
+    const fetched = await withWarnings(
+      (warning) => warnings.push(warning),
+      () => fetchSubmodules('/tmp/skills-clone', undefined, { submodules: 'all' })
+    );
+    expect(fetched).toBe(false);
+    expect(consoleWarn).not.toHaveBeenCalled();
+    expect(warnings).toHaveLength(1);
+    expect(diagnostics.SKILLS_SUBMODULE_FETCH_FAILED.is(warnings[0])).toBe(true);
+
+    // Without a handler (the CLI), the warning is still printed.
     expect(await fetchSubmodules('/tmp/skills-clone', undefined, { submodules: 'all' })).toBe(
       false
     );
-
-    expect(warning).toHaveBeenCalledWith(
-      'Warning: failed to initialize Git submodules; installed skills may be incomplete.'
+    expect(consoleWarn).toHaveBeenCalledWith(
+      expect.stringContaining('Failed to initialize Git submodules')
     );
   });
 
