@@ -133,6 +133,7 @@ function normalizeArchivePath(rawPath: string): string | null {
   if (parts.includes('..')) return null;
   const normalized = parts.filter((part) => part && part !== '.').join('/');
   if (!normalized && !path.endsWith('/')) return null;
+  if (/^[A-Za-z]:/.test(normalized)) return null;
   return path.endsWith('/') && normalized ? `${normalized}/` : normalized;
 }
 

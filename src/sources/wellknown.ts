@@ -283,8 +283,9 @@ function normalizeArchivePath(rawPath: string): string | null {
   if (!rawPath || /^[\\/]|^[A-Za-z]:|[\\\0]/.test(rawPath)) return null;
   const parts = rawPath.split('/');
   if (parts.includes('..')) return null;
-  const normalized = parts.filter((part) => part && part !== '.');
-  return normalized.length > 0 ? normalized.join('/') : null;
+  const normalized = parts.filter((part) => part && part !== '.').join('/');
+  if (!normalized || /^[A-Za-z]:/.test(normalized)) return null;
+  return normalized;
 }
 
 function readTarString(buffer: Uint8Array, offset: number, length: number): string {
