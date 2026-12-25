@@ -67,10 +67,44 @@ describe('parseFrontmatter', () => {
     ['arrays', 'name: example\ntags:\n  - a\n  - b'],
     ['flow collections', 'name: example\nmetadata: { internal: true }'],
     ['empty mapping key', 'name:\ndescription: ok'],
+    ['unquoted null key', 'null: foo\ndescription: ok'],
   ])('falls back to full yaml parser for %s', async (_label, yamlBody) => {
     expect(tryFastParseSimpleYaml(yamlBody)).toBeNull();
     const raw = `---\n${yamlBody}\n---\n# Body\n`;
     expect(await parseFrontmatterAsync(raw)).toEqual(parseFrontmatter(raw));
+  });
+
+  it('preserves YAML 1.2 parity for non-ASCII Unicode whitespace and null keys', async () => {
+    const validCases = [
+      'flag: true\u00A0',
+      'desc: hello\u3000',
+      'val: a\uFEFF',
+      'val: a\x0B',
+      'null: foo',
+      'Null: bar',
+      'NULL: baz',
+      'metadata:\n  null: bar',
+    ];
+    for (const yamlBody of validCases) {
+      const raw = `---\n${yamlBody}\n---\n# Body\n`;
+      const { parse: parseYaml } = await import('yaml');
+      const expected = {
+        data: parseYaml(yamlBody) as Record<string, unknown>,
+        content: '# Body\n',
+      };
+      expect(parseFrontmatter(raw)).toEqual(expected);
+      expect(await parseFrontmatterAsync(raw)).toEqual(expected);
+    }
+
+    for (const invalidBody of [
+      'name: "hello"\u00A0',
+      'key: \u00A0\n  sub: val',
+      'null: foo\nNull: bar',
+    ]) {
+      const raw = `---\n${invalidBody}\n---\n# Body\n`;
+      expect(() => parseFrontmatter(raw)).toThrow();
+      await expect(parseFrontmatterAsync(raw)).rejects.toThrow();
+    }
   });
 
   it.each([
