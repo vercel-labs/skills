@@ -795,7 +795,9 @@ export interface SkippedSkill extends ReinstallSkill {
   ref?: string;
 }
 
-export function getSkipReason(entry: SkillLockEntry): string {
+export function getSkipReason(
+  entry: Pick<SkillLockEntry, 'sourceType' | 'skillPath'> & { skillFolderHash?: string }
+): string {
   if (entry.sourceType === 'local') return 'Local path';
   if (entry.sourceType === 'git') return 'Git URL';
   if (entry.sourceType === 'well-known') return 'Well-known skill';
@@ -813,14 +815,14 @@ export function getInstallSource(skill: SkippedSkill): string {
   return formatSourceInput(url, skill.ref);
 }
 
-export function printSkippedSkills(skipped: SkippedSkill[]): void {
+export function printSkippedSkills(skipped: SkippedSkill[], isGlobal: boolean): void {
   if (skipped.length === 0) return;
   console.log();
   logDim(`${skipped.length} skill(s) cannot be checked automatically:`);
   for (const [source, skills] of groupBy(skipped, getInstallSource)) {
     const names = skills.map((skill) => sanitizeMetadata(skill.name)).join(', ');
     console.log(`  ${TEXT}•${RESET} ${names} ${DIM}(${skills[0]!.reason})${RESET}`);
-    const { commands, omitted } = buildReinstallCommands(source, skills, true);
+    const { commands, omitted } = buildReinstallCommands(source, skills, isGlobal);
     for (const command of commands) {
       console.log(`    ${DIM}To update: ${TEXT}${command}${RESET}`);
     }
@@ -841,7 +843,7 @@ function getProjectSkillsForUpdate(
   options: UpdateCheckOptions
 ): LegacyProjectSkill[] {
   return Object.entries(lockedSkills).flatMap(([name, entry]) => {
-    if (entry.sourceType === 'node_modules' || entry.sourceType === 'local') return [];
+    if (entry.sourceType === 'node_modules') return [];
     if (!matchesSkillFilter(name, options.skills)) return [];
     if (!matchesUpdateSource(entry, options.source)) return [];
     return [{ name, source: entry.sourceUrl || entry.source, entry }];
@@ -2176,14 +2178,18 @@ async function updateScopeSkills(
       });
     } else if (entry.sourceType === 'download' && entry.sourceUrl) {
       downloadItems.push({ name, entry, hash });
-    } else if (isGlobal && (!entry.skillPath || (!hash && !isGitSourceType(entry.sourceType)))) {
+    } else if (
+      isGlobal
+        ? !entry.skillPath || (!hash && !isGitSourceType(entry.sourceType))
+        : entry.sourceType === 'local'
+    ) {
       // Missing hash = migrated older lock; Git sources still check via skillPath and backfill on reinstall.
-      const globalEntry = entry as SkillLockEntry;
-      options.reportResult?.(name, 'skipped', getSkipReason(globalEntry));
+      const reason = getSkipReason(entry);
+      options.reportResult?.(name, 'skipped', reason);
       skipped.push({
         name,
-        reason: getSkipReason(globalEntry),
-        sourceUrl: globalEntry.sourceUrl,
+        reason,
+        sourceUrl: entry.sourceUrl ?? entry.source,
         sourceType: entry.sourceType,
         ref: entry.ref,
         skillName: entry.skillName,
@@ -2207,6 +2213,7 @@ async function updateScopeSkills(
     if (gitItems.length === 0 && wellKnownCount === 0 && downloadItems.length === 0) {
       logDim('No project skills can be updated in place.');
       printLegacyProjectSkills(legacy);
+      printSkippedSkills(skipped, isGlobal);
       return { ...counts, count: selected.length };
     }
     const targetParts = Object.entries(agents)
@@ -2550,12 +2557,14 @@ async function updateScopeSkills(
       if (printedSourceNotice) console.log();
       const allUpToDate =
         upToDateCount === gitItems.length + downloadItems.length &&
+        skipped.length === 0 &&
         wellKnownResult.successCount === 0 &&
         wellKnownResult.failCount === 0;
       if (allUpToDate) logText('✓ All project skills are up to date');
       else logDim(`${upToDateCount} project skill(s) already up to date`);
     }
     printLegacyProjectSkills(legacy);
+    printSkippedSkills(skipped, isGlobal);
     return {
       successCount: counts.successCount,
       failCount: counts.failCount,
@@ -2591,7 +2600,7 @@ async function updateScopeSkills(
   }
 
   await cleanupUpdatedLegacy();
-  printSkippedSkills(skipped);
+  printSkippedSkills(skipped, isGlobal);
   return { successCount: counts.successCount, failCount: counts.failCount, count: checkedCount };
 }
 

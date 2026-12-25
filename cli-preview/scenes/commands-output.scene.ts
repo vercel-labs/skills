@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { runConfig } from '../../src/commands/config.ts';
 import { runFind } from '../../src/commands/find.ts';
 import { runList } from '../../src/commands/list.ts';
-import { printSkippedSkills } from '../../src/commands/update/update.ts';
+import { printSkippedSkills, updateProjectSkills } from '../../src/commands/update/update.ts';
 import { diagnostics, formatError, warn } from '../../src/diagnostics.ts';
 import { computeSkillFolderHash, writeLocalLock } from '../../src/lock/local.ts';
 import { BOLD, DIM, pc, RESET } from '../../src/ui/color.ts';
@@ -349,10 +349,39 @@ export const commandOutputScenes: readonly PreviewScene[] = [
           sourceUrl: '/work/team-skills',
           sourceType: 'local',
         };
-        printSkippedSkills([
-          { ...skill, name: 'testing', installMode: 'copy' },
-          { ...skill, name: 'review' },
-          { ...skill, name: 'team-docs', skillName: 'docs' },
+        printSkippedSkills(
+          [
+            { ...skill, name: 'testing', installMode: 'copy' },
+            { ...skill, name: 'review' },
+            { ...skill, name: 'team-docs', skillName: 'docs' },
+          ],
+          true
+        );
+      }),
+  },
+  {
+    id: 'commands/update-project-local-path',
+    group: 'commands',
+    title: 'skills update (Project skill from a local path)',
+    description: 'A project skill installed from a folder is listed with its reinstall command.',
+    columns: 100,
+    render: () =>
+      withIsolatedWorkspace(async ({ homeDir, projectDir }) => {
+        writeFileSync(
+          join(projectDir, 'skills-lock.json'),
+          JSON.stringify({
+            version: 2,
+            skills: {
+              review: { source: './team-skills', sourceType: 'local', computedHash: 'abc' },
+            },
+          })
+        );
+        const raw = await captureConsole(async () => {
+          await updateProjectSkills();
+        });
+        return normalizeOutput(raw, [
+          [projectDir, '~/project'],
+          [homeDir, '~'],
         ]);
       }),
   },
