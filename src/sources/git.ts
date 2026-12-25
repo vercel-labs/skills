@@ -1025,9 +1025,7 @@ export async function fetchSubmodules(
     return true;
   } catch {
     if (warnOnFailure) {
-      console.warn(
-        'Warning: failed to initialize Git submodules; installed skills may be incomplete.'
-      );
+      warn(diagnostics.SKILLS_SUBMODULE_FETCH_FAILED());
     }
     return false;
   }

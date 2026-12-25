@@ -312,7 +312,7 @@ describe('submodules of a cloned source', () => {
 
     const result = addFrom(failing, '--list');
 
-    expect(result.stdout + result.stderr).toContain('failed to initialize Git submodules');
+    expect(result.stdout + result.stderr).toContain('Failed to initialize Git submodules');
     expect(result.stdout).toContain('pubskill');
   });
 
@@ -327,7 +327,7 @@ describe('submodules of a cloned source', () => {
     const result = addFrom(orphaned, '--skill', 'alpha');
 
     expect(result.exitCode).toBe(0);
-    expect(result.stdout + result.stderr).toContain('failed to initialize Git submodules');
+    expect(result.stdout + result.stderr).toContain('Failed to initialize Git submodules');
     expect(existsSync(installed('alpha', 'lib', 'helper.sh'))).toBe(false);
   });
 

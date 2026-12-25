@@ -116,7 +116,7 @@ describe('cloneRepo transport allowlist', () => {
       expect(await readFile(join(cloneDir, 'SKILL.md'), 'utf8')).toContain('name: parent');
       expect(existsSync(join(cloneDir, 'vendor', 'secret.txt'))).toBe(false);
       expect(warn).toHaveBeenCalledWith(
-        'Warning: failed to initialize Git submodules; installed skills may be incomplete.'
+        expect.stringContaining('Failed to initialize Git submodules')
       );
     } finally {
       warn.mockRestore();
@@ -227,7 +227,7 @@ describe('cloneRepo transport allowlist', () => {
         expect.stringContaining('https://attacker.example/evil.git')
       );
       expect(warn).not.toHaveBeenCalledWith(
-        'Warning: failed to initialize Git submodules; installed skills may be incomplete.'
+        expect.stringContaining('Failed to initialize Git submodules')
       );
     } finally {
       warn.mockRestore();

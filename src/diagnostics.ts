@@ -322,6 +322,9 @@ const baseDiagnostics = defineDiagnostics({
       fix: 'Run `skills config set -g git.submodules all` if you trust this repository',
       data: (p: { url: string }) => ({ url: p.url }),
     },
+    SKILLS_SUBMODULE_FETCH_FAILED: {
+      why: 'Failed to initialize Git submodules; installed skills may be incomplete',
+    },
     SKILLS_SKILL_MD_NOT_COPYABLE: {
       why: (p: { reason: string }) => `${p.reason}, so the installed skill would have no SKILL.md`,
       fix: 'Install from the folder that SKILL.md links to, or make SKILL.md a real file in the skill folder',
