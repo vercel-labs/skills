@@ -58,6 +58,7 @@ metadata:
 - `.agents/skills/`
 - `data/skills/`
 - `.bob/skills/`
+- `.cat/skills/`
 - `.claude/skills/`
 - `.codeartsdoer/skills/`
 - `.codebuddy/skills/`

@@ -314,6 +314,15 @@ const AGENT_SPECS: Record<AgentType, AgentSpec> = {
     globalSkillsDir: '.bob/skills',
     detect: '.bob',
   },
+  'cat-cli': {
+    displayName: 'CAT CLI',
+    skillsDir: '.cat/skills',
+    globalSkillsDir: '.cat/skills',
+    detect: ({ home }) =>
+      existsSync(join(home, '.cat')) ||
+      existsSync(join(home, '.cct_data')) ||
+      existsSync(join(home, '.cct_welcome_seen')),
+  },
   'claude-code': {
     displayName: 'Claude Code',
     skillsDir: '.claude/skills',

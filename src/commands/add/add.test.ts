@@ -789,6 +789,61 @@ Instructions here.
         true
       );
     });
+
+    it('installs, lists, and removes skills for cat-cli across project, global, and multi-agent modes', () => {
+      const env = { HOME: agentHome, USERPROFILE: agentHome };
+
+      // Project install into .cat/skills even when .cat/ does not exist yet
+      const projAdd = runCli(
+        ['add', source, '-a', 'cat-cli', '-a', 'claude-code', '--copy', '-y'],
+        project,
+        env
+      );
+      expect(projAdd.exitCode, projAdd.stderr).toBe(0);
+      expect(existsSync(join(project, '.cat', 'skills', 'scope-skill', 'SKILL.md'))).toBe(true);
+      expect(existsSync(join(project, '.claude', 'skills', 'scope-skill', 'SKILL.md'))).toBe(true);
+
+      const projList = runCli(['list', '-a', 'cat-cli', '--json'], project, env);
+      expect(projList.exitCode, projList.stderr).toBe(0);
+      const projItems = JSON.parse(projList.stdout);
+      expect(projItems).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            name: 'scope-skill',
+            agents: expect.arrayContaining(['CAT CLI']),
+          }),
+        ])
+      );
+
+      const projRemove = runCli(['remove', 'scope-skill', '-a', 'cat-cli', '-y'], project, env);
+      expect(projRemove.exitCode, projRemove.stderr).toBe(0);
+      expect(existsSync(join(project, '.cat', 'skills', 'scope-skill'))).toBe(false);
+      expect(existsSync(join(project, '.claude', 'skills', 'scope-skill', 'SKILL.md'))).toBe(true);
+
+      // Global install into ~/.cat/skills
+      const globAdd = runCli(['add', source, '-a', 'cat-cli', '-g', '--copy', '-y'], project, env);
+      expect(globAdd.exitCode, globAdd.stderr).toBe(0);
+      expect(existsSync(join(agentHome, '.cat', 'skills', 'scope-skill', 'SKILL.md'))).toBe(true);
+
+      const globList = runCli(['list', '-g', '-a', 'cat-cli', '--json'], project, env);
+      expect(globList.exitCode, globList.stderr).toBe(0);
+      expect(JSON.parse(globList.stdout)).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            name: 'scope-skill',
+            agents: expect.arrayContaining(['CAT CLI']),
+          }),
+        ])
+      );
+
+      const globRemove = runCli(
+        ['remove', 'scope-skill', '-g', '-a', 'cat-cli', '-y'],
+        project,
+        env
+      );
+      expect(globRemove.exitCode, globRemove.stderr).toBe(0);
+      expect(existsSync(join(agentHome, '.cat', 'skills', 'scope-skill'))).toBe(false);
+    });
   });
 
   it('reports an unmatched skill glob without writing an installation or lock', () => {
