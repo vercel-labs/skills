@@ -8,6 +8,8 @@ Diagnostics Catalog Preview (src/diagnostics.ts)
 
 [SKILLS_UNKNOWN_OPTION] Unknown option: --dryrun
 
+[SKILLS_URL_SOURCES_DISABLED] SKILLS_DISABLE_URL_SOURCES=1 blocks well-known discovery and direct downloads.
+
 [SKILLS_CATEGORY_DIR_CONFLICT] Refusing to replace .claude/skills/frontend: it is a category directory with nested skills (react-perf, tailwind-audit). Installing would delete them.
 ╰▶ fix: Move or rename the category directory, then install again.
 

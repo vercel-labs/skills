@@ -127,6 +127,8 @@ npx skills add vercel-labs/agent-skills --agent '*' --skill frontend-design
 npx skills add https://example.com/download/my-skill
 ```
 
+Set `SKILLS_DISABLE_URL_SOURCES=1` in the environment to block both well-known discovery and direct downloads before fetching them. This also covers bare domains, pack discovery, Notion archive downloads and checks for updates to these URL sources. The setting leaves Git, npm and local sources available. It cannot enforce an organization-wide policy because callers can change their environment.
+
 `skills` tries direct download URLs after well-known discovery. They may return a single `SKILL.md` or a `.zip`, `.tar`, `.tar.gz`, or `.tgz` archive with or without a file extension. Default caps: 10 MiB download, 25 MiB extracted, 1000 archive files. Override for trusted sources with `SKILLS_DOWNLOAD_MAX_BYTES`, `SKILLS_EXTRACT_MAX_BYTES`, and `SKILLS_EXTRACT_MAX_FILES`.
 
 The lock records direct downloads as `sourceType: "download"` with their URL and inner skill path so `update`, `check`, and restore can refetch them. Notion installs record skill pages by page URL and packs as `notion://packs/<id>` (since `ntn` download URLs expire). `skills` omits URLs containing query strings or user info (such as signed URLs) from the lock to avoid committing credentials; re-run `skills add` with a fresh URL to update them.

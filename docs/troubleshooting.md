@@ -43,6 +43,7 @@ npx skills config set wellKnown.maxIndexSize 8MiB
 | `INSTALL_INTERNAL_SKILLS` | Set to `1` or `true` to show and install `internal: true` skills |
 | `SKILLS_CONFIG` | Load one YAML config file instead of local/global discovery |
 | `SKILLS_NO_CONFIG` | Set to `1` or `true` to ignore all YAML config files |
+| `SKILLS_DISABLE_URL_SOURCES` | Set to `1` to block well-known discovery and direct downloads, including updates and Notion archive downloads |
 | `DISABLE_TELEMETRY` | Disable anonymous usage telemetry and security audits |
 | `DO_NOT_TRACK` | Alternative flag to disable telemetry and security audits |
 | `GITHUB_TOKEN` | Optional token for authenticated GitHub API requests and HTTPS clones |
