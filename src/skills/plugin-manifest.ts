@@ -15,14 +15,29 @@ function isContainedIn(targetPath: string, basePath: string): boolean {
   return createContainmentChecker(basePath)(targetPath);
 }
 
-async function readContainedJson<T>(basePath: string, relativePath: string): Promise<T | null> {
-  try {
+/** Plugin manifests at the root of a source. */
+export const PLUGIN_MANIFEST_PATHS = [
+  '.claude-plugin/marketplace.json',
+  '.claude-plugin/plugin.json',
+] as const;
+
+type ManifestReader = (relativePath: string) => Promise<string | null>;
+
+/** Read files under `basePath`; null for one that resolves outside it. */
+export function containedFileReader(basePath: string): ManifestReader {
+  return async (relativePath) => {
     const [realBase, realTarget] = await Promise.all([
       realpath(basePath),
       realpath(join(basePath, relativePath)),
     ]);
-    if (!isContainedIn(realTarget, realBase)) return null;
-    return JSON.parse(await readFile(realTarget, 'utf-8')) as T;
+    return isContainedIn(realTarget, realBase) ? readFile(realTarget, 'utf-8') : null;
+  };
+}
+
+async function readManifest<T>(read: ManifestReader, relativePath: string): Promise<T | null> {
+  try {
+    const content = await read(relativePath);
+    return content === null ? null : (JSON.parse(content) as T);
   } catch {
     return null;
   }
@@ -46,6 +61,7 @@ interface MarketplaceManifest {
 /** Visit local plugins in `marketplace.json` and `plugin.json`, skipping remote or out-of-root paths. */
 async function forEachLocalPlugin(
   basePath: string,
+  read: ManifestReader,
   visit: (
     pluginBase: string,
     plugin: PluginManifest,
@@ -53,10 +69,8 @@ async function forEachLocalPlugin(
   ) => void
 ): Promise<void> {
   const isContained = createContainmentChecker(basePath);
-  const marketplace = await readContainedJson<MarketplaceManifest>(
-    basePath,
-    '.claude-plugin/marketplace.json'
-  );
+  const [marketplacePath, pluginPath] = PLUGIN_MANIFEST_PATHS;
+  const marketplace = await readManifest<MarketplaceManifest>(read, marketplacePath);
   const pluginRoot = marketplace?.metadata?.pluginRoot;
   if (marketplace && (pluginRoot === undefined || isValidRelativePath(pluginRoot))) {
     for (const plugin of marketplace.plugins ?? []) {
@@ -73,10 +87,7 @@ async function forEachLocalPlugin(
     }
   }
 
-  const singlePlugin = await readContainedJson<PluginManifest>(
-    basePath,
-    '.claude-plugin/plugin.json'
-  );
+  const singlePlugin = await readManifest<PluginManifest>(read, pluginPath);
   if (singlePlugin) {
     visit(basePath, singlePlugin, isContained);
   }
@@ -85,7 +96,8 @@ async function forEachLocalPlugin(
 /** Local skill search paths declared in plugin manifests. */
 export async function getPluginSkillPaths(basePath: string): Promise<string[]> {
   const searchDirs = new Set<string>();
-  await forEachLocalPlugin(basePath, (pluginBase, plugin, isContained) => {
+  const read = containedFileReader(basePath);
+  await forEachLocalPlugin(basePath, read, (pluginBase, plugin, isContained) => {
     for (const skillPath of plugin.skills ?? []) {
       if (!isValidRelativePath(skillPath)) continue;
       const skillDir = join(pluginBase, skillPath);
@@ -98,10 +110,16 @@ export async function getPluginSkillPaths(basePath: string): Promise<string[]> {
   return [...searchDirs];
 }
 
-/** Map skill directory paths to the names of every plugin listing them, in manifest order. */
-export async function getPluginGroupings(basePath: string): Promise<Map<string, string[]>> {
+/**
+ * Map skill directory paths to the names of every plugin listing them, in manifest order.
+ * Pass `read` when the manifests are not on disk under `basePath`.
+ */
+export async function getPluginGroupings(
+  basePath: string,
+  read: ManifestReader = containedFileReader(basePath)
+): Promise<Map<string, string[]>> {
   const groupingSets = new Map<string, Set<string>>();
-  await forEachLocalPlugin(basePath, (pluginBase, plugin, isContained) => {
+  await forEachLocalPlugin(basePath, read, (pluginBase, plugin, isContained) => {
     if (typeof plugin.name !== 'string' || !plugin.name || !plugin.skills?.length) return;
     // Store terminal-safe plugin names once a valid local skill path exists.
     let name: string | undefined;

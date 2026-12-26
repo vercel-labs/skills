@@ -6,12 +6,13 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from 'fs';
 import { tmpdir } from 'os';
-import { join } from 'path';
+import { basename, join } from 'path';
 import { pathToFileURL } from 'url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as pipeline from '../src/commands/add/pipeline.ts';
@@ -343,6 +344,82 @@ describe('update discovery for tracked Git sources', () => {
       skillFolderHash: tree('beta'),
       pluginName: 'demo-plugin',
     });
+  });
+
+  it('syncs global plugin groups from a clone and keeps groups the root manifest cannot explain', async () => {
+    const plugin = (dir: string, name: string, skills: string[]) => {
+      mkdirSync(join(repo, dir, '.claude-plugin'), { recursive: true });
+      writeFileSync(
+        join(repo, dir, '.claude-plugin', 'plugin.json'),
+        JSON.stringify({ name, skills })
+      );
+    };
+    skill('beta');
+    skill('gamma');
+    // `add` also groups a skill by a same-named copy, or by a nested manifest for a tree URL.
+    skill('mirrored');
+    cpSync(join(repo, 'skills', 'mirrored'), join(repo, 'other', 'copy'), { recursive: true });
+    // A folder name alone does not make a copy.
+    cpSync(join(repo, 'skills', 'beta'), join(repo, 'other', 'gamma'), { recursive: true });
+    skill('nested');
+    mkdirSync(join(repo, 'tools', 'skills'), { recursive: true });
+    renameSync(join(repo, 'skills', 'nested'), join(repo, 'tools', 'skills', 'nested'));
+    plugin('tools', 'tools', ['./skills/nested']);
+    plugin('.', 'demo', ['./skills/alpha', './skills/beta', './other/copy', './other/gamma']);
+    commit('plugins');
+
+    const lockPath = join(home, '.local', 'state', 'skills', '.skill-lock.json');
+    mkdirSync(join(lockPath, '..'), { recursive: true });
+    const locked = async (skillDir: string, pluginName?: string) => {
+      const source = join(repo, skillDir);
+      cpSync(source, join(home, '.claude', 'skills', basename(skillDir)), { recursive: true });
+      return {
+        source: url,
+        sourceUrl: url,
+        sourceType: 'git',
+        skillPath: `${skillDir}/SKILL.md`,
+        skillFolderHash: await computeSkillFolderHash(source),
+        pluginName,
+        installedAt: '',
+        updatedAt: '',
+      };
+    };
+    writeFileSync(
+      lockPath,
+      JSON.stringify({
+        version: 3,
+        skills: {
+          alpha: await locked('skills/alpha'),
+          beta: await locked('skills/beta', 'old-name'),
+          gamma: await locked('skills/gamma', 'demo'),
+          mirrored: await locked('skills/mirrored', 'demo'),
+          nested: await locked('tools/skills/nested', 'tools'),
+        },
+      })
+    );
+
+    const updatedGroups = () => {
+      const result = cli(['update', '-g', '-y']);
+      expect(result.exitCode, `${result.stdout}\n${result.stderr}`).toBe(0);
+      const skills: Record<string, { pluginName?: string }> = JSON.parse(
+        readFileSync(lockPath, 'utf8')
+      ).skills;
+      return Object.fromEntries(
+        Object.entries(skills).map(([name, { pluginName }]) => [name, pluginName])
+      );
+    };
+    const synced = {
+      alpha: 'demo',
+      beta: 'demo',
+      gamma: undefined,
+      mirrored: 'demo',
+      nested: 'tools',
+    };
+    expect(updatedGroups()).toEqual(synced);
+
+    writeFileSync(join(repo, '.claude-plugin', 'plugin.json'), '{ "name": "demo", }');
+    commit('broken manifest');
+    expect(updatedGroups()).toEqual(synced);
   });
 
   it('keeps different global source URLs separate even if their normalized names match', async () => {

@@ -1,6 +1,6 @@
 import * as p from '@clack/prompts';
 import { existsSync } from 'fs';
-import { join, resolve } from 'path';
+import { dirname, join, resolve } from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as detect from '../src/agents/detect.ts';
 import * as installer from '../src/agents/installer.ts';
@@ -856,6 +856,103 @@ describe('Update Cleanup Unit Tests', () => {
       expect(skillLock.addSkillToLock).toHaveBeenCalledWith(
         'beta',
         expect.objectContaining({ skillName: 'alpha', skillFolderHash: 'new' })
+      );
+    });
+
+    it('syncs plugin groups from the source tree when skill files are unchanged', async () => {
+      const entry = {
+        source: 'owner/repo',
+        sourceUrl: 'https://github.com/owner/repo.git',
+        sourceType: 'github' as const,
+        skillFolderHash: 'same',
+        installedAt: '',
+        updatedAt: '',
+      };
+      const lock = {
+        version: 3,
+        skills: {
+          added: { ...entry, skillPath: 'skills/added/SKILL.md' },
+          renamed: { ...entry, skillPath: 'skills/renamed/SKILL.md', pluginName: 'old-name' },
+          current: { ...entry, skillPath: 'skills/current/SKILL.md', pluginName: 'demo' },
+          removed: { ...entry, skillPath: 'skills/removed/SKILL.md', pluginName: 'demo' },
+          copied: { ...entry, skillPath: 'skills/copied/SKILL.md', pluginName: 'demo' },
+        },
+      };
+      vi.mocked(skillLock.readSkillLock).mockResolvedValue(lock);
+      // `other/removed` shares a folder name with a locked skill, `other/mirror` a skill name.
+      const skillFiles = [
+        ...Object.values(lock.skills).map(({ skillPath }) => skillPath),
+        'other/removed/SKILL.md',
+        'other/mirror/SKILL.md',
+      ].map((path) => ({ path, type: 'blob' as const, sha: 's1' }));
+      vi.mocked(blob.fetchTreeSkillFrontmatters).mockImplementation(async (_repo, _branch, files) =>
+        files.map(({ path }) => ({
+          name: { 'other/removed': 'unrelated', 'other/mirror': 'copied' }[dirname(path)] ?? path,
+          metadata: undefined,
+        }))
+      );
+      const tree = {
+        sha: 'rootsha',
+        branch: 'main',
+        tree: [
+          ...skillFiles,
+          { path: '.claude-plugin/plugin.json', type: 'blob' as const, sha: 'm1' },
+        ],
+      };
+      vi.mocked(blob.fetchRepoTree).mockResolvedValue(tree);
+      vi.mocked(blob.getSkillFolderHashFromTree).mockReturnValue('same');
+      vi.mocked(blob.fetchTreeFile).mockResolvedValue(
+        JSON.stringify({
+          name: 'demo',
+          skills: [
+            './skills/added',
+            './skills/renamed',
+            './skills/current',
+            './other/removed',
+            './other/mirror',
+            './../skills/removed',
+          ],
+        })
+      );
+      const written = () =>
+        Object.fromEntries(
+          vi
+            .mocked(skillLock.addSkillToLock)
+            .mock.calls.map(([name, { pluginName }]) => [name, pluginName])
+        );
+
+      // `check` neither reads manifests nor writes the lock.
+      await updateGlobalSkills({ yes: true, reportOutdated: vi.fn() });
+      expect(blob.fetchTreeFile).not.toHaveBeenCalled();
+      expect(written()).toEqual({});
+
+      await updateGlobalSkills({ yes: true });
+      expect(written()).toStrictEqual({ added: 'demo', renamed: 'demo', removed: undefined });
+      expect(add.installFetched).not.toHaveBeenCalled();
+      expect(git.cloneRepo).not.toHaveBeenCalled();
+
+      // Groups stay as they are when a manifest exists but cannot be read or is malformed.
+      vi.mocked(skillLock.addSkillToLock).mockClear();
+      for (const content of [null, '{ "name": "demo", }', '{"name":"demo","skills":[1]}']) {
+        vi.mocked(blob.fetchTreeFile).mockResolvedValue(content);
+        expect(await updateGlobalSkills({ yes: true })).toMatchObject({ failCount: 0 });
+      }
+      for (const link of [
+        { path: '.claude-plugin', type: 'blob' as const, sha: 'l1', mode: '120000' },
+        { path: '.Claude-Plugin/plugin.json', type: 'blob' as const, sha: 'l1' },
+      ]) {
+        vi.mocked(blob.fetchRepoTree).mockResolvedValue({ ...tree, tree: [...skillFiles, link] });
+        await updateGlobalSkills({ yes: true });
+      }
+      expect(written()).toEqual({});
+
+      // Changed skills get the current group along with the new hash.
+      vi.mocked(blob.fetchRepoTree).mockResolvedValue({ ...tree, tree: skillFiles });
+      vi.mocked(blob.getSkillFolderHashFromTree).mockReturnValue('new');
+      await updateGlobalSkills({ yes: true, skills: ['renamed'] });
+      expect(skillLock.addSkillToLock).toHaveBeenCalledWith(
+        'renamed',
+        expect.objectContaining({ skillFolderHash: 'new', pluginName: undefined })
       );
     });
 
