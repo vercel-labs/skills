@@ -130,6 +130,17 @@ describe('diagnostics', () => {
   });
 });
 
+describe('detectAgents', () => {
+  it('freezes the result and the list of allowed agents', async () => {
+    mkdirSync(join(root, 'home', '.cursor'));
+    const result = await api.detectAgents({ cwd, config: { agents: { include: ['cursor'] } } });
+
+    expect(result.agents.map((agent) => agent.id)).toEqual(['cursor']);
+    expect(Object.isFrozen(result)).toBe(true);
+    expect(Object.isFrozen(result.agents)).toBe(true);
+  });
+});
+
 describe('installSkills', () => {
   it('honors cancellation in install:start before writing to the project', async () => {
     const reason = new Error('Install cancelled');

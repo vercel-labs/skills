@@ -37,7 +37,7 @@ export async function detectAgents(options: BaseOptions = {}): Promise<DetectAge
   options.signal?.throwIfAborted();
   const allowed = detected.filter((id) => isAgentAllowed(id, config.agents));
   const globalDirs = allowed.length > 1 ? getAgentSkillsDirMap(true) : undefined;
-  return {
-    agents: allowed.map((id) => toAgentInfo(id, globalDirs)),
-  };
+  return Object.freeze({
+    agents: Object.freeze(allowed.map((id) => toAgentInfo(id, globalDirs))),
+  });
 }
