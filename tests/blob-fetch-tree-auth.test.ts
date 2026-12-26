@@ -20,6 +20,7 @@ import {
   MAX_TREE_SKILL_API_FALLBACKS,
   fetchRepoTree,
   fetchTreeCommit,
+  fetchTreeFile,
   fetchTreeSkillFrontmatter,
   fetchTreeSkillFrontmatters,
   resetRepoTreeAuthState,
@@ -412,6 +413,25 @@ describe('fetchTreeSkillFrontmatters', () => {
     expect(rawCalls).toHaveLength(1);
     expect(unauthApiCalls).toHaveLength(1);
     expect(authedApiCalls).toHaveLength(MAX_TREE_SKILL_API_FALLBACKS);
+  });
+
+  it('reads any tree file at its blob SHA, using the blob API when the raw copy is stale', async () => {
+    const current = '{"name":"demo"}';
+    const sha = gitBlobHash(current);
+    let raw = current;
+    fetchMock.mockImplementation(async (input: string) =>
+      input.startsWith('https://raw.githubusercontent.com/') ? new Response(raw) : blobOf(current)
+    );
+    const read = () => fetchTreeFile('org/repo', 'main', { path: 'a/plugin.json', blobSha: sha });
+
+    expect(await read()).toBe(current);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    raw = '{"name":"old"}';
+    expect(await read()).toBe(current);
+    expect(fetchMock.mock.calls.at(-1)?.[0]).toBe(
+      `https://api.github.com/repos/org/repo/git/blobs/${sha}`
+    );
   });
 
   it('stops immediately on 404 without working auth or rate limit instead of spawning N gh api calls', async () => {

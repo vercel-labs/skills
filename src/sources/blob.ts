@@ -396,6 +396,37 @@ async function parseTreeSkillFrontmatter(content: string): Promise<TreeSkillFron
   }
 }
 
+function fetchBlobContent(
+  ownerRepo: string,
+  blobSha: string,
+  getToken?: () => string | null,
+  host: string = getGitHubHost()
+): Promise<string | null> {
+  return fetchFirstGitHubApi(
+    ownerRepo,
+    [[`repos/${ownerRepo}/git/blobs/${blobSha}`, parseBlobContent]],
+    host,
+    getToken
+  );
+}
+
+/**
+ * Read one file of a fetched tree at the same commit: anonymously from
+ * raw.githubusercontent.com when its Git blob SHA matches, else from the blob API.
+ */
+export async function fetchTreeFile(
+  ownerRepo: string,
+  branch: string,
+  { path, blobSha }: { path: string; blobSha: string },
+  getToken?: () => string | null,
+  host: string = getGitHubHost()
+): Promise<string | null> {
+  if (!GIT_BLOB_SHA_RE.test(blobSha)) return null;
+  const raw = host === 'github.com' ? await fetchRawContent(ownerRepo, branch, path) : null;
+  if (raw !== null && gitBlobSha(raw) === blobSha.toLowerCase()) return raw;
+  return fetchBlobContent(ownerRepo, blobSha, getToken, host);
+}
+
 /**
  * Read a SKILL.md's frontmatter by its blob SHA from a fetched tree, so it is the
  * file at the same commit as the tree. Uses the same lazy authentication as
@@ -408,12 +439,7 @@ export async function fetchTreeSkillFrontmatter(
   host: string = getGitHubHost()
 ): Promise<TreeSkillFrontmatter | null> {
   if (!GIT_BLOB_SHA_RE.test(blobSha)) return null;
-  const content = await fetchFirstGitHubApi(
-    ownerRepo,
-    [[`repos/${ownerRepo}/git/blobs/${blobSha}`, parseBlobContent]],
-    host,
-    getToken
-  );
+  const content = await fetchBlobContent(ownerRepo, blobSha, getToken, host);
   if (content === null) return null;
   return parseTreeSkillFrontmatter(content);
 }
