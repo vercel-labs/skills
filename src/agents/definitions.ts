@@ -126,6 +126,32 @@ export function getOpenClawGlobalSkillsDir(
   return join(homeDir, '.openclaw/skills');
 }
 
+export function isCatCliInstalled(
+  homeDir = homedir(),
+  pathExists: (path: string) => boolean = existsSync
+) {
+  const override = process.env.CAT_STORAGE_DIR?.trim() || process.env.CCT_DATA_DIR?.trim();
+  if (override && pathExists(override)) return true;
+  if (
+    pathExists(join(homeDir, '.cat')) ||
+    pathExists(join(homeDir, '.cct')) ||
+    pathExists(join(homeDir, '.cct_config.json')) ||
+    pathExists(join(homeDir, '.cct_welcome_seen'))
+  ) {
+    return true;
+  }
+  const os = platform();
+  if (os === 'win32') {
+    const localAppData = process.env.LOCALAPPDATA?.trim();
+    return Boolean(localAppData && pathExists(join(localAppData, 'CAT')));
+  }
+  if (os === 'darwin') {
+    return pathExists(join(homeDir, 'Library', 'Application Support', 'CAT'));
+  }
+  const xdgData = process.env.XDG_DATA_HOME?.trim();
+  return Boolean(xdgData && pathExists(join(xdgData, 'cat')));
+}
+
 export function isZCodeInstalled(
   homeDir = homedir(),
   pathExists: (path: string) => boolean = existsSync
@@ -318,10 +344,7 @@ const AGENT_SPECS: Record<AgentType, AgentSpec> = {
     displayName: 'CAT CLI',
     skillsDir: '.cat/skills',
     globalSkillsDir: '.cat/skills',
-    detect: ({ home }) =>
-      existsSync(join(home, '.cat')) ||
-      existsSync(join(home, '.cct_data')) ||
-      existsSync(join(home, '.cct_welcome_seen')),
+    detect: ({ home }) => isCatCliInstalled(home),
   },
   'claude-code': {
     displayName: 'Claude Code',
