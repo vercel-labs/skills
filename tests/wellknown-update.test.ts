@@ -2,14 +2,16 @@ import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { format } from 'node:util';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import * as installer from '../src/agents/installer.ts';
 import {
   checkWellKnownForUpdates,
   processWellKnownUpdates,
+  runUpdate,
   updateGlobalSkills,
 } from '../src/commands/update/update.ts';
-import { addSkillToLock } from '../src/lock/global.ts';
+import { addSkillToLock, getSkillFromLock } from '../src/lock/global.ts';
 import {
   computeWellKnownSkillDigest,
   setWellKnownMaxIndexBytes,
@@ -84,6 +86,27 @@ async function digestOf(name: string, contents = V1_CONTENTS): Promise<string> {
   const skill = skills.find((s) => s.installName === name);
   if (!skill) throw new Error(`fixture skill ${name} not fetched`);
   return computeWellKnownSkillDigest(skill);
+}
+
+async function runJsonUpdate(mode: 'check' | 'update') {
+  const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+  const stdout = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+  const log = vi.spyOn(console, 'log').mockImplementation((...args) => {
+    process.stdout.write(format(...args) + '\n');
+  });
+  const exitCode = process.exitCode;
+  try {
+    await runUpdate(mode === 'check' ? ['-g', '--json'] : ['-g', '--json', '--yes'], mode);
+    return {
+      stderr: stderr.mock.calls.map(([chunk]) => String(chunk)).join(''),
+      stdout: stdout.mock.calls.map(([chunk]) => String(chunk)).join(''),
+    };
+  } finally {
+    process.exitCode = exitCode;
+    log.mockRestore();
+    stdout.mockRestore();
+    stderr.mockRestore();
+  }
 }
 
 afterEach(() => {
@@ -312,10 +335,11 @@ describe('processWellKnownUpdates in check mode', () => {
       vi.unstubAllEnvs();
       rmSync(state, { recursive: true, force: true });
     });
+    const source = `${BASE_URL}?access_token=test-secret`;
     await addSkillToLock('alpha-skill', {
       source: 'skills.example.com',
       sourceType: 'well-known',
-      sourceBaseUrl: BASE_URL,
+      sourceBaseUrl: source,
       sourceUrl: `${BASE_URL}/.well-known/skills/alpha-skill/SKILL.md`,
       skillFolderHash: '',
       wellKnownDigest: DIGEST_A,
@@ -327,8 +351,61 @@ describe('processWellKnownUpdates in check mode', () => {
 
     expect(result.failCount).toBe(1);
     const output = log.mock.calls.map(([line]) => String(line ?? '')).join('\n');
-    expect(output).toContain(`Failed to check skills from ${BASE_URL}`);
+    expect(output).toContain(`Failed to check skills from ${source}`);
     expect(output).not.toContain('All global skills are up to date');
+
+    log.mockRestore();
+    for (const mode of ['check', 'update'] as const) {
+      const { stdout, stderr } = await runJsonUpdate(mode);
+      expect(stderr + stdout).not.toContain('test-secret');
+      expect(stderr).toContain(`Failed to check skills from ${BASE_URL}`);
+      expect(JSON.parse(stdout)).toMatchObject([{ name: 'alpha-skill', status: 'failed' }]);
+    }
+  });
+
+  it('redacts credentials from JSON progress and collection change hints after installation', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'skills-wellknown-json-'));
+    for (const [name, value] of Object.entries(createTestHomeEnvironment(home))) {
+      vi.stubEnv(name, value);
+    }
+    onTestFinished(() => rmSync(home, { recursive: true, force: true }));
+    const source = `${BASE_URL}?access_token=test-secret`;
+    stubWellKnownServer(v1Index(['alpha-skill']));
+    const { installSkills } = await import('../src/index.ts');
+    expect(
+      (await installSkills(source, { scope: 'global', agents: ['universal'], telemetry: false }))
+        .installed
+    ).toHaveLength(1);
+    const entry = await getSkillFromLock('alpha-skill');
+    expect(entry?.sourceBaseUrl).toBe(source);
+
+    stubWellKnownServer(v1Index(['alpha-skill', 'beta-skill']));
+    const current = await runJsonUpdate('check');
+    expect(current.stderr + current.stdout).not.toContain('test-secret');
+    expect(current.stderr).toContain(`npx skills add ${BASE_URL} --skill beta-skill`);
+
+    const userinfoSource = BASE_URL.replace('://', '://mock-user:mock-password@');
+    await addSkillToLock('alpha-skill', { ...entry!, sourceBaseUrl: userinfoSource });
+    stubWellKnownServer(v1Index(['beta-skill']));
+    const removed = await runJsonUpdate('update');
+    expect(removed.stderr + removed.stdout).not.toMatch(/mock-user|mock-password/);
+    expect(removed.stderr).toContain(`npx skills add ${BASE_URL} --skill beta-skill`);
+    expect(removed.stderr).toContain('appear to have been deleted upstream');
+    expect((await getSkillFromLock('alpha-skill'))?.sourceBaseUrl).toBe(userinfoSource);
+
+    const fetch = stubWellKnownServer(v1Index(['alpha-skill', 'beta-skill']), {
+      ...V1_CONTENTS,
+      'alpha-skill': skillMd('alpha-skill', '# Alpha v2'),
+    });
+    const update = await runJsonUpdate('update');
+    expect(JSON.parse(update.stdout)).toMatchObject([{ name: 'alpha-skill', status: 'updated' }]);
+    expect(update.stderr + update.stdout).not.toMatch(/mock-user|mock-password/);
+    expect(fetch.mock.calls.some(([url]) => String(url).includes('/alpha-skill/SKILL.md'))).toBe(
+      true
+    );
+    const updated = await getSkillFromLock('alpha-skill');
+    expect(updated?.sourceBaseUrl).toBe(userinfoSource);
+    expect(updated?.wellKnownDigest).not.toBe(entry?.wellKnownDigest);
   });
 
   it('reports deleted skills from a filtered well-known group', async () => {
