@@ -440,6 +440,7 @@ export const commandOutputScenes: readonly PreviewScene[] = [
             host: 'github.com',
           }),
           diagnostics.SKILLS_UNKNOWN_OPTION({ option: '--dryrun' }),
+          diagnostics.SKILLS_URL_SOURCES_DISABLED(),
           diagnostics.SKILLS_CATEGORY_DIR_CONFLICT({
             path: '.claude/skills/frontend',
             skills: ['react-perf', 'tailwind-audit'],

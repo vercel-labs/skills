@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { installWellKnownSkillForAgent } from '../src/agents/installer.ts';
 import { getPackSkillPointer, handleWellKnownSkills } from '../src/commands/add/well-known.ts';
 import { diagnostics } from '../src/diagnostics.ts';
+import { downloadSource } from '../src/sources/download.ts';
 import { readZipArchive } from '../src/sources/archive.ts';
 import { collectSkillsShFiles, computeSkillsShTreeHash } from '../src/sources/skills-sh.ts';
 import {
@@ -105,6 +106,25 @@ afterEach(() => {
 
 describe('WellKnownProvider', () => {
   const provider = new WellKnownProvider();
+
+  it('blocks discovery, update checks and direct downloads before fetching when URL sources are disabled', async () => {
+    vi.stubEnv('SKILLS_DISABLE_URL_SOURCES', '1');
+    const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(response('missing', { status: 404 }));
+    const url = 'https://example.com';
+
+    for (const request of [
+      () => provider.discoverSkills(url),
+      () => provider.fetchIndex(url, { updateCheck: true }),
+      () => downloadSource(url + '/skills.zip'),
+    ]) {
+      await expect(request()).rejects.toMatchObject({ code: 'SKILLS_URL_SOURCES_DISABLED' });
+    }
+    expect(fetch).not.toHaveBeenCalled();
+
+    vi.stubEnv('SKILLS_DISABLE_URL_SOURCES', '0');
+    await expect(provider.fetchIndex(url)).resolves.toBeNull();
+    expect(fetch).toHaveBeenCalled();
+  });
 
   describe('match', () => {
     it('should match URLs with paths', () => {

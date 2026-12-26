@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { gunzipSync } from 'node:zlib';
+import { assertUrlSourcesEnabled } from '../security/url-sources.ts';
 import { readZipArchive } from './archive.ts';
 import { getSkillsShPackPath } from './skills-sh.ts';
 import { diagnostics } from '../diagnostics.ts';
@@ -345,6 +346,7 @@ export class WellKnownProvider implements HostProvider {
     baseUrl: string,
     options?: { updateCheck?: boolean; maxIndexBytes?: number }
   ): Promise<ResolvedWellKnownIndex[]> {
+    assertUrlSourcesEnabled();
     const maxIndexBytes = options?.maxIndexBytes ?? getWellKnownMaxIndexBytes();
     try {
       const parsed = new URL(baseUrl);

@@ -8,6 +8,8 @@
 
 [1;31m[SKILLS_UNKNOWN_OPTION][0m Unknown option: --dryrun
 
+[1;31m[SKILLS_URL_SOURCES_DISABLED][0m SKILLS_DISABLE_URL_SOURCES=1 blocks well-known discovery and direct downloads.
+
 [1;31m[SKILLS_CATEGORY_DIR_CONFLICT][0m Refusing to replace .claude/skills/frontend: it is a category directory with nested skills (react-perf, tailwind-audit). Installing would delete them.
 [2m╰▶[0m [2mfix:[0m Move or rename the category directory, then install again.
 

@@ -189,6 +189,9 @@ const baseDiagnostics = defineDiagnostics({
       data: (p: { path: string }) => ({ path: p.path }),
     },
 
+    SKILLS_URL_SOURCES_DISABLED: {
+      why: 'SKILLS_DISABLE_URL_SOURCES=1 blocks well-known discovery and direct downloads.',
+    },
     SKILLS_DOWNLOAD_HTTP_ERROR: {
       why: (p: { status: number }) => `Download failed with HTTP ${p.status}`,
     },

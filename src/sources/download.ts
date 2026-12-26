@@ -5,6 +5,7 @@ import { dirname, join, normalize, resolve, sep } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import type * as Tar from 'tar';
 import type { Diagnostic } from 'nostics';
+import { assertUrlSourcesEnabled } from '../security/url-sources.ts';
 import { readZipArchive } from './archive.ts';
 import { diagnostics, rejectedArchiveDiagnostics } from '../diagnostics.ts';
 import { parseFrontmatterAsync } from '../skills/frontmatter-fast.ts';
@@ -244,6 +245,7 @@ export async function downloadSource(
   url: string,
   options: DownloadSourceOptions = {}
 ): Promise<DownloadedSource> {
+  assertUrlSourcesEnabled();
   const limits: DownloadLimits = {
     downloadMaxBytes: resolveLimit(
       'SKILLS_DOWNLOAD_MAX_BYTES',

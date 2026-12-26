@@ -192,6 +192,7 @@ async function installPackPointerSkills(
 }
 
 const DISCOVERY_ERRORS = [
+  [diagnostics.SKILLS_URL_SOURCES_DISABLED, 'URL sources disabled'],
   [diagnostics.SKILLS_WELLKNOWN_DIGEST_MISMATCH, 'Integrity check failed'],
   [diagnostics.SKILLS_WELLKNOWN_SCOPE_NOT_FOUND, 'No matching skills'],
   [diagnostics.SKILLS_WELLKNOWN_INDEX_RATE_LIMITED, 'Well-known index rate limited'],
