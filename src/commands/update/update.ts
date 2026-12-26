@@ -1117,11 +1117,12 @@ export async function processWellKnownUpdates(
   }> = [];
 
   for (const [index, [baseUrl, items]] of entries.entries()) {
-    printCheckingSource(baseUrl);
+    const safeBase = sanitizeJsonSource(baseUrl);
+    const displayUrl = options.json ? (safeBase ?? collectionKey(baseUrl)) : baseUrl;
+    printCheckingSource(displayUrl);
     const result = results[index]!;
     if (result.status === 'error') {
       counts.failCount += items.length;
-      const safeBase = sanitizeJsonSource(baseUrl);
       const detail =
         options.json && !safeBase
           ? 'Failed to check skill source'
@@ -1129,20 +1130,20 @@ export async function processWellKnownUpdates(
       for (const { name } of items) {
         options.reportResult?.(name, 'failed', detail);
       }
-      console.log(`  ${DIM}✗ Failed to check skills from ${baseUrl}${RESET}`);
+      console.log(`  ${DIM}✗ Failed to check skills from ${displayUrl}${RESET}`);
       if (result.error) {
         console.log(`    ${result.error.replaceAll('\n', '\n    ')}`);
       }
       continue;
     }
     if (result.status === 'current') {
-      printNewWellKnownSkills(baseUrl, result.newSkills, isGlobal);
+      printNewWellKnownSkills(displayUrl, result.newSkills, isGlobal);
       continue;
     }
 
     changed = true;
-    await promptDeletions(baseUrl, result.removedSkills, isGlobal, options);
-    printNewWellKnownSkills(baseUrl, result.newSkills, isGlobal);
+    await promptDeletions(displayUrl, result.removedSkills, isGlobal, options);
+    printNewWellKnownSkills(displayUrl, result.newSkills, isGlobal);
     if (result.changedSkills.length === 0) continue;
 
     if (options.reportOutdated) {
