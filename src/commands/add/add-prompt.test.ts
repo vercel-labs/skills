@@ -139,6 +139,27 @@ describe('selectAgentsInteractive', () => {
     const itemValues = values(promptArgs().items);
     expect(itemValues.slice(0, 2)).toEqual(expect.arrayContaining(['continue', 'trae']));
   });
+
+  it('offers CAT CLI as a selectable agent in both project and global scopes and prioritizes it when detected', async () => {
+    await selectAgentsInteractive({ global: false, installedAgents: ['cat-cli'] });
+    const projectArgs = promptArgs();
+    expect(projectArgs.items).toContainEqual({
+      value: 'cat-cli',
+      label: agents['cat-cli'].displayName,
+      hint: '.cat/skills',
+    });
+    expect(projectArgs.items[0]?.value).toBe('cat-cli');
+
+    vi.mocked(searchMultiselectModule.searchMultiselect).mockClear();
+    await selectAgentsInteractive({ global: true, installedAgents: ['cat-cli'] });
+    const globalArgs = promptArgs();
+    expect(globalArgs.items).toContainEqual({
+      value: 'cat-cli',
+      label: agents['cat-cli'].displayName,
+      hint: agents['cat-cli'].globalSkillsDir,
+    });
+    expect(globalArgs.items[0]?.value).toBe('cat-cli');
+  });
 });
 
 describe('promptForInstallScope', () => {

@@ -183,6 +183,13 @@ describe('agent definitions (lazy registry)', () => {
     expect(getVisibleUniversalAgents()).not.toContain('qoder-cn');
     expect(AGENT_PROJECT_SKILL_DIRS).toContain('.qoder/skills');
 
+    expect(agents['cat-cli'].displayName).toBe('CAT CLI');
+    expect(agents['cat-cli'].skillsDir).toBe('.cat/skills');
+    expect(agents['cat-cli'].globalSkillsDir).toBe(join(home, '.cat', 'skills'));
+    expect(isUniversalAgent('cat-cli')).toBe(false);
+    expect(readsCanonicalGlobally('cat-cli')).toBe(false);
+    expect(AGENT_PROJECT_SKILL_DIRS).toContain('.cat/skills');
+
     expect('kimi-code-cli' in agents).toBe(true);
     expect('kimi-cli' in agents).toBe(false);
     expect(agents['kimi-code-cli'].globalSkillsDir).toBe(join(home, '.agents', 'skills'));
@@ -355,6 +362,26 @@ describe('agent definitions (lazy registry)', () => {
       rmSync(join(home, '.rovo'), { recursive: true });
       mkdirSync(join(home, '.rovodev'));
       await expect(agents.rovodev.detectInstalled()).resolves.toBe(true);
+      rmSync(join(home, '.rovodev'), { recursive: true });
+
+      vi.stubEnv('CAT_STORAGE_DIR', '');
+      vi.stubEnv('CCT_DATA_DIR', '');
+      vi.stubEnv('LOCALAPPDATA', join(temp, 'missing-localappdata'));
+      vi.stubEnv('XDG_DATA_HOME', join(temp, 'missing-xdg-data'));
+      await expect(agents['cat-cli'].detectInstalled()).resolves.toBe(false);
+      for (const marker of ['.cat', '.cct', '.cct_welcome_seen']) {
+        mkdirSync(join(home, marker));
+        await expect(agents['cat-cli'].detectInstalled()).resolves.toBe(true);
+        rmSync(join(home, marker), { recursive: true });
+      }
+      writeFileSync(join(home, '.cct_config.json'), '{}');
+      await expect(agents['cat-cli'].detectInstalled()).resolves.toBe(true);
+      rmSync(join(home, '.cct_config.json'));
+
+      const storageOverride = join(temp, 'cat-storage');
+      mkdirSync(storageOverride);
+      vi.stubEnv('CAT_STORAGE_DIR', storageOverride);
+      await expect(agents['cat-cli'].detectInstalled()).resolves.toBe(true);
     } finally {
       rmSync(temp, { recursive: true, force: true });
     }

@@ -7,6 +7,7 @@ export type AgentType =
   | 'autohand-code'
   | 'augment'
   | 'bob'
+  | 'cat-cli'
   | 'claude-code'
   | 'openclaw'
   | 'cline'

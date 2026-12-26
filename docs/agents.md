@@ -12,6 +12,7 @@
 | Antigravity | `antigravity` | `.agents/skills/` | `~/.gemini/config/skills/` |
 | AstrBot | `astrbot` | `data/skills/` | `~/.astrbot/data/skills/` |
 | IBM Bob | `bob` | `.bob/skills/` | `~/.bob/skills/` |
+| CAT CLI | `cat-cli` | `.cat/skills/` | `~/.cat/skills/` |
 | Claude Code | `claude-code` | `.claude/skills/` | `~/.claude/skills/` |
 | OpenClaw | `openclaw` | `.agents/skills/` | `~/.openclaw/skills/` |
 | CodeArts Agent | `codearts-agent` | `.codeartsdoer/skills/` | `~/.codeartsdoer/skills/` |
@@ -67,6 +68,7 @@ All agents follow the [Agent Skills specification](https://agentskills.io). Opti
 Agent skill docs:
 [Amp](https://ampcode.com/manual#agent-skills),
 [Antigravity](https://antigravity.google/docs/skills),
+[CAT CLI](https://github.com/kazizillani-oss/CAT_v1.0),
 [Claude Code](https://code.claude.com/docs/en/skills),
 [Cline](https://docs.cline.bot/features/skills),
 [CodeBuddy](https://www.codebuddy.ai/docs/ide/Features/Skills),
