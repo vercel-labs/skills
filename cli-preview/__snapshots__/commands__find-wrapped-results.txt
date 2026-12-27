@@ -1,0 +1,8 @@
+Search skills: demo_
+
+    demo-1-accessible-forms-and-buttons-guide  acme/skills
+100 installs
+  ❯ demo-2-accessible-forms-and-buttons-guide  acme/skills
+99 installs
+
+↑↓ navigate · enter select · esc cancel

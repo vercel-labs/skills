@@ -24,17 +24,31 @@ function createSkill(dir: string, name: string, description: string): void {
   );
 }
 
+function renderFindPrompt(...args: string[]): string {
+  return execFileSync(process.execPath, [join(import.meta.dirname, 'find-prompt.ts'), ...args], {
+    encoding: 'utf-8',
+    env: { DISABLE_TELEMETRY: '1' },
+  });
+}
+
+const narrowColumns = 60;
+
 export const commandOutputScenes: readonly PreviewScene[] = [
   {
     id: 'commands/find-ninth-result',
     group: 'commands',
     title: 'skills find (Ninth Result)',
     description: 'Press Down eight times in ten search results to scroll the ninth into view.',
-    render: () =>
-      execFileSync(process.execPath, [join(import.meta.dirname, 'find-prompt.ts')], {
-        encoding: 'utf-8',
-        env: { DISABLE_TELEMETRY: '1' },
-      }),
+    render: () => renderFindPrompt(),
+  },
+  {
+    id: 'commands/find-wrapped-results',
+    group: 'commands',
+    title: 'skills find (Wrapped Results)',
+    description: 'Move down once when both results span two terminal rows.',
+    columns: narrowColumns,
+    wrap: true,
+    render: () => renderFindPrompt(String(narrowColumns)),
   },
   {
     id: 'commands/find-failed',

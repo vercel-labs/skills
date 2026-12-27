@@ -15,6 +15,7 @@ import { track } from '../utils/telemetry.ts';
 import { isRepoPrivate, parseSource } from '../sources/parser.ts';
 import { isRunningInAgent } from '../agents/detect.ts';
 import { BOLD, CYAN, DIM, RESET, TEXT } from '../ui/color.ts';
+import { countVisualRowsForLines } from '../ui/search-multiselect.ts';
 
 function formatInstallArg(skill: SearchSkill): string {
   const pkg = skill.source || skill.slug;
@@ -109,7 +110,7 @@ async function runSearchPrompt(initialQuery = '', owner?: string): Promise<Searc
   let failure: string | undefined;
   let queryVersion = 0;
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
-  let lastRenderedLines = 0;
+  let lastRenderedRows = 0;
 
   const { stdin, stdout } = process;
   if (stdin.isTTY) stdin.setRawMode(true);
@@ -118,8 +119,8 @@ async function runSearchPrompt(initialQuery = '', owner?: string): Promise<Searc
   stdout.write(HIDE_CURSOR);
 
   function render(): void {
-    if (lastRenderedLines > 0) {
-      stdout.write(moveUp(lastRenderedLines) + moveToColumn(1));
+    if (lastRenderedRows > 0) {
+      stdout.write(moveUp(lastRenderedRows) + moveToColumn(1));
     }
     stdout.write(CLEAR_DOWN);
 
@@ -162,7 +163,7 @@ async function runSearchPrompt(initialQuery = '', owner?: string): Promise<Searc
 
     lines.push('', `${DIM}↑↓ navigate · enter select · esc cancel${RESET}`);
     stdout.write(lines.join('\n') + '\n');
-    lastRenderedLines = lines.length;
+    lastRenderedRows = countVisualRowsForLines(lines, stdout.columns);
   }
 
   function triggerSearch(): void {
