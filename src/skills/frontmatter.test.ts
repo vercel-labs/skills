@@ -19,6 +19,28 @@ describe('parseFrontmatter', () => {
     expect(await parseFrontmatterAsync(raw)).toEqual(expected);
   });
 
+  it('tolerates trailing spaces or tabs after the opening delimiter', async () => {
+    for (const raw of [
+      '--- \nname: my-skill\ndescription: A skill.\n---\n# Body\n',
+      '---\t\r\nname: my-skill\r\ndescription: A skill.\r\n---\r\n# Body\r\n',
+    ]) {
+      const expected = {
+        data: { name: 'my-skill', description: 'A skill.' },
+        content: raw.endsWith('\r\n') ? '# Body\r\n' : '# Body\n',
+      };
+      expect(parseFrontmatter(raw)).toEqual(expected);
+      expect(await parseFrontmatterAsync(raw)).toEqual(expected);
+    }
+    for (const raw of [
+      '----\nname: my-skill\n---\n',
+      '---js\nname: my-skill\n---\n',
+      '--- foo\nname: my-skill\n---\n',
+    ]) {
+      expect(parseFrontmatter(raw)).toEqual({ data: {}, content: raw });
+      expect(await parseFrontmatterAsync(raw)).toEqual({ data: {}, content: raw });
+    }
+  });
+
   it('rejects indented or same-line delimiters and unclosed comments in linear time', async () => {
     for (const raw of [
       '  ---\nname: indented\n---\n',
@@ -101,6 +123,11 @@ describe('setFrontmatterName', () => {
     const expected = { data: { name: 'beta', description: 'd' }, content: '# Body\r\n' };
     expect(parseFrontmatter(renamed)).toEqual(expected);
     expect(await parseFrontmatterAsync(renamed)).toEqual(expected);
+  });
+
+  it('renames a skill whose opening delimiter has trailing whitespace', () => {
+    const raw = '--- \t\r\nname: alpha\r\ndescription: d\r\n---\r\n# Body\r\n';
+    expect(setFrontmatterName(raw, 'beta')).toBe(raw.replace('alpha', 'beta'));
   });
 
   it('updates a quoted name key without touching comments, nested names or the body', () => {
