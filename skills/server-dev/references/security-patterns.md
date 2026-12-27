@@ -37,13 +37,14 @@ Different access levels based on client identity:
 new NostrServerTransport({
   signer,
   relayHandler: relayPool,
-  injectClientPubkey: true, // Access client identity in tools
+  injectClientPubkey: true, // Access clientPubkey in tools (authPubkey needs no flag)
 });
 
 // In tool handler:
 async (args, extra) => {
-  const clientPubkey = extra._meta?.clientPubkey;
-  const tier = await getClientTier(clientPubkey);
+  // Prefer authPubkey: with CEP-75, clientPubkey is a session transport key that can rotate.
+  const userKey = (extra._meta?.authPubkey ?? extra._meta?.clientPubkey) as string;
+  const tier = await getClientTier(userKey);
 
   if (tier === 'premium') {
     return premiumResult;
@@ -57,20 +58,26 @@ async (args, extra) => {
 
 ## Pattern 4: Rate Limiting
 
-Track and limit usage per client:
+Track and limit usage per user identity (not per transport key, so CEP-75 clients cannot evade limits by rotating keys):
 
 ```typescript
+const transport = new NostrServerTransport({
+  signer,
+  relayHandler: relayPool,
+  injectClientPubkey: true, // also injects clientPubkey fallback
+});
+
 const usageStore = new Map<string, number>();
 
 async (args, extra) => {
-  const clientPubkey = extra._meta?.clientPubkey;
-  const current = usageStore.get(clientPubkey) || 0;
+  const subjectKey = (extra._meta?.authPubkey ?? extra._meta?.clientPubkey) as string;
+  const current = usageStore.get(subjectKey) || 0;
 
   if (current > 100) {
     throw new Error('Rate limit exceeded');
   }
 
-  usageStore.set(clientPubkey, current + 1);
+  usageStore.set(subjectKey, current + 1);
   return result;
 };
 ```
@@ -115,3 +122,25 @@ new NostrServerTransport({
   },
 });
 ```
+
+## Pattern 7: Delegated User Identity (CEP-75)
+
+Let users authorize session transport keys with their identity signer instead of exposing identity private keys to every transport:
+
+```typescript
+new NostrServerTransport({
+  signer,
+  relayHandler: relayPool,
+  allowedPublicKeys: ['allowed-user-identity-pubkey'], // user identities, not transport keys
+  authorization: {
+    mode: 'required', // or 'optional' to enrich authenticated users only
+    maxLifetimeSeconds: 3600, // shorter lifetimes reduce stolen-transport-key exposure
+  },
+});
+```
+
+Security rules for this pattern:
+
+- **Only trust `_meta.authPubkey` through a CEP-75 transport.** CEP-75 servers strip client-supplied `authPubkey` even when `authorization` is unset, but a non-CEP-75 gateway or older transport version will pass through whatever a client put in `params._meta`. If such a path exists, ignore `authPubkey` on it.
+- **Do not trust `params._meta.authPubkey` supplied by tool arguments.** Read `extra._meta` (transport-injected metadata), never user-controlled tool `args`.
+- **One identity per transport key.** If a server explicitly ends a binding (`endAuthorizationBinding` / `endAuthorizationForIdentity`), the ended authorization event cannot be replayed until expiry; clients must obtain a freshly signed grant. Capacity eviction (`maxBindings`) acts like a restart and does not record ended-event IDs; on `-32044` clients obtain a freshly signed grant rather than resending the old event.

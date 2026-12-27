@@ -25,6 +25,7 @@ interface NostrServerTransportOptions {
   isPubkeyAllowed?: (clientPubkey: string) => boolean | Promise<boolean>;
   excludedCapabilities?: CapabilityExclusion[];
   isCapabilityExcluded?: (exclusion: CapabilityExclusion) => boolean | Promise<boolean>;
+  authorization?: TransportAuthorizationOptions;
 
   // Optional - Features
   injectClientPubkey?: boolean;
@@ -123,6 +124,39 @@ isCapabilityExcluded: async (exclusion) => {
   return false;
 };
 ```
+
+## TransportAuthorizationOptions (CEP-75)
+
+```typescript
+interface TransportAuthorizationOptions {
+  mode: 'required' | 'optional';
+  maxLifetimeSeconds?: number; // default 86400 (24h)
+  maxBindings?: number; // default 10000 (LRU cap)
+  requiresAuthorization?: (message: JSONRPCMessage) => boolean; // default: every request
+  isDirectIdentity?: (pubkey: string) => boolean | Promise<boolean>; // default: allowedPublicKeys / isPubkeyAllowed
+  rejectionReplyLimit?: {
+    perKeyPerMinute?: number; // default 10
+    totalPerMinute?: number; // default 600
+  };
+}
+```
+
+Transport API methods added when CEP-75 is configured (methods are safe no-ops/false without it):
+
+- `endAuthorizationBinding(transportPubkey: string): boolean`
+- `endAuthorizationForIdentity(identityPubkey: string): string[]`
+- `getAuthorizedIdentity(transportPubkey: string): string | undefined`
+
+Additional context fields:
+
+- `ServerMessageContext` (`onmessageWithContext`): `{ clientPubkey: string; authPubkey?: string }`.
+- `inboundMiddleware` `ctx`: includes `authPubkey?: string` alongside `clientPubkey`.
+
+Interaction notes:
+
+- `params._meta.authPubkey` is injected for authorized requests and processed notifications without needing `injectClientPubkey: true`. `injectClientPubkey` only controls `params._meta.clientPubkey`.
+- `rejectionReplyLimit` silently drops `-32044` replies once the budget is exhausted; requests are still rejected (not forwarded).
+- Bindings are in-memory and LRU-bounded by `maxBindings`; restart or eviction makes keys unbound until clients react to `-32044`.
 
 ## EncryptionMode
 

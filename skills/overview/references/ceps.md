@@ -191,10 +191,12 @@ When enabled, requests include `_meta.clientPubkey`:
   "jsonrpc": "2.0",
   "id": 1,
   "method": "tools/call",
-  "params": {...},
-  "_meta": {
-    "clientPubkey": "<client-public-key-hex>",
-    "requestEventId": "<nostr-event-id-hex>"
+  "params": {
+    "...": "...",
+    "_meta": {
+      "clientPubkey": "<client-public-key-hex>",
+      "requestEventId": "<nostr-event-id-hex>"
+    }
   }
 }
 ```
@@ -205,3 +207,31 @@ When enabled, requests include `_meta.clientPubkey`:
 - Per-client rate limiting
 - Usage tracking
 - Personalization
+
+## CEP-75: Transport Key Authorization
+
+**Status**: Draft
+
+### Summary
+
+Lets a user's identity key authorize a session's transport key (kind `27519` NWT profile) so the transport key can act for that user on one server until `exp` without the identity key signing traffic. Binds identity to transport key via `cnf` and `typ: 'cep-75'`.
+
+### Error code
+
+`-32044` with message `Authorization Required` and `data.reason` (`missing` or `invalid`), optional `data.max_lifetime`.
+
+### Server and client options
+
+```typescript
+// Server
+authorization: { mode: 'required' | 'optional', maxLifetimeSeconds?: number }
+
+// Client (separate from transport's own signer)
+authorization: { signer: userIdentitySigner, lifetimeSeconds?: 3600, proactive?: false }
+```
+
+Server injects `params._meta.authPubkey` (user identity) and strips client-supplied `authPubkey` on every inbound message. `params._meta.clientPubkey` remains the transport key. Transport-level access checks (`allowedPublicKeys`, `isPubkeyAllowed`) evaluate the effective identity, and CEP-75 runs before CEP-8 payment pricing/invoices.
+
+### Discovery tags
+
+`support_authorization` (`required` or `optional`) and `authorization_max_lifetime` (seconds, default 86400) appear on announcements and first direct messages; `-32044` rejections also carry `name` and these tags.

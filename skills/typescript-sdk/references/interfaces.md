@@ -92,6 +92,7 @@ interface BaseNostrTransportOptions {
 interface NostrTransportOptions extends BaseNostrTransportOptions {
   serverPubkey: string;
   isStateless?: boolean;
+  authorization?: ClientAuthorizationOptions;
 }
 ```
 
@@ -111,6 +112,43 @@ interface NostrServerTransportOptions extends BaseNostrTransportOptions {
   excludedCapabilities?: CapabilityExclusion[];
   injectClientPubkey?: boolean;
   injectRequestEventId?: boolean;
+  authorization?: TransportAuthorizationOptions;
+}
+```
+
+## ClientAuthorizationOptions (CEP-75)
+
+```typescript
+interface ClientAuthorizationOptions {
+  signer: NostrSigner; // user identity signer
+  identityPubkey?: string;
+  lifetimeSeconds?: number; // default 3600
+  proactive?: boolean; // default false
+  describe?: (ctx: AuthorizationDescriptionContext) => string;
+  isDeclineError?: (error: unknown) => boolean;
+  allowPlaintext?: boolean; // default false
+}
+```
+
+## TransportAuthorizationOptions (CEP-75)
+
+```typescript
+interface TransportAuthorizationOptions {
+  mode: 'required' | 'optional';
+  maxLifetimeSeconds?: number; // default 86400
+  maxBindings?: number; // default 10000
+  requiresAuthorization?: (message: JSONRPCMessage) => boolean;
+  isDirectIdentity?: (pubkey: string) => boolean | Promise<boolean>;
+  rejectionReplyLimit?: { perKeyPerMinute?: number; totalPerMinute?: number };
+}
+```
+
+## ServerMessageContext
+
+```typescript
+interface ServerMessageContext {
+  clientPubkey: string; // transport key
+  authPubkey?: string; // bound/direct user identity when authorized
 }
 ```
 

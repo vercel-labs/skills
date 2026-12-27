@@ -47,3 +47,4 @@ const transport = new NostrClientTransport({
 - Server may reject stateless connections
 - No capability negotiation
 - Client assumes server capabilities
+- **CEP-75 authorization:** `initialize` is emulated locally and never reaches the server, so stateless mode does not bind the transport key during connect. Pass `authorization` with `proactive: true` or call `await transport.authorize()` before CEP-41 `startOpenStream` (and before notifications from unbound keys, which a `required` server drops). Plain requests still trigger binding via `-32044`, and CEP-22 oversized requests establish a binding before sending frames.

@@ -76,3 +76,8 @@ const proxy = new NostrMCPProxy({
   },
 });
 ```
+
+## CEP-75 Identity Limits
+
+- Passing `nostrTransportOptions.authorization` enables CEP-75 on the proxy's client transport (`proactive: true` or reactive `-32044` handling runs automatically). `NostrMCPProxy` constructs that transport internally (`withClientPayments(new NostrClientTransport(...))`) and keeps it **private**, so you **cannot** call `await transport.authorize()` through `NostrMCPProxy`. Once the user declines a prompt, refusal stays latched until the proxy restarts. If you need an explicit sign-in button or manual re-authorization, construct and connect a `NostrClientTransport` yourself instead of `NostrMCPProxy`.
+- CEP-75 binds **one transport key to one identity** per server. A single `NostrMCPProxy` transport key cannot act as several different end users on the same server; give each user identity its own client transport key (or don't mix identities on one proxy).

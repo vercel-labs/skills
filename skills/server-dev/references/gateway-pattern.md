@@ -46,3 +46,10 @@ await gateway.start();
 - Gateway handles all Nostr-specific concerns
 - Add access control at gateway layer
 - Easy to swap or upgrade either component
+
+## Identity and CEP-75
+
+A gateway bridges clients onto new transport connections. With CEP-75 (transport key authorization):
+
+- Each CEP-75 client `NostrClientTransport` holds **one transport key bound to at most one identity per server**. A shared client transport cannot represent many distinct end-user CEP-75 identities at once; use one client transport key per user identity (and bind each to its identity).
+- `params._meta.clientPubkey` seen by the inner server is the **gateway's per-connection transport key**, not the end user's key, unless the end user's identity is propagated explicitly. CEP-75 `params._meta.authPubkey` is the **user identity of the binding** and is stripped of client-spoofed values by CEP-75 transports — don't pass raw client `_meta.authPubkey` through a non-CEP-75 hop and treat it as verified.

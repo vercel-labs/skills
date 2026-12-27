@@ -172,6 +172,33 @@ wscat -c wss://relay.contextvm.org
 - Verify request follows MCP JSON-RPC format
 - Check server capability exclusions (some methods may be public)
 
+### Symptom: Server returns `-32044 Authorization Required` (CEP-75)
+
+**Check whether reason is `missing` or `invalid`:**
+
+- `missing`: transport key has no active binding — or a binding expired or was ended — and the server is in `mode: 'required'`.
+- `invalid`: a request carried an `authorization` tag that failed verification.
+
+**Common causes and fixes (`missing`):**
+
+- Client did not configure `authorization` with the user's identity signer — pass `authorization: { signer }` on `NostrClientTransport`, or allow the key via direct identity if it's a known user key.
+- User declined signing or a previous signer prompt failed — client latches refusals until `await transport.authorize()` is called (or 30s cooldown elapses for transient errors). Have the user trigger an explicit sign-in action rather than looping calls.
+- `EncryptionMode.DISABLED` without `allowPlaintext: true` — client refuses to send the tag so server sees unbound traffic. Enable encryption or explicitly consent to plaintext disclosure.
+- Binding evicted on server (`maxBindings` LRU) or server restarted — expected to require a fresh grant; the client automatically re-authorizes on the next `-32044` unless paused by a prior refusal/cooldown.
+
+**Common causes and fixes (`invalid`):**
+
+- Missing or wrong `typ` tag — client SDK build predates `typ: 'cep-75'` (update `@contextvm/sdk` to a CEP-75 build with `typ` support, and check signer returns template unchanged).
+- Wrong `aud` (not this server), wrong `cnf` (signed for a different transport key — e.g. transport signer rotated or reused from another client).
+- Stale `created_at` (older than ~10 minutes), clock skew (`created_at` more than 60s in the future — check client clock), expired `exp`, or `exp - created_at` exceeding server `maxLifetimeSeconds` / `max_lifetime`.
+- Unsupported tags (`scope`, `iat`, etc.) or duplicate `authorization` tags.
+
+**Related silent failures / wrapper traps:**
+
+- If unbound requests time out instead of receiving `-32044`, the server may be dropping over-budget `-32044` replies (`rejectionReplyLimit`, default 10/key/min and 600 total/min) or dropping notifications (never replied to). Check notification flows (CEP-22/41 start frames cannot carry tags; bind first with `initialize` or `transport.authorize()`).
+- `transport.authorize is not a function` after wrapping with `withClientPayments(transport)`: call `authorize()` on the inner `NostrClientTransport` reference, not the payment wrapper.
+- Using `_meta.authPubkey` through an old gateway/transport version: non-CEP-75 transports do not strip spoofed `_meta` fields — upgrade all server-facing hops.
+
 ## Gateway/Proxy Issues
 
 ### Symptom: Gateway cannot connect to MCP server

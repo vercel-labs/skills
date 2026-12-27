@@ -113,6 +113,8 @@ Authentication is built into Nostr's public key cryptography:
 
 No OAuth, passwords, or API keys needed.
 
+**Transport key vs user identity key (CEP-75):** by default the key that signs requests is the identity (`_meta.clientPubkey`). CEP-75 decouples them so an app or napplet can hold a short-lived **transport key** while acting for a user's long-lived **identity key**: the user signs a kind `27519` authorization token (NWT profile with `typ: 'cep-75'`, `aud` server, `cnf` transport key, `exp` expiry), and the server binds that transport key to the identity for one server until `exp`. Tools receive the user identity as `_meta.authPubkey` alongside `_meta.clientPubkey`. Only trust `authPubkey` from a transport that implements CEP-75 (it strips client-spoofed values); never reuse one transport key for two different identities on the same server.
+
 ## Security
 
 All client-server communication is **end-to-end encrypted** using NIP-44:

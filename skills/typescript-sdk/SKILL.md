@@ -41,6 +41,16 @@ import {
   normalizeSchema,
   withCommonToolSchemas,
 } from '@contextvm/sdk';
+
+// CEP-75 transport key authorization helpers (also exported from @contextvm/sdk/core)
+import {
+  buildAuthorizationTemplate,
+  verifyAuthorizationEvent,
+  parseAuthorizationTag,
+  createAuthorizationTag,
+  checkSignedAuthorization,
+  AUTHORIZATION_REQUIRED_ERROR_CODE, // -32044
+} from '@contextvm/sdk';
 ```
 
 ## Core Interfaces
@@ -186,6 +196,24 @@ Relevant options:
 - `policy`: receiver-side limits for bytes, chunks, concurrency, ordering window, and timeout
 
 Use lower thresholds or chunk sizes when relays are more restrictive. Tighten policy values when operating in resource-constrained or adversarial environments.
+
+## Transport Key Authorization (CEP-75)
+
+Both transports accept `authorization`:
+
+- `NostrServerTransport({ authorization: { mode: 'required' | 'optional', maxLifetimeSeconds?, maxBindings?, requiresAuthorization?, isDirectIdentity?, rejectionReplyLimit? } })`
+- `NostrClientTransport({ authorization: { signer, identityPubkey?, lifetimeSeconds?, proactive?, describe?, isDeclineError?, allowPlaintext? } })`
+
+Relevant exported types from `@contextvm/sdk`: `TransportAuthorizationOptions`, `ClientAuthorizationOptions`, `AuthorizationDescriptionContext`, `ServerMessageContext`, `AuthorizationSupport`.
+
+Server convenience methods: `endAuthorizationBinding(transportPubkey)`, `endAuthorizationForIdentity(identityPubkey)`, `getAuthorizedIdentity(transportPubkey)`. Client convenience methods: `await transport.authorize()`, `transport.hasAuthorization()`, `transport.getServerAuthorizationSupport()`.
+
+Low-level helpers (`@contextvm/sdk` or `@contextvm/sdk/core`):
+
+- `buildAuthorizationTemplate({ serverPubkey, transportPubkey, lifetimeSeconds, content?, now? })` — builds unsigned kind `27519` template with `typ` (`cep-75`), `aud`, `cnf`, `exp`.
+- `verifyAuthorizationEvent(event, { serverPubkey, transportPubkey, maxLifetimeSeconds, now?, freshnessWindowSeconds? })` — verifies signature and claims (checks 1–5; ended-binding list is transport-side). Returns `{ ok: true, identity, exp, eventId, createdAt }` or `{ ok: false, error }`.
+- `parseAuthorizationTag(tags)`, `createAuthorizationTag(event)`, `checkSignedAuthorization(signed, template, expectedIdentity?)` — carrier tag parsing and client-side returned-event check.
+- `createAuthorizationRequiredError(id, reason, maxLifetimeSeconds?)`, `getAuthorizationRequiredError(message)` — `-32044` error construction and detection. Reasons are `'missing'` or `'invalid'`.
 
 ## CEP-15 Common Tool Schemas
 

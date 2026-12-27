@@ -61,6 +61,7 @@ console.log('Server running on Nostr');
 | `isCapabilityExcluded` | `function`                 | Dynamic capability exclusion callback                          |
 | `injectClientPubkey`   | `boolean`                  | Inject client pubkey into `_meta`. Default: `false`            |
 | `injectRequestEventId` | `boolean`                  | Inject inbound request event ID into `_meta`. Default: `false` |
+| `authorization`        | `object`                   | CEP-75 transport key authorization (`mode: 'required'          | 'optional'`) |
 | `encryptionMode`       | `EncryptionMode`           | `OPTIONAL`, `REQUIRED`, or `DISABLED`                          |
 | `oversizedTransfer`    | `object`                   | CEP-22 oversized payload transfer configuration                |
 
@@ -148,6 +149,53 @@ const transport = new NostrServerTransport({
   },
 });
 ```
+
+## Transport Key Authorization (CEP-75)
+
+Use CEP-75 when clients (apps, agents, napplets) hold a session **transport key** that differs from the user's **identity key**. A client proves its transport key to the user's identity signer once per session; afterwards the transport key alone signs traffic and your server injects `params._meta.authPubkey`.
+
+Requires a `@contextvm/sdk` release with CEP-75 support (check `typ: 'cep-75'` support — `0.15.0`+).
+
+```typescript
+const transport = new NostrServerTransport({
+  signer,
+  relayHandler: relayPool,
+  // With CEP-75, allowlists list USER IDENTITY pubkeys (or omit to admit any authorized identity):
+  allowedPublicKeys: ['user-identity-pubkey-hex'],
+  authorization: {
+    mode: 'required', // or 'optional' to accept bindings without requiring them
+    maxLifetimeSeconds: 86_400, // optional, default 86400 (24h)
+    maxBindings: 10_000, // optional LRU cap; eviction acts like a restart
+    // requiresAuthorization: (msg) => msg.method !== 'tools/list', // optional per-method gate
+    // isDirectIdentity: async (pubkey) => isKnownUserKey(pubkey), // defaults to allowlist membership
+  },
+});
+
+mcpServer.registerTool('whoami', { description: 'Caller identity' }, async (extra) => {
+  // authPubkey is the user identity; clientPubkey (with injectClientPubkey) is the transport key.
+  const userPubkey = extra._meta?.authPubkey;
+  return { content: [{ type: 'text', text: String(userPubkey) }] };
+});
+```
+
+Key behaviors and pitfalls:
+
+- **Identity vs transport key:** `authPubkey` is the bound user identity (or the transport key itself for a recognized direct identity). Existing clients signing with the user's own key keep working via direct identity.
+- **Stripping:** the transport always strips client-supplied `authPubkey` from `params._meta` and top-level `_meta` on inbound requests and notifications, even when `authorization` is not configured. Never trust `_meta.authPubkey` passed through older gateways/proxies that don't strip it.
+- **Order:** CEP-75 verification and binding happen before `allowedPublicKeys`, `isPubkeyAllowed`, middleware and CEP-8 payment checks. Pubkey allowlists are then evaluated against the effective identity.
+- **`mode: 'optional'`:** still rejects a presented tag that fails verification with `-32044` (`reason: 'invalid'`); it only skips requiring a binding.
+- **Public methods on a `required` server:** `excludedCapabilities` alone does not bypass CEP-75. Set both `requiresAuthorization` (for the CEP-75 gate) and `excludedCapabilities` (for the allowlist policy) for each public method.
+- **Lifecycle and routes:** unbound notifications on `required` servers are dropped except `notifications/initialized`, `notifications/cancelled` and notifications routed to an already accepted request. CEP-22/41 frames must bind before `start` frames.
+
+End bindings early on logout or revocation:
+
+```typescript
+transport.endAuthorizationBinding(transportPubkey); // returns true if an active binding was ended
+const endedKeys = transport.endAuthorizationForIdentity(userIdentityPubkey);
+const currentIdentity = transport.getAuthorizedIdentity(transportPubkey);
+```
+
+Ended bindings remember their authorization event IDs until `exp`, so re-presenting the ended event fails while freshly signed grants succeed.
 
 ## Public Server Announcements
 
