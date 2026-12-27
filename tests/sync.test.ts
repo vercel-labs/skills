@@ -847,31 +847,22 @@ describe('sync command', () => {
       expect(installed('broken')).toBe(false);
     });
 
-    it('reads pnpm workspace packages and their own node_modules', () => {
+    it('reads dependencies only from included pnpm workspace packages', () => {
       writeJson(join(testDir, 'package.json'), { name: 'root' });
       writeFileSync(
         join(testDir, 'pnpm-workspace.yaml'),
-        "packages:\n  - 'apps/*'\n  - '!apps/legacy'\n"
+        "packages: ['apps/*', '!apps/old', '!./apps/legacy', '!apps/unused/', '!**/test/**']\n"
       );
-      writeJson(join(testDir, 'apps', 'web', 'package.json'), {
-        name: 'web',
-        dependencies: { 'lib-b': '*' },
-      });
-      createSkillPackage(join(testDir, 'apps', 'web', 'node_modules', 'lib-b'), 'lib-b', 'skill-b');
-      writeJson(join(testDir, 'apps', 'legacy', 'package.json'), {
-        name: 'legacy',
-        dependencies: { 'lib-c': '*' },
-      });
-      createSkillPackage(
-        join(testDir, 'apps', 'legacy', 'node_modules', 'lib-c'),
-        'lib-c',
-        'skill-c'
-      );
+      const apps = ['web', 'old', 'legacy', 'unused', 'test'];
+      for (const app of apps) {
+        const dir = join(testDir, 'apps', app);
+        const dep = `lib-${app}`;
+        writeJson(join(dir, 'package.json'), { name: app, dependencies: { [dep]: '*' } });
+        createSkillPackage(join(dir, 'node_modules', dep), dep, app);
+      }
 
-      sync('-r');
-
-      expect(installed('skill-b')).toBe(true);
-      expect(installed('skill-c')).toBe(false);
+      expect(sync('-r').exitCode).toBe(0);
+      expect(apps.filter(installed)).toEqual(['web']);
     });
 
     it('installs neither when two workspaces ship different copies of a skill', () => {
