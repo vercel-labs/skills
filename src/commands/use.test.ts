@@ -30,6 +30,7 @@ describe('use command', () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+    vi.unstubAllEnvs();
     for (const dir of cleanupDirs.splice(0)) {
       if (existsSync(dir)) {
         rmSync(dir, { recursive: true, force: true });
@@ -117,6 +118,45 @@ describe('use command', () => {
       await expect(
         launchAgentInteractively('claude-code', 'prompt body', fake.spawn)
       ).rejects.toThrow('command not found: claude');
+    });
+
+    it('starts the program behind a Windows .cmd shim with the prompt unchanged', async () => {
+      const prompt = 'Say "hi" & echo %PATH% ^ !x!\r\n\n\tПривет, 日本語 🦊\nC:\\dir\\';
+      const packageDir = join(testDir, 'node_modules', 'agent');
+      const received = join(testDir, 'received.json');
+      mkdirSync(packageDir, { recursive: true });
+      writeFileSync(
+        join(packageDir, 'cli.js'),
+        `require('fs').writeFileSync(${JSON.stringify(received)}, JSON.stringify(process.argv.slice(2)));`
+      );
+      // npm's shim for a script, and pnpm's for an .exe such as Claude Code's.
+      writeFileSync(
+        join(testDir, 'codex.cmd'),
+        String.raw`IF EXIST "%dp0%\node.exe" (
+  SET "_prog=%dp0%\node.exe"
+) ELSE (
+  SET "_prog=node"
+)
+endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\node_modules\agent\cli.js" %*`
+      );
+      writeFileSync(
+        join(testDir, 'claude.cmd'),
+        String.raw`@"%~dp0\node_modules\agent\claude.exe"   %*`
+      );
+      vi.stubEnv('PATH', testDir);
+      vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+
+      await expect(launchAgentInteractively('codex', prompt)).resolves.toBe(0);
+      expect(JSON.parse(readFileSync(received, 'utf-8'))).toEqual([prompt]);
+
+      const fake = createFakeSpawn({});
+      await launchAgentInteractively('claude-code', prompt, fake.spawn);
+      writeFileSync(join(testDir, 'claude.exe'), '');
+      await launchAgentInteractively('claude-code', prompt, fake.spawn);
+      expect(fake.calls).toMatchObject([
+        { command: join(packageDir, 'claude.exe'), args: [prompt] },
+        { command: 'claude', args: [prompt] },
+      ]);
     });
   });
 
