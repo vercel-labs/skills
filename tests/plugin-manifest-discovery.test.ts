@@ -77,6 +77,29 @@ description: Found via convention
     expect(names).toEqual(['conventional-skill', 'explicit-skill']);
   });
 
+  it('should resolve a bare plugin name under pluginRoot', async () => {
+    mkdirSync(join(testDir, '.claude-plugin'), { recursive: true });
+    writeFileSync(
+      join(testDir, '.claude-plugin/marketplace.json'),
+      JSON.stringify({
+        metadata: { pluginRoot: './plugins' },
+        plugins: [{ name: 'my-plugin', source: 'my-plugin', skills: ['./skills/review'] }],
+      })
+    );
+
+    // A standard skill prevents recursive fallback from masking a skipped plugin.
+    for (const dir of ['skills/base', 'plugins/my-plugin/skills/review']) {
+      mkdirSync(join(testDir, dir), { recursive: true });
+      writeFileSync(
+        join(testDir, dir, 'SKILL.md'),
+        `---\nname: ${dir.split('/').pop()}\ndescription: Test\n---\n`
+      );
+    }
+
+    const skills = await discoverSkills(testDir);
+    expect(skills.find((skill) => skill.name === 'review')?.pluginNames).toEqual(['my-plugin']);
+  });
+
   it('should reject paths without ./ prefix (per Claude Code convention)', async () => {
     mkdirSync(join(testDir, '.claude-plugin'), { recursive: true });
 

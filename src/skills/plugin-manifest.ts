@@ -79,13 +79,14 @@ async function forEachLocalPlugin(
   const pluginRoot = marketplace?.metadata?.pluginRoot;
   if (marketplace && (pluginRoot === undefined || isValidRelativePath(pluginRoot))) {
     for (const plugin of marketplace.plugins ?? []) {
-      if (
-        plugin.source !== undefined &&
-        (typeof plugin.source !== 'string' || !isValidRelativePath(plugin.source))
-      ) {
-        continue;
+      const { source } = plugin;
+      if (source !== undefined) {
+        if (typeof source !== 'string') continue;
+        // With a pluginRoot, the spec also accepts a bare folder name.
+        const isBareName = pluginRoot !== undefined && /^[^./\\:][^/\\:]*$/.test(source);
+        if (!isBareName && !isValidRelativePath(source)) continue;
       }
-      const pluginBase = join(basePath, pluginRoot ?? '', plugin.source ?? '');
+      const pluginBase = join(basePath, pluginRoot ?? '', source ?? '');
       if (isContained(pluginBase)) {
         visit(pluginBase, plugin, isContained);
       }
