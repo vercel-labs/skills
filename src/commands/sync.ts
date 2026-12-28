@@ -1357,7 +1357,7 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
 
   for (const [index, { request, toFetch }] of remoteFetches.entries()) {
     const label = pipeline.getProjectLockSource(request.parsed);
-    const select = async (skills: Skill[]): Promise<Skill[]> => {
+    const select = async (skills: Skill[], resolved: pipeline.ResolvedSkills): Promise<Skill[]> => {
       const selected: Skill[] = [];
       for (const found of skills) {
         const baseName = sanitizeName(found.name);
@@ -1371,12 +1371,8 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
         );
         const skill = renamedMatch ? pipeline.renameSkill(found, renamedMatch[0]) : found;
         const sanitizedName = sanitizeName(skill.name);
-        const blocked = await blockedReason(
-          sanitizedName,
-          targetAgents,
-          findLockEntry(localLock, sanitizedName),
-          cwd
-        );
+        const lockEntry = findLockEntry(localLock, sanitizedName);
+        const blocked = await blockedReason(sanitizedName, targetAgents, lockEntry, cwd);
         const staleConflict = skippedStale.has(sanitizedName)
           ? 'ownership changed while waiting for confirmation'
           : null;
@@ -1388,7 +1384,7 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
           p.log.warn(`Skipped ${pc.cyan(sanitizedName)} from ${label}: ${skipReason}`);
         } else {
           claimedSkillNames.add(sanitizedName);
-          selected.push(skill);
+          selected.push(pipeline.withLockedScope(resolved, skill, lockEntry));
         }
       }
       return selected;

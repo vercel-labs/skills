@@ -658,7 +658,7 @@ export async function installToTargets(
     if (isWellKnownSourceSkill(skill)) {
       return installWellKnownSkillForAgent(skill.wellKnown, agent, installOptions);
     }
-    if (resolved.blobResult && 'files' in skill) {
+    if ('files' in skill) {
       const blobSkill = skill as BlobSkill;
       return installBlobSkillForAgent(
         {
@@ -828,6 +828,27 @@ function getSkillRepoPath(resolved: ResolvedSkills, skill: Skill): string | unde
     return (skill as BlobSkill).repoPath;
   }
   return resolved.tempDir ? relativeSkillPath(resolved.tempDir, skill) : undefined;
+}
+
+/** Reduce a cloned root-level skill to `SKILL.md` when its blob install locked only that file. */
+export function withLockedScope(
+  resolved: ResolvedSkills,
+  skill: Skill,
+  entry: LocalSkillLockEntry | undefined
+): Skill {
+  const contents = skill.rawContent;
+  const isCloneRoot = skill.path === resolved.tempDir;
+  if (entry?.computedHashScope !== 'skill-file' || !isCloneRoot || !contents) return skill;
+
+  const path = skill.skillMdFile ?? 'SKILL.md';
+  const blobSkill: BlobSkill = {
+    ...skill,
+    files: [{ path, contents }],
+    executables: new Set(),
+    snapshotHash: hashSkillFiles([{ path, content: contents }]),
+    repoPath: path,
+  };
+  return blobSkill;
 }
 
 /** Source-relative SKILL.md path for matching a locked `skillPath` across repos, downloads, and local roots. */
@@ -1309,7 +1330,7 @@ export function buildProjectLockEntries(
         getSkillRepoPath(resolved, skill),
         hash,
         resolved.commit,
-        resolved.blobResult !== null
+        'files' in skill
       );
     }
     const via = resolveVia?.(skill.name);

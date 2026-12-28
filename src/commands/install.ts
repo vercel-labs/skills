@@ -16,6 +16,7 @@ import {
   installFromSource,
   projectPlacement,
   renameSkill,
+  withLockedScope,
   type ResolvedSkills,
 } from './add/pipeline.ts';
 import { verifyCliArgs } from './args.ts';
@@ -128,7 +129,7 @@ function selectLockedSkills(
       missing.push(lockKey);
       continue;
     }
-    selected.push(renameSkill(skill, lockKey));
+    selected.push(withLockedScope(resolved, renameSkill(skill, lockKey), entry));
     if (entry.skillPath && normalizeSkillPath(entry.skillPath) !== normalizeSkillPath(skillPath)) {
       relocated.push({ name: lockKey, from: entry.skillPath, to: skillPath });
     }
