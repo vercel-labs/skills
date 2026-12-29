@@ -376,7 +376,7 @@ describe('installer symlink regression', () => {
     try {
       for (const name of nested) {
         await mkdir(join(category, name), { recursive: true });
-        await writeFile(join(category, name, 'SKILL.md'), skillMd(name), 'utf-8');
+        await writeFile(join(category, name, 'Skill.md'), skillMd(name), 'utf-8');
       }
 
       const src = join(root, 'src', 'research');
@@ -417,7 +417,7 @@ describe('installer symlink regression', () => {
       }
       expect(existsSync(canonical)).toBe(false);
       for (const name of nested) {
-        expect(existsSync(join(category, name, 'SKILL.md'))).toBe(true);
+        expect(existsSync(join(category, name, 'Skill.md'))).toBe(true);
       }
     } finally {
       await rm(home, { recursive: true, force: true });

@@ -29,7 +29,7 @@ import {
 } from './definitions.ts';
 import { AGENTS_DIR, SKILLS_SUBDIR } from '../utils/constants.ts';
 import { diagnostics, warn } from '../diagnostics.ts';
-import { findSkillMdFile, parseSkillMd } from '../skills/discovery.ts';
+import { findSkillMdFile, hasSkillMd, parseSkillMd } from '../skills/discovery.ts';
 import { isAllowedLinkTarget, isExcluded, isExcludedPath, linkRoot } from '../skills/hash.ts';
 import { sanitizeMetadata, sanitizeName } from '../skills/sanitize.ts';
 
@@ -177,9 +177,15 @@ export function getAgentBaseDir(
 /** Nested skill names when `path` is an agent category dir (e.g. Hermes `<category>/<skill>/SKILL.md`, #1723). Ignores symlinks and skills with a root SKILL.md. */
 export async function findCategoryDirSkills(path: string): Promise<string[]> {
   const stats = await lstat(path).catch(() => undefined);
-  if (!stats?.isDirectory() || existsSync(join(path, 'SKILL.md'))) return [];
-  const entries = await readdir(path).catch(() => []);
-  return entries.filter((name) => existsSync(join(path, name, 'SKILL.md')));
+  if (!stats?.isDirectory() || (await hasSkillMd(path))) return [];
+  const entries = await readdir(path, { withFileTypes: true }).catch(() => []);
+  const skills: string[] = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
+    const child = join(path, entry.name);
+    if (existsSync(join(child, 'SKILL.md')) || (await hasSkillMd(child))) skills.push(entry.name);
+  }
+  return skills;
 }
 
 /** Guard against deleting an agent category dir containing unrelated skills. */
