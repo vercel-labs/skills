@@ -186,6 +186,21 @@ describe('buildGitHubCompareUrl', () => {
     expect(shellQuote('a\rcalc', 'linux')).toBeNull();
   });
 
+  it('does not combine skills copied to different agents from one source', () => {
+    const { commands } = buildReinstallCommands(
+      'local',
+      [
+        { name: 'one', copyAgents: ['claude-code'] },
+        { name: 'two', copyAgents: ['cursor'] },
+      ],
+      true
+    );
+    expect(commands).toEqual([
+      'npx skills add local --skill one --agent claude-code --copy -g -y',
+      'npx skills add local --skill two --agent cursor --copy -g -y',
+    ]);
+  });
+
   it('omits Windows reinstall commands when source, skill name, or rename is unsafe', () => {
     expect(
       buildReinstallCommands('owner/repo$x&calc', [{ name: 'alpha' }], false, 'win32')
