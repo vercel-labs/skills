@@ -382,14 +382,12 @@ export async function handleWellKnownSkills(
     failAndExit(diagnostics.SKILLS_NO_TARGET_AGENTS());
   }
 
-  const { targetAgents, installTargets, installGlobally } = await targets.finalizeTargetAgents(
-    chosen,
-    {
+  const { targetAgents, installTargets, installGlobally, hintAgents } =
+    await targets.finalizeTargetAgents(chosen, {
       yes: options.yes,
       subagent: options.subagent,
       explicitlySelected,
-    }
-  );
+    });
 
   const writeLockfile = options.lockfile ?? options.config?.lockfile ?? true;
   pipeline.checkInstallNames(
@@ -438,7 +436,6 @@ export async function handleWellKnownSkills(
   const createMissingAgentRoot = (agent: AgentType) =>
     chosen.explicit || explicitlySelected.has(agent);
 
-  const hintAgents = installGlobally ? [] : (chosen.directAgents ?? explicitlySelected);
   let sourceResults: pipeline.TargetInstallResult[] = [];
   // Install unrenamed skills.sh pack pointers from their upstream repo; fall back to pack copy on mismatch/error.
   if (isPack && renamedFrom === undefined) {

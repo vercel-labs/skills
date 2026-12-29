@@ -366,6 +366,7 @@ describe('add command', () => {
     const result = runCli(['add', sourceDir, '--all', '--exclude', 'beta'], projectDir);
 
     expect(result.exitCode).toBe(0);
+    expect(result.stdout).not.toContain('/trust');
     const lock = JSON.parse(readFileSync(join(projectDir, 'skills-lock.json'), 'utf8'));
     expect(Object.keys(lock.skills)).toEqual(['alpha']);
     expect(existsSync(join(projectDir, '.agents/skills/beta'))).toBe(false);
@@ -411,6 +412,23 @@ describe('add command', () => {
     expect(shared.exitCode).toBe(0);
     expect(shared.stdout).toContain('Installed 2 skills');
     expect(shared.stdout.match(/Pi loads project skills/g)).toHaveLength(1);
+  });
+
+  it.each([
+    { label: '--all', args: ['--all'] },
+    { label: '-a *', args: ['-a', '*'] },
+    { label: 'a Claude Code host', args: [], host: 'claude-code_2-1-326_agent' },
+  ])('shows the trust hint once for installed Pi with $label', ({ args, host }) => {
+    const { sourceDir, projectDir } = createSkillFixture(['alpha']);
+    const home = join(testDir, 'home');
+    mkdirSync(join(home, '.pi/agent'), { recursive: true });
+
+    const result = runCli(['add', sourceDir, '-y', ...args], projectDir, {
+      HOME: home,
+      AI_AGENT: host ?? '',
+    });
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout.match(/Pi loads project skills/g)).toHaveLength(1);
   });
 
   it('omits the Pi trust hint when only another target succeeds', () => {

@@ -541,15 +541,13 @@ export async function runAdd(args: string[], inputOptions: AddOptions = {}): Pro
       await failAndExit(diagnostics.SKILLS_NO_TARGET_AGENTS());
     }
 
-    const { targetAgents, installTargets, installGlobally } = await targets.finalizeTargetAgents(
-      chosen,
-      {
+    const { targetAgents, installTargets, installGlobally, hintAgents } =
+      await targets.finalizeTargetAgents(chosen, {
         yes: options.yes,
         subagent: options.subagent,
         explicitlySelected,
         onCancel,
-      }
-    );
+      });
     pipeline.checkInstallNames(
       selectedSkills.map(getSkillDisplayName),
       writeLockfile ? await pipeline.lockedSkillNames(installGlobally) : []
@@ -768,9 +766,7 @@ export async function runAdd(args: string[], inputOptions: AddOptions = {}): Pro
       cwd,
       plan.categoryConflicts,
       updateNotice,
-      installGlobally
-        ? []
-        : output.projectInstallHints(chosen.directAgents ?? explicitlySelected, results)
+      output.projectInstallHints(hintAgents, results)
     );
     await promptForFindSkills(options, targetAgents);
   } catch (error) {

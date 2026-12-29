@@ -276,6 +276,7 @@ export async function finalizeTargetAgents(
   targetAgents: AgentType[];
   installTargets: InstallTarget[];
   installGlobally: boolean;
+  hintAgents: AgentType[];
 }> {
   const subagentAgents = getSubagentAgents();
   const missingSubagentAgents = options.subagent?.length
@@ -314,7 +315,24 @@ export async function finalizeTargetAgents(
   const subagentTargets = subagentOwner
     ? await selectSubagentTargets(subagentOwner, { ...options, global: installGlobally })
     : [undefined];
+  // Wildcards and host expansion bypass installed-agent discovery. Check only targets
+  // with a project hint, without treating them as explicitly selected for installation.
+  const hintAgents: AgentType[] = [];
+  if (!installGlobally) {
+    for (const agent of targetAgents) {
+      const config = agents[agent];
+      if (!config.projectInstallHint) continue;
+      if (
+        options.explicitlySelected.has(agent) ||
+        (chosen.directAgents?.includes(agent) ?? (await config.detectInstalled()))
+      ) {
+        hintAgents.push(agent);
+      }
+    }
+  }
+
   return {
+    hintAgents,
     targetAgents,
     installTargets: buildInstallTargets(targetAgents, subagentTargets),
     installGlobally,
