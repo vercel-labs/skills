@@ -201,6 +201,8 @@ describe('parseSource', () => {
 
   describe('fragment skill filters', () => {
     it.each([
+      ['owner/repo/', undefined],
+      ['github:owner/repo.git/', undefined],
       ['https://www.github.com/owner/repo', undefined],
       ['https://www.gitlab.com/group/subgroup/repo', undefined],
       ['https://github.com/owner/repo', undefined],
