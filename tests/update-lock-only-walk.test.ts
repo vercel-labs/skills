@@ -7,6 +7,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -15,6 +16,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { shellQuote } from '../src/commands/update/source.ts';
 import {
   createCliTestEnvironment,
   createTestHomeEnvironment,
@@ -28,7 +30,7 @@ describe('project update reads locked skill paths', () => {
   let repoUrl: string;
 
   beforeEach(() => {
-    root = mkdtempSync(join(tmpdir(), 'skills-update-locked-paths-'));
+    root = realpathSync.native(mkdtempSync(join(tmpdir(), 'skills-update-locked-paths-')));
     repo = join(root, 'repo');
     project = join(root, 'project');
     mkdirSync(join(repo, 'skills', 'alpha'), { recursive: true });
@@ -390,6 +392,54 @@ describe('project update reads locked skill paths', () => {
     expect(combined.latestHash).not.toBe(base.hash);
     writeFileSync(installed, original);
     check(1, { status: 'outdated', latestHash: combined.latestHash });
+  });
+
+  it('lists a project skill from a local path as skipped with a working reinstall command', () => {
+    const source = join(root, 'team skills');
+    const skillMd = join(source, 'beta', 'SKILL.md');
+    mkdirSync(join(source, 'beta'), { recursive: true });
+    writeFileSync(skillMd, '---\nname: beta\ndescription: beta\n---\n# beta v1\n');
+    expect(runCli(['add', source, '-a', 'claude-code', '-y'], project).exitCode).toBe(0);
+    writeFileSync(skillMd, '---\nname: beta\ndescription: beta\n---\n# beta v2\n');
+    const quotedSource = shellQuote(source);
+    const hint = quotedSource
+      ? `To update: npx skills add ${quotedSource} --skill beta -y`
+      : 'To update: reinstall manually; the source or skill name cannot be safely represented as a command.';
+
+    for (const args of [
+      ['update', '-p', '-y'],
+      ['update', 'beta', '-p', '-y'],
+      ['check', '-p'],
+    ]) {
+      const { stdout, exitCode } = runCli(args, project);
+      expect(exitCode).toBe(0);
+      expect(stdout).toContain('beta (Local path)');
+      expect(stdout).toContain(hint);
+      expect(stdout).not.toContain('No project skills to update');
+      expect(stdout).not.toContain('No installed skills found');
+    }
+
+    // A checked Git skill must not make the run claim that everything is up to date.
+    expect(add().exitCode).toBe(0);
+    const mixed = runCli(['update', '-p', '-y'], project).stdout;
+    expect(mixed).toContain('1 project skill(s) already up to date');
+    expect(mixed).toContain(hint);
+
+    const json = runCli(['update', '-p', '-y', '--json'], project).stdout;
+    expect(JSON.parse(json)).toContainEqual({
+      name: 'beta',
+      scope: 'project',
+      source: expect.stringContaining('team skills'),
+      status: 'skipped',
+      hash: null,
+      reason: 'Local path',
+    });
+
+    const reinstall = ['add', source, '--skill', 'beta', '-a', 'claude-code', '-y'];
+    expect(runCli(reinstall, project).exitCode).toBe(0);
+    expect(readFileSync(join(project, '.claude', 'skills', 'beta', 'SKILL.md'), 'utf-8')).toContain(
+      '# beta v2'
+    );
   });
 
   it('check reports local changes and update reinstalls a skill whose folder was deleted', () => {
