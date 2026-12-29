@@ -1,0 +1,814 @@
+{
+  "version": 1,
+  "redirects": [],
+  "hidden": [
+    {
+      "skill": "kunanonj/superstacks/agent-performance-optimizer",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/agent-planner",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/analyze-codebase-for-mcp",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/api-analyzer",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/api-design-principles",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/api-documentation-generator",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/api-security-best-practices",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/architecture-decision-records",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/architecture-patterns",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/backend-api-design",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/backend-dev-guidelines",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/backend-security-coder",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/browser-screenshot-diff",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/browser-testing-with-devtools",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/bug-hunter",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/build-custom-mcp-server",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/ci-cd-patterns",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/clean-code",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/cloudflare-deploy",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/code-deduplication",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/code-documentation-code-explain",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/codebase-cleanup-tech-debt",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/codebase-onboarding",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/codeql",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/commit",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/commit-hygiene",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/context7-auto-research",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/create-dockerfile",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/cursor-plugin-headroom",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/database-design",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/debugging-toolkit-smart-debug",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/dependency-check",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/deployment-patterns",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/design-to-code",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/django-patterns",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/docker-patterns",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/documentation",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/e2e-testing-patterns",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/fastapi-pro",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/frontend-a11y",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/frontend-design-direction",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/frontend-dev-guidelines",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/frontend-developer",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/frontend-security-coder",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/git-pr-review",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/git-pr-workflows-onboard",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/git-worktree",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/github-actions-advanced",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/github-actions-creator",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/github-pr-review",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/golang-patterns",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/implementing-secret-scanning-with-gitleaks",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/javascript-mastery",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/javascript-testing-patterns",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/kubernetes-architect",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/kubernetes-patterns",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/learn-codebase",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/mcp-integration",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/mcp-server-patterns",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/modern-javascript-patterns",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/mutation-testing",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/nextjs-app-router-patterns",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/nextjs-best-practices",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/nodejs-backend-patterns",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/openai-docs",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/performance-optimizer",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/playwright",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/playwright-cli",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/postgresql",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/property-based-testing",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/python-best-practices",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/python-packaging",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/python-testing",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/python-testing-patterns",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/react-best-practices",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/react-doctor",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/react-patterns",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/react-testing",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/refactoring-patterns",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/rust-pro",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/rust-testing",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/secrets-management",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/security-auditor",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/security-review",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/setup-github-actions-ci",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/setup-pre-commit",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/software-architecture",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/springboot-patterns",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/sql-optimization-patterns",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/systematic-debugging",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/tailwind-patterns",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/terraform-best-practices",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/terraform-specialist",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/testing-patterns",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/typescript-advanced-types",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/typescript-expert",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/ui-review",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/unit-testing-test-generate",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/using-git-worktrees",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/vercel-deployment",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    },
+    {
+      "skill": "kunanonj/superstacks/web-performance-optimization",
+      "reason": "Retired in the Superstacks v6 rebuild. This skill is absent from the current repository.",
+      "evidence": [
+        "https://github.com/KunanonJ/superstacks/commit/f349c2193378b274fa8f473e81c7be600a36f5f0"
+      ],
+      "verifiedAt": "2026-12-14"
+    }
+  ]
+}
