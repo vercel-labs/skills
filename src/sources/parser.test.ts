@@ -111,6 +111,18 @@ describe('source-parser', () => {
     });
   });
 
+  it('keeps a trailing slash on a Git remote out of well-known discovery', () => {
+    const url = 'https://git.example.com/team/tools.git';
+    expect(parseAddSource(`${url}/#release@review`)).toEqual({
+      type: 'git',
+      url,
+      ref: 'release',
+      skillFilter: 'review',
+    });
+    const catalog = 'https://example.com/skills/?source=tools.git/';
+    expect(parseSource(catalog)).toEqual({ type: 'well-known', url: catalog });
+  });
+
   describe('Bare Domain Well-Known Discovery', () => {
     it('selects a skill from a bare domain just like its HTTPS URL', () => {
       expect(parseAddSource('skills.example.com:8443#@code%20review')).toEqual({

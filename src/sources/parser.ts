@@ -541,6 +541,9 @@ export function parseSource(
     }
   }
 
+  // Normalize a Git remote's trailing slash before checking for a well-known catalog.
+  if (/^https?:\/\/[^/?#]+\/[^?#]+\.git\/$/.test(input)) input = input.slice(0, -1);
+
   // Arbitrary HTTP(S) URLs: callers try well-known discovery, then direct download.
   if (isWellKnownUrl(input)) {
     return { type: 'well-known', url: input };
