@@ -35,10 +35,10 @@ import { fetchSource, installFromSource } from '../src/commands/add/pipeline.ts'
 import { runInstallFromLock } from '../src/commands/install.ts';
 import { runSync } from '../src/commands/sync.ts';
 import { resetRepoTreeAuthState } from '../src/sources/blob.ts';
-import { cloneRepo } from '../src/sources/git.ts';
+import { cloneRepo, getHeadCommit } from '../src/sources/git.ts';
 import { parseSource } from '../src/sources/parser.ts';
 import { computeSkillFileHash, computeSkillFolderHash, readLocalLock } from '../src/lock/local.ts';
-import { updateProjectSkills } from '../src/commands/update/update.ts';
+import { pinProjectSkillCommits, updateProjectSkills } from '../src/commands/update/update.ts';
 
 const SKILL_MD = '---\nname: example\ndescription: Example skill\n---\n# Example\n';
 
@@ -68,6 +68,7 @@ describe('blob project lock hashes', () => {
       throw new Error('process.exit called');
     }) as never);
     vi.mocked(cloneRepo).mockResolvedValue(repo);
+    vi.mocked(getHeadCommit).mockResolvedValue(null);
   });
 
   afterEach(async () => {
@@ -217,5 +218,56 @@ describe('blob project lock hashes', () => {
     const updated = (await readLocalLock()).skills[installedName]!;
     expect(updated.computedHashScope).toBeUndefined();
     expect(await updateProjectSkills({ yes: true, bypassAudit: true })).toEqual(upToDate);
+  });
+
+  it('pins commits for unpinned root blob installs with skill-file hash scope', async () => {
+    const commitSha = 'a'.repeat(40);
+    await mkdir(join(repo, 'docs'), { recursive: true });
+    await writeFile(join(repo, 'SKILL.md'), SKILL_MD, 'utf-8');
+    await writeFile(join(repo, 'docs/guide.md'), '# Guide\n', 'utf-8');
+    vi.mocked(getHeadCommit).mockResolvedValue(commitSha);
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string | URL) => {
+        const url = String(input);
+        if (url.includes('/git/trees/')) {
+          return Response.json({
+            sha: 'tree-sha',
+            tree: [
+              { path: 'SKILL.md', type: 'blob', sha: blobSha(SKILL_MD) },
+              { path: 'docs/guide.md', type: 'blob', sha: blobSha('# Guide\n') },
+            ],
+          });
+        }
+        if (url.includes('/commits?')) return Response.json([]);
+        if (url.startsWith('https://raw.githubusercontent.com/')) return new Response(SKILL_MD);
+        if (url.includes('/api/download/')) {
+          return Response.json({
+            hash: 'server-hash',
+            files: [
+              { path: 'SKILL.md', contents: SKILL_MD },
+              { path: 'docs/guide.md', contents: '# Guide\n' },
+            ],
+          });
+        }
+        throw new Error(`Unexpected request: ${url}`);
+      })
+    );
+
+    await runAdd(['vercel-labs/hash-fixture'], {
+      yes: true,
+      agent: ['codex'],
+      global: false,
+      bypassAudit: true,
+    });
+
+    const before = (await readLocalLock()).skills.example!;
+    expect(before.computedHashScope).toBe('skill-file');
+    expect(before.commit).toBeUndefined();
+
+    expect(await pinProjectSkillCommits(['example'], process.cwd())).toBe(1);
+    const after = (await readLocalLock()).skills.example!;
+    expect(after.commit).toBe(commitSha);
   });
 });
