@@ -43,14 +43,19 @@ function renderFindPrompt(...args: string[]): string {
 
 const narrowColumns = 60;
 
-function previewWorkspaceInstall(scenario: 'dry-run' | 'missing') {
+function previewDependencyInstall(scenario: 'dry-run' | 'missing' | 'missing-root') {
   return withIsolatedWorkspace(async ({ projectDir, homeDir }) => {
     const pack = join(projectDir, 'node_modules', 'demo-pack');
     createSkill(join(pack, 'skills', 'demo'), 'demo', 'Workspace skill');
     writeFileSync(join(pack, 'package.json'), '{"name":"demo-pack","version":"1.0.0"}');
-    writeFileSync('package.json', '{"workspaces":["packages/*"]}');
-    mkdirSync('packages/app', { recursive: true });
-    writeFileSync('packages/app/package.json', '{"dependencies":{"demo-pack":"1.0.0"}}');
+    const manifest = '{"dependencies":{"demo-pack":"1.0.0"}}';
+    if (scenario === 'missing-root') {
+      writeFileSync('package.json', manifest);
+    } else {
+      writeFileSync('package.json', '{"workspaces":["packages/*"]}');
+      mkdirSync('packages/app', { recursive: true });
+      writeFileSync('packages/app/package.json', manifest);
+    }
 
     const cli = (status: number, ...args: string[]) => {
       const result = spawnSync(
@@ -244,14 +249,21 @@ export const commandOutputScenes: readonly PreviewScene[] = [
     group: 'commands',
     title: 'skills install --dry-run (Workspace dependency)',
     description: 'Preview a locked skill provided by a hoisted workspace dependency after sync -r.',
-    render: () => previewWorkspaceInstall('dry-run'),
+    render: () => previewDependencyInstall('dry-run'),
   },
   {
     id: 'commands/install-workspace-missing',
     group: 'commands',
     title: 'skills install (Missing workspace dependency)',
     description: 'Retry guidance when a locked workspace dependency is missing from disk.',
-    render: () => previewWorkspaceInstall('missing'),
+    render: () => previewDependencyInstall('missing'),
+  },
+  {
+    id: 'commands/install-root-missing',
+    group: 'commands',
+    title: 'skills install (Missing root dependency)',
+    description: 'Retry guidance when a locked root dependency is missing from disk.',
+    render: () => previewDependencyInstall('missing-root'),
   },
   {
     id: 'commands/check-well-known-missing',

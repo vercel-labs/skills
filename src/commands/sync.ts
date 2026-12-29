@@ -482,9 +482,12 @@ async function discoverNodeModuleSkills(
   }
 
   const declarers: Array<{ name: string; dir: string; depth: number }> = [];
+  const unresolved = new Map<string, string>();
   for (const project of projects) {
     const installedPackages = [...dependencyNames(project.pkg)].flatMap((name) => {
       const dir = findInstalledPackage(project.dir, name);
+      // During restore, a missing package is not a withdrawn dependency.
+      if (!dir && lockedDependencies) unresolved.set(name, project.name);
       return dir ? [{ name, dir }] : [];
     });
     const shipped = await Promise.all(
@@ -567,7 +570,6 @@ async function discoverNodeModuleSkills(
   }
   if (missing?.size) {
     const sources = new Set(missing.values());
-    const unresolved = new Map<string, string>();
     const scanned = new Set<string>();
     for await (const project of findWorkspacePackages(cwd, rootPkg, invalidManifests)) {
       for (const name of dependencyNames(project.pkg)) {

@@ -290,6 +290,29 @@ describe('sync command', () => {
       declareDeps(['my-lib']);
     }
 
+    it('keeps a missing root dependency during install until its declaration is removed', () => {
+      declareDeps(['my-lib']);
+      const pkg = createPackage('my-lib');
+      writeSkill(join(pkg, 'skills', 'helper'), 'helper');
+      expect(sync('--copy').exitCode).toBe(0);
+      const lock = readLock();
+      const copy = join(testDir, '.claude', 'skills', 'helper', 'SKILL.md');
+      expect(readFileSync(copy, 'utf-8')).toBe(skillMd('helper'));
+      rmSync(pkg, { recursive: true });
+
+      const install = () => runCli(['install', '--no-frozen-lockfile'], testDir);
+      const result = install();
+      expect(result.exitCode).toBe(1);
+      expect(result.stdout).toContain('cannot resolve "npm:my-lib"');
+      expect(readFileSync(copy, 'utf-8')).toBe(skillMd('helper'));
+      expect(readLock()).toEqual(lock);
+
+      declareDeps([]);
+      expect(install().exitCode).toBe(0);
+      expect(existsSync(copy)).toBe(false);
+      expect(readLock().skills).toEqual({});
+    });
+
     it('preserves synced files when root package.json becomes invalid', () => {
       declareDeps(['my-lib']);
       const source = join(createPackage('my-lib'), 'skills', 'helper');
