@@ -217,6 +217,50 @@ description: A skill served from a zip archive
     );
   });
 
+  it('rejects dot-prefixed Windows drive paths in tar archive downloads', async () => {
+    const writeTarEntry = (name: string, contents: string): Buffer => {
+      const isDir = name.endsWith('/');
+      const body = isDir ? Buffer.alloc(0) : Buffer.from(contents);
+      const header = Buffer.alloc(512);
+      header.write(name, 0, 100, 'utf8');
+      header.write(isDir ? '0000755\0' : '0000644\0', 100, 8, 'ascii');
+      header.write('0000000\0', 108, 8, 'ascii');
+      header.write('0000000\0', 116, 8, 'ascii');
+      header.write(body.length.toString(8).padStart(11, '0') + '\0', 124, 12, 'ascii');
+      header.write('00000000000\0', 136, 12, 'ascii');
+      header.fill(' ', 148, 156);
+      header[156] = (isDir ? '5' : '0').charCodeAt(0);
+      header.write('ustar\0', 257, 6, 'ascii');
+      header.write('00', 263, 2, 'ascii');
+      let sum = 0;
+      for (const byte of header) sum += byte;
+      header.write(sum.toString(8).padStart(6, '0') + '\0 ', 148, 8, 'ascii');
+      const pad = (512 - (body.length % 512)) % 512;
+      return Buffer.concat([header, body, Buffer.alloc(pad)]);
+    };
+
+    for (const unsafePath of ['./C:/evil.txt', '././D:evil.txt', '.\\C:\\evil.txt', './C:/']) {
+      const tarPath = join(testDir, 'unsafe.tar');
+      writeFileSync(
+        tarPath,
+        Buffer.concat([
+          writeTarEntry('./SKILL.md', '---\nname: ok\ndescription: ok\n---\n'),
+          writeTarEntry(unsafePath, 'evil'),
+          Buffer.alloc(1024),
+        ])
+      );
+      mockFetchFile(tarPath);
+
+      let caught: unknown;
+      try {
+        await downloadSource('https://internal.example.com/download');
+      } catch (error) {
+        caught = error;
+      }
+      expect(diagnostics.SKILLS_ARCHIVE_UNSAFE_PATH.is(caught), unsafePath).toBe(true);
+    }
+  });
+
   describe('environment limits', () => {
     const invalidValues = [
       undefined,

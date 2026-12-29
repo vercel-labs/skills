@@ -49,10 +49,13 @@ function isPathSafe(basePath: string, targetPath: string): boolean {
 }
 
 function validateArchivePath(entryPath: string): string | null {
-  const normalized = entryPath.replace(/\\/g, '/').replace(/^\.\//, '');
-  if (!normalized || normalized.endsWith('/')) return normalized;
-  if (normalized.startsWith('/') || /^[a-zA-Z]:\//.test(normalized)) return null;
-  if (normalized.split('/').includes('..')) return null;
+  if (!entryPath || entryPath.includes('\0')) return null;
+  const path = entryPath.replace(/\\/g, '/');
+  if (path.startsWith('/') || /^[A-Za-z]:/.test(path)) return null;
+  const parts = path.split('/');
+  if (parts.includes('..')) return null;
+  const normalized = parts.filter((part) => part && part !== '.').join('/');
+  if (/^[A-Za-z]:/.test(normalized)) return null;
   return normalized;
 }
 
