@@ -156,7 +156,7 @@ export function wellKnownTelemetrySkillFiles(
 
 export function getLockSource(url: string, normalizedSource: string | null): string | null {
   // Keep SSH URLs in lock files so restore does not rewrite them to HTTPS.
-  if (/^(git@|ssh:\/\/)/.test(url)) return url;
+  if (/^(?:[^@/:]+@[^/:]+:|ssh:\/\/)/.test(url)) return url;
   if (!/^https?:\/\//.test(url)) return normalizedSource;
   const parsed = parseUrl(url);
   return parsed && parsed.hostname !== 'github.com' ? url : normalizedSource;
@@ -1445,8 +1445,13 @@ export async function recordGlobalLock(
   }
 
   const normalizedSource = getOwnerRepo(parsed);
-  if (!normalizedSource && parsed.type !== 'local') return;
   const lockSource = getLockSource(parsed.url, normalizedSource);
+  if (!normalizedSource && parsed.type !== 'local') {
+    // Git remotes without an owner/repo slug can still be tracked by URL.
+    if (parsed.type !== 'git' || !lockSource) return;
+    const url = parseUrl(lockSource);
+    if (url && (url.search || url.password || (url.username && url.protocol !== 'ssh:'))) return;
+  }
   const { blobResult, tempDir } = resolved;
   const skillFiles = getSkillRepoPaths(resolved, skills);
 
@@ -1483,7 +1488,7 @@ export async function recordGlobalLock(
         return {
           name: skill.name,
           entry: {
-            source: lockSource || normalizedSource || parsed.url,
+            source: lockSource || parsed.url,
             sourceType: parsed.type,
             sourceUrl: parsed.url,
             ref: parsed.ref,
