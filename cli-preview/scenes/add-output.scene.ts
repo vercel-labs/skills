@@ -1,6 +1,7 @@
 import '../env.ts';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { agents } from '../../src/agents/definitions.ts';
 import {
   finishAddInstall,
   renderInstallSummary,
@@ -276,7 +277,7 @@ export const addOutputScenes: readonly PreviewScene[] = [
     group: 'add',
     title: 'Install Results (Many Agents)',
     description:
-      'Clean multi-skill install results across 12 mixed universal and symlinked agents with hoisted Targets.',
+      'Multi-skill install results across universal and symlinked agents, including Pi project trust guidance.',
     columns: 100,
     render: () =>
       withIsolatedWorkspace(async ({ projectDir, homeDir }) => {
@@ -287,7 +288,7 @@ export const addOutputScenes: readonly PreviewScene[] = [
           'gemini-cli',
           'github-copilot',
           'amp',
-          'kilo',
+          'pi',
           'claude-code',
           'continue',
           'junie',
@@ -314,7 +315,7 @@ export const addOutputScenes: readonly PreviewScene[] = [
           return [
             {
               skill,
-              agent: 'Codex',
+              agent: agents.pi.displayName,
               success: true,
               path: canonical,
               canonicalPath: canonical,
@@ -338,7 +339,8 @@ export const addOutputScenes: readonly PreviewScene[] = [
             false,
             projectDir,
             new Map(),
-            Promise.resolve(null)
+            Promise.resolve(null),
+            [agents.pi.projectInstallHint!]
           );
         });
         return normalizeOutput(raw, [

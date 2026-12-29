@@ -121,6 +121,8 @@ export interface AgentConfig {
   globalReadsCanonical?: boolean;
   /** Allow non-interactive project installs to create a missing skills root. */
   createProjectSkillsDirByDefault?: boolean;
+  /** Shown once after a successful project install with `skills add`. */
+  projectInstallHint?: string;
   /** CLI binary spawned by `skills use --agent <id>`. */
   useCommand?: string;
   /** Skip one-time `find-skills` follow-up install. */

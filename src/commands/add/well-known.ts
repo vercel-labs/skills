@@ -87,7 +87,7 @@ async function installPackPointerSkills(
     metadata?: string;
     rejectSymlinks: boolean;
   }
-): Promise<Set<WellKnownSkill>> {
+): Promise<{ installedEntries: Set<WellKnownSkill>; results: pipeline.TargetInstallResult[] }> {
   const byRepo = new Map<
     string,
     { entries: WellKnownSkill[]; skillIds: string[]; pins: Map<string, string> }
@@ -108,7 +108,8 @@ async function installPackPointerSkills(
   }
 
   const installedEntries = new Set<WellKnownSkill>();
-  if (byRepo.size === 0) return installedEntries;
+  const results: pipeline.TargetInstallResult[] = [];
+  if (byRepo.size === 0) return { installedEntries, results };
 
   const repos = [...byRepo.keys()];
   const requests = repos.map((repo) => ({
@@ -169,6 +170,7 @@ async function installPackPointerSkills(
         select,
       });
       if (outcome.installed.length === 0) continue;
+      results.push(...outcome.results);
 
       const installedIds = new Set(
         outcome.installed.map(({ skill }) => normalizeSkillName(skill.name))
@@ -216,7 +218,7 @@ async function installPackPointerSkills(
     p.note(summaryLines.join('\n'), pc.green('Installed from source'));
   }
 
-  return installedEntries;
+  return { installedEntries, results };
 }
 
 const DISCOVERY_ERRORS = [
@@ -380,14 +382,12 @@ export async function handleWellKnownSkills(
     failAndExit(diagnostics.SKILLS_NO_TARGET_AGENTS());
   }
 
-  const { targetAgents, installTargets, installGlobally } = await targets.finalizeTargetAgents(
-    chosen,
-    {
+  const { targetAgents, installTargets, installGlobally, hintAgents } =
+    await targets.finalizeTargetAgents(chosen, {
       yes: options.yes,
       subagent: options.subagent,
       explicitlySelected,
-    }
-  );
+    });
 
   const writeLockfile = options.lockfile ?? options.config?.lockfile ?? true;
   pipeline.checkInstallNames(
@@ -436,9 +436,10 @@ export async function handleWellKnownSkills(
   const createMissingAgentRoot = (agent: AgentType) =>
     chosen.explicit || explicitlySelected.has(agent);
 
+  let sourceResults: pipeline.TargetInstallResult[] = [];
   // Install unrenamed skills.sh pack pointers from their upstream repo; fall back to pack copy on mismatch/error.
   if (isPack && renamedFrom === undefined) {
-    const installedFromSource = await installPackPointerSkills(selectedSkills, {
+    const pack = await installPackPointerSkills(selectedSkills, {
       targets: installTargets,
       global: installGlobally,
       mode: installMode,
@@ -448,6 +449,8 @@ export async function handleWellKnownSkills(
       metadata: options.metadata,
       rejectSymlinks: options.config?.symlinks === 'reject',
     });
+    const installedFromSource = pack.installedEntries;
+    sourceResults = pack.results;
     if (shouldUpdateGitignore && !installGlobally && installedFromSource.size > 0) {
       const writtenPaths = [...installedFromSource].flatMap((skill) => [
         getCanonicalPath(skill.installName, { cwd }),
@@ -459,7 +462,7 @@ export async function handleWellKnownSkills(
     }
     selectedSkills = selectedSkills.filter((skill) => !installedFromSource.has(skill));
     if (selectedSkills.length === 0) {
-      await output.printDone(updateNotice);
+      await output.printDone(updateNotice, output.projectInstallHints(hintAgents, sourceResults));
       return targetAgents;
     }
   }
@@ -536,7 +539,8 @@ export async function handleWellKnownSkills(
     installGlobally,
     cwd,
     plan.categoryConflicts,
-    updateNotice
+    updateNotice,
+    output.projectInstallHints(hintAgents, sourceResults, results)
   );
   return targetAgents;
 }
