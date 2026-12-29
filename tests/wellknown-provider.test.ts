@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
@@ -652,6 +652,38 @@ describe('WellKnownProvider', () => {
         }
       }
     );
+
+    it('installs only the files covered by the lock hash', async () => {
+      const cwd = await mkdtemp(join(tmpdir(), 'skills-excluded-'));
+      const content = '---\nname: alpha\ndescription: Alpha.\n---\n';
+      const files = {
+        'SKILL.md': content,
+        'scripts/run.py': '',
+        'metadata.json': '{}',
+        'scripts/__pycache__/run.pyc': '',
+      };
+      try {
+        const result = await installWellKnownSkillForAgent(
+          {
+            name: 'alpha',
+            description: 'Alpha.',
+            content,
+            installName: 'alpha',
+            sourceUrl: 'https://example.com',
+            providerId: 'well-known',
+            files: new Map(Object.entries(files)),
+            indexEntry: { name: 'alpha', description: 'Alpha.', files: Object.keys(files) },
+          },
+          'amp',
+          { cwd, mode: 'copy' }
+        );
+        expect(result.success).toBe(true);
+        expect((await readdir(result.path)).sort()).toEqual(['SKILL.md', 'scripts']);
+        expect(await readdir(join(result.path, 'scripts'))).toEqual(['run.py']);
+      } finally {
+        await rm(cwd, { recursive: true, force: true });
+      }
+    });
 
     it('rejects long unsafe zip paths with repeated unterminated escapes in linear time', () => {
       const unsafePath = '../' + '\x1b]\x1bP\x1b^\x1b_'.repeat(7_500) + 'SKILL.md';
