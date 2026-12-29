@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "redirects": [],
+  "hidden": [
+    {
+      "skill": "victorrentea/human-review/human-review",
+      "reason": "Author request: the author no longer wants this skill listed.",
+      "evidence": ["https://github.com/victorrentea/human-review"],
+      "verifiedAt": "2026-12-15"
+    },
+    {
+      "skill": "victorrentea/human-review/implement-ticket",
+      "reason": "Author request: the author no longer wants this skill listed.",
+      "evidence": ["https://github.com/victorrentea/human-review"],
+      "verifiedAt": "2026-12-15"
+    },
+    {
+      "skill": "victorrentea/performance-profiling/jfr-analyzer",
+      "reason": "Author request: the author no longer wants this skill listed.",
+      "evidence": ["https://github.com/victorrentea/performance-profiling"],
+      "verifiedAt": "2026-12-15"
+    }
+  ]
+}
