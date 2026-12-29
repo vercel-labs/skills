@@ -369,6 +369,43 @@ describe('searchSkills', () => {
     ]);
   });
 
+  it.each([
+    [
+      'Verify the Stripe webhook signatures, and avoid duplicate payment events in Node.',
+      ['stripe-webhooks', 'payment-retries'],
+    ],
+    ['How do I connect Google Sheets and Google Drive?', ['drive-sync']],
+    ['Can you find me a skill for Kubernetes?', ['kubernetes-deploy']],
+    ['What does "npm run build:prod" do in this repo?', ['prod-build']],
+    ['next bundle analyzer report for webpack', ['bundle-report']],
+  ])('finds partial matches for "%s"', async (query, expected) => {
+    const catalog = {
+      'avoid-regressions': 'avoid regressions',
+      'bundle-optimizer': 'next bundle optimizer',
+      'bundle-report': 'next bundle analyzer report webpack',
+      'drive-sync': 'back up google drive',
+      'kubernetes-deploy': 'deploy to kubernetes',
+      'payment-retries': 'retry a duplicate payment',
+      'prod-build': 'run the build for prod',
+      'stripe-webhooks': 'verify stripe webhook signatures',
+    };
+    // Like skills.sh, only return the skills that match every term.
+    const fetchMock = vi.fn(async (input: string) => {
+      const terms = new URL(input).searchParams.get('q')!.toLowerCase().match(/\w+/g)!;
+      const matches = Object.entries(catalog).filter(([, text]) =>
+        terms.every((term) => text.split(' ').includes(term))
+      );
+      return Response.json({ skills: matches.map(([name]) => skill(name)) });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const result = await searchSkills(query);
+
+    expect(result.exactCount).toBe(0);
+    expect(result.skills.map((s) => s.name)).toEqual(expected);
+    expect(fetchMock.mock.calls.length).toBeLessThanOrEqual(7);
+  });
+
   it('prints reusable add arguments for mixed repository and well-known results', async () => {
     const url = 'https://registry.example/catalog';
     stubSearch({

@@ -12,10 +12,21 @@ export function getSearchApiBase(): string {
   return base.slice(0, end) || DEFAULT_SEARCH_API_BASE;
 }
 
-// Backfill sparse multi-term queries by dropping one term at a time and appending partial matches.
+// Backfill sparse multi-term queries by searching for fewer terms and appending partial matches.
 const MIN_EXACT_RESULTS = 10;
-const MAX_FALLBACK_TERMS = 6;
+const MAX_FALLBACK_SEARCHES = 6;
 const MAX_MERGED_RESULTS = 25;
+
+// Left out of a sentence, to spend its few fallback searches on the topic.
+const STOP_WORDS = new Set(
+  (
+    'a about all an and any are as at be but by can could do does each every find for from ' +
+    'get had has have help how i if in into is it its like looking me my need new no not of ' +
+    'on only or our out over please recommend set should show skill skills so some suggest ' +
+    'than that the their them then there these they this those through to up us use using ' +
+    'want was way we what when where which who will with without would you your'
+  ).split(' ')
+);
 
 export interface SearchSkill {
   name: string;
@@ -61,19 +72,34 @@ export async function fetchSearchMatches(
   });
 }
 
+function getFallbackSearches(query: string): string[] {
+  const words = query.trim().split(/\s+/);
+  const terms = [...new Set(words)];
+  if (terms.length < 2) return [];
+  if (terms.length <= MAX_FALLBACK_SEARCHES) {
+    return terms.map((_, droppedIndex) =>
+      terms.filter((_, termIndex) => termIndex !== droppedIndex).join(' ')
+    );
+  }
+
+  // Dropping one word is not enough for a sentence, so search for pairs of neighboring keywords.
+  const keywords = words.filter((word) => {
+    const bare = word.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+    return bare && !STOP_WORDS.has(bare);
+  });
+  if (keywords.length < 2) return keywords;
+  const pairs = keywords.slice(1).map((keyword, index) => `${keywords[index]} ${keyword}`);
+  return [...new Set(pairs)].slice(0, MAX_FALLBACK_SEARCHES);
+}
+
 export async function searchRankedSkills(
   query: string,
   fetchMatches: (query: string) => Promise<SearchSkill[]>
 ): Promise<RankedSearchResult> {
   const exact = await fetchMatches(query);
-  const terms = [...new Set(query.trim().split(/\s+/).filter(Boolean))];
-  if (exact.length >= MIN_EXACT_RESULTS || terms.length < 2 || terms.length > MAX_FALLBACK_TERMS) {
-    return { skills: exact, exactCount: exact.length };
-  }
+  const subqueries = exact.length < MIN_EXACT_RESULTS ? getFallbackSearches(query) : [];
+  if (subqueries.length === 0) return { skills: exact, exactCount: exact.length };
 
-  const subqueries = terms.map((_, droppedIndex) =>
-    terms.filter((_, termIndex) => termIndex !== droppedIndex).join(' ')
-  );
   const partialLists = await Promise.all(
     subqueries.map((subquery) => fetchMatches(subquery).catch(() => []))
   );
