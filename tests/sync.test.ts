@@ -926,6 +926,24 @@ describe('sync command', () => {
       expect(JSON.parse(lock()).skills).toEqual({});
     });
 
+    it('reads dependencies only from included pnpm workspace packages', () => {
+      writeJson(join(testDir, 'package.json'), { name: 'root' });
+      writeFileSync(
+        join(testDir, 'pnpm-workspace.yaml'),
+        "packages: ['apps/*', '!apps/old', '!./apps/legacy', '!apps/unused/', '!**/test/**']\n"
+      );
+      const apps = ['web', 'old', 'legacy', 'unused', 'test'];
+      for (const app of apps) {
+        const dir = join(testDir, 'apps', app);
+        const dep = `lib-${app}`;
+        writeJson(join(dir, 'package.json'), { name: app, dependencies: { [dep]: '*' } });
+        createSkillPackage(join(dir, 'node_modules', dep), dep, app);
+      }
+
+      expect(sync('-r').exitCode).toBe(0);
+      expect(apps.filter(installed)).toEqual(['web']);
+    });
+
     it('syncs and restores a pnpm workspace skill when another app lacks the optional package', () => {
       writeJson(join(testDir, 'package.json'), { name: 'root' });
       writeFileSync(

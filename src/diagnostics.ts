@@ -4,9 +4,25 @@ import { ansiFormatter } from 'nostics/formatters/ansi';
 import { sanitizeMetadata } from './skills/sanitize.ts';
 import { pc } from './ui/color.ts';
 
+const verificationHint = (implicit?: boolean) =>
+  implicit ? ' git.minimumAge enables git.verifiedOnly by default.' : '';
+
 // Empty fixes omit the fix line.
 const availableSkills = (names: string[]) =>
   names.length > 0 ? ['Available skills:', ...names.map((name) => `  - ${name}`)].join('\n') : '';
+
+/** `user@host:2222/path` is scp-like syntax, which has no port: Git reads `2222` as part of the path. */
+const sshPortHint = (url: string) => {
+  const match = url.match(/^([^@\s/:]+)@([^@\s/:[\]]+):([1-9]\d{0,4})\/(.+)$/);
+  if (!match) return '';
+  const [, user, host, port, path] = match;
+  const portNumber = Number(port);
+  if (portNumber < 1 || portNumber > 65535) return '';
+  return (
+    `If ${port} is an SSH port: ${user}@${host}:path URLs cannot set a port, so Git used port 22 ` +
+    `and the path "${port}/${path}". Use: npx skills add ssh://${user}@${host}:${port}/${path}`
+  );
+};
 
 const editDistance = (a: string, b: string) => {
   let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
@@ -255,6 +271,10 @@ const baseDiagnostics = defineDiagnostics({
         url: p.url,
       }),
     },
+    SKILLS_UNVERIFIED_COMMIT_AGE: {
+      why: 'git.verifiedOnly is false. The committer can backdate a commit to bypass git.minimumAge.',
+      fix: 'Unset git.verifiedOnly to require GitHub verification.',
+    },
     SKILLS_AUDIT_BLOCKED: {
       why: (p: { skills: string[]; url: string }) =>
         `Blocked due to critical security audit findings on skills.sh: ${p.skills.map(sanitizeMetadata).join(', ')}`,
@@ -477,6 +497,34 @@ const baseDiagnostics = defineDiagnostics({
   },
 });
 
+export const commitPolicyDiagnostics = defineDiagnostics({
+  codes: {
+    SKILLS_COMMIT_METADATA_UNAVAILABLE: {
+      why: 'Could not read the checked-out Git commit and its date.',
+    },
+    SKILLS_VERIFICATION_UNSUPPORTED: {
+      why: (p: { commit: string; implicitVerification?: boolean }) =>
+        `Cannot verify ${p.commit} on this Git host.${verificationHint(p.implicitVerification)}`,
+      fix: 'Use a GitHub source or configure GH_HOST for GitHub Enterprise.',
+    },
+    SKILLS_VERIFICATION_UNAVAILABLE: {
+      why: (p: { commit: string }) =>
+        `Could not obtain the required GitHub verification data for ${p.commit}.`,
+      fix: 'Check GitHub access and rate limits, then retry.',
+    },
+    SKILLS_COMMIT_UNVERIFIED: {
+      why: (p: { commit: string; implicitVerification?: boolean }) =>
+        `GitHub has not verified the signature on ${p.commit}.${verificationHint(p.implicitVerification)}`,
+      fix: 'Pin a GitHub-verified commit or check your policy with `skills config get git.verifiedOnly`.',
+    },
+    SKILLS_COMMIT_AGE_BLOCKED: {
+      why: (p: { commit: string; minutes: number; eligible?: string }) =>
+        `Commit ${p.commit} requires a wait of ${p.minutes} minutes.${p.eligible ? ` Eligible at ${p.eligible}.` : ''}`,
+      fix: 'Wait or pin an older eligible commit.',
+    },
+  },
+});
+
 /** Git clone failures. Raised by `git.ts`, matched as a group with `.is()`. */
 export const gitCloneDiagnostics = defineDiagnostics({
   codes: {
@@ -500,8 +548,11 @@ export const gitCloneDiagnostics = defineDiagnostics({
         (p.sshUrl
           ? `  - Retry with SSH: npx skills add ${p.sshUrl}\n` +
             `  - Check access with: gh auth status -h ${p.host} or ssh -T git@${p.host}`
-          : `  - For SSH: Check your keys with 'ssh -T git@github.com'\n` +
-            `  - For HTTPS: Run 'gh auth login' or configure git credentials`),
+          : `  - For SSH: Check your keys with 'ssh -T git@${p.host}'\n` +
+            (p.host === 'github.com'
+              ? `  - For HTTPS: Run 'gh auth login' or configure git credentials`
+              : `  - For HTTPS: Configure git credentials for ${p.host}`)),
+      fix: (p: { url: string }) => sshPortHint(p.url),
     },
     SKILLS_GIT_SAML_SSO_BLOCKED: {
       why: (p: { url: string; sshUrl: string; host: string }) =>
@@ -517,6 +568,7 @@ export const gitCloneDiagnostics = defineDiagnostics({
           ? `Failed to clone ${p.url}: Git was not found.\n` +
             'Install Git or add it to your PATH, then run `git --version` to verify.'
           : `Failed to clone ${p.url}: ${p.detail}`,
+      fix: (p: { url: string }) => sshPortHint(p.url),
     },
   },
 });
@@ -636,6 +688,7 @@ function mergeCatalogs<const R extends readonly Catalog[]>(
 /** Merged catalog of all user-facing error and warning diagnostics. */
 export const diagnostics = mergeCatalogs(
   baseDiagnostics,
+  commitPolicyDiagnostics,
   gitCloneDiagnostics,
   rejectedArchiveDiagnostics,
   configDiagnostics

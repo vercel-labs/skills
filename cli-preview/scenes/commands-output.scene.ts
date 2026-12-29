@@ -11,7 +11,8 @@ import { diagnostics, formatError, warn } from '../../src/diagnostics.ts';
 import { computeSkillFolderHash, writeLocalLock } from '../../src/lock/local.ts';
 import { BOLD, DIM, pc, RESET } from '../../src/ui/color.ts';
 import { errorOutro, p, withClackWarnings } from '../../src/ui/prompts.ts';
-import { createTestHomeEnvironment, runCli } from '../../src/utils/test-utils.ts';
+import { createTestHomeEnvironment, runCli, runCliAsync } from '../../src/utils/test-utils.ts';
+import { withWellKnownDemo } from '../../tests/fixtures/wellknown.ts';
 import { captureConsole, normalizeOutput, withIsolatedWorkspace } from '../harness.ts';
 import type { PreviewScene } from '../types.ts';
 
@@ -50,6 +51,39 @@ function previewWorkspaceInstall(scenario: 'dry-run' | 'missing') {
     rmSync(pack, { recursive: true });
     return cli(1, 'install');
   });
+}
+
+function createCatalog(repo: string) {
+  mkdirSync(repo);
+  const git = (...args: string[]) =>
+    execFileSync(
+      'git',
+      ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...args],
+      { cwd: repo, stdio: 'ignore' }
+    );
+  git('init', '-q');
+  createSkill(join(repo, 'skills', 'alpha'), 'alpha', 'Existing skill');
+  git('add', '.');
+  git('commit', '-qm', 'alpha');
+  return git;
+}
+
+function withMissingWellKnownSkill(
+  render: (
+    dir: string,
+    cli: (...args: string[]) => ReturnType<typeof runCliAsync>
+  ) => Promise<string>
+) {
+  return withIsolatedWorkspace(({ projectDir, homeDir }) =>
+    withWellKnownDemo(async (url) => {
+      const cli = (...args: string[]) => runCliAsync(args, projectDir, { HOME: homeDir });
+      const added = await cli('add', url, '-s', 'demo', '-a', 'codex', '-y');
+      if (added.exitCode !== 0) throw new Error(added.stderr);
+      const dir = join(projectDir, '.agents', 'skills', 'demo');
+      rmSync(dir, { recursive: true });
+      return normalizeOutput(await render(dir, cli), [[url, 'https://skills.example.com']]);
+    })
+  );
 }
 
 export const commandOutputScenes: readonly PreviewScene[] = [
@@ -122,6 +156,24 @@ export const commandOutputScenes: readonly PreviewScene[] = [
       }),
   },
   {
+    id: 'commands/add-well-known-internal',
+    group: 'commands',
+    title: 'skills add <url> -l --include-internal',
+    description: 'List public and internal skills from a well-known index.',
+    columns: 100,
+    render: () =>
+      withIsolatedWorkspace(async ({ projectDir, homeDir }) => {
+        const fixture = new URL('../../tests/fixtures/well-known-internal.mjs', import.meta.url);
+        const result = runCli(
+          ['add', 'https://registry.example.com', '-l', '--include-internal'],
+          projectDir,
+          { HOME: homeDir, NODE_OPTIONS: `--import=${fixture.href}` }
+        );
+        if (result.exitCode !== 0) throw new Error(result.stderr);
+        return result.stdout;
+      }),
+  },
+  {
     id: 'commands/install-workspace',
     group: 'commands',
     title: 'skills install --dry-run (Workspace dependency)',
@@ -136,6 +188,43 @@ export const commandOutputScenes: readonly PreviewScene[] = [
     render: () => previewWorkspaceInstall('missing'),
   },
   {
+    id: 'commands/check-well-known-missing',
+    group: 'commands',
+    title: 'skills check --json',
+    description: 'A locked well-known skill is missing locally and unchanged upstream.',
+    render: () =>
+      withMissingWellKnownSkill(async (_, cli) => (await cli('check', '--json')).stdout),
+  },
+  {
+    id: 'commands/check-well-known-mixed',
+    group: 'commands',
+    title: 'skills check -p',
+    description: 'A Git skill is current and a well-known skill is missing in the same project.',
+    render: () =>
+      withMissingWellKnownSkill(async (_, cli) => {
+        const repo = join(process.cwd(), 'catalog');
+        createCatalog(repo);
+        const url = pathToFileURL(repo).href;
+        const added = await cli('add', url, '-a', 'codex', '-y');
+        if (added.exitCode !== 0) throw new Error(added.stderr);
+        const check = await cli('check', '-p');
+        if (check.exitCode !== 1) throw new Error(check.stderr);
+        return normalizeOutput(check.stdout, [[url, 'file:///demo/catalog']]);
+      }),
+  },
+  {
+    id: 'commands/update-well-known-conflict',
+    group: 'commands',
+    title: 'skills update -y --json',
+    description: 'A missing well-known skill has local files left in its directory.',
+    render: () =>
+      withMissingWellKnownSkill(async (dir, cli) => {
+        mkdirSync(dir);
+        writeFileSync(join(dir, 'notes.txt'), 'Keep me');
+        return (await cli('update', '-y', '--json')).stdout;
+      }),
+  },
+  {
     id: 'commands/update-discover-json',
     group: 'commands',
     title: 'skills update --discover --json',
@@ -145,17 +234,7 @@ export const commandOutputScenes: readonly PreviewScene[] = [
       withIsolatedWorkspace(async ({ rootDir, projectDir, homeDir }) => {
         const repo = join(rootDir, 'catalog');
         const url = pathToFileURL(repo).href;
-        mkdirSync(repo);
-        const git = (...args: string[]) =>
-          execFileSync(
-            'git',
-            ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...args],
-            { cwd: repo, stdio: 'ignore' }
-          );
-        git('init', '-q');
-        createSkill(join(repo, 'skills', 'alpha'), 'alpha', 'Existing skill');
-        git('add', '.');
-        git('commit', '-qm', 'alpha');
+        const git = createCatalog(repo);
         const env = { HOME: homeDir };
         const added = runCli(['add', url, '-a', 'codex', '-y'], projectDir, env);
         if (added.exitCode !== 0) throw new Error(added.stderr);
@@ -464,6 +543,22 @@ export const commandOutputScenes: readonly PreviewScene[] = [
           [projectDir, '~/project'],
           [homeDir, '~'],
         ]);
+      }),
+  },
+  {
+    id: 'commands/config-validate-syntax-error',
+    group: 'commands',
+    title: 'skills config validate (YAML Syntax Error)',
+    description: 'Point to the line and column of a YAML syntax error in a config file.',
+    columns: 100,
+    render: () =>
+      withIsolatedWorkspace(async ({ projectDir }) => {
+        writeFileSync(
+          join(projectDir, 'skills.config.yaml'),
+          'mode: copy\nlockfile: true\nmode: symlink\n'
+        );
+        const raw = await captureConsole(() => runConfig(['validate', '--local'], projectDir));
+        return normalizeOutput(raw, [[projectDir, '~/project']]);
       }),
   },
   {

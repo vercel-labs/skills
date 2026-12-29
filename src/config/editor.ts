@@ -2,7 +2,7 @@ import { randomBytes } from 'crypto';
 import { existsSync } from 'fs';
 import { mkdir, readFile, realpath, rename, rm, writeFile } from 'fs/promises';
 import { dirname, join, relative, resolve, sep } from 'path';
-import { isMap, parseDocument, type Document } from 'yaml';
+import { isMap, LineCounter, parseDocument, type Document } from 'yaml';
 import { agents as agentConfigs } from '../agents/definitions.ts';
 import { diagnostics } from '../diagnostics.ts';
 import { withFileLock } from '../lock/file.ts';
@@ -121,6 +121,17 @@ export function parseConfigSetValue(key: ConfigKeyPath, rawValues: readonly stri
       }
       return value;
     }
+    case 'git.minimumAge': {
+      const raw = single().trim();
+      if (!/^[0-9]+$/.test(raw) || !Number.isSafeInteger(Number(raw))) {
+        throw diagnostics.SKILLS_INVALID_OPTION_VALUE({
+          option: key,
+          expected: 'a non-negative integer in minutes',
+        });
+      }
+      return Number(raw);
+    }
+    case 'git.verifiedOnly':
     case 'telemetry':
     case 'lockfile':
     case 'fullDepth':
@@ -226,14 +237,15 @@ async function loadDocumentForEdit(filePath: string): Promise<Document> {
     return parseDocument(`# yaml-language-server: $schema=${CONFIG_SCHEMA_URL}\n{}\n`);
   }
   const content = await readFile(filePath, 'utf-8');
-  const doc: Document = parseDocument(content, { prettyErrors: false });
+  const lineCounter = new LineCounter();
+  const doc: Document = parseDocument(content, { prettyErrors: false, lineCounter });
   if (doc.errors.length > 0) {
     const first = doc.errors[0]!;
-    const pos = first.linePos?.[0];
+    const { line, col } = lineCounter.linePos(first.pos[0]);
     throw diagnostics.SKILLS_CONFIG_PARSE_ERROR({
       path: filePath,
-      line: pos?.line,
-      col: pos?.col,
+      line,
+      col,
       detail: stripTerminalEscapes(first.message).replace(/\s+/g, ' ').trim(),
     });
   }
@@ -356,6 +368,8 @@ export function buildStarterConfigTemplate(scope: 'local' | 'global'): string {
       '# Git clone settings',
       '# git:',
       '#   submodules: same-host   # same-host | all',
+      '#   minimumAge: 0           # minutes, enables verification when positive',
+      '#   verifiedOnly: true      # require GitHub-verified commits',
       '',
       '# Target agent rules',
       '# agents:',

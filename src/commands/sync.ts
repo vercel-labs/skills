@@ -411,15 +411,23 @@ async function* findWorkspacePackages(
     // no pnpm workspace
   }
 
-  const negated = patterns.filter((entry) => entry.startsWith('!')).map((entry) => entry.slice(1));
-  const included = patterns.filter((entry) => !entry.startsWith('!'));
+  // Match both kinds of workspace globs against the manifest, so e.g. !**/test/**
+  // also excludes the package at test/package.json itself.
+  const included: string[] = [];
+  const excluded: string[] = [];
+  for (const pattern of patterns) {
+    if (pattern.startsWith('!')) excluded.push(posix.join(pattern.slice(1), 'package.json'));
+    else included.push(posix.join(pattern, 'package.json'));
+  }
+
   const dirs = new Set<string>();
-  for await (const file of glob(
-    included.map((pattern) => posix.join(pattern, 'package.json')),
-    { cwd, exclude: (filePath) => basename(filePath) === 'node_modules' }
-  )) {
-    const dir = dirname(file).split(sep).join('/');
-    if (dir !== '.' && !negated.some((pattern) => posix.matchesGlob(dir, pattern))) {
+  for await (const file of glob(included, {
+    cwd,
+    exclude: (filePath) => basename(filePath) === 'node_modules',
+  })) {
+    const manifest = file.split(sep).join('/');
+    const dir = posix.dirname(manifest);
+    if (dir !== '.' && !excluded.some((pattern) => posix.matchesGlob(manifest, pattern))) {
       dirs.add(join(cwd, dir));
     }
   }
