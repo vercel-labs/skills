@@ -213,6 +213,31 @@ describe('gitignore utilities', () => {
       expect(compileGitignoreRule(`${'[[:'.repeat(8000)}x]`)).not.toBeNull();
       expect(performance.now() - start).toBeLessThan(100);
     });
+
+    it('ignores a leading UTF-8 BOM the way git does', async () => {
+      execFileSync('git', ['init', '-q'], { cwd: testDir });
+      mkdirSync(join(testDir, '.agents', 'skills', 'foo'), { recursive: true });
+      const gitignorePath = join(testDir, '.gitignore');
+      const relPath = '.agents/skills/foo';
+
+      // Only a BOM at the very start is skipped; later ones are part of the pattern.
+      for (const [content, ignored] of [
+        ['\uFEFF.agents/\n', true],
+        ['node_modules/\n\uFEFF.agents/\n', false],
+      ] as const) {
+        writeFileSync(gitignorePath, content);
+        const git = spawnSync('git', ['check-ignore', '-q', '--no-index', relPath], {
+          cwd: testDir,
+        });
+        expect(git.status === 0, `git: ${JSON.stringify(content)}`).toBe(ignored);
+
+        const result = await addPathsToGitignore({
+          cwd: testDir,
+          paths: [{ relPath, isDir: true }],
+        });
+        expect(result.added, JSON.stringify(content)).toEqual(ignored ? [] : [`/${relPath}`]);
+      }
+    });
   });
 
   describe('updateSyncGitignore', () => {
