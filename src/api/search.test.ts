@@ -37,6 +37,24 @@ describe('searchSkills', () => {
     ]);
   });
 
+  it('keeps distinct partial matches without slugs and skips repeated results', async () => {
+    const exact = { id: '', source: 'demo/ui', name: 'react-testing' };
+    const first = { id: '', source: 'demo/ui', name: 'testing' };
+    const second = { id: '', source: 'demo/web', name: 'testing' };
+    vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(Response.json({ skills: [exact] }))
+      .mockResolvedValueOnce(Response.json({ skills: [exact, first, second] }))
+      .mockResolvedValueOnce(Response.json({ skills: [first] }));
+
+    const { skills } = await searchSkills('react testing');
+
+    expect(skills).toEqual([
+      { name: 'react-testing', source: 'demo/ui@react-testing', match: 'exact' },
+      { name: 'testing', source: 'demo/ui@testing', match: 'partial' },
+      { name: 'testing', source: 'demo/web@testing', match: 'partial' },
+    ]);
+  });
+
   it('passes the cancellation signal through to the search request', async () => {
     const controller = new AbortController();
     const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_input, options) => {
