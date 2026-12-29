@@ -425,6 +425,22 @@ export const commandOutputScenes: readonly PreviewScene[] = [
       }),
   },
   {
+    id: 'commands/config-validate-syntax-error',
+    group: 'commands',
+    title: 'skills config validate (YAML Syntax Error)',
+    description: 'Point to the line and column of a YAML syntax error in a config file.',
+    columns: 100,
+    render: () =>
+      withIsolatedWorkspace(async ({ projectDir }) => {
+        writeFileSync(
+          join(projectDir, 'skills.config.yaml'),
+          'mode: copy\nlockfile: true\nmode: symlink\n'
+        );
+        const raw = await captureConsole(() => runConfig(['validate', '--local'], projectDir));
+        return normalizeOutput(raw, [[projectDir, '~/project']]);
+      }),
+  },
+  {
     id: 'commands/diagnostics-gallery',
     group: 'commands',
     title: 'Diagnostics Gallery',
