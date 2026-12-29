@@ -11,7 +11,12 @@ import { diagnostics, formatError, warn } from '../../src/diagnostics.ts';
 import { computeSkillFolderHash, writeLocalLock } from '../../src/lock/local.ts';
 import { BOLD, DIM, pc, RESET } from '../../src/ui/color.ts';
 import { errorOutro, p, withClackWarnings } from '../../src/ui/prompts.ts';
-import { createTestHomeEnvironment, runCli, runCliAsync } from '../../src/utils/test-utils.ts';
+import {
+  createCliTestEnvironment,
+  createTestHomeEnvironment,
+  runCli,
+  runCliAsync,
+} from '../../src/utils/test-utils.ts';
 import { withWellKnownDemo } from '../../tests/fixtures/wellknown.ts';
 import { captureCli, captureConsole, normalizeOutput, withIsolatedWorkspace } from '../harness.ts';
 import type { PreviewScene } from '../types.ts';
@@ -530,6 +535,31 @@ export const commandOutputScenes: readonly PreviewScene[] = [
         return captureConsole(async () => {
           await updateProjectSkills();
         });
+      }),
+  },
+  {
+    id: 'commands/remove-not-found',
+    group: 'commands',
+    title: 'skills remove (Name not installed)',
+    description: 'Remove one installed skill and report a misspelled one.',
+    columns: 100,
+    render: () =>
+      withIsolatedWorkspace(async ({ homeDir, projectDir }) => {
+        for (const name of ['testing', 'code-review']) {
+          createSkill(join(projectDir, '.agents', 'skills', name), name, 'Demo skill');
+        }
+        const cli = join(import.meta.dirname, '..', '..', 'src', 'cli.ts');
+        // Exits with 1, and `runCli` strips colors.
+        return spawnSync(process.execPath, [cli, 'remove', 'testing', 'code-reveiw', '-y'], {
+          cwd: projectDir,
+          encoding: 'utf-8',
+          env: createCliTestEnvironment({
+            ...createTestHomeEnvironment(homeDir),
+            FORCE_COLOR: '1',
+            TERM: 'xterm-256color',
+            WT_SESSION: '1',
+          }),
+        }).stdout;
       }),
   },
   {
