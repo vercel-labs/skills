@@ -308,6 +308,8 @@ function isLocalPath(input: string): boolean {
 
 function looksLikeGitSource(input: string): boolean {
   if (/^(?:github:|gitlab:|git@|ssh:\/\/|https?:\/\/.+\.git(?:$|[/?]))/i.test(input)) return true;
+  // scp-like SSH with any user, e.g. `org-123@github.com:owner/repo.git`.
+  if (/^[^@/:]+@[^/:]+:/.test(input)) return true;
   if (/^https?:\/\//.test(input)) {
     const parsed = tryParseUrl(input);
     if (parsed) {
