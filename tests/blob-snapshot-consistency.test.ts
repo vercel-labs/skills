@@ -1,8 +1,10 @@
 import { execFileSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { AddOptions } from '../src/commands/add/add.ts';
 import type { TreeEntry } from '../src/sources/blob.ts';
 
 // Keep the installer, locks, discovery, blob resolution and update checks real.
@@ -125,17 +127,19 @@ describe('GitHub snapshot downloads with exclusions', () => {
   function mockCollection({
     unavailableSnapshot,
     literalMetadata,
-  }: { unavailableSnapshot?: string; literalMetadata?: 'missing' | 'stale' } = {}): string[] {
+    names = { coreapi: "'core[api]'" },
+  }: {
+    unavailableSnapshot?: string;
+    literalMetadata?: 'missing' | 'stale';
+    names?: Record<string, string>;
+  } = {}): string[] {
     const collection = new Map(
       ['alpha', 'beta', 'gamma', 'corea', 'coreapi'].map((slug) => [
         slug,
         [
           {
             path: 'SKILL.md',
-            contents: SKILL_MD.replace(
-              'name: snapshot-test',
-              'name: ' + (slug === 'coreapi' ? "'core[api]'" : slug)
-            ),
+            contents: SKILL_MD.replace('name: snapshot-test', 'name: ' + (names[slug] ?? slug)),
           },
           { path: 'reference.md', contents: '# Snapshot reference for ' + slug + '\n' },
         ],
@@ -170,10 +174,7 @@ describe('GitHub snapshot downloads with exclusions', () => {
     return downloads;
   }
 
-  async function add(
-    source: string,
-    options: { exclude: string[]; skill?: string[]; json?: boolean }
-  ) {
+  async function add(source: string, options: AddOptions) {
     const { runAdd } = await import('../src/commands/add/add.ts');
     await runAdd([source], {
       global: false,
@@ -231,6 +232,26 @@ describe('GitHub snapshot downloads with exclusions', () => {
       ).resolves.toContain("name: 'corea'");
     }
   );
+
+  it('finds a duplicate name in another folder than the requested one', async () => {
+    const downloads = mockCollection({ names: { beta: 'alpha' } });
+    const { log } = await import('@clack/prompts');
+    const logError = vi.spyOn(log, 'error');
+    vi.spyOn(process, 'exit').mockImplementation((() => {
+      throw new Error('process.exit called');
+    }) as never);
+
+    await expect(add(SOURCE + '@alpha', { config: { duplicates: 'error' } })).rejects.toThrow(
+      'process.exit called'
+    );
+
+    expect(logError).toHaveBeenCalledWith(
+      expect.stringContaining('alpha: skills/alpha, skills/beta')
+    );
+    expect(downloads).toEqual(['alpha']);
+    expect(existsSync(join(project, '.agents'))).toBe(false);
+    expect(existsSync(join(project, 'skills-lock.json'))).toBe(false);
+  });
 
   it('clones when the selected snapshot is unavailable', async () => {
     const downloads = mockCollection({ unavailableSnapshot: 'alpha' });
