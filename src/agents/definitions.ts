@@ -1,5 +1,5 @@
 import { homedir, platform } from 'os';
-import { dirname, join, resolve } from 'path';
+import { delimiter, dirname, join, resolve } from 'path';
 import { existsSync, readFileSync, readdirSync } from 'fs';
 import { sanitizeName } from '../skills/sanitize.ts';
 import type { AgentConfig, AgentType } from '../types.ts';
@@ -131,6 +131,38 @@ export function isZCodeInstalled(
   pathExists: (path: string) => boolean = existsSync
 ) {
   return pathExists(join(homeDir, '.zcode')) || pathExists('/Applications/ZCode.app');
+}
+
+export function isZDesktopInstalled(
+  homeDir = homedir(),
+  pathExists: (path: string) => boolean = existsSync
+) {
+  const localAppData = process.env.LOCALAPPDATA?.trim();
+  return (
+    pathExists('/Applications/Z Desktop.app') ||
+    pathExists(join(homeDir, 'Applications', 'Z Desktop.app')) ||
+    pathExists('/opt/Z Desktop/z-desktop') ||
+    (!!localAppData && pathExists(join(localAppData, 'Programs', 'Z Desktop')))
+  );
+}
+
+export function isZCliInstalled(
+  homeDir = homedir(),
+  pathExists: (path: string) => boolean = existsSync
+) {
+  const binName = platform() === 'win32' ? 'z-cli.exe' : 'z-cli';
+  const installDir = process.env.ZCODE_INSTALL_DIR?.trim();
+  if (installDir && pathExists(join(installDir, binName))) {
+    return true;
+  }
+  if (pathExists(join(homeDir, '.local', 'bin', binName))) {
+    return true;
+  }
+  const pathEnv = process.env.PATH;
+  if (!pathEnv) {
+    return false;
+  }
+  return pathEnv.split(delimiter).some((dir) => dir !== '' && pathExists(join(dir, binName)));
 }
 
 export function isKimchiInstalled(
@@ -830,6 +862,24 @@ const AGENT_SPECS: Record<AgentType, AgentSpec> = {
         (!!zedFlatpakConfigHome && existsSync(join(zedFlatpakConfigHome, 'zed')))
       );
     },
+  },
+  'z-cli': {
+    displayName: 'Z CLI',
+    skillsDir: '.agents/skills',
+    globalSkillsDir: '.agents/skills',
+    legacySkillsDirs: ['.zai/skills', '.zcode/skills'],
+    legacyGlobalSkillsDirs: ['.zai/skills'],
+    showInUniversalPrompt: false,
+    detect: ({ home }) => isZCliInstalled(home),
+  },
+  'z-desktop': {
+    displayName: 'Z Desktop',
+    skillsDir: '.agents/skills',
+    globalSkillsDir: '.agents/skills',
+    legacySkillsDirs: ['.zai/skills', '.zcode/skills'],
+    legacyGlobalSkillsDirs: ['.zai/skills'],
+    showInUniversalPrompt: false,
+    detect: ({ home }) => isZDesktopInstalled(home),
   },
   zcode: {
     displayName: 'ZCode',
