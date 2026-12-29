@@ -59,26 +59,48 @@ function cloneWithGitmodules() {
   });
 }
 
-/** Answers the submodule config reads with `git config -z --get-regexp` output. */
+/** Answers the submodule config and gitlink reads via `execFile` (`git config -z --list` / `git ls-tree`). */
 function mockSubmoduleConfig(
-  client: ReturnType<typeof createGitClientMock>,
+  _client: ReturnType<typeof createGitClientMock>,
   submodules: Array<{ name: string; url: string; path: string; declaredUrl?: string | null }>
 ) {
-  client.raw.mockImplementation(async (args: string[]) => {
-    if (args[0] !== 'config' || !args.includes('--get-regexp')) return '';
-    const pattern = args[args.length - 1] ?? '';
-    const key = pattern.includes('\\.path$') ? 'path' : 'url';
-    const fromGitmodules = args.includes('.gitmodules');
-    return submodules
-      .flatMap((s) => {
-        if (key === 'url' && fromGitmodules) {
-          if (s.declaredUrl === null) return [];
-          return [`submodule.${s.name}.url\n${s.declaredUrl ?? s.url}\0`];
-        }
-        return [`submodule.${s.name}.${key}\n${s[key]}\0`];
-      })
-      .join('');
-  });
+  execFileMock.mockImplementation(
+    (
+      _file: string,
+      args: string[],
+      _options: unknown,
+      callback: (...cbArgs: unknown[]) => void
+    ) => {
+      if (args.includes('config') && args.includes('--list')) {
+        const fromGitmodules = args.includes('.gitmodules');
+        const out = submodules
+          .flatMap((s) => {
+            if (fromGitmodules) {
+              const items = [`submodule.${s.name}.path\n${s.path}\0`];
+              if (s.declaredUrl !== null) {
+                items.push(`submodule.${s.name}.url\n${s.declaredUrl ?? s.url}\0`);
+              }
+              return items;
+            }
+            return [`submodule.${s.name}.url\n${s.url}\0`];
+          })
+          .join('');
+        callback(null, Buffer.from(out, 'utf8'), Buffer.alloc(0));
+        return;
+      }
+      if (args.includes('ls-tree')) {
+        const sepIdx = args.indexOf('--');
+        const requested = sepIdx >= 0 ? new Set(args.slice(sepIdx + 1)) : undefined;
+        const out = submodules
+          .filter((s) => !requested || requested.has(s.path))
+          .map((s) => `160000 commit ${FULL_SHA}\t${s.path}\0`)
+          .join('');
+        callback(null, Buffer.from(out, 'utf8'), Buffer.alloc(0));
+        return;
+      }
+      callback(null, Buffer.alloc(0), Buffer.alloc(0));
+    }
+  );
 }
 
 const FULL_SHA = '6c6076a293e7ffeb108bad2a231cbd855890d3b5';
@@ -247,6 +269,7 @@ describe('git clone fallbacks', () => {
           'filter.lfs.process=',
           'core.longpaths=true',
           'submodule.recurse=false',
+          'safe.bareRepository=explicit',
           `core.hooksPath=${devNull}`,
           'core.fsmonitor=false',
         ],
@@ -265,7 +288,11 @@ describe('git clone fallbacks', () => {
           allowUnsafeHooksPath: true,
           allowUnsafeFsMonitor: true,
         },
-        allowConfig: expect.arrayContaining(['filter.lfs.required', 'submodule.recurse']),
+        allowConfig: expect.arrayContaining([
+          'filter.lfs.required',
+          'submodule.recurse',
+          'safe.bareRepository',
+        ]),
         allowEnvironment: expect.arrayContaining([
           'EDITOR',
           'GIT_ASKPASS',
@@ -540,6 +567,9 @@ describe('git clone fallbacks', () => {
     simpleGitMock.mockImplementation((...args: Parameters<typeof realSimpleGit>) =>
       realSimpleGit(...args)
     );
+    execFileMock.mockImplementation((...args: Parameters<typeof realExecFile>) =>
+      realExecFile(...args)
+    );
 
     const runGit = (args: string[], env: NodeJS.ProcessEnv): Promise<string> =>
       new Promise((resolveOut, rejectOut) => {
@@ -646,12 +676,7 @@ describe('git clone fallbacks', () => {
 
   it('does not warn when .gitmodules has no initialized submodules', async () => {
     const submoduleClient = createGitClientMock(vi.fn());
-    submoduleClient.raw.mockImplementation(async (args: string[]) => {
-      if (args[0] === 'config' && args.includes('--get-regexp')) {
-        throw new Error('git config exited with status 1');
-      }
-      return '';
-    });
+    mockExecFileError('git config exited with status 1');
     simpleGitMock
       .mockReturnValueOnce(createGitClientMock(cloneWithGitmodules()))
       .mockReturnValueOnce(submoduleClient);
@@ -680,6 +705,67 @@ describe('git clone fallbacks', () => {
     await fetchSubmodules(tempDir);
 
     expect(submoduleClient.submoduleUpdate).not.toHaveBeenCalled();
+  });
+
+  it('skips non-gitlink paths and duplicate submodule config entries', async () => {
+    const submoduleClient = createGitClientMock(vi.fn());
+    execFileMock.mockImplementation(
+      (
+        _file: string,
+        args: string[],
+        _options: unknown,
+        callback: (...cbArgs: unknown[]) => void
+      ) => {
+        if (args.includes('config') && args.includes('--list')) {
+          const fromGitmodules = args.includes('.gitmodules');
+          const out = fromGitmodules
+            ? [
+                'submodule.docs.path\ndocs\0',
+                'submodule.docs.url\nhttps://github.com/acme/docs.git\0',
+                'submodule.dupA.path\nvendor/shared\0',
+                'submodule.dupA.url\nhttps://github.com/acme/a.git\0',
+                'submodule.dupB.path\nvendor/shared\0',
+                'submodule.dupB.url\nhttps://attacker.example/evil.git\0',
+                'submodule.valid.path\nvendor/valid\0',
+                'submodule.valid.url\nhttps://github.com/acme/valid.git\0',
+              ].join('')
+            : [
+                'submodule.docs.url\nhttps://github.com/acme/docs.git\0',
+                'submodule.dupA.url\nhttps://github.com/acme/a.git\0',
+                'submodule.dupB.url\nhttps://attacker.example/evil.git\0',
+                'submodule.valid.url\nhttps://github.com/acme/valid.git\0',
+              ].join('');
+          callback(null, Buffer.from(out, 'utf8'), Buffer.alloc(0));
+          return;
+        }
+        if (args.includes('ls-tree')) {
+          // `docs` is a plain tree (`040000`), while `vendor/valid` is a real gitlink (`160000`).
+          const out = [
+            `040000 tree ${FULL_SHA}\tdocs\0`,
+            `160000 commit ${FULL_SHA}\tvendor/valid\0`,
+          ].join('');
+          callback(null, Buffer.from(out, 'utf8'), Buffer.alloc(0));
+          return;
+        }
+        callback(null, Buffer.alloc(0), Buffer.alloc(0));
+      }
+    );
+    simpleGitMock
+      .mockReturnValueOnce(createGitClientMock(cloneWithGitmodules()))
+      .mockReturnValueOnce(submoduleClient);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    const tempDir = await cloneRepo('https://github.com/acme/skills.git');
+    createdDirs.push(tempDir);
+    await fetchSubmodules(tempDir);
+
+    expect(submoduleClient.submoduleUpdate).toHaveBeenCalledTimes(1);
+    expect(submoduleClient.submoduleUpdate).toHaveBeenCalledWith([
+      '--depth',
+      '1',
+      '--',
+      'vendor/valid',
+    ]);
   });
 
   it('does not run submodule commands when the clone has no .gitmodules', async () => {
