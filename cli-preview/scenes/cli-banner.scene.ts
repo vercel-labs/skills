@@ -15,7 +15,8 @@ export const cliBannerScenes: readonly PreviewScene[] = [
     id: 'cli/help',
     group: 'cli',
     title: 'CLI Help',
-    description: 'Full `skills --help` reference including JSON options for check and update.',
+    description:
+      'Full `skills --help` reference including the interactive add override and JSON options.',
     columns: 100,
     render: () => captureCli(['--help'], { columns: 100 }),
   },

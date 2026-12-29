@@ -1,14 +1,15 @@
 import * as prompts from '@clack/prompts';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { agents, detectInstalledAgents } from '../../agents/definitions.ts';
+import { detectAgent } from '../../agents/detect.ts';
 import { getCanonicalPath } from '../../agents/installer.ts';
 import { wellKnownProvider } from '../../sources/wellknown.ts';
 import { searchMultiselect } from '../../ui/search-multiselect.ts';
 import { stripAnsi } from '../../utils/test-utils.ts';
-import { runAdd } from './add.ts';
+import { parseAddOptions, runAdd } from './add.ts';
 
 vi.mock('@clack/prompts', async (importOriginal) => {
   const actual = await importOriginal<typeof prompts>();
@@ -139,6 +140,34 @@ describe('interactive global add', () => {
       await expect(readFile(join(installed, 'SKILL.md'), 'utf8')).resolves.toBe(content);
     }
   );
+
+  it('lets a terminal user select one skill with --interactive inside a detected agent', async () => {
+    const source = join(root, 'collection');
+    for (const name of ['alpha', 'beta']) {
+      await mkdir(join(source, name), { recursive: true });
+      await writeFile(join(source, name, 'SKILL.md'), content.replace(skillName, name));
+    }
+    const original = process.stdin.isTTY;
+    Object.defineProperty(process.stdin, 'isTTY', { value: true, configurable: true });
+    vi.mocked(detectAgent).mockResolvedValue({ isAgent: true, agent: { name: 'opencode' } });
+    vi.mocked(searchMultiselect).mockImplementationOnce(async ({ items }) => [items[0]!.value]);
+    try {
+      const parsed = parseAddOptions([
+        source,
+        '--interactive',
+        '--project',
+        '--agent',
+        'opencode',
+        '--copy',
+      ]);
+      expect(parsed.errors).toEqual([]);
+      await runAdd(parsed.source, parsed.options);
+      expect(await readdir('.agents/skills')).toEqual(['alpha']);
+    } finally {
+      Object.defineProperty(process.stdin, 'isTTY', { value: original, configurable: true });
+      vi.mocked(detectAgent).mockResolvedValue({ isAgent: false, agent: undefined });
+    }
+  });
 
   it('offers only globally supported agents when none are detected', async () => {
     vi.mocked(searchMultiselect).mockResolvedValueOnce(['codex']);
