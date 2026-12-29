@@ -1056,6 +1056,25 @@ async function cloneIntoTempDir(
       }
     }
 
+    // Retry once without the injected env token so stale/wrong-scope tokens do not break public or ambient-auth clones.
+    if (tokenAuth && isAuthFailure(errorMessage)) {
+      try {
+        await resetTempDir(tempDir);
+        await cloneOrFetchSha(url, ref, tempDir, cloneOptions, refCanBeSha, {
+          GIT_ALLOW_PROTOCOL: TOP_LEVEL_GIT_PROTOCOLS,
+        });
+        recordCloneContext(tempDir, url, options?.submodules);
+        return tempDir;
+      } catch (retryError) {
+        rawErrorMessage = retryError instanceof Error ? retryError.message : String(retryError);
+        // Report why the token-less clone failed, unless it also needs auth (gh CLI / SSH / authError below).
+        if (!isAuthFailure(rawErrorMessage)) {
+          errorMessage = redactTokenAuth(rawErrorMessage, tokenAuth);
+          safeCause = errorMessage === rawErrorMessage ? retryError : undefined;
+        }
+      }
+    }
+
     if (errorMessage.includes('block timeout') || errorMessage.includes('timed out')) {
       await removeDirQuietly(tempDir);
       throw diagnostics.SKILLS_GIT_CLONE_TIMEOUT({
@@ -1065,20 +1084,6 @@ async function cloneIntoTempDir(
     }
 
     const isAuthError = isAuthFailure(errorMessage);
-    // Retry once without the injected env token so stale/wrong-scope tokens do not break public or ambient-auth clones.
-    if (isAuthError && tokenAuth) {
-      try {
-        await resetTempDir(tempDir);
-        await cloneOrFetchSha(url, ref, tempDir, cloneOptions, refCanBeSha, {
-          GIT_ALLOW_PROTOCOL: TOP_LEVEL_GIT_PROTOCOLS,
-        });
-        recordCloneContext(tempDir, url, options?.submodules);
-        return tempDir;
-      } catch {
-        // Fall through to gh CLI / SSH / authError below.
-      }
-    }
-
     if (isAuthError && repo && isGitHubHttpsCloneUrl(url)) {
       try {
         await resetTempDir(tempDir);
