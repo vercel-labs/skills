@@ -379,6 +379,7 @@ export function compileGitignoreRule(rawLine: string): GitignoreRule | null {
 
 export function parseGitignoreRules(content: string): GitignoreRule[] {
   return content
+    .replace(/^\uFEFF/, '') // Git skips a leading UTF-8 BOM.
     .split('\n')
     .map(compileGitignoreRule)
     .filter((rule): rule is GitignoreRule => rule !== null);
