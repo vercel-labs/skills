@@ -120,6 +120,29 @@ describe('well-known Eve subagents', () => {
     expect(existsSync(location('research'))).toBe(false);
   });
 
+  it('rejects --subagent via well-known when config.agents excludes Eve before downloading', async () => {
+    const exit = vi.spyOn(process, 'exit').mockImplementation(((code?: number) => {
+      process.exitCode = code;
+      throw new Error('process.exit called');
+    }) as never);
+
+    await expect(
+      install({
+        agent: ['universal'],
+        subagent: ['research'],
+        config: { agents: { exclude: ['eve'] } },
+      })
+    ).rejects.toThrow('process.exit called');
+
+    expect(exit).toHaveBeenCalledWith(1);
+    expect(prompts.log.error).toHaveBeenCalledWith(
+      expect.stringContaining('Not allowed by config.agents: eve')
+    );
+    expect(existsSync(location('research'))).toBe(false);
+    expect(existsSync(join(project, 'skills-lock.json'))).toBe(false);
+    expect(existsSync(location())).toBe(false);
+  });
+
   it('keeps locked subagents across a restricted restore and the next update', async () => {
     await install({ subagent: ['research'] });
     // An explicit subagent copy counts even when its agent is not auto-detected.

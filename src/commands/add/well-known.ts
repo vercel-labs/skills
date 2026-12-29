@@ -386,8 +386,12 @@ export async function handleWellKnownSkills(
       yes: options.yes,
       subagent: options.subagent,
       explicitlySelected,
+      agentsConfig: options.config?.agents,
     }
   );
+  if (targetAgents.length === 0 || installTargets.length === 0) {
+    failAndExit(diagnostics.SKILLS_NO_TARGET_AGENTS());
+  }
 
   const writeLockfile = options.lockfile ?? options.config?.lockfile ?? true;
   pipeline.checkInstallNames(

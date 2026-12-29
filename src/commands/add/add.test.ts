@@ -19,7 +19,7 @@ import { runCli, stripAnsi } from '../../utils/test-utils.ts';
 import { parseAddOptions } from './add.ts';
 import { buildSummaryPathLines, formatProjectExclusivePromptMessage } from './output.ts';
 import { getLockSource, getProjectLockSourceUrl } from './pipeline.ts';
-import { type InstallTarget } from './targets.ts';
+import { finalizeTargetAgents, type InstallTarget } from './targets.ts';
 
 function countPathLinesForSkill(text: string, skillName: string): number {
   return (
@@ -869,6 +869,101 @@ Instructions here.
       expect(existsSync(join(agentHome, '.agents', 'skills', 'scope-skill', 'SKILL.md'))).toBe(
         true
       );
+    });
+  });
+
+  describe('subagent config.agents enforcement', () => {
+    let sourceDir: string;
+    let projectDir: string;
+
+    beforeEach(() => {
+      sourceDir = join(testDir, 'source');
+      projectDir = join(testDir, 'project');
+      mkdirSync(join(sourceDir, 'my-skill'), { recursive: true });
+      writeFileSync(
+        join(sourceDir, 'my-skill', 'SKILL.md'),
+        '---\nname: my-skill\ndescription: demo\n---\n'
+      );
+      mkdirSync(projectDir, { recursive: true });
+    });
+
+    it('fails --subagent when config.agents excludes Eve and writes nothing', () => {
+      writeFileSync(join(projectDir, 'skills.config.yaml'), 'agents:\n  exclude: [eve]\n');
+
+      const result = runCli(
+        ['add', sourceDir, '-a', 'universal', '--subagent', 'research', '-y', '--json'],
+        projectDir
+      );
+
+      expect(result.exitCode).toBe(1);
+      expect(JSON.parse(result.stdout)).toEqual([
+        { status: 'failed', error: 'Not allowed by config.agents: eve' },
+      ]);
+      expect(result.stderr).toContain('Not allowed by config.agents: eve');
+      expect(existsSync(join(projectDir, 'agent', 'subagents'))).toBe(false);
+      expect(existsSync(join(projectDir, 'skills-lock.json'))).toBe(false);
+    });
+
+    it('fails --subagent when config.agents.include does not contain Eve', () => {
+      writeFileSync(join(projectDir, 'skills.config.yaml'), 'agents:\n  include: [claude-code]\n');
+
+      const result = runCli(
+        ['add', sourceDir, '--agent', 'claude-code', '--subagent', 'research', '-y', '--json'],
+        projectDir
+      );
+
+      expect(result.exitCode).toBe(1);
+      expect(JSON.parse(result.stdout)).toEqual([
+        { status: 'failed', error: 'Not allowed by config.agents: eve' },
+      ]);
+      expect(existsSync(join(projectDir, 'agent', 'subagents'))).toBe(false);
+      expect(existsSync(join(projectDir, 'skills-lock.json'))).toBe(false);
+    });
+
+    it('keeps implying Eve for --subagent when config.agents allows it', () => {
+      writeFileSync(join(projectDir, 'skills.config.yaml'), 'agents:\n  exclude: [codex]\n');
+
+      const result = runCli(
+        ['add', sourceDir, '-a', 'universal', '--subagent', 'research', '--copy', '-y'],
+        projectDir
+      );
+
+      expect(result.exitCode).toBe(0);
+      expect(
+        existsSync(
+          join(projectDir, 'agent', 'subagents', 'research', 'skills', 'my-skill', 'SKILL.md')
+        )
+      ).toBe(true);
+      const lock = JSON.parse(readFileSync(join(projectDir, 'skills-lock.json'), 'utf8'));
+      expect(lock.skills['my-skill'].subagents).toEqual(['research']);
+    });
+
+    it('keeps rejecting an explicit --agent eve when config.agents excludes Eve', () => {
+      writeFileSync(join(projectDir, 'skills.config.yaml'), 'agents:\n  exclude: [eve]\n');
+
+      const result = runCli(['add', sourceDir, '--agent', 'eve', '-y', '--json'], projectDir);
+
+      expect(result.exitCode).toBe(1);
+      expect(JSON.parse(result.stdout)).toEqual([
+        { status: 'failed', error: 'Not allowed by config.agents: eve' },
+      ]);
+      expect(existsSync(join(projectDir, 'agent', 'skills'))).toBe(false);
+      expect(existsSync(join(projectDir, 'skills-lock.json'))).toBe(false);
+    });
+
+    it('never adds a blocked implied subagent agent in finalizeTargetAgents', async () => {
+      const result = await finalizeTargetAgents(
+        { agents: ['universal'], explicit: true, scope: false },
+        {
+          yes: true,
+          subagent: ['research'],
+          explicitlySelected: new Set(['universal']),
+          agentsConfig: { exclude: ['eve'] },
+        }
+      );
+
+      expect(result.targetAgents).toEqual(['universal']);
+      expect(result.installTargets).toEqual([{ agent: 'universal' }]);
     });
   });
 

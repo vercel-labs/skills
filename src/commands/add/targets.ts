@@ -224,6 +224,17 @@ export function validateRequestedAgents(
     : null;
 }
 
+export function validateSubagentAgents(
+  subagent: string[] | undefined,
+  agentsConfig?: AgentsConfig
+): Diagnostic | null {
+  if (!subagent?.length || !agentsConfig) return null;
+  const disallowed = getSubagentAgents().filter((agent) => !isAgentAllowed(agent, agentsConfig));
+  return disallowed.length > 0
+    ? diagnostics.SKILLS_AGENT_NOT_ALLOWED({ agents: disallowed })
+    : null;
+}
+
 async function selectSubagentTargets(
   agent: AgentType,
   {
@@ -268,6 +279,7 @@ export async function finalizeTargetAgents(
     yes?: boolean;
     subagent?: string[];
     explicitlySelected: ReadonlySet<AgentType>;
+    agentsConfig?: AgentsConfig;
     onCancel?: CancelHandler;
   }
 ): Promise<{
@@ -275,12 +287,15 @@ export async function finalizeTargetAgents(
   installTargets: InstallTarget[];
   installGlobally: boolean;
 }> {
-  const subagentAgents = getSubagentAgents();
+  const isAllowed = (agent: AgentType) =>
+    !options.agentsConfig || isAgentAllowed(agent, options.agentsConfig);
+  const chosenAgents = chosen.agents.filter(isAllowed);
+  const subagentAgents = getSubagentAgents().filter(isAllowed);
   const missingSubagentAgents = options.subagent?.length
-    ? subagentAgents.filter((agent) => !chosen.agents.includes(agent))
+    ? subagentAgents.filter((agent) => !chosenAgents.includes(agent))
     : [];
   const agentsWithSubagent =
-    missingSubagentAgents.length > 0 ? [...chosen.agents, ...missingSubagentAgents] : chosen.agents;
+    missingSubagentAgents.length > 0 ? [...chosenAgents, ...missingSubagentAgents] : chosenAgents;
   let { scope } = chosen;
   if (scope === undefined && !options.yes && agentsWithSubagent.some(hasGlobalSkillsDir)) {
     scope = await promptForInstallScope(options.onCancel);
