@@ -59,6 +59,31 @@ describe('skill discovery', () => {
     expect(findSkillMdPaths(makeTree(paths), root)).toEqual(paths.slice(0, 2));
   });
 
+  it('finds mixed-case containers alongside direct skills without changing repository paths', async () => {
+    const paths = ['alpha/SKILL.md', 'Skills/beta/SKILL.md', '.Claude/Skills/gamma/Skill.md'];
+    writeSkill(join(testDir, 'alpha'), 'alpha');
+    writeSkill(join(testDir, 'Skills', 'beta'), 'beta');
+    writeSkill(join(testDir, '.Claude', 'Skills', 'gamma'), 'gamma', 'Skill.md');
+
+    const skills = await discoverSkills(testDir);
+    expect(skills.map((skill) => skill.name).sort()).toEqual(['alpha', 'beta', 'gamma']);
+    const tree = makeTree(paths);
+    for (const path of ['Skills', '.Claude', '.Claude/Skills']) {
+      tree.tree.push({ path, type: 'tree', sha: path });
+    }
+    expect(findSkillMdPaths(tree)).toEqual(paths);
+  });
+
+  it('prefers an exact container under the selected subpath over its case variants', () => {
+    const tree = makeTree([
+      'pkg/Skills',
+      'pkg/Skills/other/SKILL.md',
+      'pkg/skills',
+      'pkg/skills/chosen/SKILL.md',
+    ]);
+    expect(findSkillMdPaths(tree, 'pkg')).toEqual(['pkg/skills/chosen/SKILL.md']);
+  });
+
   it('walks catalog subpaths and skills.sh.json extra containers consistently', async () => {
     // Tree catalog layouts
     const tree = makeTree([
