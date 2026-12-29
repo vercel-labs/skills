@@ -5,6 +5,7 @@ import * as tar from 'tar';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { diagnostics } from '../src/diagnostics.ts';
 import { discoverSkills } from '../src/skills/discovery.ts';
+import { readZipArchive } from '../src/sources/archive.ts';
 import { downloadSource, type DownloadSourceOptions } from '../src/sources/download.ts';
 import { createZip } from './fixtures/zip.ts';
 
@@ -177,6 +178,23 @@ description: A skill served from a zip archive
     }
 
     rmSync(downloaded.tempDir, { recursive: true, force: true });
+  });
+
+  it('reads unflagged zip names as UTF-8 only when a Unix tool wrote valid UTF-8', () => {
+    const contents = 'x';
+    const archive = createZip([
+      { path: 'demo/références/日本語.md', contents },
+      { path: Buffer.from('demo/latin-\x81.md', 'latin1'), contents },
+      { path: 'demo/é.md', contents, hostSystem: 0 },
+    ]);
+
+    const { files } = readZipArchive(archive, { maxExtractedBytes: 1024, maxEntries: 10 });
+
+    expect([...files.keys()]).toEqual([
+      'demo/références/日本語.md',
+      'demo/latin-ü.md',
+      'demo/├⌐.md',
+    ]);
   });
 
   it('reports archive file count limit errors instead of treating the archive as unsupported', async () => {

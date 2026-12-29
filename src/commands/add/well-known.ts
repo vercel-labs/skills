@@ -80,6 +80,8 @@ async function installPackPointerSkills(
     targets: targets.InstallTarget[];
     global: boolean;
     mode: InstallMode;
+    writeLockfile: boolean;
+    lockedInstallMode: { installMode?: 'copy' };
     createMissingAgentRoot: (agent: AgentType) => boolean;
     metadata?: string;
   }
@@ -174,10 +176,20 @@ async function installPackPointerSkills(
         metadata,
       });
 
-      const lockUpdate = global
-        ? pipeline.recordGlobalLock(source, installedSkills, { onWriteFailure: () => {} })
-        : pipeline.recordProjectLock(source, outcome.installed);
-      await lockUpdate.catch(() => {});
+      if (options.writeLockfile) {
+        const lockUpdate = global
+          ? pipeline.recordGlobalLock(source, installedSkills, {
+              ...options.lockedInstallMode,
+              onWriteFailure: () => {},
+            })
+          : pipeline.recordProjectLock(
+              source,
+              outcome.installed,
+              undefined,
+              options.lockedInstallMode
+            );
+        await lockUpdate.catch(() => {});
+      }
     } finally {
       await pipeline.releaseSource(source);
     }
@@ -213,9 +225,10 @@ export async function handleWellKnownSkills(
 
   spinner.start('Discovering skills from well-known endpoint...');
   let discoveredSkills: DiscoveredWellKnownSkill[] = [];
-  const includeInternal = pipeline.includesNamedInternalSkills(options.skill);
   try {
-    discoveredSkills = await wellKnownProvider.discoverSkills(url, { includeInternal });
+    discoveredSkills = await wellKnownProvider.discoverSkills(url, {
+      includeInternal: options.includeInternal,
+    });
   } catch (error) {
     const knownError = DISCOVERY_ERRORS.find(([diagnostic]) => diagnostic.is(error));
     if (knownError) failAndExit(error, knownError[1]);
@@ -404,6 +417,8 @@ export async function handleWellKnownSkills(
       targets: installTargets,
       global: installGlobally,
       mode: installMode,
+      writeLockfile,
+      lockedInstallMode,
       createMissingAgentRoot,
       metadata: options.metadata,
     });
