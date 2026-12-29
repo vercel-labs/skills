@@ -1285,6 +1285,81 @@ describe('Update Cleanup Unit Tests', () => {
     });
   });
 
+  describe('deletion filtering by selected skills', () => {
+    it('only prompts for and removes selected deleted skills', async () => {
+      const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+      vi.mocked(p.confirm).mockResolvedValue(true);
+
+      await promptDeletions(
+        'owner/repo',
+        ['alpha', 'beta'],
+        false,
+        { skills: ['alpha'] },
+        {
+          alpha: { skillPath: 'skills/alpha/SKILL.md' },
+          beta: { skillPath: 'skills/beta/SKILL.md' },
+        },
+        '/tmp/repo'
+      );
+
+      const output = stripAnsi(logSpy.mock.calls.flat().join('\n'));
+      logSpy.mockRestore();
+      expect(remove.removeCommand).toHaveBeenCalledTimes(1);
+      expect(remove.removeCommand).toHaveBeenCalledWith(
+        ['alpha'],
+        expect.objectContaining({ yes: true, global: false })
+      );
+      expect(output).toContain('alpha');
+      expect(output).not.toContain('beta');
+    });
+
+    it('filters resolution deletions and reports to selected skill names', async () => {
+      const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+      const reportResult = vi.fn();
+
+      const resolution = await checkAndPromptForDeletions(
+        'owner/repo',
+        ['alpha', 'beta', 'gamma', 'delta'],
+        {
+          alpha: { skillPath: 'skills/alpha/SKILL.md' },
+          beta: { skillPath: 'skills/beta/SKILL.md' },
+          gamma: { skillPath: 'skills/gamma/SKILL.md' },
+          delta: { skillPath: 'skills/delta/SKILL.md' },
+        },
+        false,
+        { skills: ['alpha', 'beta'], yes: true, reportResult },
+        [
+          { name: 'alpha', skillPath: 'skills/alpha/SKILL.md' },
+          { name: 'delta', skillPath: 'skills/delta-a/SKILL.md' },
+          { name: 'delta', skillPath: 'skills/delta-b/SKILL.md' },
+        ]
+      );
+
+      const output = stripAnsi(logSpy.mock.calls.flat().join('\n'));
+      logSpy.mockRestore();
+      expect(resolution.deletedSkills).toEqual(['beta']);
+      expect(resolution.ambiguousSkills).toEqual([]);
+      expect(resolution.resolvedPaths.get('alpha')).toBe('skills/alpha/SKILL.md');
+      expect(reportResult).toHaveBeenCalledTimes(1);
+      expect(reportResult).toHaveBeenCalledWith('beta', 'skipped', 'Deleted upstream');
+      expect(output).toContain('beta');
+      expect(output).not.toContain('gamma');
+      expect(output).not.toContain('delta');
+    });
+
+    it('filters deleted skills by selected names without a lock map (well-known flow)', async () => {
+      const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+      await promptDeletions('https://skills.example.com/pack', ['alpha', 'beta'], false, {
+        skills: ['ALPHA'],
+        yes: true,
+      });
+      const output = stripAnsi(logSpy.mock.calls.flat().join('\n'));
+      logSpy.mockRestore();
+      expect(output).toContain('alpha');
+      expect(output).not.toContain('beta');
+    });
+  });
+
   describe('tips for --prune and --discover', () => {
     it('prints a --prune tip when interactive deletion is declined for project skills', async () => {
       const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});

@@ -892,6 +892,19 @@ function printPruneTip(): void {
   );
 }
 
+function matchesDeletionFilter(
+  name: string,
+  options: UpdateCheckOptions,
+  lockSkills?: Record<string, PruneLockEntry>
+): boolean {
+  if (options.skills?.length && !matchesSkillFilter(name, options.skills)) return false;
+  if (options.source !== undefined && lockSkills) {
+    const entry = lockSkills[name];
+    return Boolean(entry && matchesUpdateSource(entry, options.source));
+  }
+  return true;
+}
+
 export async function promptDeletions(
   source: string,
   deletedSkills: string[],
@@ -900,18 +913,7 @@ export async function promptDeletions(
   lockSkills?: Record<string, PruneLockEntry>,
   currentCheckout?: string
 ): Promise<void> {
-  if (options.source !== undefined && lockSkills) {
-    deletedSkills = deletedSkills.filter((name) => {
-      const entry = lockSkills[name];
-      return (
-        entry &&
-        matchesUpdateSource(entry, options.source) &&
-        matchesSkillFilter(name, options.skills)
-      );
-    });
-  } else if (options.prune && options.skills?.length) {
-    deletedSkills = deletedSkills.filter((name) => matchesSkillFilter(name, options.skills));
-  }
+  deletedSkills = deletedSkills.filter((name) => matchesDeletionFilter(name, options, lockSkills));
   if (deletedSkills.length === 0) return;
   for (const name of deletedSkills) options.reportResult?.(name, 'skipped', 'Deleted upstream');
 
@@ -972,7 +974,16 @@ export async function checkAndPromptForDeletions(
   discovered: DiscoveredSkillLocation[],
   currentCheckout?: string
 ): Promise<SkillLocationResolution> {
-  const resolution = resolveSkillLocations(allLockedForSource, lockSkills, discovered);
+  const fullResolution = resolveSkillLocations(allLockedForSource, lockSkills, discovered);
+  const resolution: SkillLocationResolution = {
+    ...fullResolution,
+    deletedSkills: fullResolution.deletedSkills.filter((name) =>
+      matchesDeletionFilter(name, options, lockSkills)
+    ),
+    ambiguousSkills: fullResolution.ambiguousSkills.filter((name) =>
+      matchesDeletionFilter(name, options, lockSkills)
+    ),
+  };
 
   if (resolution.ambiguousSkills.length > 0) {
     console.log();

@@ -228,6 +228,94 @@ describe('project update reads locked skill paths', () => {
     expect(lock().skills.alpha).toBeDefined();
   });
 
+  it('does not report an unselected sibling from the same source when updating one name', () => {
+    mkdirSync(join(repo, 'skills', 'beta'), { recursive: true });
+    writeFileSync(
+      join(repo, 'skills', 'beta', 'SKILL.md'),
+      '---\nname: beta\ndescription: beta\n---\n'
+    );
+    commitRepo('add beta');
+    const installed = runCli(
+      ['add', repoUrl, '--skill', 'alpha', 'beta', '-a', 'claude-code', '-y'],
+      project
+    );
+    expect(installed.exitCode).toBe(0);
+    writeFileSync(
+      join(repo, 'skills', 'alpha', 'SKILL.md'),
+      '---\nname: alpha\ndescription: alpha\n---\n# alpha v2\n'
+    );
+    rmSync(join(repo, 'skills', 'beta'), { recursive: true });
+    commitRepo('update alpha and remove beta');
+
+    const result = runCli(['update', 'alpha', '-p', '-y'], project);
+    const output = result.stdout + result.stderr;
+
+    expect(result.exitCode, output).toBe(0);
+    expect(output).not.toContain('beta');
+    expect(output).not.toContain('appear to have been deleted upstream');
+    expect(lock().skills.beta).toBeDefined();
+    expect(lock().skills.alpha).toBeDefined();
+    expect(existsSync(join(project, '.claude', 'skills', 'beta', 'SKILL.md'))).toBe(true);
+    expect(
+      readFileSync(join(project, '.claude', 'skills', 'alpha', 'SKILL.md'), 'utf-8')
+    ).toContain('# alpha v2');
+  });
+
+  it('does not report an unselected sibling as deleted in check output or JSON', () => {
+    mkdirSync(join(repo, 'skills', 'beta'), { recursive: true });
+    writeFileSync(
+      join(repo, 'skills', 'beta', 'SKILL.md'),
+      '---\nname: beta\ndescription: beta\n---\n'
+    );
+    commitRepo('add beta');
+    expect(
+      runCli(['add', repoUrl, '--skill', 'alpha', 'beta', '-a', 'claude-code', '-y'], project)
+        .exitCode
+    ).toBe(0);
+    rmSync(join(repo, 'skills', 'beta'), { recursive: true });
+    commitRepo('remove beta');
+    const lockPath = join(project, 'skills-lock.json');
+    const before = readFileSync(lockPath);
+
+    const jsonResult = runCli(['check', 'alpha', '-p', '--json'], project);
+    expect(jsonResult.exitCode, jsonResult.stderr).toBe(0);
+    const entries = JSON.parse(jsonResult.stdout) as Array<Record<string, unknown>>;
+    expect(entries.some((entry) => entry.name === 'beta')).toBe(false);
+    expect(entries.some((entry) => entry.reason === 'Deleted upstream')).toBe(false);
+
+    const textResult = runCli(['check', 'alpha', '-p'], project);
+    const output = textResult.stdout + textResult.stderr;
+    expect(textResult.exitCode, output).toBe(0);
+    expect(output).not.toContain('beta');
+    expect(output).not.toContain('appear to have been deleted upstream');
+
+    expect(readFileSync(lockPath)).toEqual(before);
+    expect(existsSync(join(project, '.claude', 'skills', 'beta', 'SKILL.md'))).toBe(true);
+  });
+
+  it('still prunes all deleted skills from the same source when no name is selected', () => {
+    mkdirSync(join(repo, 'skills', 'beta'), { recursive: true });
+    writeFileSync(
+      join(repo, 'skills', 'beta', 'SKILL.md'),
+      '---\nname: beta\ndescription: beta\n---\n'
+    );
+    commitRepo('add beta');
+    expect(
+      runCli(['add', repoUrl, '--skill', 'alpha', 'beta', '-a', 'claude-code', '-y'], project)
+        .exitCode
+    ).toBe(0);
+    rmSync(join(repo, 'skills'), { recursive: true });
+    commitRepo('remove alpha and beta');
+
+    const result = runCli(['update', '-p', '-y', '--prune'], project);
+
+    expect(result.exitCode, result.stdout + result.stderr).toBe(0);
+    expect(lock().skills.alpha).toBeUndefined();
+    expect(lock().skills.beta).toBeUndefined();
+    expect(existsSync(join(project, '.claude', 'skills', 'alpha'))).toBe(false);
+    expect(existsSync(join(project, '.claude', 'skills', 'beta'))).toBe(false);
+  });
+
   it('does not prune other skills from the same source when updating one name', () => {
     mkdirSync(join(repo, 'skills', 'beta'), { recursive: true });
     writeFileSync(

@@ -547,6 +547,58 @@ export const commandOutputScenes: readonly PreviewScene[] = [
       }),
   },
   {
+    id: 'commands/update-selected-skill-deletions',
+    group: 'commands',
+    title: 'skills update alpha -p (Deleted sibling filtered by name)',
+    description:
+      'Updating one selected skill does not warn about or prune an unselected sibling deleted upstream.',
+    columns: 100,
+    render: () =>
+      withIsolatedWorkspace(async ({ rootDir, homeDir, projectDir }) => {
+        const repo = join(rootDir, 'catalog');
+        const url = pathToFileURL(repo).href;
+        const git = createCatalog(repo);
+        createSkill(join(repo, 'skills', 'beta'), 'beta', 'Sibling skill');
+        git('add', '.');
+        git('commit', '-qm', 'beta');
+        const added = spawnSync(
+          process.execPath,
+          [
+            join(import.meta.dirname, '../../src/cli.ts'),
+            'add',
+            url,
+            '--skill',
+            'alpha',
+            'beta',
+            '-a',
+            'claude-code',
+            '-y',
+          ],
+          { cwd: projectDir, encoding: 'utf-8', env: { ...process.env, DISABLE_TELEMETRY: '1' } }
+        );
+        if (added.status !== 0) throw new Error(added.stderr || added.stdout);
+        writeFileSync(
+          join(repo, 'skills', 'alpha', 'SKILL.md'),
+          '---\nname: alpha\ndescription: Updated skill\n---\n\n# alpha\n'
+        );
+        rmSync(join(repo, 'skills', 'beta'), { recursive: true });
+        git('add', '-A');
+        git('commit', '-qm', 'update alpha and remove beta');
+        const raw = await captureConsole(
+          async () => {
+            await updateProjectSkills({ skills: ['alpha'], yes: true });
+          },
+          { columns: 100 }
+        );
+        return normalizeOutput(raw, [
+          [url, 'file:///demo/catalog'],
+          [projectDir, '~/project'],
+          [homeDir, '~'],
+          [rootDir, '~/workspace'],
+        ]);
+      }),
+  },
+  {
     id: 'commands/update-project-local-path',
     group: 'commands',
     title: 'skills update (Project skill from a local path)',
