@@ -143,7 +143,7 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\node_
         join(testDir, 'claude.cmd'),
         String.raw`@"%~dp0\node_modules\agent\claude.exe"   %*`
       );
-      vi.stubEnv('PATH', testDir);
+      vi.stubEnv('PATH', `"${testDir}"`);
       vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
 
       await expect(launchAgentInteractively('codex', prompt)).resolves.toBe(0);

@@ -1,5 +1,5 @@
 import { spawn } from 'child_process';
-import { existsSync, readFileSync } from 'fs';
+import { existsSync, readFileSync, statSync } from 'fs';
 import { mkdir, mkdtemp, readdir, readFile, writeFile } from 'fs/promises';
 import { delimiter, dirname, join, normalize, relative, resolve, sep } from 'path';
 import { tmpdir } from 'os';
@@ -103,19 +103,35 @@ const defaultSpawn: AgentSpawn = (command, args) =>
 function resolveCommandShim(command: string): [file: string, ...args: string[]] {
   if (process.platform !== 'win32') return [command];
 
-  const dirs = (process.env.PATH ?? '').split(delimiter).filter(Boolean);
+  const dirs = (process.env.PATH ?? '')
+    .split(delimiter)
+    .map((dir) => dir.replace(/^"|"$/g, ''))
+    .filter(Boolean);
   const findOnPath = (file: string) =>
-    dirs.map((dir) => join(dir, file)).find((path) => existsSync(path));
+    dirs
+      .map((dir) => join(dir, file))
+      .find((filePath) => {
+        try {
+          return statSync(filePath).isFile();
+        } catch {
+          return false;
+        }
+      });
 
   // spawn finds an .exe on its own.
   const shim = findOnPath(`${command}.exe`) ? undefined : findOnPath(`${command}.cmd`);
   if (!shim) return [command];
 
-  const script = readFileSync(shim, 'utf-8');
+  let script: string;
+  try {
+    script = readFileSync(shim, 'utf-8');
+  } catch {
+    return [command];
+  }
   const target = /"%(?:~dp0|dp0%)\\([^"]+)"\s+%\*/.exec(script)?.[1];
   if (!target) return [command];
 
-  const program = join(dirname(shim), ...target.split('\\'));
+  const program = join(dirname(shim), ...target.split(/[\\/]/));
   if (/\.exe$/i.test(program)) return [program];
   // Shims for Node.js scripts look for a node.exe next to them first.
   return script.includes('\\node.exe"') ? [process.execPath, program] : [command];
