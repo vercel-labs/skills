@@ -538,9 +538,14 @@ async function handleEdit(options: { local?: true; global?: true; cwd: string })
     (process.platform === 'win32' ? 'notepad' : 'vi');
 
   // Run through the shell like git does, so quoted editor paths and Windows `.cmd` launchers work.
+  // Pass targetPath out-of-band (argv on POSIX, env var on Windows) so shell metacharacters or %VAR% in paths are never expanded.
   const result =
     process.platform === 'win32'
-      ? spawnSync(`${editor} "${targetPath}"`, { stdio: 'inherit', shell: true })
+      ? spawnSync(`${editor} "%SKILLS_CONFIG_EDIT_PATH%"`, {
+          stdio: 'inherit',
+          shell: true,
+          env: { ...process.env, SKILLS_CONFIG_EDIT_PATH: targetPath },
+        })
       : spawnSync('sh', ['-c', `${editor} "$@"`, editor, targetPath], { stdio: 'inherit' });
   if (result.error) {
     throw result.error;
