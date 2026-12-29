@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "redirects": [],
+  "hidden": [
+    {
+      "skill": "supergoodsystems/supergood-plugins/request-access",
+      "reason": "Supergood retired the standalone signup skill. The signup guide now covers the same steps.",
+      "evidence": [
+        "https://github.com/supergoodsystems/supergood-plugins/pull/2",
+        "https://github.com/supergoodsystems/supergood-plugins/commit/62d049d795999c7ead6b768e9bad89a704c29b36"
+      ],
+      "verifiedAt": "2026-12-19"
+    }
+  ]
+}
