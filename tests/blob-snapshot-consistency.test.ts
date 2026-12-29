@@ -185,6 +185,26 @@ describe('GitHub snapshot downloads with exclusions', () => {
     });
   }
 
+  it('installs only the root skill when a snapshot also offers nested skills', async () => {
+    const nested = SKILL_MD.replace('name: snapshot-test', 'name: nested');
+    const tree = [blob('SKILL.md', SKILL_MD), blob('skills/nested/SKILL.md', nested)];
+    vi.stubGlobal('fetch', async (input: string | URL | Request) => {
+      const url = new URL(String(input));
+      const contents = url.pathname.includes('/nested') ? nested : SKILL_MD;
+      if (url.hostname === 'api.github.com') return jsonResponse({ sha: 'a'.repeat(40), tree });
+      if (url.hostname === 'raw.githubusercontent.com') return new Response(contents);
+      if (url.hostname === 'skills.sh' && url.pathname.startsWith('/api/download/')) {
+        return jsonResponse({ files: [{ path: 'SKILL.md', contents }], hash: 'snapshot' });
+      }
+      throw new Error('Unexpected HTTP request: ' + url);
+    });
+
+    await add(SOURCE, {});
+    const skills = join(project, '.agents', 'skills');
+    expect(await readFile(join(skills, 'snapshot-test', 'SKILL.md'), 'utf8')).toBe(SKILL_MD);
+    expect(existsSync(join(skills, 'nested'))).toBe(false);
+  });
+
   it.each([
     { source: SOURCE + '@alpha', skill: undefined, exclude: 'beta', installed: ['alpha'] },
     { source: SOURCE, skill: ['alpha'], exclude: 'beta', installed: ['alpha'] },
