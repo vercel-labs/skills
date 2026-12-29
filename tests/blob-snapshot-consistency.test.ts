@@ -253,6 +253,26 @@ describe('GitHub snapshot downloads with exclusions', () => {
     expect(existsSync(join(project, 'skills-lock.json'))).toBe(false);
   });
 
+  it('defers to clone discovery when the source lock may own an agent skill', async () => {
+    const { tryBlobInstall } = await import('../src/sources/blob.ts');
+    const lock = JSON.stringify({
+      version: 2,
+      skills: {
+        'snapshot-test': { source: 'other/repo', sourceType: 'github', computedHash: 'x' },
+      },
+    });
+    const files = [{ path: 'SKILL.md', contents: SKILL_MD }];
+    const agent = blob('.agents/skills/snapshot-test/SKILL.md', SKILL_MD);
+    const sourceLock = blob('skills-lock.json', lock);
+    mockSnapshot([agent, sourceLock], files);
+    expect(await tryBlobInstall(SOURCE)).toBeNull();
+
+    mockSnapshot([agent], files);
+    expect((await tryBlobInstall(SOURCE))?.skills[0]?.repoPath).toBe(agent.path);
+    mockSnapshot([blob(PREFIX + 'SKILL.md', SKILL_MD), sourceLock], files);
+    expect((await tryBlobInstall(SOURCE))?.skills[0]?.repoPath).toBe(PREFIX + 'SKILL.md');
+  });
+
   it('clones when the selected snapshot is unavailable', async () => {
     const downloads = mockCollection({ unavailableSnapshot: 'alpha' });
     const { cloneRepo } = await import('../src/sources/git.ts');

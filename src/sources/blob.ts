@@ -13,7 +13,12 @@ import { httpConcurrency, mapConcurrent } from '../utils/concurrency.ts';
 import { DEFAULT_SKILL_CONTAINER_DEPTH } from '../utils/constants.ts';
 import { hashSkillFiles, isExcludedPath } from '../skills/hash.ts';
 import { SKILLS_SH_CONFIG_FILE, parseSkillsShPaths } from './skills-sh.ts';
-import { CONTAINER_SKIP_DIRS, FALLBACK_SKIP_DIRS, isInternalSkill } from '../skills/discovery.ts';
+import {
+  CONTAINER_SKIP_DIRS,
+  FALLBACK_SKIP_DIRS,
+  isAgentProjectSkillPath,
+  isInternalSkill,
+} from '../skills/discovery.ts';
 
 export interface SkillSnapshotFile {
   path: string;
@@ -799,6 +804,14 @@ export async function tryBlobInstall(
       return segments.length >= 2 && toSkillSlug(segments[segments.length - 2]!) === filterSlug;
     });
     if (matchedByFolder.length > 0) skillMdPaths = matchedByFolder;
+  }
+
+  // Clone discovery checks the source lock by skill and folder name, keeping authored siblings.
+  if (
+    tree.tree.some((entry) => entry.type === 'blob' && entry.path === 'skills-lock.json') &&
+    skillMdPaths.some(isAgentProjectSkillPath)
+  ) {
+    return null;
   }
 
   // Fetch SKILL.md unauthenticated from raw.githubusercontent.com before contacting skills.sh
