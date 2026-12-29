@@ -17,7 +17,12 @@ import { agents } from '../../agents/definitions.ts';
 import { isInternalSkill, matchSkillExclusions } from '../../skills/discovery.ts';
 import { runCli, stripAnsi } from '../../utils/test-utils.ts';
 import { parseAddOptions } from './add.ts';
-import { buildSummaryPathLines, formatProjectExclusivePromptMessage } from './output.ts';
+import {
+  buildSummaryPathLines,
+  formatProjectExclusivePromptMessage,
+  reportInstallResults,
+} from './output.ts';
+import { p } from '../../ui/prompts.ts';
 import { getLockSource, getProjectLockSourceUrl } from './pipeline.ts';
 import { type InstallTarget } from './targets.ts';
 
@@ -1677,5 +1682,62 @@ describe('runAdd missing-ref hints', () => {
         '%2Flogin'
       );
     }
+  });
+});
+
+describe('reportInstallResults projectInstallNote', () => {
+  const originalExitCode = process.exitCode;
+
+  afterEach(() => {
+    process.exitCode = originalExitCode;
+    vi.restoreAllMocks();
+  });
+
+  it('prints agent projectInstallNote once for successful project installs and omits it for global, skipped, failed, or other agents', () => {
+    const infoSpy = vi.spyOn(p.log, 'info').mockImplementation(() => {});
+    vi.spyOn(p.log, 'success').mockImplementation(() => {});
+    vi.spyOn(p.log, 'error').mockImplementation(() => {});
+    const projectDir = '/tmp/project';
+    const note = agents.pi.projectInstallNote;
+    expect(note).toBeTruthy();
+
+    const makeRow = (skill: string, agent: string, overrides = {}) => ({
+      skill,
+      agent,
+      success: true,
+      path: `${projectDir}/.agents/skills/${skill}`,
+      canonicalPath: `${projectDir}/.agents/skills/${skill}`,
+      mode: 'copy' as const,
+      ...overrides,
+    });
+
+    // Two skills for Pi at project scope -> note printed exactly once
+    reportInstallResults(
+      [makeRow('alpha', 'Pi'), makeRow('beta', 'Pi')],
+      ['pi', 'pi'],
+      false,
+      projectDir
+    );
+    expect(infoSpy).toHaveBeenCalledTimes(1);
+    expect(stripAnsi(String(infoSpy.mock.calls[0]?.[0]))).toBe(note);
+
+    // Global install -> omitted
+    infoSpy.mockClear();
+    reportInstallResults([makeRow('alpha', 'Pi')], ['pi'], true, projectDir);
+    expect(infoSpy).not.toHaveBeenCalled();
+
+    // Skipped, failed, or different agent -> omitted
+    infoSpy.mockClear();
+    reportInstallResults(
+      [
+        makeRow('alpha', 'Pi', { skipped: true, skipReason: 'missing-agent-project-directory' }),
+        makeRow('beta', 'Pi', { success: false, error: 'EACCES' }),
+        makeRow('gamma', 'Codex'),
+      ],
+      ['pi', 'codex'],
+      false,
+      projectDir
+    );
+    expect(infoSpy).not.toHaveBeenCalled();
   });
 });

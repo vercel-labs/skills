@@ -1,0 +1,8 @@
+[90m│[0m
+[32m◆[0m  [32mInstalled 1 skill[0m
+[90m│[0m    [32m✓[0m find-skills [2m(copied)[0m
+[90m│[0m      [2m→[0m ./.agents/skills/find-skills
+[90m│[0m
+[34m●[0m  [2mPi loads project skills only in trusted projects. Run /trust in Pi, or start it with --approve.[0m
+[90m│[0m
+[90m└[0m  [32mDone![0m[2m Review skills before use; they run with full agent permissions.[0m
