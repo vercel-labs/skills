@@ -487,23 +487,19 @@ export const commandOutputScenes: readonly PreviewScene[] = [
     description: 'A project skill installed from a folder is listed with its reinstall command.',
     columns: 100,
     render: () =>
-      withIsolatedWorkspace(async ({ homeDir, projectDir }) => {
+      withIsolatedWorkspace(async ({ projectDir }) => {
         writeFileSync(
           join(projectDir, 'skills-lock.json'),
           JSON.stringify({
             version: 2,
             skills: {
-              review: { source: './team-skills', sourceType: 'local', computedHash: 'abc' },
+              review: { source: '/work/team-skills', sourceType: 'local', computedHash: 'abc' },
             },
           })
         );
-        const raw = await captureConsole(async () => {
+        return captureConsole(async () => {
           await updateProjectSkills();
         });
-        return normalizeOutput(raw, [
-          [projectDir, '~/project'],
-          [homeDir, '~'],
-        ]);
       }),
   },
   {

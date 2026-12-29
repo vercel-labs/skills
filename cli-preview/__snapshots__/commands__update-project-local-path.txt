@@ -2,4 +2,4 @@ No project skills can be updated in place.
 
 1 skill(s) cannot be checked automatically:
   • review (Local path)
-    To update: npx skills add ~/project/team-skills --skill review -y
+    To update: npx skills add /work/team-skills --skill review -y

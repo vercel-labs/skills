@@ -7,6 +7,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -29,7 +30,7 @@ describe('project update reads locked skill paths', () => {
   let repoUrl: string;
 
   beforeEach(() => {
-    root = mkdtempSync(join(tmpdir(), 'skills-update-locked-paths-'));
+    root = realpathSync.native(mkdtempSync(join(tmpdir(), 'skills-update-locked-paths-')));
     repo = join(root, 'repo');
     project = join(root, 'project');
     mkdirSync(join(repo, 'skills', 'alpha'), { recursive: true });
@@ -400,7 +401,10 @@ describe('project update reads locked skill paths', () => {
     writeFileSync(skillMd, '---\nname: beta\ndescription: beta\n---\n# beta v1\n');
     expect(runCli(['add', source, '-a', 'claude-code', '-y'], project).exitCode).toBe(0);
     writeFileSync(skillMd, '---\nname: beta\ndescription: beta\n---\n# beta v2\n');
-    const hint = `To update: npx skills add ${shellQuote(source)} --skill beta -y`;
+    const quotedSource = shellQuote(source);
+    const hint = quotedSource
+      ? `To update: npx skills add ${quotedSource} --skill beta -y`
+      : 'To update: reinstall manually; the source or skill name cannot be safely represented as a command.';
 
     for (const args of [
       ['update', '-p', '-y'],
