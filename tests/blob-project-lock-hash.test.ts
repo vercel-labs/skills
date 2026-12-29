@@ -32,6 +32,8 @@ vi.mock('../src/sources/git.ts', async (importActual) => ({
 
 import { runAdd } from '../src/commands/add/add.ts';
 import { fetchSource, installFromSource } from '../src/commands/add/pipeline.ts';
+import { runInstallFromLock } from '../src/commands/install.ts';
+import { runSync } from '../src/commands/sync.ts';
 import { resetRepoTreeAuthState } from '../src/sources/blob.ts';
 import { cloneRepo } from '../src/sources/git.ts';
 import { parseSource } from '../src/sources/parser.ts';
@@ -76,6 +78,28 @@ describe('blob project lock hashes', () => {
     await rm(base, { recursive: true, force: true });
   });
 
+  it('restores a root blob install with a frozen sync', async () => {
+    await mkdir(repo);
+    await writeFile(join(repo, 'SKILL.md'), SKILL_MD);
+    await writeFile(join(repo, 'guide.md'), '# Guide\n');
+    const computedHash = await computeSkillFileHash(repo);
+    const example = {
+      source: 'vercel-labs/hash-fixture',
+      sourceType: 'github',
+      commit: 'a'.repeat(40),
+      skillPath: 'SKILL.md',
+      via: '.',
+      computedHash,
+      computedHashScope: 'skill-file',
+    };
+    await writeFile('skills-lock.json', JSON.stringify({ version: 2, skills: { example } }));
+    await writeFile('package.json', JSON.stringify({ skills: ['vercel-labs/hash-fixture'] }));
+
+    await runSync([], { yes: true, agent: ['codex'], frozenLockfile: true });
+
+    expect(await computeSkillFolderHash('.agents/skills/example')).toBe(computedHash);
+  });
+
   it.each([
     { label: 'add at SKILL.md', command: 'add', skillPath: 'SKILL.md' },
     {
@@ -95,7 +119,7 @@ describe('blob project lock hashes', () => {
       command: 'restore',
       skillPath: 'skills/example/SKILL.md',
     },
-  ])('keeps $label blob installs unchanged on update', async ({ command, skillPath, rename }) => {
+  ])('keeps $label blob installs unchanged', async ({ command, skillPath, rename }) => {
     const rootSkill = skillPath === 'SKILL.md';
     const installedName = rename ?? 'example';
     const supportingPath = rootSkill ? 'docs/guide.md' : 'skills/example/references/guide.md';
@@ -164,6 +188,14 @@ describe('blob project lock hashes', () => {
     }
     const installedSkillDir = join(process.cwd(), '.agents/skills', installedName);
     expect(entry.computedHash).toBe(await computeSkillFolderHash(installedSkillDir));
+
+    const lock = await readLocalLock();
+    for (const flag of ['--frozen-lockfile', '--no-frozen-lockfile']) {
+      await rm(installedSkillDir, { recursive: true });
+      await runInstallFromLock([flag, '--agent', 'codex']);
+      expect(await computeSkillFolderHash(installedSkillDir), flag).toBe(entry.computedHash);
+      expect(await readLocalLock(), flag).toEqual(lock);
+    }
 
     const upToDate = { successCount: 0, failCount: 0, foundCount: 1 };
     expect(await updateProjectSkills({ yes: true, bypassAudit: true })).toEqual(upToDate);

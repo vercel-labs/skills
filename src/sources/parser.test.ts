@@ -4,6 +4,7 @@ import {
   fetchGitHubRepoInfo,
   isRepoPrivate,
   lookupGitHubRepo,
+  parseAddSource,
   parseSource,
   withGitHubRepoInfoCache,
 } from './parser.js';
@@ -111,6 +112,14 @@ describe('source-parser', () => {
   });
 
   describe('Bare Domain Well-Known Discovery', () => {
+    it('selects a skill from a bare domain just like its HTTPS URL', () => {
+      expect(parseAddSource('skills.example.com:8443#@code%20review')).toEqual({
+        type: 'well-known',
+        url: 'https://skills.example.com:8443',
+        skillFilter: 'code review',
+      });
+    });
+
     it.each([
       'openagreements.org',
       'skills.example.com',

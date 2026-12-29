@@ -1,0 +1,4 @@
+│
+■  [SKILLS_SKILL_CONTAINS_SYMLINKS] Skills contain symlinks:
+│    - notes: alias.md
+│  ╰▶ fix: Remove the symlinks from the source, or install with symlinks: 'follow'.

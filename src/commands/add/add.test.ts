@@ -1,7 +1,17 @@
 import { execFileSync } from 'child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'fs';
 import { tmpdir } from 'os';
 import { join, resolve } from 'path';
+import { pathToFileURL } from 'url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { agents } from '../../agents/definitions.ts';
 import { isInternalSkill, matchSkillExclusions } from '../../skills/discovery.ts';
@@ -75,6 +85,77 @@ describe('add command', () => {
     expect(existsSync(join(projectDir, '.agents/skills/code-review'))).toBe(false);
     expect(existsSync(join(projectDir, 'skills-lock.json'))).toBe(false);
   });
+
+  it('rejects duplicate names before writing only when config sets duplicates: error', () => {
+    const { sourceDir, projectDir } = createSkillFixture(['twin', 'twin', 'solo']);
+    const add = (...args: string[]) =>
+      runCli(['add', sourceDir, '-a', 'universal', '-y', ...args], projectDir);
+    writeFileSync(join(projectDir, 'skills.config.yaml'), 'duplicates: error\n');
+
+    for (const args of [[], ['--skill', 'twin'], ['--skill', 'twin', '--rename', 'other']]) {
+      const rejected = add(...args);
+      expect(rejected.exitCode).toBe(1);
+      expect(rejected.stdout).toContain('twin: skills/candidate-0, skills/candidate-1');
+      expect(readdirSync(projectDir)).toEqual(['skills.config.yaml']);
+    }
+
+    const listed = add('--list');
+    expect(listed.exitCode).toBe(0);
+    expect(listed.stdout).toContain('Found 2 skills');
+
+    expect(add('--skill', 'solo').exitCode).toBe(0);
+    expect(readdirSync(join(projectDir, '.agents/skills'))).toEqual(['solo']);
+
+    expect(add('--no-config').exitCode).toBe(0);
+    expect(existsSync(join(projectDir, '.agents/skills/twin/SKILL.md'))).toBe(true);
+  });
+
+  it('removes the temporary clone when config rejects the install', () => {
+    const { sourceDir, projectDir } = createSkillFixture(['twin', 'twin']);
+    const temp = join(testDir, 'temp');
+    mkdirSync(temp);
+    writeFileSync(join(projectDir, 'skills.config.yaml'), 'duplicates: error\n');
+    const git = (...args: string[]) => execFileSync('git', ['-C', sourceDir, ...args]);
+    git('init', '-q');
+    git('add', '-A');
+    git(
+      ...['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid'],
+      ...['-c', 'commit.gpgsign=false', 'commit', '-qm', 'fixture']
+    );
+
+    const result = runCli(
+      ['add', pathToFileURL(sourceDir).href, '-a', 'universal', '-y'],
+      projectDir,
+      { TMPDIR: temp, TEMP: temp, TMP: temp }
+    );
+
+    expect(result.exitCode).toBe(1);
+    expect(result.stdout).toContain('SKILLS_DUPLICATE_SKILL_NAME');
+    expect(readdirSync(temp).filter((name) => name.startsWith('skills-'))).toEqual([]);
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'rejects selected skills containing symlinks before writing when config sets symlinks: reject',
+    () => {
+      const { sourceDir, projectDir } = createSkillFixture(['linked', 'plain']);
+      const linkedDir = join(sourceDir, 'skills', 'candidate-0');
+      mkdirSync(join(linkedDir, 'docs'));
+      symlinkSync('../SKILL.md', join(linkedDir, 'docs', 'inside.md'));
+      symlinkSync(projectDir, join(linkedDir, 'out\nside'));
+      const add = (...args: string[]) =>
+        runCli(['add', sourceDir, '-a', 'universal', '-y', ...args], projectDir);
+      writeFileSync(join(projectDir, 'skills.config.yaml'), 'symlinks: reject\n');
+
+      const rejected = add();
+      expect(rejected.exitCode).toBe(1);
+      expect(rejected.stdout).toContain('linked: docs/inside.md');
+      expect(rejected.stdout).toContain('linked: out side');
+      expect(readdirSync(projectDir)).toEqual(['skills.config.yaml']);
+
+      expect(add('--skill', 'plain').exitCode).toBe(0);
+      expect(readdirSync(join(projectDir, '.agents/skills'))).toEqual(['plain']);
+    }
+  );
 
   it('keeps the installed skill when a later add targets the same folder', () => {
     const { sourceDir, projectDir } = createSkillFixture(['Code Review', 'code-review']);

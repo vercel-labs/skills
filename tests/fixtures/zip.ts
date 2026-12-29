@@ -7,6 +7,8 @@ export interface ZipFixtureEntry {
   encrypted?: boolean;
   unicodePath?: string;
   unixMode?: number;
+  /** High byte of "version made by": 0 is DOS, 3 (the default) is Unix. */
+  hostSystem?: number;
   zip64Entry?: boolean;
 }
 
@@ -59,7 +61,7 @@ export function createZip(entries: ZipFixtureEntry[]): Buffer {
 
     const centralHeader = Buffer.alloc(46);
     centralHeader.writeUInt32LE(0x02014b50, 0);
-    centralHeader.writeUInt16LE((3 << 8) | 20, 4);
+    centralHeader.writeUInt16LE(((entry.hostSystem ?? 3) << 8) | 20, 4);
     centralHeader.writeUInt16LE(entry.zip64Entry ? 45 : 20, 6);
     centralHeader.writeUInt16LE(flags, 8);
     centralHeader.writeUInt16LE(method, 10);

@@ -1,5 +1,3 @@
-import { lstat, readdir } from 'fs/promises';
-import { join, posix } from 'path';
 import type { Diagnostic } from 'nostics';
 import { agents as agentConfigs, supportsGlobalInstall } from '../agents/definitions.ts';
 import { sanitizeName } from '../agents/installer.ts';
@@ -14,8 +12,8 @@ import {
   renameSkill,
   trackSourceInstall,
   validateRename,
-  type FetchedSource,
 } from '../commands/add/pipeline.ts';
+import { rejectSkillSymlinks } from '../commands/add/strict-install.ts';
 import { defaultInstallMode, nonInteractiveTargetAgents } from '../commands/add/targets.ts';
 import { diagnostics, withWarnings, type DiagnosticCode } from '../diagnostics.ts';
 import { filterSkills, getSkillDisplayName, matchSkillExclusions } from '../skills/discovery.ts';
@@ -219,15 +217,7 @@ export async function installSkills(
       }
 
       if (config.symlinks === 'reject') {
-        const foundLinks: string[] = [];
-        for (const skill of skills) {
-          for (const linkPath of await findSymlinksInSkill(fetched, skill)) {
-            foundLinks.push(`${getSkillDisplayName(skill)}: ${linkPath}`);
-          }
-        }
-        if (foundLinks.length > 0) {
-          throw diagnostics.SKILLS_SKILL_CONTAINS_SYMLINKS({ links: foundLinks });
-        }
+        await rejectSkillSymlinks(fetched.resolved!, skills);
       }
 
       checkInstallNames(skills.map(getSkillDisplayName), locked);
@@ -393,30 +383,4 @@ export async function installSkills(
       if (ownsSourceHandle) await handle.dispose();
     }
   }
-}
-
-async function findSymlinksInSkill(fetched: FetchedSource, skill: Skill): Promise<string[]> {
-  if ('repoPath' in skill && typeof skill.repoPath === 'string') {
-    const dir = posix.dirname(skill.repoPath);
-    const prefix = dir === '.' ? '' : `${dir}/`;
-    return (fetched.resolved?.blobResult?.tree.tree ?? [])
-      .filter((entry) => entry.mode === '120000' && entry.path.startsWith(prefix))
-      .map((entry) => entry.path.slice(prefix.length));
-  }
-  if (!skill.path) return [];
-  if ((await lstat(skill.path)).isSymbolicLink()) return ['.'];
-
-  const links: string[] = [];
-  const walk = async (dir: string, relPrefix: string): Promise<void> => {
-    for (const entry of await readdir(dir, { withFileTypes: true })) {
-      const relPath = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
-      if (entry.isSymbolicLink()) {
-        links.push(relPath);
-      } else if (entry.isDirectory() && entry.name !== '.git') {
-        await walk(join(dir, entry.name), relPath);
-      }
-    }
-  };
-  await walk(skill.path, '');
-  return links;
 }
