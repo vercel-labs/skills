@@ -41,6 +41,8 @@ export interface TargetAgentSelection {
   agents: AgentType[];
   scope?: boolean;
   explicit: boolean;
+  /** Agents picked or detected independently of the locked universal targets. */
+  directAgents?: AgentType[];
   automatic?: 'all' | 'detected';
 }
 
@@ -510,7 +512,8 @@ export async function chooseTargetAgents(
       installedAgents,
       agentsConfig,
     });
-    return isCancelled(selected) ? cancelWith(onCancel) : makeSelection(selected, true);
+    if (isCancelled(selected)) return cancelWith(onCancel);
+    return { ...makeSelection(selected, true), directAgents: installedAgents };
   };
 
   if (options.agent?.includes('*')) return makeSelection(allAllowedAgents, false, 'all');
@@ -547,11 +550,15 @@ export async function chooseTargetAgents(
       )
       .map(toAgentChoice);
     const selected = await promptForAgents(AGENT_SELECT_MESSAGE, choices);
-    return isCancelled(selected) ? cancelWith(onCancel) : makeSelection(selected, true);
+    if (isCancelled(selected)) return cancelWith(onCancel);
+    return { ...makeSelection(selected, true), directAgents: selected };
   }
 
   if (installed.length === 1 || options.yes) {
-    return makeSelection(filterAllowed(ensureUniversalAgents(installed)), false, 'detected');
+    return {
+      ...makeSelection(filterAllowed(ensureUniversalAgents(installed)), false, 'detected'),
+      directAgents: installed,
+    };
   }
 
   return promptInteractive(installed);

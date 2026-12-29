@@ -389,6 +389,43 @@ describe('add command', () => {
     expect(result.exitCode).toBe(1);
   });
 
+  it('shows the Pi trust hint once after a project install, including shared multi-skill installs', () => {
+    const { sourceDir, projectDir } = createSkillFixture(['alpha', 'beta']);
+    const single = runCli(['add', sourceDir, '-y', '-a', 'pi', '-s', 'alpha'], projectDir);
+    expect(single.exitCode).toBe(0);
+    expect(single.stdout).toMatch(
+      /Installed 1 skill[\s\S]*Pi loads project skills only in trusted projects/
+    );
+    expect(single.stdout).toContain('/trust');
+    expect(existsSync(join(projectDir, '.agents/skills/alpha/SKILL.md'))).toBe(true);
+    expect(existsSync(join(projectDir, '.pi'))).toBe(false);
+
+    const skipped = runCli(
+      ['add', join(projectDir, '.agents/skills/alpha'), '-y', '-a', 'pi'],
+      projectDir
+    );
+    expect(skipped.exitCode).toBe(0);
+    expect(skipped.stdout).not.toContain('/trust');
+
+    const shared = runCli(['add', sourceDir, '-y', '-a', 'codex', 'pi'], projectDir);
+    expect(shared.exitCode).toBe(0);
+    expect(shared.stdout).toContain('Installed 2 skills');
+    expect(shared.stdout.match(/Pi loads project skills/g)).toHaveLength(1);
+  });
+
+  it('omits the Pi trust hint when only another target succeeds', () => {
+    const { sourceDir, projectDir } = createSkillFixture(['alpha']);
+    writeFileSync(join(projectDir, '.agents'), 'blocked');
+    const result = runCli(
+      ['add', sourceDir, '-y', '--copy', '-a', 'pi', 'claude-code'],
+      projectDir
+    );
+    expect(result.exitCode).toBe(1);
+    expect(result.stdout).toContain('alpha → Pi');
+    expect(existsSync(join(projectDir, '.claude/skills/alpha/SKILL.md'))).toBe(true);
+    expect(result.stdout).not.toContain('/trust');
+  });
+
   it('keeps successful non-interactive adds quiet and sends errors to stderr', () => {
     const sourceDir = join(testDir, 'source');
     const projectDir = join(testDir, 'project');
@@ -396,7 +433,7 @@ describe('add command', () => {
     mkdirSync(projectDir, { recursive: true });
     writeFileSync(join(sourceDir, 'SKILL.md'), '---\nname: alpha\ndescription: Test\n---\n');
 
-    const added = runCli(['add', sourceDir, '-a', 'universal', '-y', '--quiet'], projectDir);
+    const added = runCli(['add', sourceDir, '-a', 'pi', '-y', '--quiet'], projectDir);
     expect(added.exitCode).toBe(0);
     expect(added.stdout).toBe('');
     expect(added.stderr).toBe('');
@@ -518,11 +555,12 @@ Instructions here.
     const targetDir = join(testDir, 'project');
     mkdirSync(targetDir, { recursive: true });
 
-    const result = runCli(['add', testDir, '-y', '-g', '--agent', 'claude-code'], targetDir, {
+    const result = runCli(['add', testDir, '-y', '-g', '--agent', 'pi'], targetDir, {
       HOME: home,
       USERPROFILE: home,
     });
     expect(result.exitCode).toBe(0);
+    expect(result.stdout).not.toContain('/trust');
 
     const lockPath = join(home, '.local', 'state', 'skills', '.skill-lock.json');
     expect(existsSync(lockPath)).toBe(true);
@@ -596,6 +634,7 @@ description: A Trae test skill
     const isolatedHome = join(testDir, 'home');
     mkdirSync(projectDir, { recursive: true });
     mkdirSync(join(isolatedHome, '.trae'), { recursive: true });
+    mkdirSync(join(isolatedHome, '.pi/agent'), { recursive: true });
 
     const result = runCli(['add', sourceDir, '-y'], projectDir, {
       ...noDetectedAgentEnv,
@@ -606,6 +645,7 @@ description: A Trae test skill
     expect(result.exitCode).toBe(0);
     expect(existsSync(join(projectDir, '.trae'))).toBe(false);
     expect(result.stdout).toContain('skipped: Trae (project directory not found)');
+    expect(result.stdout).toContain('/trust');
   });
 
   it('targets only Claude Code when AI_AGENT carries a Claude Code version (#2845)', () => {
@@ -639,6 +679,7 @@ description: A versioned AI_AGENT test skill
     expect(result.exitCode).toBe(0);
     expect(existsSync(join(projectDir, '.claude/skills/claude-version-skill/SKILL.md'))).toBe(true);
     expect(result.stdout).not.toContain('Trae');
+    expect(result.stdout).not.toContain('/trust');
   });
 
   it('reports a skipped project copy for an automatically selected agent (#2058)', () => {
@@ -796,6 +837,7 @@ description: Mixed copied destination regression test
 
     expect(result.exitCode).toBe(0);
     expect(result.stdout).toContain('✓ multi-target-skill (copied)');
+    expect(result.stdout).not.toContain('/trust');
     expect(countPathLinesForSkill(result.stdout, 'multi-target-skill')).toBe(2);
   });
 
@@ -1008,7 +1050,7 @@ description: Amazon DynamoDB skill
       mkdirSync(projectDir, { recursive: true });
 
       const result = runCli(
-        ['add', sourceDir, '-y', '--agent', 'claude-code', '--json'],
+        ['add', sourceDir, '-y', '--agent', 'pi', '--json'],
         projectDir,
         noDetectedAgentEnv
       );
@@ -1026,7 +1068,8 @@ description: Amazon DynamoDB skill
       expect(typeof parsed[0].path).toBe('string');
       expect(parsed[0].path.length).toBeGreaterThan(0);
       expect(parsed[0].scope).toBe('project');
-      expect(parsed[0].agents).toEqual(['Claude Code']);
+      expect(parsed[0].agents).toEqual(['Pi']);
+      expect(result.stderr).not.toContain('/trust');
       expect(parsed[0].mode).toBe('copy');
       // No ANSI codes, no banner, no clack boxes on stdout
       expect(result.stdout).not.toMatch(/\x1b\[/);

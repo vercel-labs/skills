@@ -989,6 +989,7 @@ export interface InstalledSkill {
 }
 
 export interface FetchedInstallOutcome {
+  results: TargetInstallResult[];
   installed: InstalledSkill[];
   failed: string[];
   error?: string;
@@ -1163,21 +1164,21 @@ export async function installFetched(
     select?: (skills: Skill[], resolved: ResolvedSkills) => Promise<Skill[]>;
   }
 ): Promise<FetchedInstallOutcome> {
-  if (!resolved) return { installed: [], failed: [], error };
+  if (!resolved) return { results: [], installed: [], failed: [], error };
   try {
     let selected =
       options.skills.length > 0 ? filterSkills(resolved.skills, options.skills) : resolved.skills;
     if (selected.length === 0) {
-      return { installed: [], failed: [], error: 'No matching skills found' };
+      return { results: [], installed: [], failed: [], error: 'No matching skills found' };
     }
     if (options.select) selected = await options.select(selected, resolved);
     const results = await installToTargets(resolved, selected, options.placement);
     const failed = results
       .filter((r) => !r.success)
       .map((r) => `${r.skill} → ${r.agent}: ${r.error}`);
-    return { installed: await collectInstalled(selected, results), failed };
+    return { results, installed: await collectInstalled(selected, results), failed };
   } catch (err) {
-    return { installed: [], failed: [], error: errorMessage(err) };
+    return { results: [], installed: [], failed: [], error: errorMessage(err) };
   }
 }
 

@@ -767,7 +767,10 @@ export async function runAdd(args: string[], inputOptions: AddOptions = {}): Pro
       installGlobally,
       cwd,
       plan.categoryConflicts,
-      updateNotice
+      updateNotice,
+      installGlobally
+        ? []
+        : output.projectInstallHints(chosen.directAgents ?? explicitlySelected, results)
     );
     await promptForFindSkills(options, targetAgents);
   } catch (error) {

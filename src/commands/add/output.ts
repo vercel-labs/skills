@@ -688,7 +688,25 @@ export function reportInstallResults(
   }
 }
 
-export async function printDone(updateNotice: Promise<string | null>): Promise<void> {
+export function projectInstallHints(
+  directAgents: Iterable<AgentType>,
+  ...groups: TargetInstallResult[][]
+): string[] {
+  const hints: string[] = [];
+  for (const agent of new Set(directAgents)) {
+    const hint = agents[agent].projectInstallHint;
+    if (!hint) continue;
+    const installed = (r: TargetInstallResult) => r.agentType === agent && r.success && !r.skipped;
+    if (groups.some((results) => results.some(installed))) hints.push(hint);
+  }
+  return hints;
+}
+
+export async function printDone(
+  updateNotice: Promise<string | null>,
+  hints: string[] = []
+): Promise<void> {
+  for (const hint of hints) p.log.info(hint);
   await printUpdateNotice(updateNotice);
   p.outro(DONE_OUTRO);
 }
@@ -699,11 +717,12 @@ export async function finishAddInstall(
   isGlobal: boolean,
   cwd: string,
   categoryConflicts: CategoryConflictMap,
-  updateNotice: Promise<string | null>
+  updateNotice: Promise<string | null>,
+  hints?: string[]
 ): Promise<void> {
   reportInstallResults(results, targetAgents, isGlobal, cwd);
   warnCategoryConflicts(categoryConflicts);
-  await printDone(updateNotice);
+  await printDone(updateNotice, hints);
 }
 
 export function logGitignoreResult(

@@ -685,6 +685,8 @@ const AGENT_SPECS: Record<AgentType, AgentSpec> = {
     legacySkillsDirs: ['.pi/skills'],
     legacyGlobalSkillsDirs: ['.pi/agent/skills'],
     detect: '.pi/agent',
+    projectInstallHint:
+      'Pi loads project skills only in trusted projects. Review the project before using /trust in Pi.',
   },
   'posit-assistant': {
     displayName: 'Posit Assistant',

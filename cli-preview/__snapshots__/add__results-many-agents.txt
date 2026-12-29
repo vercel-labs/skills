@@ -9,4 +9,6 @@
 │    universal (10): Codex, Cursor, OpenCode +7 more
 │    symlinked: Claude Code, Continue, Trae
 │
+●  Pi loads project skills only in trusted projects. Review the project before using /trust in Pi.
+│
 └  Done! Review skills before use; they run with full agent permissions.
