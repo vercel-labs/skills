@@ -1613,6 +1613,43 @@ describe('git clone fallbacks', () => {
       expect(message).toContain('[REDACTED]');
     });
 
+    it('reports why the retry without the token failed unless it is also an auth failure', async () => {
+      vi.stubEnv('GITHUB_TOKEN', 'gh-stale-token');
+      // gh is not logged in and SSH has no key.
+      execFileMock.mockImplementation(
+        (_file: string, _args: string[], _options: unknown, callback: (error: Error) => void) => {
+          callback(new Error('gh: not logged in'));
+        }
+      );
+      const failingClient = (error: Error) => createGitClientMock(vi.fn().mockRejectedValue(error));
+      simpleGitMock.mockReturnValue(failingClient(new Error('Permission denied (publickey).')));
+
+      const tokenError = new Error('fatal: Authentication failed');
+      const cloneWithRetryError = (retryError: Error) => {
+        simpleGitMock
+          .mockReturnValueOnce(failingClient(tokenError))
+          .mockReturnValueOnce(failingClient(retryError));
+        return cloneRepo('https://github.com/acme/public.git', 'typo').catch((e) => e);
+      };
+
+      const missingRef = new Error('fatal: Remote branch typo not found in upstream origin');
+      const missingRefFailure = await cloneWithRetryError(missingRef);
+      expect(missingRefFailure.code).toBe('SKILLS_GIT_CLONE_FAILED');
+      expect(missingRefFailure.message).toContain(missingRef.message);
+      expect(missingRefFailure.cause).toBe(missingRef);
+
+      const timeout = new Error('block timeout reached');
+      const timeoutFailure = await cloneWithRetryError(timeout);
+      expect(timeoutFailure.code).toBe('SKILLS_GIT_CLONE_TIMEOUT');
+      expect(timeoutFailure.cause).toBe(timeout);
+
+      const authFailure = await cloneWithRetryError(
+        new Error("fatal: could not read Username for 'https://github.com'")
+      );
+      expect(authFailure.code).toBe('SKILLS_GIT_AUTH_FAILED');
+      expect(authFailure.cause).toBe(tokenError);
+    });
+
     it('accepts injected http.<origin>/.extraheader in real simple-git v4', async () => {
       const { execFileSync } =
         await vi.importActual<typeof import('child_process')>('child_process');
