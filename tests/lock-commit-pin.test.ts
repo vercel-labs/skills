@@ -138,6 +138,19 @@ describe('lock commit pin', () => {
     expect(installedBody()).toContain('old pin');
   });
 
+  it('restores the pinned commit without appending it to a file URL', () => {
+    const commit = publish('pinned');
+    const url = pathToFileURL(repo).href;
+    expect(cli('add', url, '-a', 'universal', '-y').exitCode).toBe(0);
+    expect(lockEntry()).toMatchObject({ sourceUrl: url, commit });
+    publish('new tip');
+    clearInstall();
+
+    const result = cli('install', '--frozen-lockfile', '-a', 'universal');
+    expect(result.exitCode, result.stdout + result.stderr).toBe(0);
+    expect(installedBody()).toContain('pinned');
+  });
+
   it('only backfills a missing commit when the policy allows it', () => {
     const commit = publish('v1');
     expect(add().exitCode).toBe(0);

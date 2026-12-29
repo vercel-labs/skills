@@ -72,6 +72,8 @@ interface SkillResolution {
 
 interface SourceRestoreGroup {
   source: string;
+  url: string;
+  ref?: string;
   lockedRef?: { ref?: string };
   copy: boolean;
   download: boolean;
@@ -291,17 +293,9 @@ export async function runInstallFromLock(
     const wellKnown = entry.sourceType === 'well-known';
     const copy = overrideMode ? overrideMode === 'copy' : entry.installMode === 'copy';
     const pinned = !download && Boolean(entry.commit);
-    let installSource: string | null;
-    if (download) {
-      installSource = entry.sourceUrl ?? null;
-    } else {
-      const cloneSource = buildLocalCloneSource(entry);
-      installSource = cloneSource
-        ? formatSourceInput(cloneSource, entry.commit ?? entry.ref)
-        : null;
-    }
-
-    if (!installSource) {
+    const url = download ? entry.sourceUrl : buildLocalCloneSource(entry);
+    const ref = download ? undefined : (entry.commit ?? entry.ref);
+    if (!url) {
       p.log.error(
         formatError(
           diagnostics.SKILLS_LOCK_MISSING_SOURCE_URL({
@@ -316,14 +310,18 @@ export async function runInstallFromLock(
     const groupKey = JSON.stringify([
       copy,
       entry.sourceType,
-      installSource,
+      url,
+      ref,
       pinned && entry.ref,
       entry.subagents,
     ]);
     let group = sourceGroups.get(groupKey);
     if (!group) {
       group = {
-        source: installSource,
+        // Only format the ref for display. Git treats a # in a file URL as part of the path.
+        source: formatSourceInput(url, ref),
+        url,
+        ref,
         ...(pinned && { lockedRef: { ref: entry.ref } }),
         copy,
         download,
@@ -383,8 +381,8 @@ export async function runInstallFromLock(
     return {
       group,
       parsed: group.download
-        ? { type: 'download' as const, url: group.source }
-        : parseSource(group.source),
+        ? { type: 'download' as const, url: group.url }
+        : { ...parseSource(group.url), ...(group.ref && { ref: group.ref }) },
       skills: group.skills.map((name) => group.entries[name]?.skillName ?? name),
       includeInternal: true,
       ...(skillPaths && { skillPaths }),
