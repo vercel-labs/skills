@@ -594,6 +594,62 @@ describe('WellKnownProvider', () => {
       expect(elapsedMs).toBeLessThan(500);
     });
 
+    it.each(['./C:/evil.txt', '.\\C:\\evil.txt', '././D:evil.txt', './C:/'])(
+      'rejects dot-prefixed Windows drive path %s in zip archives',
+      (unsafePath) => {
+        const archive = createZip([
+          { path: './SKILL.md', contents: '---\nname: ok\ndescription: ok\n---\n' },
+          { path: unsafePath, contents: 'evil' },
+        ]);
+
+        expect(() => readZipArchive(archive, { maxExtractedBytes: 1024, maxEntries: 10 })).toThrow(
+          expect.objectContaining({ code: 'SKILLS_ARCHIVE_UNSAFE_PATH' })
+        );
+      }
+    );
+
+    it.each(['./C:/evil.txt', '././D:evil.txt'])(
+      'rejects dot-prefixed Windows drive path %s in tar.gz well-known archives',
+      async (unsafePath) => {
+        const archive = createTarGz({
+          './SKILL.md': '---\nname: ok\ndescription: ok\n---\n',
+          [unsafePath]: 'evil',
+        });
+
+        let caught: unknown;
+        try {
+          (provider as any).extractTarGz(archive);
+        } catch (error) {
+          caught = error;
+        }
+        expect(diagnostics.SKILLS_WELLKNOWN_ARCHIVE_UNSAFE_PATH.is(caught)).toBe(true);
+
+        vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
+          const href = String(url);
+          if (href === 'https://example.com/.well-known/agent-skills/index.json') {
+            return response({
+              $schema: SCHEMA_V2,
+              skills: [
+                {
+                  name: 'unsafe-drive',
+                  type: 'archive',
+                  description: 'Unsafe drive path test.',
+                  url: '/downloads/unsafe-drive.tar.gz',
+                  digest: digest(archive),
+                },
+              ],
+            });
+          }
+          if (href === 'https://example.com/downloads/unsafe-drive.tar.gz') {
+            return response(archive);
+          }
+          return response('not found', { status: 404 });
+        });
+
+        await expect(provider.fetchAllSkills('https://example.com')).resolves.toEqual([]);
+      }
+    );
+
     it.each(['skill-md', 'archive'] as const)(
       'retries %s artifact once with Accept-Encoding: identity on digest mismatch and succeeds when digest matches',
       async (type) => {
