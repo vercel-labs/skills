@@ -1,6 +1,6 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { homedir, tmpdir } from 'os';
-import { join, resolve } from 'path';
+import { delimiter, join, resolve } from 'path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { parseUseOptions } from '../commands/use.ts';
 import { discoverSkills } from '../skills/discovery.ts';
@@ -253,6 +253,7 @@ describe('agent definitions (lazy registry)', () => {
       '.tabnine/agent/skills',
       '.vibe/skills',
       '.windsurf/skills',
+      '.zai/skills',
       '.zcode/skills',
     ]) {
       expect(AGENT_PROJECT_SKILL_DIRS).toContain(legacyDir);
@@ -284,16 +285,38 @@ describe('agent definitions (lazy registry)', () => {
     expect(getOpenClawGlobalSkillsDir(home, () => false)).toBe(join(home, '.openclaw/skills'));
   });
 
-  it('detects ZCode, Kimchi, MiniMax Code, and Posit Assistant from documented paths and fallbacks', async () => {
+  it('detects Z Desktop, Z CLI, ZCode, Kimchi, MiniMax Code, and Posit Assistant from documented paths and fallbacks', async () => {
     const {
       agents,
       isKimchiInstalled,
       isMiniMaxCodeInstalled,
       isPositAssistantInstalled,
+      isZCliInstalled,
       isZCodeInstalled,
+      isZDesktopInstalled,
     } = await import('./definitions.ts');
     const home = homedir();
     const fakeHome = '/tmp/home';
+
+    expect(agents['z-desktop'].skillsDir).toBe('.agents/skills');
+    expect(agents['z-desktop'].globalSkillsDir).toBe(join(home, '.agents', 'skills'));
+    expect(isZDesktopInstalled(fakeHome, (p) => p === '/Applications/Z Desktop.app')).toBe(true);
+    expect(
+      isZDesktopInstalled(fakeHome, (p) => p === join(fakeHome, 'Applications', 'Z Desktop.app'))
+    ).toBe(true);
+    expect(isZDesktopInstalled(fakeHome, (p) => p === '/opt/Z Desktop/z-desktop')).toBe(true);
+    expect(isZDesktopInstalled(fakeHome, () => false)).toBe(false);
+
+    const cliBin = process.platform === 'win32' ? 'z-cli.exe' : 'z-cli';
+    expect(agents['z-cli'].skillsDir).toBe('.agents/skills');
+    expect(agents['z-cli'].globalSkillsDir).toBe(join(home, '.agents', 'skills'));
+    expect(isZCliInstalled(fakeHome, (p) => p === join(fakeHome, '.local', 'bin', cliBin))).toBe(
+      true
+    );
+    vi.stubEnv('PATH', `/custom/bin${delimiter}`);
+    expect(isZCliInstalled(fakeHome, (p) => p === join('/custom/bin', cliBin))).toBe(true);
+    vi.stubEnv('PATH', '');
+    expect(isZCliInstalled(fakeHome, () => false)).toBe(false);
 
     expect(agents.zcode.skillsDir).toBe('.agents/skills');
     expect(agents.zcode.globalSkillsDir).toBe(join(home, '.agents', 'skills'));

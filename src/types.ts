@@ -69,6 +69,8 @@ export type AgentType =
   | 'trae-cn'
   | 'warp'
   | 'windsurf'
+  | 'z-cli'
+  | 'z-desktop'
   | 'zed'
   | 'zcode'
   | 'zencoder'
