@@ -6,7 +6,11 @@ import { pathToFileURL } from 'node:url';
 import { runConfig } from '../../src/commands/config.ts';
 import { runFind } from '../../src/commands/find.ts';
 import { runList } from '../../src/commands/list.ts';
-import { printSkippedSkills, updateProjectSkills } from '../../src/commands/update/update.ts';
+import {
+  printSkippedSkills,
+  processWellKnownUpdates,
+  updateProjectSkills,
+} from '../../src/commands/update/update.ts';
 import { diagnostics, formatError, warn } from '../../src/diagnostics.ts';
 import { computeSkillFolderHash, writeLocalLock } from '../../src/lock/local.ts';
 import { BOLD, DIM, pc, RESET } from '../../src/ui/color.ts';
@@ -100,6 +104,33 @@ function withMissingWellKnownSkill(
 }
 
 export const commandOutputScenes: readonly PreviewScene[] = [
+  {
+    id: 'commands/check-well-known-json-redaction',
+    group: 'commands',
+    title: 'skills check --json (Well-known source)',
+    description: 'Progress for a well-known source with a credential-bearing URL.',
+    render: () =>
+      withIsolatedWorkspace(async () => {
+        const originalFetch = globalThis.fetch;
+        globalThis.fetch = async () => new Response(null, { status: 404 });
+        try {
+          return await captureConsole(async () => {
+            await processWellKnownUpdates(
+              new Map([
+                [
+                  'https://mock-user:mock-password@skills.example.com/pack?token=test-token',
+                  [{ name: 'example-skill', digest: 'sha256:example' }],
+                ],
+              ]),
+              true,
+              { json: true, reportOutdated: () => {} }
+            );
+          });
+        } finally {
+          globalThis.fetch = originalFetch;
+        }
+      }),
+  },
   {
     id: 'commands/find-ninth-result',
     group: 'commands',
