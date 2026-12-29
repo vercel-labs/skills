@@ -15,7 +15,18 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { hasProjectSkills } from '../src/commands/update/update.ts';
 import { runCli, runCliAsync } from '../src/utils/test-utils.ts';
+
+it('detects project scope for an untracked Skill.md', ({ onTestFinished }) => {
+  const project = mkdtempSync(join(tmpdir(), 'skills-update-scope-'));
+  onTestFinished(() => rmSync(project, { recursive: true, force: true }));
+  const dir = join(project, '.agents', 'skills', 'alpha');
+  mkdirSync(dir, { recursive: true });
+  expect(hasProjectSkills(project)).toBe(false);
+  writeFileSync(join(dir, 'Skill.md'), '---\nname: alpha\ndescription: alpha\n---\n');
+  expect(hasProjectSkills(project)).toBe(true);
+});
 
 // #1718: update refreshes a skill where it is installed and adds no agent links.
 describe('update placement', () => {

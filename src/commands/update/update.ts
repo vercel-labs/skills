@@ -754,7 +754,7 @@ export function hasProjectSkills(cwd?: string): boolean {
   if (existsSync(join(dir, 'skills-lock.json'))) return true;
   const skillsDir = join(dir, '.agents', 'skills');
   const hasSkillMd = (entry: Dirent) =>
-    entry.isDirectory() && existsSync(join(skillsDir, entry.name, 'SKILL.md'));
+    entry.isDirectory() && findSkillMdFileSync(join(skillsDir, entry.name)) !== null;
   try {
     return readdirSync(skillsDir, { withFileTypes: true }).some(hasSkillMd);
   } catch {
