@@ -133,8 +133,10 @@ describe('parseSource', () => {
     it.each([
       'https://raw.githubusercontent.com/acme/skills/main/SKILL.md',
       'https://github.com/acme/skills/releases/download/v1/skills.tgz',
+      'https://www.github.com/acme/skills/releases/download/v1/skills.tgz',
       'https://github.com/acme/skills/archive/refs/heads/main.zip',
       'https://gitlab.com/acme/skills/-/archive/main/skills-main.tar.gz',
+      'https://www.gitlab.com/acme/skills/-/archive/main/skills-main.tar.gz',
     ])('parses hosted artifact URL as a direct download: %s', (url) => {
       const result = parseSource(url);
       expect(result.type).toBe('download');

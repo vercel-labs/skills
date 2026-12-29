@@ -398,12 +398,15 @@ function isHostedArtifactUrl(input: string): boolean {
   ) {
     return true;
   }
-  if (host === 'github.com') {
+  if (host === 'github.com' || host === 'www.github.com') {
     return /^\/[^/]+\/[^/]+\/(?:archive\/|raw\/|releases\/(?:download\/|latest\/download\/))/.test(
       parsed.pathname
     );
   }
-  return host === 'gitlab.com' && /\/-\/(?:archive|raw)\//.test(parsed.pathname);
+  return (
+    (host === 'gitlab.com' || host === 'www.gitlab.com') &&
+    /\/-\/(?:archive|raw)\//.test(parsed.pathname)
+  );
 }
 
 function isWellKnownUrl(input: string): boolean {
