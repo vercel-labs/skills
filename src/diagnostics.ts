@@ -11,13 +11,25 @@ const verificationHint = (implicit?: boolean) =>
 const availableSkills = (names: string[]) =>
   names.length > 0 ? ['Available skills:', ...names.map((name) => `  - ${name}`)].join('\n') : '';
 
+/** Strict cross-shell safe allowlists for unquoted copy-paste command hints. */
+const SAFE_SSH_USER = /^[A-Za-z0-9_][A-Za-z0-9._+-]*$/;
+const SAFE_SSH_HOST = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+const SAFE_SSH_PATH = /^[A-Za-z0-9._+-][A-Za-z0-9._/+-]*$/;
+const SAFE_UNQUOTED_ARG = /^[A-Za-z0-9._/][A-Za-z0-9._/:@+-]*$/;
+
 /** `user@host:2222/path` is scp-like syntax, which has no port: Git reads `2222` as part of the path. */
 const sshPortHint = (url: string) => {
-  const match = url.match(/^([^@\s/:]+)@([^@\s/:[\]]+):([1-9]\d{0,4})\/(.+)$/);
+  const match = url.match(/^([^@\s/:]+)@([^@\s/:[\]]+):([1-9]\d{0,4})\/([\s\S]+)$/);
   if (!match) return '';
   const [, user, host, port, path] = match;
   const portNumber = Number(port);
   if (portNumber < 1 || portNumber > 65535) return '';
+  if (!SAFE_SSH_USER.test(user!) || !SAFE_SSH_HOST.test(host!) || !SAFE_SSH_PATH.test(path!)) {
+    return (
+      `If ${port} is an SSH port: user@host:path URLs cannot set a port, so Git used port 22. ` +
+      'Use the ssh://user@host:port/path URL form.'
+    );
+  }
   return (
     `If ${port} is an SSH port: ${user}@${host}:path URLs cannot set a port, so Git used port 22 ` +
     `and the path "${port}/${path}". Use: npx skills add ssh://${user}@${host}:${port}/${path}`
@@ -144,8 +156,10 @@ const baseDiagnostics = defineDiagnostics({
           ...p.names.map((name) => `  - ${name}`),
         ].join('\n'),
       fix: (p: { source: string; names: string[] }) => {
-        const example = p.names[0] ?? '<skill>';
-        return `Examples:\n  skills use ${p.source}@${example}\n  skills use ${p.source} --skill ${example}`;
+        const source = SAFE_UNQUOTED_ARG.test(p.source) ? p.source : '<source>';
+        const first = p.names[0];
+        const example = first && SAFE_UNQUOTED_ARG.test(first) ? first : '<skill>';
+        return `Examples:\n  skills use ${source}@${example}\n  skills use ${source} --skill ${example}`;
       },
     },
     SKILLS_INSTALL_NAME_COLLISION: {
@@ -544,26 +558,53 @@ export const gitCloneDiagnostics = defineDiagnostics({
         `      - For HTTPS: gh auth status (if using GitHub CLI)`,
     },
     SKILLS_GIT_AUTH_FAILED: {
-      why: (p: { url: string; sshUrl?: string; host: string }) =>
-        `Could not access ${p.url}.\n` +
-        `  - Check the repository URL. The repository may have been renamed or deleted.\n` +
-        `  - For private repos, ensure you have access\n` +
-        (p.sshUrl
-          ? `  - Retry with SSH: npx skills add ${p.sshUrl}\n` +
-            `  - Check access with: gh auth status -h ${p.host} or ssh -T git@${p.host}`
-          : `  - For SSH: Check your keys with 'ssh -T git@${p.host}'\n` +
-            (p.host === 'github.com'
-              ? `  - For HTTPS: Run 'gh auth login' or configure git credentials`
-              : `  - For HTTPS: Configure git credentials for ${p.host}`)),
+      why: (p: { url: string; sshUrl?: string; host: string }) => {
+        const safeHost = SAFE_SSH_HOST.test(p.host) ? p.host : null;
+        const safeSshUrl = p.sshUrl && SAFE_UNQUOTED_ARG.test(p.sshUrl) ? p.sshUrl : null;
+        const lines = [
+          `Could not access ${p.url}.`,
+          '  - Check the repository URL. The repository may have been renamed or deleted.',
+          '  - For private repos, ensure you have access',
+        ];
+        if (p.sshUrl) {
+          if (safeSshUrl) lines.push(`  - Retry with SSH: npx skills add ${safeSshUrl}`);
+          if (safeHost) {
+            lines.push(
+              `  - Check access with: gh auth status -h ${safeHost} or ssh -T git@${safeHost}`
+            );
+          }
+        } else {
+          lines.push(
+            safeHost
+              ? `  - For SSH: Check your keys with 'ssh -T git@${safeHost}'`
+              : '  - For SSH: Check your SSH keys'
+          );
+          lines.push(
+            safeHost === 'github.com'
+              ? "  - For HTTPS: Run 'gh auth login' or configure git credentials"
+              : safeHost
+                ? `  - For HTTPS: Configure git credentials for ${safeHost}`
+                : '  - For HTTPS: Configure git credentials'
+          );
+        }
+        return lines.join('\n');
+      },
       fix: (p: { url: string }) => sshPortHint(p.url),
     },
     SKILLS_GIT_SAML_SSO_BLOCKED: {
-      why: (p: { url: string; sshUrl: string; host: string }) =>
-        `GitHub blocked HTTPS access to ${p.url} because the organization enforces SAML SSO.\n` +
-        `  skills tried your existing git credentials and available fallbacks, but none succeeded.\n` +
-        `  - Re-authorize your GitHub credentials/app for that org's SSO policy\n` +
-        `  - Or rerun with SSH: npx skills add ${p.sshUrl}\n` +
-        `  - Verify access with: gh auth status -h ${p.host} or ssh -T git@${p.host}`,
+      why: (p: { url: string; sshUrl: string; host: string }) => {
+        const safeSshUrl = SAFE_UNQUOTED_ARG.test(p.sshUrl) ? p.sshUrl : null;
+        const safeHost = SAFE_SSH_HOST.test(p.host) ? p.host : null;
+        return [
+          `GitHub blocked HTTPS access to ${p.url} because the organization enforces SAML SSO.`,
+          '  skills tried your existing git credentials and available fallbacks, but none succeeded.',
+          "  - Re-authorize your GitHub credentials/app for that org's SSO policy",
+          ...(safeSshUrl ? [`  - Or rerun with SSH: npx skills add ${safeSshUrl}`] : []),
+          ...(safeHost
+            ? [`  - Verify access with: gh auth status -h ${safeHost} or ssh -T git@${safeHost}`]
+            : []),
+        ].join('\n');
+      },
     },
     SKILLS_GIT_CLONE_FAILED: {
       why: (p: { url: string; detail: string }) =>
