@@ -78,17 +78,19 @@ export async function searchRankedSkills(
     subqueries.map((subquery) => fetchMatches(subquery).catch(() => []))
   );
 
-  const seenSlugs = new Set(exact.map((skill) => skill.slug));
+  const matchKey = ({ slug, source, name }: SearchSkill) => slug || `${source}/${name}`;
+  const exactKeys = new Set(exact.map(matchKey));
   const candidates = new Map<string, { skill: SearchSkill; hits: number; bestRank: number }>();
   for (const list of partialLists) {
     list.forEach((skill, rank) => {
-      if (seenSlugs.has(skill.slug)) return;
-      const entry = candidates.get(skill.slug);
+      const key = matchKey(skill);
+      if (exactKeys.has(key)) return;
+      const entry = candidates.get(key);
       if (entry) {
         entry.hits += 1;
         entry.bestRank = Math.min(entry.bestRank, rank);
       } else {
-        candidates.set(skill.slug, { skill, hits: 1, bestRank: rank });
+        candidates.set(key, { skill, hits: 1, bestRank: rank });
       }
     });
   }
