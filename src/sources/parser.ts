@@ -331,7 +331,7 @@ function looksLikeGitSource(input: string): boolean {
   return (
     !input.includes(':') &&
     !/^[./]/.test(input) &&
-    /^([^/]+)\/([^/]+)(?:\/(.+)|@(.+))?$/.test(input)
+    /^([^/]+)\/([^/]+)(?:\/(.*)|@(.+))?$/.test(input)
   );
 }
 
@@ -400,12 +400,15 @@ function isHostedArtifactUrl(input: string): boolean {
   ) {
     return true;
   }
-  if (host === 'github.com') {
+  if (host === 'github.com' || host === 'www.github.com') {
     return /^\/[^/]+\/[^/]+\/(?:archive\/|raw\/|releases\/(?:download\/|latest\/download\/))/.test(
       parsed.pathname
     );
   }
-  return host === 'gitlab.com' && /\/-\/(?:archive|raw)\//.test(parsed.pathname);
+  return (
+    (host === 'gitlab.com' || host === 'www.gitlab.com') &&
+    /\/-\/(?:archive|raw)\//.test(parsed.pathname)
+  );
 }
 
 function isWellKnownUrl(input: string): boolean {
@@ -554,8 +557,12 @@ export function parseSource(
 }
 
 export function parseAddSource(input: string): ParsedSource {
-  const selectorMatch = input.match(/^(https?:\/\/[^#]+)#@(.*)$/s);
-  if (selectorMatch) {
+  const selectorMatch = input.match(/^([^#]+)#@(.*)$/s);
+  if (
+    selectorMatch &&
+    (/^https?:\/\//.test(input) ||
+      (isBareDomain(selectorMatch[1]!) && !hasExistingLocalTarget(input)))
+  ) {
     const source = parseSource(selectorMatch[1]!);
     if (source.type === 'well-known') {
       const skillFilter = decodePercentEncoded(selectorMatch[2]!);

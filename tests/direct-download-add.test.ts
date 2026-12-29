@@ -70,6 +70,7 @@ vi.mock('../src/sources/parser.ts', async (importActual) => {
 import * as p from '@clack/prompts';
 import { runAdd } from '../src/commands/add/add.ts';
 import { searchMultiselect } from '../src/ui/search-multiselect.ts';
+import { runCli } from '../src/utils/test-utils.ts';
 import { isEnabled, track } from '../src/utils/telemetry.ts';
 
 const DISCOVERY_SCHEMA_V2 = 'https://schemas.agentskills.io/discovery/0.2.0/schema.json';
@@ -347,6 +348,28 @@ describe('direct download add', () => {
     expect(options?.items.map((item) => item.label)).toEqual(['healthy', 'another']);
     expect(existsSync(join(project, '.agents', 'skills', 'healthy', 'SKILL.md'))).toBe(true);
     expect(existsSync(join(project, '.agents', 'skills', 'incomplete'))).toBe(false);
+  });
+
+  it('honors includeInternal config and explicit opt-out for well-known sources', async () => {
+    const fixture = new URL('./fixtures/well-known-internal.mjs', import.meta.url);
+    const add = (...args: string[]) =>
+      runCli(['add', 'https://registry.example.com', ...args], project, {
+        NODE_OPTIONS: `--import=${fixture.href}`,
+      });
+
+    writeFileSync(join(project, 'skills.config.yaml'), 'includeInternal: true\n');
+    const excluded = add('-l', '--skill', 'hidden', '--no-include-internal');
+    expect(excluded.exitCode, excluded.stderr).toBe(0);
+    expect(excluded.stdout).toContain('demo');
+    expect(excluded.stdout).not.toContain('hidden');
+
+    const installed = add('-y', '-a', 'codex');
+    expect(installed.exitCode, installed.stderr).toBe(0);
+    for (const name of ['demo', 'hidden']) {
+      expect(
+        await readFile(join(project, '.agents', 'skills', name, 'reference.txt'), 'utf8')
+      ).toBe(name);
+    }
   });
 
   it('lists all discovered skills without downloading their supporting files', async () => {

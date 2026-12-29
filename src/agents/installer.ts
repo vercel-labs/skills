@@ -306,6 +306,8 @@ async function createSymlink(target: string, linkPath: string): Promise<boolean>
 }
 
 const UNSAFE_NAME_ERROR = 'Invalid skill name: potential path traversal detected';
+const SOURCE_CONTAINS_TARGET_ERROR =
+  'The skill source contains the install directory, so it cannot be copied there. Install it globally or from another directory.';
 
 function installFailure(path: string, mode: InstallMode, error: unknown): InstallResult {
   const message =
@@ -369,6 +371,16 @@ async function installForAgent(
   const skipped = { skipped: true, skipReason: 'missing-agent-project-directory' } as const;
 
   try {
+    // A root skill cannot be copied into its own project (`skills add .`).
+    const writeDir = installMode === 'copy' ? agentDir : canonicalDir;
+    if (
+      source.path &&
+      resolve(source.path) !== resolve(writeDir) &&
+      isPathSafe(source.path, writeDir)
+    ) {
+      return installFailure(writeDir, installMode, SOURCE_CONTAINS_TARGET_ERROR);
+    }
+
     // Guard against wiping source when agentDir overlaps source (e.g. OpenClaw `skills/` with `skills add ./skills --all`).
     if (source.path && pathsOverlap(source.path, agentDir)) {
       return { success: true, path: agentDir, mode: installMode, skipped: true };
