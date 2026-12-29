@@ -1,3 +1,4 @@
+import { isUtf8 } from 'node:buffer';
 import { crc32, inflateRawSync } from 'node:zlib';
 import { diagnostics } from '../diagnostics.ts';
 
@@ -8,6 +9,7 @@ const ZIP64_END_OF_CENTRAL_DIRECTORY = 0x06064b50;
 const ZIP64_END_OF_CENTRAL_DIRECTORY_LOCATOR = 0x07064b50;
 const ZIP_END_MIN_SIZE = 22;
 const ZIP_MAX_COMMENT_SIZE = 0xffff;
+const ZIP_HOST_UNIX = 3;
 
 const CP437_HIGH_BYTES =
   'ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■\u00a0';
@@ -156,8 +158,13 @@ function findExtraField(
   return null;
 }
 
-function decodeFileName(bytes: Buffer, isUtf8: boolean, unicodePathExtra: Buffer | null): string {
-  if (isUtf8) {
+function decodeFileName(
+  bytes: Buffer,
+  hasUtf8Flag: boolean,
+  hostSystem: number,
+  unicodePathExtra: Buffer | null
+): string {
+  if (hasUtf8Flag) {
     return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
   }
   // Info-ZIP Unicode Path extra field (0x7075): version 1 + CRC32 of raw name + UTF-8 bytes.
@@ -169,6 +176,8 @@ function decodeFileName(bytes: Buffer, isUtf8: boolean, unicodePathExtra: Buffer
   ) {
     return new TextDecoder('utf-8', { fatal: true }).decode(unicodePathExtra.subarray(5));
   }
+  // `ditto` and `zip` on macOS write UTF-8 names without setting the UTF-8 flag.
+  if (hostSystem === ZIP_HOST_UNIX && isUtf8(bytes)) return bytes.toString('utf-8');
   let decoded = '';
   for (const byte of bytes) {
     decoded += byte < 0x80 ? String.fromCharCode(byte) : CP437_HIGH_BYTES[byte - 0x80]!;
@@ -258,6 +267,7 @@ export function readZipArchive(
       throw invalidArchive('Invalid zip central directory entry');
     }
 
+    const hostSystem = buffer[offset + 5]!;
     const flags = buffer.readUInt16LE(offset + 8);
     const method = buffer.readUInt16LE(offset + 10);
     const expectedChecksum = buffer.readUInt32LE(offset + 16);
@@ -286,6 +296,7 @@ export function readZipArchive(
     const rawFileName = decodeFileName(
       centralFileName,
       Boolean(flags & 0x800),
+      hostSystem,
       findExtraField(buffer, extraOffset, extraLength, 0x7075)
     );
     const fileName = normalizeArchivePath(rawFileName);
