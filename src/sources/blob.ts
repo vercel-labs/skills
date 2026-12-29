@@ -849,12 +849,14 @@ export async function tryBlobInstall(
   }
   if (parsedSkills.length === 0) return null;
 
-  let filteredSkills = parsedSkills;
+  // Match discoverSkills: a valid root skill takes precedence unless a skill was named.
+  const root = parsedSkills.find((skill) => getSkillFolderPath(skill.repoPath) === trimmedSubpath);
+  let filteredSkills = root && !filterSlug ? [root] : parsedSkills;
   if (options.selectSkills) {
-    const selected = options.selectSkills(parsedSkills);
+    const selected = options.selectSkills(filteredSkills);
     if (selected === null) return null;
     const selectedSkills = new Set(selected);
-    filteredSkills = parsedSkills.filter((skill) => selectedSkills.has(skill));
+    filteredSkills = filteredSkills.filter((skill) => selectedSkills.has(skill));
   } else if (filterSlug) {
     const matchedByName = parsedSkills.filter((skill) => skill.slug === filterSlug);
     if (matchedByName.length > 0) filteredSkills = matchedByName;
