@@ -128,6 +128,24 @@ export const commandOutputScenes: readonly PreviewScene[] = [
       }),
   },
   {
+    id: 'commands/add-well-known-internal',
+    group: 'commands',
+    title: 'skills add <url> -l --include-internal',
+    description: 'List public and internal skills from a well-known index.',
+    columns: 100,
+    render: () =>
+      withIsolatedWorkspace(async ({ projectDir, homeDir }) => {
+        const fixture = new URL('../../tests/fixtures/well-known-internal.mjs', import.meta.url);
+        const result = runCli(
+          ['add', 'https://registry.example.com', '-l', '--include-internal'],
+          projectDir,
+          { HOME: homeDir, NODE_OPTIONS: `--import=${fixture.href}` }
+        );
+        if (result.exitCode !== 0) throw new Error(result.stderr);
+        return result.stdout;
+      }),
+  },
+  {
     id: 'commands/check-well-known-missing',
     group: 'commands',
     title: 'skills check --json',
@@ -483,6 +501,22 @@ export const commandOutputScenes: readonly PreviewScene[] = [
           [projectDir, '~/project'],
           [homeDir, '~'],
         ]);
+      }),
+  },
+  {
+    id: 'commands/config-validate-syntax-error',
+    group: 'commands',
+    title: 'skills config validate (YAML Syntax Error)',
+    description: 'Point to the line and column of a YAML syntax error in a config file.',
+    columns: 100,
+    render: () =>
+      withIsolatedWorkspace(async ({ projectDir }) => {
+        writeFileSync(
+          join(projectDir, 'skills.config.yaml'),
+          'mode: copy\nlockfile: true\nmode: symlink\n'
+        );
+        const raw = await captureConsole(() => runConfig(['validate', '--local'], projectDir));
+        return normalizeOutput(raw, [[projectDir, '~/project']]);
       }),
   },
   {

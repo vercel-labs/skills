@@ -9,6 +9,7 @@ import { tryBlobInstall, type BlobInstallResult, type BlobSkill } from '../sourc
 import type { Diagnostic } from 'nostics';
 import { diagnostics, formatError } from '../diagnostics.ts';
 import { parseCliArgs } from './args.ts';
+import { checkCommitPolicy, commitPolicy } from '../security/commit-policy.ts';
 import { cloneRepo, cleanupTempDir, fetchSubmodules } from '../sources/git.ts';
 import { copyDirectory, sanitizeName } from '../agents/installer.ts';
 import { getGitHubToken } from '../lock/global.ts';
@@ -321,7 +322,8 @@ async function resolveUseSkill(
     }
     skills = await discover(localPath!, subpath);
   } else {
-    const ownerRepo = type === 'github' && !fullDepth ? getOwnerRepo(parsed) : null;
+    const policy = commitPolicy();
+    const ownerRepo = type === 'github' && !fullDepth && !policy ? getOwnerRepo(parsed) : null;
     const owner = ownerRepo?.split('/')[0]?.toLowerCase();
     if (ownerRepo && owner && BLOB_ALLOWED_OWNERS.includes(owner)) {
       blobResult = await tryBlobInstall(ownerRepo, {
@@ -338,6 +340,7 @@ async function resolveUseSkill(
     } else {
       const clonedDir = await cloneRepo(url, ref);
       registerTempDir(clonedDir);
+      if (policy) await checkCommitPolicy(clonedDir, url, policy);
       await fetchSubmodules(clonedDir);
       skills = await discover(clonedDir, subpath);
     }

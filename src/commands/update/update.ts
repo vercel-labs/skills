@@ -41,6 +41,7 @@ import {
   lockedSubpathForUpdate,
   type ReinstallSkill,
 } from './source.ts';
+import { checkCommitPolicy, commitPolicy } from '../../security/commit-policy.ts';
 import {
   cloneRepo,
   cleanupTempDir,
@@ -114,7 +115,13 @@ import {
   computeWellKnownSkillDigest,
   wellKnownEntrySourceUrl,
 } from '../../sources/wellknown.ts';
-import { diagnostics, formatError, warn, withWarnings } from '../../diagnostics.ts';
+import {
+  commitPolicyDiagnostics,
+  diagnostics,
+  formatError,
+  warn,
+  withWarnings,
+} from '../../diagnostics.ts';
 import { removeCommand } from '../remove.ts';
 import { cleanupLegacySkillDirs } from '../migrate.ts';
 import { sanitizeMetadata, sanitizeName } from '../../skills/sanitize.ts';
@@ -1750,9 +1757,9 @@ async function findRestorableProjectSkill(
   if (restore.ref !== commit) return;
 
   const sourceName = sourceNameOf({ name, skillName: entry.skillName });
-  const subpath = lockedSubpathForUpdate(entry) ?? restore.subpath;
   const { resolved } = await fetchSource({
-    parsed: { type: 'local', url: tempDir, localPath: tempDir, subpath },
+    parsed: { type: 'local', url: tempDir, localPath: tempDir },
+    skillPaths: [entry.skillPath],
     skills: [sourceName],
   });
   const selected = filterSkills(resolved?.skills ?? [], [sourceName]);
@@ -1825,15 +1832,22 @@ export async function pinProjectSkillCommits(names: string[], cwd: string): Prom
   });
 
   const groups = [...groupBy(entries, (item) => trackedGitSourceKey(item.entry)).values()];
+  const policy = commitPolicy();
   const groupsOfPins = await mapConcurrent(groups, async (group) => {
     const firstEntry = group[0]!.entry;
     const cloneUrl = buildLocalCloneSource(firstEntry);
-    const tempDir = cloneUrl ? await cloneRepo(cloneUrl, firstEntry.ref).catch(() => null) : null;
+    if (!cloneUrl) return [];
+    const tempDir = await cloneRepo(cloneUrl, firstEntry.ref).catch(() => null);
     if (!tempDir) return [];
     return withTempDir(tempDir, async () => {
-      await fetchSubmodules(tempDir);
-      const commit = await getHeadCommit(tempDir);
+      const commit = policy
+        ? await checkCommitPolicy(tempDir, cloneUrl, policy).catch((error) => {
+            for (const { name } of group) warnSkillSkipped(name, formatError(error));
+            return null;
+          })
+        : await getHeadCommit(tempDir);
       if (!commit) return [];
+      await fetchSubmodules(tempDir);
       const pins: Array<{ name: string; entry: LocalSkillLockEntry; commit: string }> = [];
       for (const { name, entry } of group) {
         const paths = installedAt.get(sanitizeName(name));
@@ -2301,6 +2315,7 @@ async function updateScopeSkills(
       ? trackedGitSourceKey(entry)
       : `${isGlobal ? entry.source : entry.sourceUrl || entry.source}\n${entry.ref ?? ''}`;
 
+  const policy = options.reportOutdated ? undefined : commitPolicy();
   const groups = [...groupBy(gitItems, (item) => sourceKeyOf(item.entry)).values()].map((items) => {
     const firstEntry = items[0]!.entry;
     const sourceLocks = Object.entries(currentLocks).filter(
@@ -2312,7 +2327,7 @@ async function updateScopeSkills(
       allLockedForSource: sourceLocks.map(([name]) => name),
       cloneSource: isGlobal ? null : buildLocalCloneSource(firstEntry),
       // GitHub adds without a tree store SHA-256 content hashes, which need the shared clone.
-      useTreeApi: checkGitHub && !items.some(({ entry }) => hasContentHash(entry)),
+      useTreeApi: checkGitHub && !policy && !items.some(({ entry }) => hasContentHash(entry)),
       // Content-hashed locks can point at internal or symlinked skills skipped by default discovery.
       hasContentLocks: checkGitHub && sourceLocks.some(([, entry]) => hasContentHash(entry)),
     };
@@ -2453,6 +2468,12 @@ async function updateScopeSkills(
     let checked = false;
     await withTempDir(tempDir, async () => {
       try {
+        if (policy)
+          await checkCommitPolicy(
+            tempDir,
+            cloneSource ?? firstEntry.sourceUrl ?? firstEntry.source,
+            policy
+          );
         // Check all locked paths for the source (including filtered skills) for deletion detection; full scan finds relocations/new skills.
         const locked =
           !isGlobal && !options.discover
@@ -2541,6 +2562,13 @@ async function updateScopeSkills(
           await compareGlobalSkill(name, entry, skillPath, latestHash);
         }
       } catch (error) {
+        if (commitPolicyDiagnostics.is(error)) {
+          const reason = formatError(error);
+          for (const { name } of items) options.reportResult?.(name, 'failed', reason);
+          logDim(`✗ ${source}: ${reason}`);
+          counts.failCount += items.length;
+          return;
+        }
         if (diagnostics.SKILLS_AUDIT_BLOCKED.is(error)) throw error;
         if (isGlobal || !checked) {
           for (const { name } of items) {

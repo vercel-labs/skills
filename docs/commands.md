@@ -39,6 +39,32 @@ npx skills add git@github.com:vercel-labs/agent-skills.git
 npx skills add ./my-local-skills
 ```
 
+### Git commit age and verification
+
+To wait seven days before accepting a Git commit, set a minimum age in whole minutes.
+This also requires GitHub to have verified the commit signature at least seven days ago.
+
+```sh
+npx skills config set -g git.minimumAge 10080
+npx skills config get git.verifiedOnly  # true
+```
+
+Both settings belong in global config (`~/.config/skills/config.yaml`). A project's
+`skills.config.yaml` cannot change them.
+
+| `git.minimumAge` | `git.verifiedOnly` | Git checkout requirement |
+| --- | --- | --- |
+| Omitted or zero | Omitted or false | No age or signature check |
+| Omitted or zero | true | GitHub must verify the signature |
+| Positive | Omitted or true | Both the committer date and GitHub's verification date must meet the minimum age |
+| Positive | false | Check only the committer date and warn that it can be backdated |
+
+Verification uses the exact checked-out SHA. If GitHub cannot verify it, the CLI blocks that source. Check GitHub access and rate limits if the verification record is unavailable. Other Git hosts without GitHub verification are unsupported in this mode. To use the weaker date-only check, explicitly set `git.verifiedOnly` to `false`. Run `npx skills config unset -g git.verifiedOnly` to restore the default.
+
+The policy applies to Git sources in `add`, `use`, `install`, `sync` and `update`, including pinned commits. It uses a clone instead of GitHub snapshots. If the checkout is too new, wait until the reported time or pin an older eligible SHA. Read-only `skills check` still reports updates. Local paths, npm packages, direct downloads and well-known catalogs are outside this check.
+
+The dates apply to the repository commit, including changes unrelated to a skill. [GitHub verification records](https://docs.github.com/en/authentication/managing-commit-signature-verification/about-commit-signature-verification) can be reused across forks. They establish when GitHub verified a signature. They cannot establish when a skill became public or whether it is safe.
+
 ### Private Repositories
 
 Public and private repositories use the same command; `skills` uses your configured Git authentication:
