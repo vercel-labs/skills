@@ -209,7 +209,9 @@ export async function runAdd(args: string[], inputOptions: AddOptions = {}): Pro
       : ((options.agent as AgentType[] | undefined) ?? []);
   const explicitlySelected = new Set<AgentType>(initialExplicitAgents);
   if (options.subagent?.length) {
-    for (const agent of getSubagentAgents()) explicitlySelected.add(agent);
+    for (const agent of getSubagentAgents()) {
+      if (!agentsConfig || isAgentAllowed(agent, agentsConfig)) explicitlySelected.add(agent);
+    }
   }
 
   if (options.all) {
@@ -269,6 +271,8 @@ export async function runAdd(args: string[], inputOptions: AddOptions = {}): Pro
     const validationError = targets.validateRequestedAgents(options.agent, agentsConfig);
     if (validationError) await failAndExit(validationError);
   }
+  const subagentValidationError = targets.validateSubagentAgents(options.subagent, agentsConfig);
+  if (subagentValidationError) await failAndExit(subagentValidationError);
 
   try {
     let effectiveSource = source;
@@ -547,9 +551,13 @@ export async function runAdd(args: string[], inputOptions: AddOptions = {}): Pro
         yes: options.yes,
         subagent: options.subagent,
         explicitlySelected,
+        agentsConfig,
         onCancel,
       }
     );
+    if (targetAgents.length === 0 || installTargets.length === 0) {
+      await failAndExit(diagnostics.SKILLS_NO_TARGET_AGENTS());
+    }
     pipeline.checkInstallNames(
       selectedSkills.map(getSkillDisplayName),
       writeLockfile ? await pipeline.lockedSkillNames(installGlobally) : []
