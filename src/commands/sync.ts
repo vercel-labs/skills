@@ -6,7 +6,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { glob, lstat, readdir, readFile, readlink, realpath, rm } from 'fs/promises';
 import { basename, dirname, join, normalize, posix, relative, resolve, sep } from 'path';
 import { formatList, shortenPath } from '../ui/format.ts';
-import { hasSkillMd, parseSkillMd } from '../skills/discovery.ts';
+import { findSkillMdFile, parseSkillMd } from '../skills/discovery.ts';
 import {
   installSkillForAgent,
   getAgentBaseDir,
@@ -343,14 +343,22 @@ async function discoverPackageSkills(
   const pkg = await readPackageJsonOrRecord(pkgDir, invalid);
   if (!pkg) return []; // not installed, or unreadable and recorded in `invalid`
 
-  const rootSkill = (await hasSkillMd(pkgDir))
-    ? await parseSkillMd(join(pkgDir, 'SKILL.md'))
-    : null;
-  if (rootSkill) {
-    return [
-      { ...rootSkill, packageName, packageVersion: pkg.version, skillPath: 'SKILL.md', depth },
-    ];
-  }
+  const readSkill = async (dir: string): Promise<PackageSkill | null> => {
+    const path = await findSkillMdFile(dir);
+    if (!path) return null;
+    const skill = await parseSkillMd(path, { silentMissing: true });
+    if (!skill) return null;
+    return {
+      ...skill,
+      packageName,
+      packageVersion: pkg.version,
+      skillPath: toRelPosix(pkgDir, path),
+      depth,
+    };
+  };
+
+  const rootSkill = await readSkill(pkgDir);
+  if (rootSkill) return [rootSkill];
 
   const containerEntries = await Promise.all(
     (['skills', 'dist/skills'] as const).map(async (dir) => ({
@@ -360,18 +368,7 @@ async function discoverPackageSkills(
   );
   const discovered = await Promise.all(
     containerEntries.flatMap(({ dir, names }) =>
-      names.map(async (name): Promise<PackageSkill | null> => {
-        const skillDir = join(pkgDir, dir, name);
-        const skill = await parseSkillMd(join(skillDir, 'SKILL.md'), { silentMissing: true });
-        if (!skill) return null;
-        return {
-          ...skill,
-          packageName,
-          packageVersion: pkg.version,
-          skillPath: `${dir}/${name}/SKILL.md`,
-          depth,
-        };
-      })
+      names.map((name) => readSkill(join(pkgDir, dir, name)))
     )
   );
   return discovered.filter((skill): skill is PackageSkill => skill !== null);
@@ -895,14 +892,32 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
     if (frozen && failOnFrozenLock(staleReasons)) return;
   }
 
+  const cachedRemoteNames = new Set<string>();
+  const cachedRemoteSkills: Array<{ skill: Skill; source: string }> = [];
+  if (options.remote !== false) {
+    const shippedNames = new Set(discoveredSkills.map((skill) => sanitizeName(skill.name)));
+    for (const [name, entry] of Object.entries(localLock.skills)) {
+      const matchesCachedRemote = filteredRemote.some(
+        (request) =>
+          requestsLockedSkill(request, name, entry) && remoteAllowsSkill(request, name, options)
+      );
+      if (!matchesCachedRemote) continue;
+      const manifest = await findSkillMdFile(canonicalPathFor(name));
+      if (!manifest) continue;
+      // A local edit that no longer parses must not trigger a fresh download.
+      cachedRemoteNames.add(name);
+      if (shippedNames.has(sanitizeName(name))) continue;
+      const skill = await parseSkillMd(manifest);
+      if (skill) cachedRemoteSkills.push({ skill, source: entry.source });
+    }
+  }
+
   const remoteRequests = (options.remote === false ? [] : filteredRemote).flatMap((request) => {
     const matching = Object.entries(localLock.skills).filter(
       ([name, entry]) =>
         requestsLockedSkill(request, name, entry) && remoteAllowsSkill(request, name, options)
     );
-    const byCache = Map.groupBy(matching, ([name]) =>
-      existsSync(join(canonicalPathFor(name), 'SKILL.md'))
-    );
+    const byCache = Map.groupBy(matching, ([name]) => cachedRemoteNames.has(name));
     const installed = byCache.get(true);
     if (!installed) return [request];
 
@@ -915,20 +930,6 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
       : (byCache.get(false) ?? []).map(([name, entry]) => entry.skillName ?? name);
     return missing.length ? [{ ...request, skills: missing }] : [];
   });
-
-  const cachedRemoteSkills: Array<{ skill: Skill; source: string }> = [];
-  if (options.remote !== false) {
-    const shippedNames = new Set(discoveredSkills.map((skill) => sanitizeName(skill.name)));
-    for (const [name, entry] of Object.entries(localLock.skills)) {
-      const matchesCachedRemote = filteredRemote.some(
-        (request) =>
-          requestsLockedSkill(request, name, entry) && remoteAllowsSkill(request, name, options)
-      );
-      if (shippedNames.has(sanitizeName(name)) || !matchesCachedRemote) continue;
-      const skill = await parseSkillMd(join(canonicalPathFor(name), 'SKILL.md'));
-      if (skill) cachedRemoteSkills.push({ skill, source: entry.source });
-    }
-  }
 
   const hasCandidates =
     discoveredSkills.length > 0 || remoteRequests.length > 0 || cachedRemoteSkills.length > 0;
