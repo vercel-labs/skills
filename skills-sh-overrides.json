@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "redirects": [],
+  "hidden": [
+    {
+      "skill": "gldywn/gatekeeper/update-gatekeeper",
+      "reason": "Removed from Gldywn/gatekeeper. Updates moved into install-gatekeeper.",
+      "evidence": [
+        "https://github.com/Gldywn/gatekeeper/pull/91",
+        "https://github.com/Gldywn/gatekeeper/commit/5859d3c005a2086d81fdcfb5814b6cb598222254"
+      ],
+      "verifiedAt": "2026-12-16"
+    }
+  ]
+}
