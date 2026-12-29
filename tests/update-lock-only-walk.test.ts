@@ -1,5 +1,4 @@
 import { execFileSync, spawnSync } from 'child_process';
-import { createHash } from 'crypto';
 import {
   chmodSync,
   cpSync,
@@ -18,6 +17,7 @@ import { join } from 'path';
 import { pathToFileURL } from 'url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { shellQuote } from '../src/commands/update/source.ts';
+import { computeSkillFileHash } from '../src/lock/local.ts';
 import {
   createCliTestEnvironment,
   createTestHomeEnvironment,
@@ -395,7 +395,7 @@ describe('project update reads locked skill paths', () => {
     check(1, { status: 'outdated', latestHash: combined.latestHash });
   });
 
-  it('prunes a deleted root-level skill installed with skill-file hash scope', () => {
+  it('prunes a deleted root-level skill installed with skill-file hash scope', async () => {
     const rootRepo = join(root, 'root-repo');
     mkdirSync(rootRepo, { recursive: true });
     writeFileSync(
@@ -424,14 +424,7 @@ describe('project update reads locked skill paths', () => {
     rmSync(join(blobSkillDir, 'README.md'));
     const blobLockPath = join(blobProject, 'skills-lock.json');
     const blobLock = JSON.parse(readFileSync(blobLockPath, 'utf-8'));
-    const skillFileBuf = readFileSync(join(blobSkillDir, 'SKILL.md'));
-    blobLock.skills['root-skill'].computedHash = createHash('sha256')
-      .update(Buffer.from('SKILL.md', 'utf-8'))
-      .update('\0')
-      .update(String(skillFileBuf.length))
-      .update('\0')
-      .update(skillFileBuf)
-      .digest('hex');
+    blobLock.skills['root-skill'].computedHash = await computeSkillFileHash(blobSkillDir);
     blobLock.skills['root-skill'].computedHashScope = 'skill-file';
     writeFileSync(blobLockPath, JSON.stringify(blobLock, null, 2));
 

@@ -68,6 +68,7 @@ describe('blob project lock hashes', () => {
       throw new Error('process.exit called');
     }) as never);
     vi.mocked(cloneRepo).mockResolvedValue(repo);
+    vi.mocked(getHeadCommit).mockResolvedValue(null);
   });
 
   afterEach(async () => {
