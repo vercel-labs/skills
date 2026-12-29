@@ -12,6 +12,8 @@ export interface SceneMeta {
 }
 
 export interface PreviewScene extends SceneMeta {
+  /** Apply terminal line wrapping before resolving cursor movement. */
+  wrap?: boolean;
   /** Execute real production UI code and return raw ANSI output. */
   render: () => Promise<string> | string;
 }
