@@ -72,6 +72,7 @@ export interface AddOptions {
   global?: boolean;
   agent?: string[];
   yes?: boolean;
+  interactive?: boolean;
   /** Internal override for callers passing implicit `yes: true` (e.g. `promptForFindSkills`). */
   explicitYes?: boolean;
   skill?: string[];
@@ -227,8 +228,12 @@ export async function runAdd(args: string[], inputOptions: AddOptions = {}): Pro
     for (const agent of allowedDefaults) explicitlySelected.add(agent as AgentType);
   }
 
-  const agentResult = await detectAgent();
-  if (agentResult.isAgent) {
+  if (options.interactive && !process.stdin.isTTY) {
+    await failAndExit(diagnostics.SKILLS_PROMPT_REQUIRES_TTY());
+  }
+
+  const agentResult = options.interactive ? null : await detectAgent();
+  if (agentResult?.isAgent) {
     options.yes = true;
     const detectedAgentType = !options.agent?.length ? getAgentType(agentResult.agent.name) : null;
     if (detectedAgentType) {
@@ -257,7 +262,7 @@ export async function runAdd(args: string[], inputOptions: AddOptions = {}): Pro
   }
 
   logInfo();
-  if (agentResult.isAgent) {
+  if (agentResult?.isAgent) {
     agentDetectedNote(agentResult.agent.name, 'installing');
   } else {
     p.intro(pc.bgCyan(pc.black(' skills ')));
@@ -532,7 +537,7 @@ export async function runAdd(args: string[], inputOptions: AddOptions = {}): Pro
     const chosen = await targets.chooseTargetAgents({ ...options, agentsConfig }, spinner, {
       onCancel,
       projectExclusive: {
-        interactive: !agentResult.isAgent,
+        interactive: !agentResult?.isAgent,
         formatPromptMessage: (agent) =>
           output.formatProjectExclusivePromptMessage(agent, selectedSkills),
       },
@@ -877,6 +882,7 @@ const ADD_OPTIONS = {
   global: { type: 'boolean', short: 'g' },
   project: { type: 'boolean', short: 'p' },
   yes: { type: 'boolean', short: 'y' },
+  interactive: { type: 'boolean' },
   list: { type: 'boolean', short: 'l' },
   all: { type: 'boolean' },
   agent: { type: 'list', short: 'a', value: 'an agent name' },
@@ -928,6 +934,7 @@ export function parseAddOptions(args: string[]): {
   const options: AddOptions = {
     global,
     yes: values.yes,
+    interactive: values.interactive,
     list: values.list,
     all: values.all,
     agent: values.agent,
@@ -947,6 +954,15 @@ export function parseAddOptions(args: string[]): {
     noTelemetry: values['no-telemetry'],
     noConfig: values['no-config'],
   };
+
+  if (values.interactive && (values.yes || values.all || values.json)) {
+    errors.push(
+      diagnostics.SKILLS_INVALID_OPTION_VALUE({
+        option: '--interactive',
+        expected: 'used without --yes, --all, or --json',
+      })
+    );
+  }
 
   if (values.exclude && options.exclude?.length === 0) {
     errors.push(

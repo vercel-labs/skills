@@ -371,6 +371,20 @@ describe('add command', () => {
     expect(existsSync(join(projectDir, '.agents/skills/beta'))).toBe(false);
   });
 
+  it('rejects --interactive with non-interactive flags or piped input', () => {
+    for (const flag of ['-y', '--all', '--json']) {
+      const { errors } = parseAddOptions(['source', '--interactive', flag]);
+      expect(errors.map((error) => error.code)).toEqual(['SKILLS_INVALID_OPTION_VALUE']);
+    }
+    const { sourceDir, projectDir } = createSkillFixture(['alpha', 'beta']);
+    const result = runCli(['add', sourceDir, '--interactive'], projectDir, {
+      AI_AGENT: 'opencode',
+    });
+    expect(result.exitCode).toBe(1);
+    expect(existsSync(join(projectDir, '.agents'))).toBe(false);
+    expect(result.stdout + result.stderr).toContain('SKILLS_PROMPT_REQUIRES_TTY');
+  });
+
   it('excludes names from the available skill listing', () => {
     const { sourceDir, projectDir } = createSkillFixture(['alpha', 'beta']);
 
