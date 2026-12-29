@@ -51,9 +51,9 @@ describe('sync command', () => {
     return pkgDir;
   }
 
-  function writeSkill(dir: string, name: string): void {
+  function writeSkill(dir: string, name: string, filename = 'SKILL.md'): void {
     mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, 'SKILL.md'), skillMd(name));
+    writeFileSync(join(dir, filename), skillMd(name));
   }
 
   beforeEach(() => {
@@ -68,6 +68,23 @@ describe('sync command', () => {
     if (existsSync(testDir)) {
       rmSync(testDir, { recursive: true, force: true });
     }
+  });
+
+  it('preserves manifest casing for skills shipped by dependencies', () => {
+    declareDeps(['single', 'pack']);
+    writeSkill(createPackage('single'), 'single', 'skill.md');
+    const pack = createPackage('pack');
+    writeSkill(join(pack, 'skills', 'one'), 'one', 'Skill.md');
+    writeSkill(join(pack, 'dist', 'skills', 'two'), 'two', 'Skill.md');
+
+    const result = runCli(['sync', '-y', '-a', 'codex'], testDir);
+    expect(result.exitCode, result.stdout).toBe(0);
+    const lock = JSON.parse(readFileSync(join(testDir, 'skills-lock.json'), 'utf-8'));
+    expect(lock.skills).toMatchObject({
+      single: { skillPath: 'skill.md' },
+      one: { skillPath: 'skills/one/Skill.md' },
+      two: { skillPath: 'dist/skills/two/Skill.md' },
+    });
   });
 
   describe('configured agents', () => {
