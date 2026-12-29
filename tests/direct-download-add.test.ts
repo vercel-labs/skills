@@ -173,6 +173,7 @@ describe('direct download add', () => {
   });
 
   afterEach(async () => {
+    process.exitCode = undefined;
     process.chdir(originalCwd);
     vi.unstubAllEnvs();
     vi.restoreAllMocks();
@@ -455,6 +456,22 @@ describe('direct download add', () => {
       true
     );
     expect(existsSync(join(project, 'skills-lock.json'))).toBe(false);
+  });
+
+  it('installs matching well-known skills, reports missing names, and exits 1', async () => {
+    const { installUrl } = mockLegacyPack();
+
+    await runAdd([installUrl], {
+      yes: true,
+      skill: ['healthy', 'missing'],
+      agent: ['codex'],
+    });
+
+    expect(process.exitCode).toBe(1);
+    expect(p.log.error).toHaveBeenCalledWith(
+      expect.stringContaining('No matching skills found for: missing')
+    );
+    expect(existsSync(join(project, '.agents', 'skills', 'healthy', 'SKILL.md'))).toBe(true);
   });
 
   it('reports the canonical discovery url separately from its archive artifact', async () => {

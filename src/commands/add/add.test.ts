@@ -893,6 +893,23 @@ Instructions here.
     expect(existsSync(join(projectDir, 'skills-lock.json'))).toBe(false);
   });
 
+  it('installs matching skills, reports missing names, and exits 1', () => {
+    const { sourceDir, projectDir } = createSkillFixture(['alpha', 'beta']);
+    const add = (...args: string[]) =>
+      runCli(['add', sourceDir, '--agent', 'universal', '-y', ...args], projectDir);
+
+    const excluded = add('--skill', 'alpha', 'beta', '--exclude', 'beta');
+    expect(excluded.exitCode).toBe(0);
+    expect(excluded.stdout).not.toContain('No matching skills');
+
+    const missing = add('--skill', 'alpha', 'alhpa', 'beta', 'nope-*', '--exclude', 'beta');
+    expect(missing.exitCode).toBe(1);
+    expect(missing.stdout).toContain('No matching skills found for: alhpa, nope-*');
+    expect(missing.stdout).toContain('Installed 1 skill');
+    expect(existsSync(join(projectDir, '.agents/skills/alpha/SKILL.md'))).toBe(true);
+    expect(existsSync(join(projectDir, '.agents/skills/beta'))).toBe(false);
+  });
+
   it('includes internal skills matched by a glob when explicitly enabled', () => {
     const sourceDir = join(testDir, 'source');
     const projectDir = join(testDir, 'project');

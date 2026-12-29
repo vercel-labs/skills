@@ -569,6 +569,41 @@ export const commandOutputScenes: readonly PreviewScene[] = [
       }),
   },
   {
+    id: 'commands/add-not-found',
+    group: 'commands',
+    title: 'skills add (Name not in source)',
+    description: 'Install one requested skill and report a misspelled one.',
+    columns: 100,
+    render: () =>
+      withIsolatedWorkspace(async ({ homeDir, projectDir }) => {
+        for (const name of ['testing', 'code-review']) {
+          createSkill(join(projectDir, 'team-skills', name), name, 'Demo skill');
+        }
+        const cli = join(import.meta.dirname, '..', '..', 'src', 'cli.ts');
+        const args = [
+          './team-skills',
+          '--skill',
+          'testing',
+          'code-reveiw',
+          '-a',
+          'universal',
+          '-y',
+        ];
+        // Exits with 1, and `runCli` strips colors.
+        const { stdout } = spawnSync(process.execPath, [cli, 'add', ...args], {
+          cwd: projectDir,
+          encoding: 'utf-8',
+          env: createCliTestEnvironment({
+            ...createTestHomeEnvironment(homeDir),
+            FORCE_COLOR: '1',
+            TERM: 'xterm-256color',
+            WT_SESSION: '1',
+          }),
+        });
+        return normalizeOutput(stdout, [[projectDir, '~/project']]);
+      }),
+  },
+  {
     id: 'commands/remove-not-found',
     group: 'commands',
     title: 'skills remove (Name not installed)',

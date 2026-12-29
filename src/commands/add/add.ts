@@ -439,20 +439,21 @@ export async function runAdd(args: string[], inputOptions: AddOptions = {}): Pro
           });
         }
       }
-      if (selectedSkills.length === 0) {
-        const missing = skipped.filter((entry) => !entry.excluded).map((entry) => entry.name);
-        if (missing.length === 0) {
-          p.outro('All requested skills were excluded; nothing was installed.');
-          await pipeline.cleanup(tempDir);
-          exitJson(0);
-        }
+      const missing = skipped.filter((entry) => !entry.excluded).map((entry) => entry.name);
+      if (missing.length > 0) {
+        process.exitCode = 1;
         const error = diagnostics.SKILLS_NO_MATCHING_SKILLS({
           requested: missing,
           available: skills.map(getSkillDisplayName),
         });
         p.log.error(formatError(error));
+      }
+      if (selectedSkills.length === 0) {
+        if (missing.length === 0) {
+          p.outro('All requested skills were excluded; nothing was installed.');
+        }
         await pipeline.cleanup(tempDir);
-        exitJson(1);
+        exitJson(missing.length > 0 ? 1 : 0);
       }
       const selectedNames = selectedSkills
         .map((skill) => pc.cyan(getSkillDisplayName(skill)))
