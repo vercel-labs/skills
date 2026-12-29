@@ -13,7 +13,7 @@ import { BOLD, DIM, pc, RESET } from '../../src/ui/color.ts';
 import { errorOutro, p, withClackWarnings } from '../../src/ui/prompts.ts';
 import { createTestHomeEnvironment, runCli, runCliAsync } from '../../src/utils/test-utils.ts';
 import { withWellKnownDemo } from '../../tests/fixtures/wellknown.ts';
-import { captureConsole, normalizeOutput, withIsolatedWorkspace } from '../harness.ts';
+import { captureCli, captureConsole, normalizeOutput, withIsolatedWorkspace } from '../harness.ts';
 import type { PreviewScene } from '../types.ts';
 
 function createSkill(dir: string, name: string, description: string): void {
@@ -110,6 +110,23 @@ export const commandOutputScenes: readonly PreviewScene[] = [
     columns: narrowColumns,
     wrap: true,
     render: () => renderFindPrompt(String(narrowColumns)),
+  },
+  {
+    id: 'commands/find-query',
+    group: 'commands',
+    title: 'skills find <query>',
+    description: 'Search results from the real CLI entry point, without the logo.',
+    columns: 100,
+    render: () => {
+      const skills = [
+        { id: 'acme/skills/e2e', source: 'acme/skills', name: 'e2e', installs: 1200 },
+        { id: 'acme/skills/e2e-debug', source: 'acme/skills', name: 'e2e-debug', installs: 85 },
+      ];
+      const stub = `globalThis.fetch = async () => Response.json(${JSON.stringify({ skills })});`;
+      return captureCli(['find', 'e2e'], {
+        env: { NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent(stub)}` },
+      });
+    },
   },
   {
     id: 'commands/find-failed',
