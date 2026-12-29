@@ -108,6 +108,22 @@ describe('parseSource', () => {
     });
   });
 
+  describe('scp-style SSH sources', () => {
+    it('#fragment is a git ref for any SSH user, not only git@', () => {
+      expect(parseSource('org-123@github.com:owner/repo.git#v1')).toEqual({
+        type: 'git',
+        url: 'org-123@github.com:owner/repo.git',
+        ref: 'v1',
+      });
+      expect(parseSource('deploy@git.example.com:team/skills#v1@review')).toEqual({
+        type: 'git',
+        url: 'deploy@git.example.com:team/skills',
+        ref: 'v1',
+        skillFilter: 'review',
+      });
+    });
+  });
+
   describe('Azure Repos URL tests', () => {
     it('Azure DevOps Services web URL with path and branch query', () => {
       const result = parseSource(
@@ -240,6 +256,16 @@ describe('parseSource', () => {
   });
 
   describe('Git URL fallback tests', () => {
+    it.each([
+      ['main/', undefined],
+      ['main/skills/', 'skills'],
+    ])('ignores a trailing slash in an SSH tree path %s', (path, subpath) => {
+      const source = parseSource(`git@github.com:owner/repo/tree/${path}`);
+      expect(source.url).toBe('git@github.com:owner/repo.git');
+      expect(source.ref).toBe('main');
+      expect(source.subpath).toBe(subpath);
+    });
+
     it('decodes the SSH tree ref and subpath after splitting them', () => {
       expect(
         parseSource('git@github.com:owner/repo.git/tree/feature%2Fx/my%20skill#@review')

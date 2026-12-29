@@ -2,6 +2,7 @@ import { diagnostics } from '../diagnostics.ts';
 import { sanitizeMetadata } from '../skills/sanitize.ts';
 
 const DEFAULT_SEARCH_API_BASE = 'https://skills.sh';
+const SEARCH_TIMEOUT_MS = 10_000;
 const GITHUB_OWNER_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,38})$/i;
 
 export function getSearchApiBase(): string {
@@ -39,7 +40,10 @@ export async function fetchSearchMatches(
   signal?: AbortSignal
 ): Promise<SearchSkill[]> {
   const params = new URLSearchParams({ q: query, ...(owner ? { owner } : {}) });
-  const response = await fetch(`${getSearchApiBase()}/api/search?${params}`, { signal });
+  const deadline = AbortSignal.timeout(SEARCH_TIMEOUT_MS);
+  const response = await fetch(`${getSearchApiBase()}/api/search?${params}`, {
+    signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
+  });
   if (!response.ok) {
     throw diagnostics.SKILLS_SEARCH_FAILED({ detail: `HTTP ${response.status}` });
   }

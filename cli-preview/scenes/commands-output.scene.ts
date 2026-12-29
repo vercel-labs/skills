@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { runConfig } from '../../src/commands/config.ts';
 import { runFind } from '../../src/commands/find.ts';
 import { runList } from '../../src/commands/list.ts';
-import { printSkippedSkills } from '../../src/commands/update/update.ts';
+import { printSkippedSkills, updateProjectSkills } from '../../src/commands/update/update.ts';
 import { diagnostics, formatError, warn } from '../../src/diagnostics.ts';
 import { computeSkillFolderHash, writeLocalLock } from '../../src/lock/local.ts';
 import { BOLD, DIM, pc, RESET } from '../../src/ui/color.ts';
@@ -18,7 +18,7 @@ import {
   runCliAsync,
 } from '../../src/utils/test-utils.ts';
 import { withWellKnownDemo } from '../../tests/fixtures/wellknown.ts';
-import { captureConsole, normalizeOutput, withIsolatedWorkspace } from '../harness.ts';
+import { captureCli, captureConsole, normalizeOutput, withIsolatedWorkspace } from '../harness.ts';
 import type { PreviewScene } from '../types.ts';
 
 function createSkill(dir: string, name: string, description: string): void {
@@ -30,6 +30,42 @@ function createSkill(dir: string, name: string, description: string): void {
   );
 }
 
+function renderFindPrompt(...args: string[]): string {
+  return execFileSync(process.execPath, [join(import.meta.dirname, 'find-prompt.ts'), ...args], {
+    encoding: 'utf-8',
+    env: { DISABLE_TELEMETRY: '1' },
+  });
+}
+
+const narrowColumns = 60;
+
+function previewWorkspaceInstall(scenario: 'dry-run' | 'missing') {
+  return withIsolatedWorkspace(async ({ projectDir, homeDir }) => {
+    const pack = join(projectDir, 'node_modules', 'demo-pack');
+    createSkill(join(pack, 'skills', 'demo'), 'demo', 'Workspace skill');
+    writeFileSync(join(pack, 'package.json'), '{"name":"demo-pack","version":"1.0.0"}');
+    writeFileSync('package.json', '{"workspaces":["packages/*"]}');
+    mkdirSync('packages/app', { recursive: true });
+    writeFileSync('packages/app/package.json', '{"dependencies":{"demo-pack":"1.0.0"}}');
+
+    const cli = (status: number, ...args: string[]) => {
+      const result = spawnSync(
+        process.execPath,
+        [join(import.meta.dirname, '../../src/cli.ts'), ...args],
+        {
+          encoding: 'utf-8',
+          env: { ...createTestHomeEnvironment(homeDir), FORCE_COLOR: '1', WT_SESSION: '1' },
+        }
+      );
+      if (result.status !== status) throw result.error ?? new Error(result.stderr || result.stdout);
+      return result.stdout;
+    };
+    cli(0, 'sync', '-r', '-y', '-a', 'codex');
+    if (scenario === 'dry-run') return cli(0, 'install', '--dry-run');
+    rmSync(pack, { recursive: true });
+    return cli(1, 'install');
+  });
+}
 function createCatalog(repo: string) {
   mkdirSync(repo);
   const git = (...args: string[]) =>
@@ -69,11 +105,33 @@ export const commandOutputScenes: readonly PreviewScene[] = [
     group: 'commands',
     title: 'skills find (Ninth Result)',
     description: 'Press Down eight times in ten search results to scroll the ninth into view.',
-    render: () =>
-      execFileSync(process.execPath, [join(import.meta.dirname, 'find-prompt.ts')], {
-        encoding: 'utf-8',
-        env: { DISABLE_TELEMETRY: '1' },
-      }),
+    render: () => renderFindPrompt(),
+  },
+  {
+    id: 'commands/find-wrapped-results',
+    group: 'commands',
+    title: 'skills find (Wrapped Results)',
+    description: 'Move down once when both results span two terminal rows.',
+    columns: narrowColumns,
+    wrap: true,
+    render: () => renderFindPrompt(String(narrowColumns)),
+  },
+  {
+    id: 'commands/find-query',
+    group: 'commands',
+    title: 'skills find <query>',
+    description: 'Search results from the real CLI entry point, without the logo.',
+    columns: 100,
+    render: () => {
+      const skills = [
+        { id: 'acme/skills/e2e', source: 'acme/skills', name: 'e2e', installs: 1200 },
+        { id: 'acme/skills/e2e-debug', source: 'acme/skills', name: 'e2e-debug', installs: 85 },
+      ];
+      const stub = `globalThis.fetch = async () => Response.json(${JSON.stringify({ skills })});`;
+      return captureCli(['find', 'e2e'], {
+        env: { NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent(stub)}` },
+      });
+    },
   },
   {
     id: 'commands/find-failed',
@@ -149,6 +207,20 @@ export const commandOutputScenes: readonly PreviewScene[] = [
         if (result.exitCode !== 0) throw new Error(result.stderr);
         return result.stdout;
       }),
+  },
+  {
+    id: 'commands/install-workspace',
+    group: 'commands',
+    title: 'skills install --dry-run (Workspace dependency)',
+    description: 'Preview a locked skill provided by a hoisted workspace dependency after sync -r.',
+    render: () => previewWorkspaceInstall('dry-run'),
+  },
+  {
+    id: 'commands/install-workspace-missing',
+    group: 'commands',
+    title: 'skills install (Missing workspace dependency)',
+    description: 'Retry guidance when a locked workspace dependency is missing from disk.',
+    render: () => previewWorkspaceInstall('missing'),
   },
   {
     id: 'commands/check-well-known-missing',
@@ -433,11 +505,36 @@ export const commandOutputScenes: readonly PreviewScene[] = [
           sourceUrl: '/work/team-skills',
           sourceType: 'local',
         };
-        printSkippedSkills([
-          { ...skill, name: 'testing', installMode: 'copy' },
-          { ...skill, name: 'review' },
-          { ...skill, name: 'team-docs', skillName: 'docs' },
-        ]);
+        printSkippedSkills(
+          [
+            { ...skill, name: 'testing', installMode: 'copy' },
+            { ...skill, name: 'review' },
+            { ...skill, name: 'team-docs', skillName: 'docs' },
+          ],
+          true
+        );
+      }),
+  },
+  {
+    id: 'commands/update-project-local-path',
+    group: 'commands',
+    title: 'skills update (Project skill from a local path)',
+    description: 'A project skill installed from a folder is listed with its reinstall command.',
+    columns: 100,
+    render: () =>
+      withIsolatedWorkspace(async ({ projectDir }) => {
+        writeFileSync(
+          join(projectDir, 'skills-lock.json'),
+          JSON.stringify({
+            version: 2,
+            skills: {
+              review: { source: '/work/team-skills', sourceType: 'local', computedHash: 'abc' },
+            },
+          })
+        );
+        return captureConsole(async () => {
+          await updateProjectSkills();
+        });
       }),
   },
   {

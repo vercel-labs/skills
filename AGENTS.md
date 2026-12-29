@@ -43,6 +43,7 @@ src/
 │   │   ├── add.ts        # runAdd, parseAddOptions
 │   │   ├── well-known.ts # Well-known endpoint flow, skills.sh pack pointers
 │   │   ├── pipeline.ts   # Fetch -> install -> lock -> telemetry; shared by add, update, install, sync, API
+│   │   ├── strict-install.ts # `duplicates: error` and `symlinks: reject` checks; shared by add, API
 │   │   ├── targets.ts    # Agent/scope/mode selection and prompts, install targets
 │   │   └── output.ts     # Summary, result and security note rendering
 │   ├── update/
@@ -50,6 +51,7 @@ src/
 │   │   ├── source.ts     # Build the source string to reinstall a locked skill from
 │   │   ├── prune.ts      # --prune of verified deleted skills
 │   │   ├── relocation.ts # Follow skills that moved inside their repo
+│   │   ├── plugin-groups.ts # Keep plugin groups of global skills in sync
 │   │   └── notice.ts     # "N skills have updates" notice shown by add
 │   ├── find.ts, init.ts, install.ts, list.ts, remove.ts, sync.ts, use.ts
 │   └── notion-test.ts    # Notion packs and pages as a source (via `ntn`)
