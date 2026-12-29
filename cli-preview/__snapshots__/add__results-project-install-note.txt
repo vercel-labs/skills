@@ -1,0 +1,8 @@
+│
+◆  Installed 1 skill
+│    ✓ find-skills (copied)
+│      → ./.agents/skills/find-skills
+│
+●  Pi loads project skills only in trusted projects. Run /trust in Pi, or start it with --approve.
+│
+└  Done! Review skills before use; they run with full agent permissions.

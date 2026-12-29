@@ -348,6 +348,43 @@ export const addOutputScenes: readonly PreviewScene[] = [
       }),
   },
   {
+    id: 'add/results-project-install-note',
+    group: 'add',
+    title: 'Install Results (Project Install Note)',
+    description:
+      'Real finishAddInstall for a project-scope Pi install showing its declarative projectInstallNote hint.',
+    columns: 100,
+    render: () =>
+      withIsolatedWorkspace(async ({ projectDir, homeDir }) => {
+        const dest = join(projectDir, '.agents', 'skills', 'find-skills');
+        const results: InstallResultRow[] = [
+          {
+            skill: 'find-skills',
+            agent: 'Pi',
+            success: true,
+            path: dest,
+            canonicalPath: dest,
+            mode: 'copy',
+          },
+        ];
+
+        const raw = await captureConsole(async () => {
+          await finishAddInstall(
+            results,
+            ['pi'],
+            false,
+            projectDir,
+            new Map(),
+            Promise.resolve(null)
+          );
+        });
+        return normalizeOutput(raw, [
+          [projectDir, '~/project'],
+          [homeDir, '~'],
+        ]);
+      }),
+  },
+  {
     id: 'add/security-audit-note',
     group: 'add',
     title: 'Security Audit Note',

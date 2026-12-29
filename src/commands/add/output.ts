@@ -677,6 +677,16 @@ export function reportInstallResults(
         )}`
       );
     }
+
+    if (!isGlobal) {
+      const succeededAgents = new Set(successful.filter((r) => !r.skipped).map((r) => r.agent));
+      for (const agentId of new Set(targetAgents)) {
+        const config = agents[agentId];
+        if (config.projectInstallNote && succeededAgents.has(config.displayName)) {
+          p.log.info(pc.dim(config.projectInstallNote));
+        }
+      }
+    }
   }
 
   if (failed.length > 0) {

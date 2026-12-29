@@ -133,6 +133,8 @@ export interface AgentConfig {
   subagents?: AgentSubagentConfig;
   /** Offer as sole project target instead of showing in the general interactive picker. */
   projectExclusive?: AgentProjectExclusiveConfig;
+  /** Hint printed once after a successful project-scope install for this agent. */
+  projectInstallNote?: string;
 }
 
 export interface ParsedSource {
