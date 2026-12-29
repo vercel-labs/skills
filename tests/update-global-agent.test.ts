@@ -76,6 +76,19 @@ describe('global update agent selection', () => {
     rmSync(root, { recursive: true, force: true });
   });
 
+  it('keeps a local skill limited to its agent in the global reinstall hint', async () => {
+    const env = createTestHomeEnvironment(home);
+    const source = join(root, 'demo');
+    mkdirSync(source);
+    writeFileSync(join(source, 'SKILL.md'), skillContent('v1').replace('scope-skill', 'demo'));
+    const add = await runCliAsync(['add', source, '-g', '-a', 'claude-code', '-y'], project, env);
+    expect(add.exitCode).toBe(0);
+
+    const update = await runCliAsync(['update', '-g', '-y'], project, env);
+    expect(update.exitCode).toBe(0);
+    expect(update.stdout).toContain('--skill demo --agent claude-code --copy -g -y');
+  });
+
   it('refreshes both global copies of a well-known skill installed through the API', async () => {
     const env = createTestHomeEnvironment(home);
     for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value);

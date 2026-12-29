@@ -538,7 +538,7 @@ export const commandOutputScenes: readonly PreviewScene[] = [
         };
         printSkippedSkills(
           [
-            { ...skill, name: 'testing', installMode: 'copy' },
+            { ...skill, name: 'testing', installMode: 'copy', copyAgents: ['claude-code'] },
             { ...skill, name: 'review' },
             { ...skill, name: 'team-docs', skillName: 'docs' },
           ],

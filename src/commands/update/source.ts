@@ -1,6 +1,7 @@
 import { stripTerminalEscapes } from '../../skills/sanitize.ts';
 import { isCommitSha } from '../../sources/git.ts';
 import { GITHUB_FULL_NAME, parseSource } from '../../sources/parser.ts';
+import type { AgentType } from '../../types.ts';
 
 export interface UpdateSourceEntry {
   source: string;
@@ -194,6 +195,7 @@ export interface ReinstallSkill {
   name: string;
   skillName?: string;
   installMode?: 'copy';
+  copyAgents?: AgentType[];
 }
 
 export interface ReinstallCommands {
@@ -216,12 +218,14 @@ export function buildReinstallCommands(
 ): ReinstallCommands {
   const quotedSource = quoteReinstallArg(source, os);
   if (!quotedSource) return { commands: [], omitted: [...skills] };
-  // `--rename` accepts a single skill, so each renamed skill gets its own command.
-  const groups = Map.groupBy(skills, (skill) => (skill.skillName ? skill : skill.installMode));
+  // Renames and agent-specific copies need their own command, even for a shared source.
+  const groups = Map.groupBy(skills, (skill) =>
+    skill.skillName || skill.copyAgents?.length ? skill : skill.installMode
+  );
   const commands: string[] = [];
   const omitted: ReinstallSkill[] = [];
   for (const group of groups.values()) {
-    const { name, skillName, installMode } = group[0]!;
+    const { name, skillName, installMode, copyAgents } = group[0]!;
     const quotedRename = skillName ? quoteReinstallArg(name, os) : undefined;
     if (skillName && !quotedRename) {
       omitted.push(...group);
@@ -241,7 +245,8 @@ export function buildReinstallCommands(
         '--skill',
         ...quotedSkills,
         ...(quotedRename ? ['--rename', quotedRename] : []),
-        ...(installMode === 'copy' ? ['--copy'] : []),
+        ...(copyAgents?.length ? ['--agent', ...copyAgents] : []),
+        ...(installMode === 'copy' || copyAgents?.length ? ['--copy'] : []),
         ...(isGlobal ? ['-g'] : []),
         '-y',
       ].join(' ')

@@ -2261,8 +2261,14 @@ async function updateScopeSkills(
       // Missing hash = migrated older lock; Git sources still check via skillPath and backfill on reinstall.
       const reason = getSkipReason(entry);
       options.reportResult?.(name, 'skipped', reason);
+      // A local skill installed for one agent can be a standalone copy even without --copy.
+      const copyAgents =
+        isGlobal && entry.sourceType === 'local' && !hasCanonicalInstall(name, true)
+          ? existingCopies(name, true, undefined).map(({ agent }) => agent)
+          : undefined;
       skipped.push({
         name,
+        copyAgents,
         reason,
         sourceUrl: entry.sourceUrl ?? entry.source,
         sourceType: entry.sourceType,
