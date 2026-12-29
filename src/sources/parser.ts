@@ -554,14 +554,14 @@ export function parseSource(
   return buildParsedSource('git', input, fragmentRef, undefined, fragmentSkillFilter);
 }
 
-export function parseAddSource(input: string): ParsedSource {
+export function parseAddSource(input: string, options: { cwd?: string } = {}): ParsedSource {
   const selectorMatch = input.match(/^([^#]+)#@(.*)$/s);
   if (
     selectorMatch &&
     (/^https?:\/\//.test(input) ||
-      (isBareDomain(selectorMatch[1]!) && !hasExistingLocalTarget(input)))
+      (isBareDomain(selectorMatch[1]!) && !hasExistingLocalTarget(input, options.cwd)))
   ) {
-    const source = parseSource(selectorMatch[1]!);
+    const source = parseSource(selectorMatch[1]!, options);
     if (source.type === 'well-known') {
       const skillFilter = decodePercentEncoded(selectorMatch[2]!);
       if (!skillFilter.trim() || /[\p{Cc}\u2028\u2029]/u.test(skillFilter)) {
@@ -573,5 +573,5 @@ export function parseAddSource(input: string): ParsedSource {
       return { ...source, skillFilter };
     }
   }
-  return parseSource(input);
+  return parseSource(input, options);
 }

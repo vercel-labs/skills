@@ -1098,6 +1098,34 @@ describe('git sources', { timeout: 30000 }, () => {
     setSubmodulesPolicy(undefined);
   });
 
+  it('installs only the skill selected by a well-known pack fragment', async () => {
+    const skills = ['alpha', 'beta'].map((name) => ({
+      name,
+      description: name,
+      files: ['SKILL.md'],
+    }));
+    const base = 'https://example.com/.well-known/agent-skills';
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
+      if (String(url) === `${base}/index.json`) return Response.json({ skills });
+      const skill = skills.find(({ name }) => String(url) === `${base}/${name}/SKILL.md`);
+      return skill
+        ? new Response(`---\nname: ${skill.name}\ndescription: ${skill.description}\n---\n`)
+        : new Response(null, { status: 404 });
+    });
+
+    try {
+      const result = await api.installSkills('https://example.com#@beta', {
+        cwd,
+        agents: ['universal'],
+        lockfile: false,
+      });
+      expect(result.installed.map((item) => item.skill)).toEqual(['beta']);
+      expect(existsSync(join(cwd, '.agents/skills/alpha'))).toBe(false);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
   it('configures wellKnown.maxIndexSize explicitly per call without reading disk config or env var', async () => {
     const skillMd = '---\nname: remote-skill\ndescription: Remote skill.\n---\n# Remote\n';
     const digest = `sha256:${createHash('sha256').update(skillMd).digest('hex')}`;

@@ -6,7 +6,7 @@ import { getSkillDisplayName } from '../skills/discovery.ts';
 import { getHeadCommit } from '../sources/git.ts';
 import {
   lookupGitHubRepo,
-  parseSource,
+  parseAddSource,
   withCanonicalGitHubRepo,
   withGitHubRepoInfoCache,
 } from '../sources/parser.ts';
@@ -71,7 +71,7 @@ export async function openSource(
     throw invalidOptionError('source', 'a non-empty string');
   }
 
-  let parsed = parseSource(input, { cwd: config.cwd });
+  let parsed = parseAddSource(input, { cwd: config.cwd });
   if (options.ref !== undefined) {
     if (typeof options.ref !== 'string' || !options.ref.trim()) {
       throw invalidOptionError('ref', 'a non-empty string');
