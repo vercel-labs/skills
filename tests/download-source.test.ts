@@ -9,6 +9,32 @@ import { readZipArchive } from '../src/sources/archive.ts';
 import { downloadSource, type DownloadSourceOptions } from '../src/sources/download.ts';
 import { createZip } from './fixtures/zip.ts';
 
+function createTar(entries: Array<{ path: string; contents: string }>): Buffer {
+  const chunks: Buffer[] = [];
+  for (const { path, contents } of entries) {
+    const body = Buffer.from(contents);
+    const header = Buffer.alloc(512);
+    header.write(path, 0, 100, 'utf8');
+    header.write('0000644\0', 100, 8, 'ascii');
+    header.write('0000000\0', 108, 8, 'ascii');
+    header.write('0000000\0', 116, 8, 'ascii');
+    header.write(body.length.toString(8).padStart(11, '0') + '\0', 124, 12, 'ascii');
+    header.write('00000000000\0', 136, 12, 'ascii');
+    header.fill(' ', 148, 156);
+    header[156] = '0'.charCodeAt(0);
+    header.write('ustar\0', 257, 6, 'ascii');
+    header.write('00', 263, 2, 'ascii');
+    let sum = 0;
+    for (const byte of header) sum += byte;
+    header.write(sum.toString(8).padStart(6, '0') + '\0 ', 148, 8, 'ascii');
+    chunks.push(header, body);
+    const padding = (512 - (body.length % 512)) % 512;
+    if (padding) chunks.push(Buffer.alloc(padding));
+  }
+  chunks.push(Buffer.alloc(1024));
+  return Buffer.concat(chunks);
+}
+
 function mockFetchFile(filePath: string): void {
   vi.stubGlobal(
     'fetch',
@@ -366,6 +392,87 @@ description: A skill served from a zip archive
       await downloadZip({ extractMaxFiles: 2 });
     });
   });
+
+  it.each(['zip', 'tar'] as const)(
+    'deterministically rejects duplicate, case-colliding, and file/dir colliding paths in %s archives',
+    async (format) => {
+      const skillEntry = {
+        path: 'demo/SKILL.md',
+        contents: '---\nname: demo\ndescription: Demo\n---\n',
+      };
+      const cases = [
+        {
+          label: 'exact duplicate',
+          entries: [
+            skillEntry,
+            { path: 'demo/guide.md', contents: 'first' },
+            { path: 'demo/guide.md', contents: 'second' },
+          ],
+          expectedText: 'demo/guide.md (duplicate archive entry)',
+        },
+        {
+          label: 'case-colliding',
+          entries: [
+            skillEntry,
+            { path: 'demo/Guide.md', contents: 'first' },
+            { path: 'demo/guide.md', contents: 'second' },
+          ],
+          expectedText: 'demo/guide.md (collides with demo/Guide.md)',
+        },
+        {
+          label: 'file vs directory',
+          entries: [
+            skillEntry,
+            { path: 'demo/guide', contents: 'file' },
+            { path: 'demo/Guide/notes.md', contents: 'nested' },
+          ],
+          expectedText: 'demo/Guide/notes.md (collides with demo/guide)',
+        },
+        {
+          label: 'directory vs file',
+          entries: [
+            skillEntry,
+            { path: 'demo/Guide/notes.md', contents: 'nested' },
+            { path: 'demo/guide', contents: 'file' },
+          ],
+          expectedText: 'demo/guide (collides with demo/Guide/notes.md)',
+        },
+      ];
+
+      for (const { label, entries, expectedText } of cases) {
+        const archivePath = join(testDir, `collision-${label.replace(/\s+/g, '-')}.${format}`);
+        writeFileSync(archivePath, format === 'zip' ? createZip(entries) : createTar(entries));
+        mockFetchFile(archivePath);
+
+        const error = await downloadSource('https://internal.example.com/download').catch(
+          (err: unknown) => err
+        );
+        expect(diagnostics.SKILLS_ARCHIVE_UNSAFE_PATH.is(error), `${format}: ${label}`).toBe(true);
+        expect((error as Error).message, `${format}: ${label}`).toContain(expectedText);
+      }
+
+      if (format === 'zip') {
+        const deepPath = `${'a/'.repeat(200)}file.md`;
+        const longPath = `demo/${'x'.repeat(4200)}.md`;
+        for (const [label, path, expectedText] of [
+          ['deep path', deepPath, '(path too deep)'],
+          ['long path', longPath, '(path too long)'],
+        ] as const) {
+          let caught: unknown;
+          try {
+            readZipArchive(createZip([{ path, contents: 'x' }]), {
+              maxExtractedBytes: 1024,
+              maxEntries: 10,
+            });
+          } catch (error) {
+            caught = error;
+          }
+          expect(diagnostics.SKILLS_ARCHIVE_UNSAFE_PATH.is(caught), label).toBe(true);
+          expect((caught as Error).message, label).toContain(expectedText);
+        }
+      }
+    }
+  );
 
   it('counts tar directory entries toward the archive entry limit', async () => {
     const archiveRoot = join(testDir, 'directory-limit');

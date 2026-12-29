@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { gunzipSync } from 'node:zlib';
-import { readZipArchive } from './archive.ts';
+import { ArchivePathTracker, readZipArchive } from './archive.ts';
 import { getSkillsShPackPath } from './skills-sh.ts';
 import { diagnostics } from '../diagnostics.ts';
 import { parseFrontmatter } from '../skills/frontmatter.ts';
@@ -718,6 +718,7 @@ export class WellKnownProvider implements HostProvider {
 
     const files = new Map<string, WellKnownFileContent>();
     const executables = new Set<string>();
+    const pathTracker = new ArchivePathTracker();
     let totalBytes = 0;
 
     for (let offset = 0; offset + TAR_BLOCK_BYTES <= tar.length;) {
@@ -747,6 +748,7 @@ export class WellKnownProvider implements HostProvider {
         }
         const normalizedPath = normalizeArchivePath(path);
         if (!normalizedPath) throw diagnostics.SKILLS_WELLKNOWN_ARCHIVE_UNSAFE_PATH({ path });
+        pathTracker.addFile(normalizedPath);
 
         totalBytes += size;
         if (totalBytes > MAX_ARCHIVE_UNPACKED_BYTES) {
@@ -758,7 +760,6 @@ export class WellKnownProvider implements HostProvider {
 
         files.set(normalizedPath, new Uint8Array(tar.subarray(offset, offset + size)));
         if (mode & 0o111) executables.add(normalizedPath);
-        else executables.delete(normalizedPath);
       }
 
       offset += Math.ceil(size / TAR_BLOCK_BYTES) * TAR_BLOCK_BYTES;
