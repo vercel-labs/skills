@@ -60,6 +60,8 @@ ${BOLD}Keys:${RESET}
   duplicates                'first' | 'error'
   symlinks                  'follow' | 'reject'
   git.submodules            'same-host' | 'all' (global only)
+  git.minimumAge            Whole minutes, enables verification when positive (global only)
+  git.verifiedOnly          Require GitHub-verified commits (global only)
   agents.include            <agent>...
   agents.exclude            <agent>...
   agents.default            <agent>...
@@ -136,6 +138,8 @@ const DISPLAY_KEYS = [
   'duplicates',
   'symlinks',
   'git.submodules',
+  'git.minimumAge',
+  'git.verifiedOnly',
   'agents.include',
   'agents.exclude',
   'agents.default',
@@ -336,6 +340,18 @@ async function handleSet(
   console.log(
     `${pc.green('Set')} ${BOLD}${key}${RESET} = ${formatDisplayValue(value)} ${DIM}(${targetPath})${RESET}`
   );
+  if (key === 'git.minimumAge' || key === 'git.verifiedOnly') {
+    const { config } = await readConfigFile(targetPath, scope, options.cwd);
+    if (config.git?.minimumAge) {
+      if (config.git.verifiedOnly === false) {
+        console.warn(formatError(diagnostics.SKILLS_UNVERIFIED_COMMIT_AGE()));
+      } else {
+        console.log(
+          'GitHub verification is required because commit dates can be backdated. Check with `skills config get git.verifiedOnly`.'
+        );
+      }
+    }
+  }
 }
 
 async function handleUnset(
@@ -521,8 +537,16 @@ async function handleEdit(options: { local?: true; global?: true; cwd: string })
     process.env.EDITOR?.trim() ||
     (process.platform === 'win32' ? 'notepad' : 'vi');
 
-  const [cmd, ...editorArgs] = editor.split(/\s+/);
-  const result = spawnSync(cmd!, [...editorArgs, targetPath], { stdio: 'inherit' });
+  // Run through the shell like git does, so quoted editor paths and Windows `.cmd` launchers work.
+  // Pass targetPath out-of-band (argv on POSIX, env var on Windows) so shell metacharacters or %VAR% in paths are never expanded.
+  const result =
+    process.platform === 'win32'
+      ? spawnSync(`${editor} "%SKILLS_CONFIG_EDIT_PATH%"`, {
+          stdio: 'inherit',
+          shell: true,
+          env: { ...process.env, SKILLS_CONFIG_EDIT_PATH: targetPath },
+        })
+      : spawnSync('sh', ['-c', `${editor} "$@"`, editor, targetPath], { stdio: 'inherit' });
   if (result.error) {
     throw result.error;
   }

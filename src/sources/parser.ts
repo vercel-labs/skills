@@ -308,6 +308,8 @@ function isLocalPath(input: string): boolean {
 
 function looksLikeGitSource(input: string): boolean {
   if (/^(?:github:|gitlab:|git@|ssh:\/\/|https?:\/\/.+\.git(?:$|[/?]))/i.test(input)) return true;
+  // scp-like SSH with any user, e.g. `org-123@github.com:owner/repo.git`.
+  if (/^[^@/:]+@[^/:]+:/.test(input)) return true;
   if (/^https?:\/\//.test(input)) {
     const parsed = tryParseUrl(input);
     if (parsed) {
@@ -329,7 +331,7 @@ function looksLikeGitSource(input: string): boolean {
   return (
     !input.includes(':') &&
     !/^[./]/.test(input) &&
-    /^([^/]+)\/([^/]+)(?:\/(.+)|@(.+))?$/.test(input)
+    /^([^/]+)\/([^/]+)(?:\/(.*)|@(.+))?$/.test(input)
   );
 }
 
@@ -398,12 +400,15 @@ function isHostedArtifactUrl(input: string): boolean {
   ) {
     return true;
   }
-  if (host === 'github.com') {
+  if (host === 'github.com' || host === 'www.github.com') {
     return /^\/[^/]+\/[^/]+\/(?:archive\/|raw\/|releases\/(?:download\/|latest\/download\/))/.test(
       parsed.pathname
     );
   }
-  return host === 'gitlab.com' && /\/-\/(?:archive|raw)\//.test(parsed.pathname);
+  return (
+    (host === 'gitlab.com' || host === 'www.gitlab.com') &&
+    /\/-\/(?:archive|raw)\//.test(parsed.pathname)
+  );
 }
 
 function isWellKnownUrl(input: string): boolean {
@@ -475,12 +480,10 @@ export function parseSource(
     if (enterprise) return enterprise;
   }
 
-  const sshTreeMatch = input.match(
-    /^git@([^:]+):([^/]+)\/([^/]+?)(?:\.git)?\/tree\/([^/]+(?:\/.+)?)$/
-  );
+  const sshTreeMatch = input.match(/^git@([^:]+):([^/]+)\/([^/]+?)(?:\.git)?\/tree\/([^/].*)$/);
   if (sshTreeMatch && isGitHubHost(sshTreeMatch[1]!)) {
     const [, host, owner, repo, treePath] = sshTreeMatch;
-    const { ref, subpath } = treeRefAndSubpath(treePath!.split('/'));
+    const { ref, subpath } = treeRefAndSubpath(treePath!.split('/').filter(Boolean));
     return buildParsedSource(
       'git',
       `git@${host}:${owner}/${repo}.git`,
@@ -552,8 +555,12 @@ export function parseSource(
 }
 
 export function parseAddSource(input: string): ParsedSource {
-  const selectorMatch = input.match(/^(https?:\/\/[^#]+)#@(.*)$/s);
-  if (selectorMatch) {
+  const selectorMatch = input.match(/^([^#]+)#@(.*)$/s);
+  if (
+    selectorMatch &&
+    (/^https?:\/\//.test(input) ||
+      (isBareDomain(selectorMatch[1]!) && !hasExistingLocalTarget(input)))
+  ) {
     const source = parseSource(selectorMatch[1]!);
     if (source.type === 'well-known') {
       const skillFilter = decodePercentEncoded(selectorMatch[2]!);

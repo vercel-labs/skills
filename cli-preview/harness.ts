@@ -461,7 +461,7 @@ export function normalizeOutput(
 export async function runScene(scene: PreviewScene): Promise<SceneCapture> {
   const columns = scene.columns ?? DEFAULT_COLUMNS;
   const raw = await scene.render();
-  const ansi = normalizeOutput(resolveTerminalFrame(raw));
+  const ansi = normalizeOutput(resolveTerminalFrame(raw, scene.wrap ? columns : undefined));
   const text = stripAnsi(ansi);
   return {
     meta: {

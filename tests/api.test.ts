@@ -130,6 +130,17 @@ describe('diagnostics', () => {
   });
 });
 
+describe('detectAgents', () => {
+  it('freezes the result and the list of allowed agents', async () => {
+    mkdirSync(join(root, 'home', '.cursor'));
+    const result = await api.detectAgents({ cwd, config: { agents: { include: ['cursor'] } } });
+
+    expect(result.agents.map((agent) => agent.id)).toEqual(['cursor']);
+    expect(Object.isFrozen(result)).toBe(true);
+    expect(Object.isFrozen(result.agents)).toBe(true);
+  });
+});
+
 describe('installSkills', () => {
   it('honors cancellation in install:start before writing to the project', async () => {
     const reason = new Error('Install cancelled');
@@ -807,6 +818,18 @@ describe('git sources', { timeout: 30000 }, () => {
     } finally {
       vi.restoreAllMocks();
       vi.unstubAllEnvs();
+    }
+  });
+
+  it('enforces Git verification on direct sources and previously opened handles', async () => {
+    const repo = gitRepo(source);
+    const handle = await api.resolveSource(repo.url, { cwd });
+    try {
+      const options = { cwd, agents: ['universal'], git: { minimumAge: 60 } };
+      await expectCode(api.installSkills(repo.url, options), 'SKILLS_VERIFICATION_UNSUPPORTED');
+      await expectCode(api.installSkills(handle, options), 'SKILLS_VERIFICATION_UNSUPPORTED');
+    } finally {
+      await handle.dispose();
     }
   });
 

@@ -1,0 +1,9 @@
+[
+  {
+    "name": "demo",
+    "scope": "project",
+    "source": "https://skills.example.com",
+    "status": "missing",
+    "hash": "c2659fdf7cbf958af146998fe5e3b68d00e24c5404ce35088e69faffe6640192"
+  }
+]

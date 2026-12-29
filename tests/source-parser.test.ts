@@ -108,6 +108,22 @@ describe('parseSource', () => {
     });
   });
 
+  describe('scp-style SSH sources', () => {
+    it('#fragment is a git ref for any SSH user, not only git@', () => {
+      expect(parseSource('org-123@github.com:owner/repo.git#v1')).toEqual({
+        type: 'git',
+        url: 'org-123@github.com:owner/repo.git',
+        ref: 'v1',
+      });
+      expect(parseSource('deploy@git.example.com:team/skills#v1@review')).toEqual({
+        type: 'git',
+        url: 'deploy@git.example.com:team/skills',
+        ref: 'v1',
+        skillFilter: 'review',
+      });
+    });
+  });
+
   describe('Azure Repos URL tests', () => {
     it('Azure DevOps Services web URL with path and branch query', () => {
       const result = parseSource(
@@ -133,8 +149,10 @@ describe('parseSource', () => {
     it.each([
       'https://raw.githubusercontent.com/acme/skills/main/SKILL.md',
       'https://github.com/acme/skills/releases/download/v1/skills.tgz',
+      'https://www.github.com/acme/skills/releases/download/v1/skills.tgz',
       'https://github.com/acme/skills/archive/refs/heads/main.zip',
       'https://gitlab.com/acme/skills/-/archive/main/skills-main.tar.gz',
+      'https://www.gitlab.com/acme/skills/-/archive/main/skills-main.tar.gz',
     ])('parses hosted artifact URL as a direct download: %s', (url) => {
       const result = parseSource(url);
       expect(result.type).toBe('download');
@@ -201,6 +219,8 @@ describe('parseSource', () => {
 
   describe('fragment skill filters', () => {
     it.each([
+      ['owner/repo/', undefined],
+      ['github:owner/repo.git/', undefined],
       ['https://www.github.com/owner/repo', undefined],
       ['https://www.gitlab.com/group/subgroup/repo', undefined],
       ['https://github.com/owner/repo', undefined],
@@ -236,6 +256,16 @@ describe('parseSource', () => {
   });
 
   describe('Git URL fallback tests', () => {
+    it.each([
+      ['main/', undefined],
+      ['main/skills/', 'skills'],
+    ])('ignores a trailing slash in an SSH tree path %s', (path, subpath) => {
+      const source = parseSource(`git@github.com:owner/repo/tree/${path}`);
+      expect(source.url).toBe('git@github.com:owner/repo.git');
+      expect(source.ref).toBe('main');
+      expect(source.subpath).toBe(subpath);
+    });
+
     it('decodes the SSH tree ref and subpath after splitting them', () => {
       expect(
         parseSource('git@github.com:owner/repo.git/tree/feature%2Fx/my%20skill#@review')

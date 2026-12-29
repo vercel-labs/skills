@@ -24,10 +24,12 @@ vi.mock('../src/security/audit.ts', async (importActual) => ({
 
 // Each "clone" hands back a local fixture after a short delay so overlapping
 // clones are observable through the in-flight counter.
-vi.mock('../src/sources/git.ts', () => ({
+vi.mock('../src/sources/git.ts', async (importActual) => ({
+  ...(await importActual<typeof import('../src/sources/git.ts')>()),
   cloneRepo: vi.fn(),
   cleanupTempDir: vi.fn().mockResolvedValue(undefined),
   getHeadCommit: vi.fn().mockResolvedValue(null),
+  getHeadMetadata: vi.fn().mockResolvedValue(null),
   fetchSubmodules: vi.fn().mockResolvedValue(true),
   listCloneLinks: vi.fn().mockResolvedValue({ submodules: [], symlinks: [] }),
 }));
@@ -36,8 +38,11 @@ vi.mock('../src/sources/git.ts', () => ({
 vi.mock('../src/utils/ci.ts', () => ({ isCI: () => false }));
 
 import * as p from '@clack/prompts';
+import { fetchSources, releaseSource } from '../src/commands/add/pipeline.ts';
 import { runInstallFromLock } from '../src/commands/install.ts';
-import { cloneRepo } from '../src/sources/git.ts';
+import { diagnostics, withWarnings } from '../src/diagnostics.ts';
+import { cloneRepo, getHeadCommit, getHeadMetadata } from '../src/sources/git.ts';
+import { parseSource } from '../src/sources/parser.ts';
 import { wellKnownProvider, type WellKnownSkill } from '../src/sources/wellknown.ts';
 
 const SOURCES = {
@@ -202,5 +207,45 @@ describe('skills install fetches sources in parallel', () => {
     process.exitCode = undefined;
     expect(errors.mock.calls.flat().join('\n')).toContain('gamma has changed');
     await expect(readFile(join(process.cwd(), 'skills-lock.json'), 'utf-8')).resolves.toBe(before);
+  });
+
+  it('deduplicates commit policy checks across shared clones and reuses the checked SHA', async () => {
+    const repo = await writeFixtureRepo('alpha');
+    await mkdir(join(repo, 'skills', 'beta'), { recursive: true });
+    await writeFile(
+      join(repo, 'skills', 'beta', 'SKILL.md'),
+      '---\nname: beta\ndescription: beta skill\n---\n'
+    );
+    const sha = 'a'.repeat(40);
+    vi.mocked(cloneRepo).mockClear().mockResolvedValue(repo);
+    vi.mocked(getHeadCommit).mockClear();
+    vi.mocked(getHeadMetadata)
+      .mockClear()
+      .mockResolvedValue({ sha, time: Date.parse('2020-01-01T00:00:00Z') });
+
+    const parsed = parseSource(SOURCES.alpha);
+    const git = { minimumAge: 60, verifiedOnly: false };
+    const warnings: unknown[] = [];
+    const fetched = await withWarnings(
+      (warning) => warnings.push(warning),
+      () =>
+        fetchSources([
+          { parsed, skills: ['alpha'], git },
+          { parsed, skills: ['beta'], git },
+        ])
+    );
+
+    try {
+      expect(fetched).toHaveLength(2);
+      expect(fetched.map((item) => item.resolved?.commit)).toEqual([sha, sha]);
+      expect(vi.mocked(cloneRepo)).toHaveBeenCalledTimes(1);
+      expect(vi.mocked(getHeadMetadata)).toHaveBeenCalledTimes(1);
+      expect(vi.mocked(getHeadCommit)).not.toHaveBeenCalled();
+      expect(warnings.filter((w) => diagnostics.SKILLS_UNVERIFIED_COMMIT_AGE.is(w))).toHaveLength(
+        1
+      );
+    } finally {
+      await Promise.all(fetched.map((item) => releaseSource(item)));
+    }
   });
 });

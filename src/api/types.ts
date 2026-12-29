@@ -28,6 +28,10 @@ export interface AuditConfig {
 export interface GitConfig {
   /** `same-host` skips cross-host submodules (`SKILLS_SUBMODULE_OTHER_HOST`); `all` clones any host. Global-only in YAML. @default 'same-host' */
   submodules?: 'same-host' | 'all';
+  /** Minimum age of a Git checkout in whole minutes. Global-only in YAML. @default 0 */
+  minimumAge?: number;
+  /** Require a GitHub-verified commit. Defaults to true when minimumAge is positive. */
+  verifiedOnly?: boolean;
 }
 
 export interface WellKnownConfig {

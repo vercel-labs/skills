@@ -27,6 +27,7 @@ import {
 import * as pipeline from './pipeline.ts';
 import type { AddOptions } from './add.ts';
 import * as output from './output.ts';
+import { findSymlinksInSkill, rejectDuplicateNames } from './strict-install.ts';
 import * as targets from './targets.ts';
 
 function isPackUrl(url: string): boolean {
@@ -80,8 +81,11 @@ async function installPackPointerSkills(
     targets: targets.InstallTarget[];
     global: boolean;
     mode: InstallMode;
+    writeLockfile: boolean;
+    lockedInstallMode: { installMode?: 'copy' };
     createMissingAgentRoot: (agent: AgentType) => boolean;
     metadata?: string;
+    rejectSymlinks: boolean;
   }
 ): Promise<Set<WellKnownSkill>> {
   const byRepo = new Map<
@@ -127,9 +131,23 @@ async function installPackPointerSkills(
     const repo = repos[index]!;
     const group = byRepo.get(repo)!;
     try {
-      const select = async (candidates: Skill[]): Promise<Skill[]> => {
+      const select = async (
+        candidates: Skill[],
+        resolved: pipeline.ResolvedSkills
+      ): Promise<Skill[]> => {
         const matching: Skill[] = [];
         for (const candidate of candidates) {
+          if (
+            options.rejectSymlinks &&
+            (await findSymlinksInSkill(resolved, candidate)).length > 0
+          ) {
+            p.log.message(
+              pc.dim(
+                `  ${getSkillDisplayName(candidate)} contains symlinks in ${repo}; using the pack's copy`
+              )
+            );
+            continue;
+          }
           const pinnedHash = group.pins.get(normalizeSkillName(candidate.name));
           const treeHash = await computeFetchedSkillTreeHash(candidate);
           if (pinnedHash && treeHash === pinnedHash) {
@@ -174,10 +192,20 @@ async function installPackPointerSkills(
         metadata,
       });
 
-      const lockUpdate = global
-        ? pipeline.recordGlobalLock(source, installedSkills, { onWriteFailure: () => {} })
-        : pipeline.recordProjectLock(source, outcome.installed);
-      await lockUpdate.catch(() => {});
+      if (options.writeLockfile) {
+        const lockUpdate = global
+          ? pipeline.recordGlobalLock(source, installedSkills, {
+              ...options.lockedInstallMode,
+              onWriteFailure: () => {},
+            })
+          : pipeline.recordProjectLock(
+              source,
+              outcome.installed,
+              undefined,
+              options.lockedInstallMode
+            );
+        await lockUpdate.catch(() => {});
+      }
     } finally {
       await pipeline.releaseSource(source);
     }
@@ -213,9 +241,10 @@ export async function handleWellKnownSkills(
 
   spinner.start('Discovering skills from well-known endpoint...');
   let discoveredSkills: DiscoveredWellKnownSkill[] = [];
-  const includeInternal = pipeline.includesNamedInternalSkills(options.skill);
   try {
-    discoveredSkills = await wellKnownProvider.discoverSkills(url, { includeInternal });
+    discoveredSkills = await wellKnownProvider.discoverSkills(url, {
+      includeInternal: options.includeInternal,
+    });
   } catch (error) {
     const knownError = DISCOVERY_ERRORS.find(([diagnostic]) => diagnostic.is(error));
     if (knownError) failAndExit(error, knownError[1]);
@@ -308,6 +337,15 @@ export async function handleWellKnownSkills(
     });
     if (targets.isCancelled(selected)) targets.exitInstallationCancelled();
     selectedEntries = selected as DiscoveredWellKnownSkill[];
+  }
+
+  if (options.config?.duplicates === 'error') {
+    rejectDuplicateNames(
+      selectedEntries,
+      discoveredSkills,
+      (skill) => skill.installName,
+      (skill) => skill.sourceUrl
+    );
   }
 
   let selectedSkills: WellKnownSkill[];
@@ -404,8 +442,11 @@ export async function handleWellKnownSkills(
       targets: installTargets,
       global: installGlobally,
       mode: installMode,
+      writeLockfile,
+      lockedInstallMode,
       createMissingAgentRoot,
       metadata: options.metadata,
+      rejectSymlinks: options.config?.symlinks === 'reject',
     });
     if (shouldUpdateGitignore && !installGlobally && installedFromSource.size > 0) {
       const writtenPaths = [...installedFromSource].flatMap((skill) => [

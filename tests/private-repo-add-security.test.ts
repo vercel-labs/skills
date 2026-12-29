@@ -1,5 +1,6 @@
 import { execFile, execSync } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -112,6 +113,7 @@ describe('private repository installs', () => {
     if (originalDoNotTrack === undefined) delete process.env.DO_NOT_TRACK;
     else process.env.DO_NOT_TRACK = originalDoNotTrack;
     setTelemetryEnabled(undefined);
+    vi.unstubAllEnvs();
     vi.restoreAllMocks();
     await rm(base, { recursive: true, force: true });
   });
@@ -249,11 +251,11 @@ describe('private repository installs', () => {
     }
   });
 
-  it('skips GitHub visibility lookup on skills.sh pack pointer installs when telemetry is disabled, and keeps reporting when enabled', async () => {
-    const skillMd = '---\nname: private-skill\ndescription: Private repository skill\n---\n';
-    const treeHash = computeSkillsShTreeHash([{ path: 'SKILL.md', contents: skillMd }]);
-    const packUrl = 'https://skills.sh/p/demo';
+  const packUrl = 'https://skills.sh/p/demo';
 
+  async function mockPack() {
+    const skillMd = await readFile(join(fixture, 'SKILL.md'), 'utf8');
+    const treeHash = computeSkillsShTreeHash([{ path: 'SKILL.md', contents: skillMd }]);
     vi.mocked(globalThis.fetch).mockImplementation(async (input) => {
       const url = String(input);
       if (url === `${packUrl}/.well-known/agent-skills/index.json`) {
@@ -279,7 +281,59 @@ describe('private repository installs', () => {
       }
       return new Response('not found', { status: 404 });
     });
+    return skillMd;
+  }
 
+  it.each([false, true])('honors pack source lock options (global=%s)', async (global) => {
+    const home = join(base, 'home');
+    vi.stubEnv('HOME', home);
+    vi.stubEnv('USERPROFILE', home);
+    vi.stubEnv('XDG_CONFIG_HOME', join(base, 'config'));
+    vi.stubEnv('XDG_STATE_HOME', join(base, 'state'));
+    const pinned = await mockPack();
+    const lockPath = global
+      ? join(base, 'state', 'skills', '.skill-lock.json')
+      : join(project, 'skills-lock.json');
+    const installed = join(
+      global ? home : project,
+      '.agents',
+      'skills',
+      'private-skill',
+      'SKILL.md'
+    );
+    const options = { yes: true, agent: ['codex'], global };
+
+    await runAdd([packUrl], { ...options, lockfile: false });
+    await expect(readFile(installed, 'utf8')).resolves.toBe(pinned);
+    await expect.soft(readFile(lockPath, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+
+    await runAdd([packUrl], options);
+    const original = await readFile(lockPath, 'utf8');
+    const entry = JSON.parse(original).skills['private-skill'];
+    expect(entry.source).toBe('acme/public-skills');
+    expect(entry).not.toHaveProperty('installMode');
+
+    const existing = original.replace('acme/public-skills', 'acme/other-skills');
+    await writeFile(lockPath, existing);
+    await writeFile(installed, 'stale');
+    await runAdd([packUrl], { ...options, config: { lockfile: false }, copy: true });
+    await expect(readFile(installed, 'utf8')).resolves.toBe(pinned);
+    expect.soft(await readFile(lockPath, 'utf8')).toBe(existing);
+
+    await runAdd([packUrl], { ...options, copy: true });
+    expect(JSON.parse(await readFile(lockPath, 'utf8')).skills['private-skill']).toMatchObject({
+      source: 'acme/public-skills',
+      installMode: 'copy',
+    });
+
+    await writeFile(join(fixture, 'SKILL.md'), pinned + 'changed');
+    await rm(installed);
+    await runAdd([packUrl], options);
+    expect(await readFile(installed, 'utf8')).toBe(pinned);
+  });
+
+  it('skips GitHub visibility lookup on skills.sh pack pointer installs when telemetry is disabled, and keeps reporting when enabled', async () => {
+    await mockPack();
     const requestedUrls = () =>
       vi.mocked(globalThis.fetch).mock.calls.map(([input]) => String(input));
 
@@ -292,6 +346,21 @@ describe('private repository installs', () => {
 
     const lock = JSON.parse(await readFile(join(project, 'skills-lock.json'), 'utf-8'));
     expect(lock.skills['private-skill']?.source).toBe('acme/public-skills');
+
+    // symlinks
+    if (process.platform !== 'win32') {
+      await symlink('SKILL.md', join(fixture, 'link.md'));
+      const pack = { yes: true, agent: ['codex'], global: false, copy: true };
+      const installed = join(project, '.agents', 'skills', 'private-skill');
+
+      await runAdd([packUrl], pack);
+      expect(existsSync(join(installed, 'link.md'))).toBe(true);
+
+      await runAdd([packUrl], { ...pack, config: { symlinks: 'reject' } });
+      expect(existsSync(join(installed, 'SKILL.md'))).toBe(true);
+      expect(existsSync(join(installed, 'link.md'))).toBe(false);
+      await rm(join(fixture, 'link.md'));
+    }
 
     // Disabled via runtime config / --no-telemetry
     delete process.env.DISABLE_TELEMETRY;

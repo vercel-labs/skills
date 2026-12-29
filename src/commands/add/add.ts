@@ -15,6 +15,7 @@ import {
 import { pc } from '../../ui/color.ts';
 import { kebabToTitle } from '../../ui/format.ts';
 import { existsSync } from 'fs';
+import { posix } from 'path';
 import {
   getOwnerRepo,
   hasGitHubRootFragmentRef,
@@ -61,6 +62,7 @@ import {
   prepareNotionPackSource,
   prepareNotionSkillSource,
 } from '../notion-test.ts';
+import { rejectDuplicateNames, rejectSkillSymlinks } from './strict-install.ts';
 import * as targets from './targets.ts';
 import * as pipeline from './pipeline.ts';
 import { handleWellKnownSkills } from './well-known.ts';
@@ -309,6 +311,11 @@ export async function runAdd(args: string[], inputOptions: AddOptions = {}): Pro
       options.skill.push(parsed.skillFilter);
     }
 
+    options.includeInternal ??=
+      pipeline.includesNamedInternalSkills(options.skill) ||
+      shouldInstallInternalSkills() ||
+      config?.includeInternal === true;
+
     if (parsed.type === 'well-known') {
       if (jsonMode) exitJson(1, '--json is not yet supported for well-known skill sources.');
       const installedAgents = await handleWellKnownSkills(
@@ -325,12 +332,6 @@ export async function runAdd(args: string[], inputOptions: AddOptions = {}): Pro
       directDownload = true;
     }
 
-    const autoIncludeInternal =
-      pipeline.includesNamedInternalSkills(options.skill) ||
-      shouldInstallInternalSkills() ||
-      config?.includeInternal === true;
-    const includeInternal = options.includeInternal ?? autoIncludeInternal;
-
     if (parsed.type === 'local') {
       spinner.start('Validating local path…');
       if (!existsSync(parsed.localPath!)) {
@@ -344,23 +345,33 @@ export async function runAdd(args: string[], inputOptions: AddOptions = {}): Pro
     }
 
     const requested = options.skill?.includes('*') ? [] : (options.skill ?? []);
-    const select = (skills: Skill[]) =>
-      selectAddSkills(skills, options.list ? [] : requested, options.exclude);
-    let snapshotSelection: ReturnType<typeof selectAddSkills> | undefined;
+    const rejectDuplicates = config?.duplicates === 'error' && !options.list;
+    const select = (discovered: Skill[]) => {
+      const candidates = rejectDuplicates
+        ? [...Map.groupBy(discovered, getSkillDisplayName).values()].map(([first]) => first!)
+        : discovered;
+      return {
+        discovered,
+        ...selectAddSkills(candidates, options.list ? [] : requested, options.exclude),
+      };
+    };
+    let snapshotSelection: ReturnType<typeof select> | undefined;
     const resolved = await pipeline.resolveSkills(
       parsed,
       {
-        includeInternal,
+        includeInternal: options.includeInternal,
         fullDepth: options.fullDepth,
         requestedSkills: options.skill,
         cliSkillPatterns: true,
         reportRateLimit: true,
-        selectBlobSkills: options.exclude?.length
-          ? (candidates) => {
-              snapshotSelection = select(candidates);
-              return options.list ? [] : snapshotSelection.selected;
-            }
-          : undefined,
+        includeDuplicateNames: rejectDuplicates,
+        selectBlobSkills:
+          options.exclude?.length || rejectDuplicates
+            ? (candidates) => {
+                snapshotSelection = select(candidates);
+                return options.list ? [] : snapshotSelection.selected;
+              }
+            : undefined,
       },
       spinner
     );
@@ -493,6 +504,14 @@ export async function runAdd(args: string[], inputOptions: AddOptions = {}): Pro
       if (targets.isCancelled(picked)) await cancelAndExit();
       selectedSkills = picked as Skill[];
     }
+
+    if (rejectDuplicates) {
+      rejectDuplicateNames(selectedSkills, selection.discovered, getSkillDisplayName, (skill) => {
+        const skillPath = pipeline.getSkillSourcePath(resolved, skill);
+        return skillPath && posix.dirname(skillPath);
+      });
+    }
+    if (config?.symlinks === 'reject') await rejectSkillSymlinks(resolved, selectedSkills);
 
     // Run security audit only for confirmed-public GitHub repos, using upstream skill names (never local --rename aliases).
     const auditRepo = getOwnerRepo(parsed);
@@ -752,6 +771,7 @@ export async function runAdd(args: string[], inputOptions: AddOptions = {}): Pro
     );
     await promptForFindSkills(options, targetAgents);
   } catch (error) {
+    await pipeline.cleanup(tempDir);
     const isCloneError = gitCloneDiagnostics.is(error);
     let missingRefHint = '';
     if (
