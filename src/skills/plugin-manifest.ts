@@ -34,13 +34,18 @@ function isValidRelativePath(path: string): boolean {
 }
 
 interface PluginManifest {
-  skills?: string[];
+  skills?: string | string[];
   name?: string;
 }
 
 interface MarketplaceManifest {
   metadata?: { pluginRoot?: string };
   plugins?: Array<PluginManifest & { source?: string | { source: string; repo?: string } }>;
+}
+
+/** The manifest spec accepts one path or an array of paths. */
+function declaredSkillPaths({ skills }: PluginManifest): string[] {
+  return typeof skills === 'string' ? [skills] : (skills ?? []);
 }
 
 /** Visit local plugins in `marketplace.json` and `plugin.json`, skipping remote or out-of-root paths. */
@@ -86,7 +91,7 @@ async function forEachLocalPlugin(
 export async function getPluginSkillPaths(basePath: string): Promise<string[]> {
   const searchDirs = new Set<string>();
   await forEachLocalPlugin(basePath, (pluginBase, plugin, isContained) => {
-    for (const skillPath of plugin.skills ?? []) {
+    for (const skillPath of declaredSkillPaths(plugin)) {
       if (!isValidRelativePath(skillPath)) continue;
       const skillDir = join(pluginBase, skillPath);
       if (isContained(skillDir)) {
@@ -105,7 +110,7 @@ export async function getPluginGroupings(basePath: string): Promise<Map<string, 
     if (typeof plugin.name !== 'string' || !plugin.name || !plugin.skills?.length) return;
     // Store terminal-safe plugin names once a valid local skill path exists.
     let name: string | undefined;
-    for (const skillPath of plugin.skills) {
+    for (const skillPath of declaredSkillPaths(plugin)) {
       if (!isValidRelativePath(skillPath)) continue;
       const key = resolve(pluginBase, skillPath);
       if (isContained(key)) {
