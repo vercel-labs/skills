@@ -1,0 +1,38 @@
+
+███████╗██╗  ██╗██╗██╗     ██╗     ███████╗
+██╔════╝██║ ██╔╝██║██║     ██║     ██╔════╝
+███████╗█████╔╝ ██║██║     ██║     ███████╗
+╚════██║██╔═██╗ ██║██║     ██║     ╚════██║
+███████║██║  ██╗██║███████╗███████╗███████║
+╚══════╝╚═╝  ╚═╝╚═╝╚══════╝╚══════╝╚══════╝
+
+┌   skills 
+│
+│  Tip: use the --yes (-y) and --global (-g) flags to install without prompts.
+│
+◇  Source: ~/project/team-skills
+│
+◇  Local path validated
+│
+◇  Found 2 skills
+│
+■  [SKILLS_NO_MATCHING_SKILLS] No matching skills found for: code-reveiw
+│  ╰▶ fix: Available skills:
+│    - code-review
+│    - testing
+│
+●  Selected 1 skill: testing
+│
+◇  Installation Summary
+│    .agents/skills
+│      testing
+│
+│    universal: Universal
+│
+◇  Installation complete
+│
+◆  Installed 1 skill
+│    ✓ testing (copied)
+│      → ./.agents/skills/testing
+│
+└  Done! Review skills before use; they run with full agent permissions.

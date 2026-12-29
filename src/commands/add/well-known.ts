@@ -299,18 +299,18 @@ export async function handleWellKnownSkills(
     const matched = new Set(requested.flatMap(matchSelector));
     selectedEntries = availableSkills.filter((skill) => matched.has(skill));
 
-    if (selectedEntries.length === 0) {
-      const missing = requested.filter((selector) => matchSelector(selector).length === 0);
-      if (missing.length === 0) {
-        p.outro('All requested skills were excluded; nothing was installed.');
-        process.exit(0);
-      }
-      failAndExit(
-        diagnostics.SKILLS_NO_MATCHING_SKILLS({
-          requested: missing,
-          available: availableSkills.map((skill) => skill.installName),
-        })
-      );
+    const missing = requested.filter((selector) => matchSelector(selector).length === 0);
+    if (missing.length > 0) {
+      const error = diagnostics.SKILLS_NO_MATCHING_SKILLS({
+        requested: missing,
+        available: availableSkills.map((skill) => skill.installName),
+      });
+      if (selectedEntries.length === 0) failAndExit(error);
+      process.exitCode = 1;
+      p.log.error(formatError(error));
+    } else if (selectedEntries.length === 0) {
+      p.outro('All requested skills were excluded; nothing was installed.');
+      process.exit(0);
     }
   } else if (options.skill?.includes('*') || availableSkills.length === 1 || options.yes) {
     selectedEntries = availableSkills;

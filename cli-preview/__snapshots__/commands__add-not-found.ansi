@@ -1,0 +1,38 @@
+
+[38;5;250m███████╗██╗  ██╗██╗██╗     ██╗     ███████╗[0m
+[38;5;248m██╔════╝██║ ██╔╝██║██║     ██║     ██╔════╝[0m
+[38;5;245m███████╗█████╔╝ ██║██║     ██║     ███████╗[0m
+[38;5;243m╚════██║██╔═██╗ ██║██║     ██║     ╚════██║[0m
+[38;5;240m███████║██║  ██╗██║███████╗███████╗███████║[0m
+[38;5;238m╚══════╝╚═╝  ╚═╝╚═╝╚══════╝╚══════╝╚══════╝[0m
+
+[90m┌[0m  [30;46m skills [0m
+[90m│[0m
+[90m│[0m  [2mTip: use the --yes (-y) and --global (-g) flags to install without prompts.[0m
+[90m│[0m
+[32m◇[0m  Source: ~/project/team-skills
+[90m│[0m
+[32m◇[0m  Local path validated
+[90m│[0m
+[32m◇[0m  Found [32m2[0m skills
+[90m│[0m
+[31m■[0m  [1;31m[SKILLS_NO_MATCHING_SKILLS][0m No matching skills found for: code-reveiw
+[90m│[0m  [2m╰▶[0m [2mfix:[0m Available skills:
+[90m│[0m    - code-review
+[90m│[0m    - testing
+[90m│[0m
+[34m●[0m  Selected 1 skill: [36mtesting[0m
+[90m│[0m
+[32m◇[0m  Installation Summary
+[90m│[0m    [2m.agents/skills[0m
+[90m│[0m      [36mtesting[0m
+[90m│[0m
+[90m│[0m    [32muniversal:[0m Universal
+[90m│[0m
+[32m◇[0m  Installation complete
+[90m│[0m
+[32m◆[0m  [32mInstalled 1 skill[0m
+[90m│[0m    [32m✓[0m testing [2m(copied)[0m
+[90m│[0m      [2m→[0m ./.agents/skills/testing
+[90m│[0m
+[90m└[0m  [32mDone![0m[2m Review skills before use; they run with full agent permissions.[0m
