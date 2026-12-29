@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "redirects": [
+    {
+      "from": "hassan-wajid/research-skills/dialectica",
+      "to": "hassan-wajid/research-skills/dialectica-research-critic",
+      "reason": "Renamed skill to dialectica-research-critic in v1.1.0 for clearer research discovery.",
+      "evidence": [
+        "https://github.com/hassan-wajid/research-skills/releases/tag/v1.1.0",
+        "https://github.com/hassan-wajid/research-skills/blob/main/skills/dialectica-research-critic/SKILL.md"
+      ],
+      "verifiedAt": "2026-12-10"
+    },
+    {
+      "from": "hassan-wajid/research-skills/repro-audit",
+      "to": "hassan-wajid/research-skills/ml-repro-audit",
+      "reason": "Renamed skill to ml-repro-audit in v1.1.0 for clearer research discovery.",
+      "evidence": [
+        "https://github.com/hassan-wajid/research-skills/releases/tag/v1.1.0",
+        "https://github.com/hassan-wajid/research-skills/blob/main/skills/ml-repro-audit/SKILL.md"
+      ],
+      "verifiedAt": "2026-12-10"
+    },
+    {
+      "from": "hassan-wajid/research-skills/lit-matrix",
+      "to": "hassan-wajid/research-skills/lit-review-matrix",
+      "reason": "Renamed skill to lit-review-matrix in v1.1.0 for clearer research discovery.",
+      "evidence": [
+        "https://github.com/hassan-wajid/research-skills/releases/tag/v1.1.0",
+        "https://github.com/hassan-wajid/research-skills/blob/main/skills/lit-review-matrix/SKILL.md"
+      ],
+      "verifiedAt": "2026-12-10"
+    }
+  ]
+}
