@@ -680,7 +680,7 @@ export async function runAdd(args: string[], inputOptions: AddOptions = {}): Pro
     }
 
     if (writeLockfile && successful.length > 0) {
-      if (installGlobally && (normalizedSource || parsed.type === 'local' || resolved.downloads)) {
+      if (installGlobally) {
         await pipeline.recordGlobalLock(
           { parsed, resolved },
           selectedSkills.filter((skill) => successfulSkillNames.has(getSkillDisplayName(skill))),
@@ -689,7 +689,7 @@ export async function runAdd(args: string[], inputOptions: AddOptions = {}): Pro
             onWriteFailure: pipeline.createLockWriteFailureHandler(getSkillLockPath()),
           }
         );
-      } else if (!installGlobally) {
+      } else {
         const installedSkills = selectedSkills.flatMap((skill) => {
           const skillDisplayName = getSkillDisplayName(skill);
           const hash = installedSkillHashes.get(skillDisplayName);

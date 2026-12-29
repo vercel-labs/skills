@@ -8,7 +8,6 @@ import { runCli } from '../src/utils/test-utils.ts';
 
 // A file:// source cannot carry a #ref, so the fixture is reached through an
 // HTTPS Git URL that git rewrites to the local repository.
-// The global lock only tracks sources with an owner/repo path.
 const SOURCE = 'https://git.example.test/owner/skills.git';
 
 const PROXY_ENV_VARS = [
@@ -293,21 +292,25 @@ describe('lock commit pin', () => {
 
   it('applies the source filter to the global lock without reading the project lock', () => {
     env.HOME = join(root, 'home');
-    const other = 'https://git.example.test/owner/another.git';
+    const source = 'https://git.example.test/skills.git';
+    const other = 'deploy@git.example.test:owner/another.git';
+    env.GIT_CONFIG_VALUE_0 = source;
     env.GIT_CONFIG_COUNT = '2';
     env.GIT_CONFIG_KEY_1 = env.GIT_CONFIG_KEY_0!;
     env.GIT_CONFIG_VALUE_1 = other;
     publish('initial', ['alpha', 'beta']);
-    expect(cli('add', SOURCE, '-s', 'alpha', '-g', '-a', 'universal', '-y').exitCode).toBe(0);
+    expect(cli('add', source, '-s', 'alpha', '-g', '-a', 'universal', '-y').exitCode).toBe(0);
     expect(cli('add', other, '-s', 'beta', '-g', '-a', 'universal', '-y').exitCode).toBe(0);
     writeFileSync(lockPath(), 'invalid project lock');
     publish('new content', ['alpha', 'beta']);
 
-    expect(cli('update', '--global', '--source', SOURCE, '-y').exitCode).toBe(0);
+    expect(cli('update', '--global', '--source', source, '-y').exitCode).toBe(0);
     const globalBody = (name: string) =>
       readFileSync(join(env.HOME!, '.agents', 'skills', name, 'SKILL.md'), 'utf-8');
     expect(globalBody('alpha')).toContain('new content');
     expect(globalBody('beta')).toContain('initial');
+    expect(cli('update', '--global', '--source', other, '-y').exitCode).toBe(0);
+    expect(globalBody('beta')).toContain('new content');
     expect(readFileSync(lockPath(), 'utf-8')).toBe('invalid project lock');
   });
 
