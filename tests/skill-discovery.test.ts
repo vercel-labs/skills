@@ -123,10 +123,11 @@ describe('skill discovery', () => {
     }
   });
 
-  it.each(['.agents/skills', '.augment/skills', 'agent/skills'])(
+  it.each(['.agents/skills', '.augment/skills', 'agent/skills', '.Agents/Skills'])(
     'ignores project-installed skills in %s tracked by skills-lock.json',
     async (agentDir) => {
       writeSkill(join(testDir, agentDir, 'installed-skill'), 'installed-skill');
+      writeSkill(join(testDir, agentDir, 'authored'), 'authored');
       writeSkill(join(testDir, 'skills', 'source-skill'), 'source-skill');
       writeFileSync(
         join(testDir, 'skills-lock.json'),
@@ -144,7 +145,7 @@ describe('skill discovery', () => {
       );
 
       const skills = await discoverSkills(testDir);
-      expect(skills.map((s) => s.name)).toEqual(['source-skill']);
+      expect(skills.map((s) => s.name).sort()).toEqual(['authored', 'source-skill']);
     }
   );
 

@@ -375,6 +375,12 @@ function assignPluginNames(skill: Skill, pluginGroupings: Map<string, string[]>)
   return skill;
 }
 
+/** Repo-relative paths use the same container casing rules as directory discovery. */
+export function isAgentProjectSkillPath(path: string): boolean {
+  const lower = path.toLowerCase();
+  return AGENT_PROJECT_SKILL_DIRS.some((dir) => lower === dir || lower.startsWith(`${dir}/`));
+}
+
 function isSourceInstalledProjectSkill(
   skill: Skill,
   basePath: string,
@@ -383,10 +389,7 @@ function isSourceInstalledProjectSkill(
   if (lockedSkillNames.size === 0) return false;
 
   const relativeDir = normalizeRelativePath(relative(basePath, skill.path));
-  const isAgentSkillPath = AGENT_PROJECT_SKILL_DIRS.some(
-    (dir) => relativeDir === dir || relativeDir.startsWith(`${dir}/`)
-  );
-  if (!isAgentSkillPath) return false;
+  if (!isAgentProjectSkillPath(relativeDir)) return false;
 
   return (
     lockedSkillNames.has(normalizeSkillName(skill.name)) ||
