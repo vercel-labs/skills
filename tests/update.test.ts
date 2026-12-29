@@ -1514,12 +1514,16 @@ describe('Update Cleanup Unit Tests', () => {
       vi.mocked(blob.fetchTreeSkillFrontmatters).mockClear();
       const manyPaths = [
         'skills/skill-a/SKILL.md',
+        '.Agents/Skills/installed/SKILL.md',
         ...Array.from({ length: 50 }, (_, i) => `skills/extra-${i}/SKILL.md`),
       ];
       vi.mocked(blob.fetchRepoTree).mockResolvedValue({
         sha: 'rootsha',
         branch: 'main',
-        tree: manyPaths.map((path, i) => ({ path, type: 'blob' as const, sha: sha(i + 10) })),
+        tree: [
+          { path: 'skills-lock.json', type: 'blob', sha: sha(9) },
+          ...manyPaths.map((path, i) => ({ path, type: 'blob' as const, sha: sha(i + 10) })),
+        ],
       });
       vi.mocked(blob.findSkillMdPaths).mockReturnValue(manyPaths);
       vi.mocked(blob.fetchTreeSkillFrontmatters).mockImplementation(
@@ -1533,6 +1537,9 @@ describe('Update Cleanup Unit Tests', () => {
       await updateGlobalSkills({ yes: true });
       const fetchedBatch = vi.mocked(blob.fetchTreeSkillFrontmatters).mock.calls[0]?.[2];
       expect(fetchedBatch).toHaveLength(MAX_TREE_TIP_CANDIDATES);
+      expect(fetchedBatch?.map((item) => item.path)).not.toContain(
+        '.Agents/Skills/installed/SKILL.md'
+      );
       output = stripAnsi(logSpy.mock.calls.flat().join('\n'));
       expect(output).toContain(
         `${MAX_TREE_TIP_CANDIDATES} new skills available from owner/repo: extra-0, extra-1, extra-2, extra-3, extra-4, and ${MAX_TREE_TIP_CANDIDATES - 5} more`

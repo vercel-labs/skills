@@ -1499,12 +1499,9 @@ async function findNewGitHubTreeSkills(
   const pending: TreeSkillCandidate[] = [];
   for (const skillPath of skillPaths) {
     const normalized = skillPath.replaceAll('\\', '/');
-    if (normalized.toLowerCase() === 'skill.md') continue;
-    if (lockedPaths.has(normalized.toLowerCase())) continue;
-    if (
-      hasProjectLock &&
-      AGENT_PROJECT_SKILL_DIRS.some((dir) => normalized.startsWith(`${dir}/`))
-    ) {
+    const lowerPath = normalized.toLowerCase();
+    if (lowerPath === 'skill.md' || lockedPaths.has(lowerPath)) continue;
+    if (hasProjectLock && AGENT_PROJECT_SKILL_DIRS.some((dir) => lowerPath.startsWith(`${dir}/`))) {
       continue;
     }
     const folderName = basename(dirname(normalized));

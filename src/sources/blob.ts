@@ -80,6 +80,8 @@ const PRIORITY_PREFIXES = [
   ...AGENT_PROJECT_SKILL_DIRS.map((dir) => `${dir}/`),
 ];
 
+const CONTAINER_SEGMENTS = new Set(PRIORITY_PREFIXES.flatMap((prefix) => prefix.split('/')));
+
 // Self-hosted blob fast-path repos.
 export const BLOB_ALLOWED_REPOS: Record<string, { downloadUrl: (slug: string) => string }> = {
   'zapier/connectors': {
@@ -622,6 +624,31 @@ export function getSkillFolderHashFromTree(tree: RepoTree, skillPath: string): s
   return matches.length === 1 ? matches[0]!.sha : null;
 }
 
+// Match on-disk discovery one directory at a time. Prefer the exact spelling and
+// keep the resolved parent case-sensitive so siblings like Skills/ and skills/ never merge.
+function treeContainerPrefixes(tree: RepoTree, subpathPrefix: string): string[] {
+  const dirs = new Map<string, string>();
+  for (const { path, type } of tree.tree) {
+    if (type !== 'tree' || !path.startsWith(subpathPrefix)) continue;
+    const relative = path.slice(subpathPrefix.length);
+    const start = relative.lastIndexOf('/') + 1;
+    const name = relative.slice(start).toLowerCase();
+    if (!CONTAINER_SEGMENTS.has(name)) continue;
+    const key = relative.slice(0, start) + name;
+    if (relative === key || !dirs.has(key)) dirs.set(key, relative);
+  }
+
+  return PRIORITY_PREFIXES.map((prefix) => {
+    let resolved = '';
+    for (const part of prefix.split('/')) {
+      if (!part) continue;
+      const path = resolved + part;
+      resolved = (dirs.get(path) ?? path) + '/';
+    }
+    return resolved;
+  });
+}
+
 /** Find SKILL.md paths in a repo tree mirroring `discoverSkills()` priority and `skills.sh.json` containers. */
 export function findSkillMdPaths(
   tree: RepoTree,
@@ -642,15 +669,16 @@ export function findSkillMdPaths(
 
   const found = new Set<string>();
   const skillFolders = new Set(filteredPaths.map(getSkillFolderPath));
+  const priorityPrefixes = treeContainerPrefixes(tree, subpathPrefix);
   const extraPrefixes = new Set(
-    extraContainers.map((dir) => `${dir}/`).filter((prefix) => !PRIORITY_PREFIXES.includes(prefix))
+    extraContainers.map((dir) => `${dir}/`).filter((prefix) => !priorityPrefixes.includes(prefix))
   );
   // Treat a `skills` subpath as a container unless it contains `skills/`, matching `discoverSkills()`.
   const subpathIsContainer =
     (subpathPrefix === 'skills/' || subpathPrefix.endsWith('/skills/')) &&
     !tree.tree.some((entry) => entry.path.startsWith(`${subpathPrefix}skills/`));
 
-  for (const priorityPrefix of [...PRIORITY_PREFIXES, ...extraPrefixes]) {
+  for (const priorityPrefix of [...priorityPrefixes, ...extraPrefixes]) {
     const fullPrefix = subpathPrefix + priorityPrefix;
     const isContainer = priorityPrefix !== '' || subpathIsContainer;
     const isExtraContainer = extraPrefixes.has(priorityPrefix);
