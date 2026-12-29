@@ -5,7 +5,6 @@ const MAX_FAST_LINE_LENGTH = 8192;
 const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const YAML_LEADING_INDICATOR_RE = /^[-?:,[\]{}#&*!|>'"%@`]/;
 const YAML_KEYWORD_RE = /^(?:true|false|null|~|yes|no|on|off)$/i;
-const YAML_NULL_KEY_RE = /^null$/i;
 const YAML_NUMBER_LIKE_RE = /^[+-]?(?:\d|\.\d|0x|0o|\.inf|\.nan)/i;
 
 const BAIL = Symbol('bail');
@@ -48,7 +47,7 @@ function parseSimpleKeyValue(content: string): { key: string; rawVal: string | u
   if (colonIndex <= 0) return null;
 
   const key = content.slice(0, colonIndex);
-  if (!SIMPLE_KEY_NAME_RE.test(key) || YAML_NULL_KEY_RE.test(key)) return null;
+  if (!SIMPLE_KEY_NAME_RE.test(key) || YAML_KEYWORD_RE.test(key)) return null;
 
   const afterColon = colonIndex + 1;
   if (afterColon === content.length) {
