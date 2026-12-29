@@ -33,12 +33,13 @@ function response(body: unknown, init?: ResponseInit): Response {
 }
 
 function createTarGz(
-  files: Record<string, string>,
+  files: Record<string, string> | Array<[string, string]>,
   modes: Record<string, number> = {}
 ): Uint8Array {
   const chunks: Buffer[] = [];
+  const entries = Array.isArray(files) ? files : Object.entries(files);
 
-  for (const [name, contents] of Object.entries(files)) {
+  for (const [name, contents] of entries) {
     const body = Buffer.from(contents);
     const header = Buffer.alloc(512);
     header.write(name, 0, 100, 'utf8');
@@ -491,6 +492,84 @@ describe('WellKnownProvider', () => {
       }
       expect(diagnostics.SKILLS_WELLKNOWN_ARCHIVE_TOO_LARGE.is(caught)).toBe(true);
     });
+
+    it.each(['tar.gz', 'zip'] as const)(
+      'deterministically rejects duplicate and case-colliding entries in well-known %s archives',
+      async (format) => {
+        const skillMd = '---\nname: archive-skill\ndescription: Archive skill.\n---\n# Archive';
+        const cases: Array<{
+          label: string;
+          entries: Array<[string, string]>;
+          expectedText: string;
+        }> = [
+          {
+            label: 'exact duplicate',
+            entries: [
+              ['SKILL.md', skillMd],
+              ['guide.md', 'first'],
+              ['guide.md', 'second'],
+            ],
+            expectedText: 'guide.md (duplicate archive entry)',
+          },
+          {
+            label: 'case-colliding',
+            entries: [
+              ['SKILL.md', skillMd],
+              ['Guide.md', 'first'],
+              ['guide.md', 'second'],
+            ],
+            expectedText: 'guide.md (collides with Guide.md)',
+          },
+        ];
+
+        for (const { label, entries, expectedText } of cases) {
+          const archive =
+            format === 'zip'
+              ? createZip(entries.map(([path, contents]) => ({ path, contents })))
+              : createTarGz(entries);
+
+          let caught: unknown;
+          try {
+            (provider as any).extractArchive(
+              archive,
+              `https://example.com/downloads/archive-skill.${format}`,
+              format === 'zip' ? 'application/zip' : 'application/gzip'
+            );
+          } catch (error) {
+            caught = error;
+          }
+          expect(diagnostics.SKILLS_ARCHIVE_UNSAFE_PATH.is(caught), `${format}: ${label}`).toBe(
+            true
+          );
+          expect((caught as Error).message, `${format}: ${label}`).toContain(expectedText);
+
+          vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
+            const href = String(url);
+            if (href === 'https://example.com/.well-known/agent-skills/index.json') {
+              return response({
+                $schema: SCHEMA_V2,
+                skills: [
+                  {
+                    name: 'archive-skill',
+                    type: 'archive',
+                    description: 'Archive skill.',
+                    url: `/downloads/archive-skill.${format}`,
+                    digest: digest(archive),
+                  },
+                ],
+              });
+            }
+            if (href === `https://example.com/downloads/archive-skill.${format}`) {
+              return response(archive);
+            }
+            return response('not found', { status: 404 });
+          });
+
+          await expect(provider.fetchAllSkills('https://example.com')).resolves.toEqual([]);
+          vi.restoreAllMocks();
+        }
+      }
+    );
 
     it('rejects oversized index responses with a specific diagnostic', async () => {
       vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>

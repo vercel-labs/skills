@@ -19,6 +19,64 @@ export interface ArchiveLimits {
   maxEntries: number;
 }
 
+const MAX_ARCHIVE_PATH_LENGTH = 4096;
+const MAX_ARCHIVE_PATH_DEPTH = 128;
+
+type PathTrieNode =
+  | { kind: 'file'; path: string }
+  | { kind: 'dir'; path: string; children: Map<string, PathTrieNode> };
+
+/** Reject duplicate, case-colliding, file/dir-colliding, and excessively deep/long archive paths in linear time. */
+export class ArchivePathTracker {
+  private readonly root = new Map<string, PathTrieNode>();
+
+  addFile(normalizedPath: string): void {
+    if (normalizedPath.length > MAX_ARCHIVE_PATH_LENGTH) {
+      throw diagnostics.SKILLS_ARCHIVE_UNSAFE_PATH({
+        path: `${normalizedPath.slice(0, 128)}... (path too long)`,
+      });
+    }
+
+    const parts = normalizedPath.split('/');
+    if (parts.length > MAX_ARCHIVE_PATH_DEPTH) {
+      throw diagnostics.SKILLS_ARCHIVE_UNSAFE_PATH({
+        path: `${parts.slice(0, 8).join('/')}/... (path too deep)`,
+      });
+    }
+
+    let children = this.root;
+    for (let i = 0; i < parts.length; i++) {
+      const key = parts[i]!.toLowerCase();
+      const isLast = i === parts.length - 1;
+      const existing = children.get(key);
+
+      if (isLast) {
+        if (existing) {
+          const detail =
+            existing.kind === 'file' && existing.path === normalizedPath
+              ? `${normalizedPath} (duplicate archive entry)`
+              : `${normalizedPath} (collides with ${existing.path})`;
+          throw diagnostics.SKILLS_ARCHIVE_UNSAFE_PATH({ path: detail });
+        }
+        children.set(key, { kind: 'file', path: normalizedPath });
+        return;
+      }
+
+      if (!existing) {
+        const next: PathTrieNode = { kind: 'dir', path: normalizedPath, children: new Map() };
+        children.set(key, next);
+        children = next.children;
+      } else if (existing.kind === 'file') {
+        throw diagnostics.SKILLS_ARCHIVE_UNSAFE_PATH({
+          path: `${normalizedPath} (collides with ${existing.path})`,
+        });
+      } else {
+        children = existing.children;
+      }
+    }
+  }
+}
+
 const invalidArchive = (reason: string) => diagnostics.SKILLS_ARCHIVE_INVALID({ reason });
 
 function ensureRange(buffer: Buffer, offset: number, length: number, label: string): void {
@@ -259,6 +317,7 @@ export function readZipArchive(
 
   const files = new Map<string, Uint8Array>();
   const executables = new Set<string>();
+  const pathTracker = new ArchivePathTracker();
   let extractedBytes = 0;
   let offset = centralDirectory.offset;
 
@@ -319,6 +378,8 @@ export function readZipArchive(
     const isDirectory = rawFileName.replace(/\\/g, '/').endsWith('/') || fileType === 0o040000;
     if (isDirectory) continue;
 
+    pathTracker.addFile(fileName);
+
     ensureRange(buffer, localHeaderOffset, 30, 'local file header');
     if (buffer.readUInt32LE(localHeaderOffset) !== ZIP_LOCAL_FILE_HEADER) {
       throw invalidArchive('Invalid zip local file header');
@@ -362,7 +423,6 @@ export function readZipArchive(
 
     files.set(fileName, new Uint8Array(contents));
     if ((externalAttributes >>> 16) & 0o111) executables.add(fileName);
-    else executables.delete(fileName);
   }
 
   if (offset !== centralDirectory.offset + centralDirectory.size) {
