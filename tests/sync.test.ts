@@ -555,9 +555,9 @@ describe('sync command', () => {
     const readLock = () => JSON.parse(readFileSync(join(testDir, 'skills-lock.json'), 'utf-8'));
 
     /** A local git repository with one skills/<name> folder per name; returns its file:// URL. */
-    function createSkillsRepo(dirName: string, names: string[]): string {
+    function createSkillsRepo(dirName: string, names: string[], filename = 'SKILL.md'): string {
       const repo = join(testDir, '..', `${testDir.split(/[\\/]/).pop()}-${dirName}`);
-      for (const name of names) writeSkill(join(repo, 'skills', name), name);
+      for (const name of names) writeSkill(join(repo, 'skills', name), name, filename);
       const git = (...args: string[]) =>
         execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], {
           cwd: repo,
@@ -749,8 +749,8 @@ describe('sync command', () => {
       expect(readLock().skills['remote-a'].via).toBe('pack-b');
     });
 
-    it('only reports missing cached links with --dry-run', () => {
-      const repo = createSkillsRepo('repo', ['remote-a']);
+    it('reuses a cached Skill.md offline and only reports missing links in dry runs', () => {
+      const repo = createSkillsRepo('repo', ['remote-a'], 'Skill.md');
       declareProject([], [repo]);
       expect(runCli(['sync', '-y', '-a', 'codex'], testDir).exitCode).toBe(0);
       const lockBefore = readLock();
@@ -762,6 +762,10 @@ describe('sync command', () => {
       expect(result.stdout).toContain('remote-a');
       expect(result.stdout).toContain('Dry run');
       expect(existsSync(join(testDir, '.claude'))).toBe(false);
+      expect(readLock()).toEqual(lockBefore);
+
+      expect(sync('--frozen-lockfile').exitCode).toBe(0);
+      expect(existsSync(join(testDir, '.claude', 'skills', 'remote-a', 'Skill.md'))).toBe(true);
       expect(readLock()).toEqual(lockBefore);
     });
 

@@ -2,4 +2,4 @@
 'skills': patch
 ---
 
-Discover mixed-case skill filenames in npm dependencies during `skills sync` and preserve their spelling in the lockfile.
+Respect mixed-case skill filenames when `skills sync` reads npm packages and reuses cached Git skills for another agent.

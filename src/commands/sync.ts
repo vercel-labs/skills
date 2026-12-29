@@ -892,14 +892,32 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
     if (frozen && failOnFrozenLock(staleReasons)) return;
   }
 
+  const cachedRemoteNames = new Set<string>();
+  const cachedRemoteSkills: Array<{ skill: Skill; source: string }> = [];
+  if (options.remote !== false) {
+    const shippedNames = new Set(discoveredSkills.map((skill) => sanitizeName(skill.name)));
+    for (const [name, entry] of Object.entries(localLock.skills)) {
+      const matchesCachedRemote = filteredRemote.some(
+        (request) =>
+          requestsLockedSkill(request, name, entry) && remoteAllowsSkill(request, name, options)
+      );
+      if (!matchesCachedRemote) continue;
+      const manifest = await findSkillMdFile(canonicalPathFor(name));
+      if (!manifest) continue;
+      // A local edit that no longer parses must not trigger a fresh download.
+      cachedRemoteNames.add(name);
+      if (shippedNames.has(sanitizeName(name))) continue;
+      const skill = await parseSkillMd(manifest);
+      if (skill) cachedRemoteSkills.push({ skill, source: entry.source });
+    }
+  }
+
   const remoteRequests = (options.remote === false ? [] : filteredRemote).flatMap((request) => {
     const matching = Object.entries(localLock.skills).filter(
       ([name, entry]) =>
         requestsLockedSkill(request, name, entry) && remoteAllowsSkill(request, name, options)
     );
-    const byCache = Map.groupBy(matching, ([name]) =>
-      existsSync(join(canonicalPathFor(name), 'SKILL.md'))
-    );
+    const byCache = Map.groupBy(matching, ([name]) => cachedRemoteNames.has(name));
     const installed = byCache.get(true);
     if (!installed) return [request];
 
@@ -912,20 +930,6 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
       : (byCache.get(false) ?? []).map(([name, entry]) => entry.skillName ?? name);
     return missing.length ? [{ ...request, skills: missing }] : [];
   });
-
-  const cachedRemoteSkills: Array<{ skill: Skill; source: string }> = [];
-  if (options.remote !== false) {
-    const shippedNames = new Set(discoveredSkills.map((skill) => sanitizeName(skill.name)));
-    for (const [name, entry] of Object.entries(localLock.skills)) {
-      const matchesCachedRemote = filteredRemote.some(
-        (request) =>
-          requestsLockedSkill(request, name, entry) && remoteAllowsSkill(request, name, options)
-      );
-      if (shippedNames.has(sanitizeName(name)) || !matchesCachedRemote) continue;
-      const skill = await parseSkillMd(join(canonicalPathFor(name), 'SKILL.md'));
-      if (skill) cachedRemoteSkills.push({ skill, source: entry.source });
-    }
-  }
 
   const hasCandidates =
     discoveredSkills.length > 0 || remoteRequests.length > 0 || cachedRemoteSkills.length > 0;
