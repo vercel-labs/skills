@@ -381,7 +381,7 @@ async function runCommand(command: string, restArgs: string[], inAgent: boolean)
       const initOptions = parseInitOptions(restArgs);
       if (!inAgent) showLogo();
       console.log();
-      runInit(restArgs, initOptions);
+      await runInit(restArgs, initOptions);
       break;
     }
     // Pre-1.9 alias

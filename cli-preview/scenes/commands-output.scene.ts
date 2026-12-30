@@ -240,6 +240,19 @@ export const commandOutputScenes: readonly PreviewScene[] = [
       }),
   },
   {
+    id: 'commands/init-existing-skill',
+    group: 'commands',
+    title: 'skills init (Existing Skill.md)',
+    description: 'Initialize a directory containing a mixed-case skill filename.',
+    columns: 100,
+    render: () =>
+      withIsolatedWorkspace(async ({ projectDir }) => {
+        mkdirSync(join(projectDir, 'demo'));
+        writeFileSync(join(projectDir, 'demo', 'Skill.md'), 'Existing instructions');
+        return runCli(['init', 'demo'], projectDir).stdout;
+      }),
+  },
+  {
     id: 'commands/install-workspace',
     group: 'commands',
     title: 'skills install --dry-run (Workspace dependency)',
