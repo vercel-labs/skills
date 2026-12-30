@@ -119,6 +119,30 @@ export const searchMultiselectScenes: readonly PreviewScene[] = [
       ),
   },
   {
+    id: 'prompt/search-multiselect-accent',
+    group: 'prompt',
+    title: 'Search Multiselect (Combining accent)',
+    description: 'Two detail lines that fit with a decomposed accent.',
+    columns: 60,
+    render: () =>
+      captureSearchMultiselect(
+        {
+          message: 'Select skills to install',
+          items: [
+            {
+              value: 'menu-review',
+              label: 'menu-review',
+              detail:
+                'Review cafe\u0301 menus and suggest updated pricing changes. Compare weekday specials and flag duplicate menu items.',
+            },
+          ],
+          showDetail: true,
+        },
+        [],
+        { columns: 60, expectSettled: false }
+      ),
+  },
+  {
     id: 'prompt/search-multiselect-grouped',
     group: 'prompt',
     title: 'Search Multiselect (Grouped)',

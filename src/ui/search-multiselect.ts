@@ -64,7 +64,8 @@ export function approxStringWidth(plain: string): number {
   let width = 0;
   for (const ch of plain) {
     const code = ch.codePointAt(0)!;
-    if (code === 0) continue;
+    // Combining diacritics share the preceding cell, including at a wrap boundary.
+    if (code === 0 || (code >= 0x0300 && code <= 0x036f)) continue;
     const wide =
       (code >= 0x1100 && code <= 0x115f) ||
       (code >= 0x231a && code <= 0x231b) ||
