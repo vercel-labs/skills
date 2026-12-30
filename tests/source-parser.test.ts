@@ -215,6 +215,12 @@ describe('parseSource', () => {
       expect(result.ref).toBe('my-branch');
       expect(result.skillFilter).toBe('my-skill');
     });
+
+    it('ignores an empty #ref or @skill suffix instead of keeping it in the repo name', () => {
+      for (const source of ['owner/repo#', 'owner/repo@', 'owner/repo#@', 'github:owner/repo#']) {
+        expect(parseSource(source), source).toEqual(parseSource(source.replace(/[#@]+$/, '')));
+      }
+    });
   });
 
   describe('fragment skill filters', () => {
