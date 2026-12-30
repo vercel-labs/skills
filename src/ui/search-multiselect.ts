@@ -134,12 +134,14 @@ export function countVisualRowsForLines(lines: string[], columns: number | undef
 }
 
 function truncateToWidth(text: string, width: number): string {
-  let truncated = '';
+  let used = 0;
+  let end = 0;
   for (const char of text) {
-    if (approxStringWidth(truncated + char) > width) break;
-    truncated += char;
+    used += approxStringWidth(char);
+    if (used > width) break;
+    end += char.length;
   }
-  return truncated;
+  return text.slice(0, end);
 }
 
 /** Wrap detail text into fixed row count so prompt height stays constant across selection changes. */
