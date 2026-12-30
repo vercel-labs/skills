@@ -129,8 +129,11 @@ async function writeRegularFile(filePath: string, content: string): Promise<bool
 const toPosix = (filePath: string) => filePath.split(sep).join('/');
 const compareLexicographically = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 const stripSlashes = (value: string) => value.replace(/^\/+|\/+$/g, '');
+/** True for a path that climbs out of its base directory (`..` or `../…`), not a name such as `..cache`. */
+const isParentRelative = (relPath: string) =>
+  relPath === '..' || relPath.startsWith('../') || relPath.startsWith(`..${sep}`);
 const isRelativePathInside = (relPath: string) =>
-  Boolean(relPath) && relPath !== '.' && !relPath.startsWith('..') && !isAbsolute(relPath);
+  Boolean(relPath) && relPath !== '.' && !isParentRelative(relPath) && !isAbsolute(relPath);
 
 const emptyGitignoreResult = (
   status: UpdateSyncGitignoreResult['status']
@@ -420,7 +423,7 @@ export class UserGitignoreChecker {
   private async evaluateAt(targetAbs: string, isDir: boolean, upToDir: string): Promise<EvalState> {
     const relFromTop = toPosix(relative(this.topDir, upToDir));
     const dirs = [this.topDir];
-    if (relFromTop && relFromTop !== '.' && !relFromTop.startsWith('..')) {
+    if (relFromTop && relFromTop !== '.' && !isParentRelative(relFromTop)) {
       let current = this.topDir;
       for (const segment of relFromTop.split('/')) {
         current = join(current, segment);
@@ -433,7 +436,7 @@ export class UserGitignoreChecker {
       const rules = await this.getRulesForDir(baseDir);
       if (rules.length === 0) continue;
       const rel = toPosix(relative(baseDir, targetAbs));
-      if (!rel || rel.startsWith('..')) continue;
+      if (!rel || isParentRelative(rel)) continue;
       for (const rule of rules) {
         if ((!rule.dirOnly || isDir) && rule.regex.test(rel)) {
           state = rule.negated ? 'negated' : 'ignored';
@@ -446,7 +449,7 @@ export class UserGitignoreChecker {
   private async evaluatePath(relPath: string, isDir: boolean): Promise<EvalState> {
     const targetAbs = resolve(this.resolvedCwd, relPath);
     const relFromTop = toPosix(relative(this.topDir, targetAbs));
-    if (!relFromTop || relFromTop.startsWith('..')) return 'unmatched';
+    if (!relFromTop || isParentRelative(relFromTop)) return 'unmatched';
 
     // Git prunes ignored ancestor directories top-down.
     let current = this.topDir;

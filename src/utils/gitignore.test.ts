@@ -238,6 +238,25 @@ describe('gitignore utilities', () => {
         expect(result.added, JSON.stringify(content)).toEqual(ignored ? [] : [`/${relPath}`]);
       }
     });
+
+    it('applies rules to names that start with two dots', async () => {
+      execFileSync('git', ['init', '-q'], { cwd: testDir });
+      // `..cache` is an ordinary directory name inside the repo, not a parent reference.
+      for (const [rule, relPath, ignored] of [
+        ['..cache/', '..cache/skill/SKILL.md', true],
+        ['/..cache', '..cache/skill/SKILL.md', true],
+        ['..cache/', '..cache-other/SKILL.md', false],
+      ] as const) {
+        writeFileSync(join(testDir, '.gitignore'), `${rule}\n`);
+        const git = spawnSync('git', ['check-ignore', '-q', '--no-index', relPath], {
+          cwd: testDir,
+        });
+        expect(git.status === 0, `git: ${rule} ${relPath}`).toBe(ignored);
+
+        const checker = new UserGitignoreChecker(testDir, testDir, `${rule}\n`);
+        expect(await checker.isPathIgnored(relPath, false), `${rule} ${relPath}`).toBe(ignored);
+      }
+    });
   });
 
   describe('updateSyncGitignore', () => {
