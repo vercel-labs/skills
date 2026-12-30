@@ -1,0 +1,18 @@
+
+███████╗██╗  ██╗██╗██╗     ██╗     ███████╗
+██╔════╝██║ ██╔╝██║██║     ██║     ██╔════╝
+███████╗█████╔╝ ██║██║     ██║     ███████╗
+╚════██║██╔═██╗ ██║██║     ██║     ╚════██║
+███████║██║  ██╗██║███████╗███████╗███████║
+╚══════╝╚═╝  ╚═╝╚═╝╚══════╝╚══════╝╚══════╝
+│
+●  1 skill from node_modules
+
+┌   skills sync 
+│
+◇  No skills found
+│
+▲  [SKILLS_INVALID_PNPM_WORKSPACE] Cannot read the workspace packages from pnpm-workspace.yaml
+│  ╰▶ fix: Check that the file is readable and packages is a list of patterns. Previously synced skills are kept until the workspace can be read.
+│
+└  Nothing to sync.

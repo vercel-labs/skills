@@ -240,6 +240,36 @@ export const commandOutputScenes: readonly PreviewScene[] = [
       }),
   },
   {
+    id: 'commands/install-workspace-invalid',
+    group: 'commands',
+    title: 'skills install --dry-run (Invalid pnpm workspace)',
+    description: 'Keep locked workspace skills when the pnpm workspace manifest cannot be read.',
+    render: () =>
+      withIsolatedWorkspace(async ({ projectDir, homeDir }) => {
+        writeFileSync('package.json', '{}');
+        writeFileSync('pnpm-workspace.yaml', 'packages: [\n');
+        const demo = {
+          source: 'demo-pack',
+          sourceType: 'node_modules',
+          computedHash: 'a'.repeat(64),
+        };
+        await writeLocalLock({ version: 2, skills: { demo } }, projectDir);
+        return execFileSync(
+          process.execPath,
+          [
+            join(import.meta.dirname, '../../src/cli.ts'),
+            'install',
+            '--dry-run',
+            '--no-frozen-lockfile',
+          ],
+          {
+            encoding: 'utf-8',
+            env: { ...createTestHomeEnvironment(homeDir), FORCE_COLOR: '1', WT_SESSION: '1' },
+          }
+        );
+      }),
+  },
+  {
     id: 'commands/install-workspace',
     group: 'commands',
     title: 'skills install --dry-run (Workspace dependency)',

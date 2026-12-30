@@ -357,6 +357,10 @@ const baseDiagnostics = defineDiagnostics({
       fix: 'Install from the folder that SKILL.md links to, or make SKILL.md a real file in the skill folder',
     },
 
+    SKILLS_INVALID_PNPM_WORKSPACE: {
+      why: 'Cannot read the workspace packages from pnpm-workspace.yaml',
+      fix: 'Check that the file is readable and packages is a list of patterns. Previously synced skills are kept until the workspace can be read.',
+    },
     SKILLS_INVALID_PACKAGE_JSON: {
       why: (p: { path: string; reason: string }) =>
         `Cannot load ${sanitizeMetadata(p.path)}: ${sanitizeMetadata(p.reason)}`,

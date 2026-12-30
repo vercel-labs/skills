@@ -392,6 +392,37 @@ function dependencyNames(pkg: PackageJson): Set<string> {
   );
 }
 
+async function pnpmWorkspacePatterns(
+  cwd: string,
+  invalid: Map<string, Diagnostic>
+): Promise<string[]> {
+  const path = join(cwd, 'pnpm-workspace.yaml');
+  try {
+    const raw = await readFile(path, 'utf-8');
+    const { parse: parseYaml } = await import('yaml');
+    const workspace: unknown = parseYaml(raw);
+    if (workspace === null) return [];
+    if (typeof workspace === 'object' && !Array.isArray(workspace)) {
+      if (!('packages' in workspace)) return [];
+      const { packages } = workspace;
+      if (Array.isArray(packages) && packages.every((entry) => typeof entry === 'string')) {
+        return packages;
+      }
+    }
+  } catch (error) {
+    // A dangling link also reads as ENOENT. Only an absent manifest permits cleanup.
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+      try {
+        await lstat(path);
+      } catch (statError) {
+        if ((statError as NodeJS.ErrnoException)?.code === 'ENOENT') return [];
+      }
+    }
+  }
+  invalid.set(path, diagnostics.SKILLS_INVALID_PNPM_WORKSPACE());
+  return [];
+}
+
 async function* findWorkspacePackages(
   cwd: string,
   pkg: PackageJson,
@@ -399,17 +430,8 @@ async function* findWorkspacePackages(
 ) {
   const patterns = [
     ...(Array.isArray(pkg.workspaces) ? pkg.workspaces : (pkg.workspaces?.packages ?? [])),
+    ...(await pnpmWorkspacePatterns(cwd, invalid)),
   ];
-  try {
-    const rawWorkspace = await readFile(join(cwd, 'pnpm-workspace.yaml'), 'utf-8');
-    const { parse: parseYaml } = await import('yaml');
-    const pnpm: unknown = parseYaml(rawWorkspace);
-    if (pnpm && typeof pnpm === 'object' && 'packages' in pnpm && Array.isArray(pnpm.packages)) {
-      patterns.push(...pnpm.packages.filter((entry): entry is string => typeof entry === 'string'));
-    }
-  } catch {
-    // no pnpm workspace
-  }
 
   // Match both kinds of workspace globs against the manifest, so e.g. !**/test/**
   // also excludes the package at test/package.json itself.
@@ -764,11 +786,22 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
   const discovery = await discoverNodeModuleSkills(cwd, options);
 
   if (discovery.errors.length > 0) {
-    spinner.stop(pc.red('Could not discover skills from package.json'));
+    const invalidWorkspace = discovery.errors.some((error) =>
+      diagnostics.SKILLS_INVALID_PNPM_WORKSPACE.is(error)
+    );
+    spinner.stop(
+      pc.red(
+        invalidWorkspace
+          ? 'Could not discover workspace skills'
+          : 'Could not discover skills from package.json'
+      )
+    );
     for (const error of discovery.errors) p.log.error(formatError(error));
-    const hint = options.lockedDependencies
-      ? 'Check package.json and install any missing dependencies, then retry `skills install`.'
-      : 'Fix the package.json error and run sync again.';
+    const hint = invalidWorkspace
+      ? 'Fix pnpm-workspace.yaml and retry `skills install`.'
+      : options.lockedDependencies
+        ? 'Check package.json and install any missing dependencies, then retry `skills install`.'
+        : 'Fix the package.json error and run sync again.';
     p.outro(pc.red(hint));
     process.exitCode = 1;
     return;
