@@ -179,6 +179,30 @@ export const searchMultiselectScenes: readonly PreviewScene[] = [
       ),
   },
   {
+    id: 'prompt/search-multiselect-exact-wrap',
+    group: 'prompt',
+    title: 'Search Multiselect (Exact fit)',
+    description: 'Keep the final word when a description fills the first row exactly.',
+    columns: 60,
+    render: () =>
+      captureSearchMultiselect(
+        {
+          message: 'Select skills to install',
+          items: [
+            {
+              value: 'code-review',
+              label: 'code-review',
+              detail:
+                'Review pull requests and flag missing regression tests. Read related issues and summarize the proposed changes.',
+            },
+          ],
+          showDetail: true,
+        },
+        [],
+        { columns: 60, expectSettled: false }
+      ),
+  },
+  {
     id: 'prompt/search-multiselect-agents-locked',
     group: 'prompt',
     title: 'Search Multiselect (Locked Universal Agents)',

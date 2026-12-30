@@ -197,6 +197,9 @@ describe('searchMultiselect keyboard navigation', () => {
     expect(lines[1]).toMatch(/…$/);
     expect(lines.every((line) => approxStringWidth(line) <= 16)).toBe(true);
 
+    expect(formatDetailLines('one two red fox', 7, 2)).toEqual(['one two', 'red fox']);
+    expect(formatDetailLines('one 中a red fox', 7, 2)).toEqual(['one 中a', 'red fox']);
+
     const toggleItems = [
       { value: 'review', label: 'code-review' },
       { value: 'design', label: 'codebase-design' },

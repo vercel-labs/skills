@@ -160,7 +160,8 @@ export function formatDetailLines(
     }
 
     const candidate = truncateToWidth(remaining, safeWidth);
-    const breakAt = candidate.lastIndexOf(' ');
+    // The space just after a full row is also a valid break.
+    const breakAt = remaining.lastIndexOf(' ', candidate.length);
     if (breakAt > 0) {
       lines.push(candidate.slice(0, breakAt).trimEnd());
       remaining = remaining.slice(breakAt).trimStart();

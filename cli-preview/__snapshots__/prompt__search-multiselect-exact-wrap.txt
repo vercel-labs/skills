@@ -1,0 +1,8 @@
+◆  Select skills to install
+│  Search: Type to filter…
+│
+│ ❯ ○ code-review
+│
+│  Review pull requests and flag missing regression tests.
+│  Read related issues and summarize the proposed changes.
+└  ↑↓ move · space toggle · ctrl+a all · enter confirm
