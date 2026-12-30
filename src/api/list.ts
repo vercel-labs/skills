@@ -26,7 +26,7 @@ function buildLockInfo(
 export function listSkills(options: ListOptions = {}): Promise<ListResult> {
   return withWarnings(options.onWarning, async () => {
     const { cwd } = resolveConfig({ cwd: options.cwd, config: options.config });
-    const scope = options.scope ?? 'all';
+    const scope = options.scope ?? options.config?.scope ?? 'all';
     if (scope !== 'all' && scope !== 'project' && scope !== 'global') {
       throw diagnostics.SKILLS_INVALID_OPTION_VALUE({
         option: 'scope',
