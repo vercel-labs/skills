@@ -14,7 +14,7 @@ import { cloneRepo, cleanupTempDir, fetchSubmodules } from '../sources/git.ts';
 import { copyDirectory, sanitizeName } from '../agents/installer.ts';
 import { getGitHubToken } from '../lock/global.ts';
 import { discoverSkills, filterSkills, getSkillDisplayName } from '../skills/discovery.ts';
-import { getOwnerRepo, parseAddSource } from '../sources/parser.ts';
+import { getOwnerRepo, parseAddSource, resolveTreeRef } from '../sources/parser.ts';
 import type { AgentType, Skill } from '../types.ts';
 import { downloadSource } from '../sources/download.ts';
 import { confirmFlaggedSkill, findFlaggedAudits } from '../security/audit.ts';
@@ -288,7 +288,7 @@ async function resolveUseSkill(
   registerTempDir: (dir: string) => void,
   useAgent?: AgentType
 ): Promise<UseSkill | null> {
-  const parsed = parseAddSource(source);
+  const parsed = await resolveTreeRef(source, parseAddSource(source));
   const { skillFilter, type, url, localPath, subpath, ref } = parsed;
 
   if (skillFilter && options.skill && skillFilter.toLowerCase() !== options.skill.toLowerCase()) {
