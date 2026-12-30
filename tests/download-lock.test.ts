@@ -140,6 +140,25 @@ describe('direct downloads in the lock', () => {
     expect(outdatedEntries[0].latestHash).not.toBe(v2Hash);
   });
 
+  it('keeps local changes on update unless --force', async () => {
+    served.set(SKILL_URL, skillMd('alpha', 'v1'));
+    await add(SKILL_URL);
+    const notes = join(project, '.agents', 'skills', 'alpha', 'notes.md');
+    writeFileSync(notes, 'mine');
+    served.set(SKILL_URL, skillMd('alpha', 'v2'));
+
+    await runUpdate(['-p', '--json', '-y']);
+    expect(JSON.parse(output.at(-1)!)).toMatchObject([
+      { name: 'alpha', status: 'skipped', reason: expect.stringContaining('--force') },
+    ]);
+    expect(installed('alpha')).toContain('# v1');
+    expect(existsSync(notes)).toBe(true);
+
+    await runUpdate(['-p', '-y', '--force']);
+    expect(installed('alpha')).toContain('# v2');
+    expect(existsSync(notes)).toBe(false);
+  });
+
   it('locks each skill of an archive by its path inside the archive', async () => {
     served.set(
       ARCHIVE_URL,

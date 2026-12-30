@@ -255,10 +255,12 @@ npx skills update -p -y --prune
 | `--source` | Limit check/update to one lock source (`owner/repo` or URL) |
 | `--prune` | Remove verified, unchanged project skills deleted upstream |
 | `--discover` | Install new skills from tracked Git sources |
+| `--force` | Overwrite project skills that have local changes |
 | `--bypass-audit` | Skip skills.sh security audit checks |
 | `--json` | Print results as one JSON array (requires `-y`) |
 | `[skills...]` | Update named skills only |
 
+- `update` keeps project skills whose installed files differ from `skills-lock.json` and reports them as skipped; pass `--force` to overwrite them. This includes lock entries without a `computedHash`, which cannot be verified. Global skills are not protected, because their lock has no installed-content hash.
 - `--discover` runs `add` discovery on tracked Git sources at their recorded refs, skipping internal skills, ambiguous names, and existing paths, using the same target selection as `update`. Positional skill names restrict scanning to their tracked sources. It skips direct downloads; well-known sources keep showing their install suggestion.
 - Direct downloads and well-known skills reinstall when the source changes or the installation is missing. Renamed skills keep their installed name. When a well-known source is unchanged, `update` restores a missing skill only into absent or empty directories. If a target still contains files or cannot be inspected, `update` skips the skill and reports why.
 - Skills installed from a local path have no upstream to check. `update` and `check` list them as skipped with the `npx skills add` command that reinstalls them.

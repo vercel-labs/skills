@@ -706,6 +706,8 @@ export interface UpdateCheckOptions {
   project?: boolean;
   yes?: boolean;
   prune?: boolean;
+  /** Reinstall project skills even when their installed copies have local changes. */
+  force?: boolean;
   discover?: boolean;
   bypassAudit?: boolean;
   audit?: boolean;
@@ -725,6 +727,7 @@ export function parseUpdateOptions(args: string[]): UpdateCheckOptions {
     project: { type: 'boolean', short: 'p' },
     yes: { type: 'boolean', short: 'y' },
     prune: { type: 'boolean' },
+    force: { type: 'boolean' },
     discover: { type: 'boolean' },
     'bypass-audit': { type: 'boolean' },
     audit: { type: 'boolean' },
@@ -738,6 +741,7 @@ export function parseUpdateOptions(args: string[]): UpdateCheckOptions {
   if (values.project) options.project = true;
   if (values.yes) options.yes = true;
   if (values.prune) options.prune = true;
+  if (values.force) options.force = true;
   if (values.discover) options.discover = true;
   if (values['bypass-audit']) options.bypassAudit = true;
   if (values.audit) options.audit = true;
@@ -1108,19 +1112,47 @@ function printNewWellKnownSkills(baseUrl: string, newSkills: string[], isGlobal:
   );
 }
 
-// Restoring a missing skill can replace both the canonical directory and agent copies.
-function hasRestoreConflict(name: string, { global, targets, mode }: InstallPlacement): boolean {
+// Every directory an install with this placement can replace.
+function replacedPaths(name: string, { global, targets, mode }: InstallPlacement): Set<string> {
   const paths = new Set<string>();
   for (const { agent, subagent } of targets) {
     paths.add(getInstallPath(name, agent, { global, subagent }));
     if (mode !== 'copy') paths.add(getCanonicalPath(name, { global, agent, subagent }));
   }
-  for (const path of paths) {
-    try {
-      if (readdirSync(path).length > 0) return true;
-    } catch (error) {
-      if (!isEnoent(error)) return true;
-    }
+  return paths;
+}
+
+function isNonEmptyOrUnreadable(path: string): boolean {
+  try {
+    return readdirSync(path).length > 0;
+  } catch (error) {
+    return !isEnoent(error);
+  }
+}
+
+// Restoring a missing skill can replace both the canonical directory and agent copies.
+function hasRestoreConflict(name: string, placement: InstallPlacement): boolean {
+  return [...replacedPaths(name, placement)].some(isNonEmptyOrUnreadable);
+}
+
+/**
+ * Keep project skills whose installed files no longer match the lock, unless `--force`.
+ * Returns true when the update must be skipped. Global locks have no installed-content hash.
+ */
+async function keepsLocalChanges(
+  name: string,
+  entry: AnyLockEntry | undefined,
+  placement: InstallPlacement,
+  options: UpdateCheckOptions
+): Promise<boolean> {
+  if (placement.global || options.force || !entry || !('computedHash' in entry)) return false;
+  for (const path of replacedPaths(name, placement)) {
+    if (!isNonEmptyOrUnreadable(path)) continue;
+    if ((await getLockedSkillState(name, entry, process.cwd(), path)) === 'tracked') continue;
+    const detail = 'Local changes would be overwritten; use --force to update anyway';
+    warnSkillSkipped(name, detail);
+    options.reportResult?.(name, 'skipped', detail);
+    return true;
   }
   return false;
 }
@@ -1250,6 +1282,9 @@ export async function processWellKnownUpdates(
           options.reportResult?.(item.name, 'skipped', detail);
           continue;
         }
+        if (await keepsLocalChanges(item.name, lockedSkills[item.name], placement, options)) {
+          continue;
+        }
         const outcome = await installFetchedSkill(source, item.name, item.skillName, placement);
         if (isGlobal) {
           await recordGlobalWellKnownLock(baseUrl, outcome.installed, {
@@ -1349,8 +1384,9 @@ async function processDownloadUpdates(
           });
           continue;
         }
-        logText(`Updating ${sanitizeMetadata(name)}…`);
         const placement = await placementFor(name, subagentsOf(entry, isGlobal), entry.installMode);
+        if (await keepsLocalChanges(name, entry, placement, options)) continue;
+        logText(`Updating ${sanitizeMetadata(name)}…`);
         const outcome = targetOutcome(await installToTargets(resolved, [locked], placement));
         if (outcome.ok) {
           await record(item, downloadSkillPath(rootDir, skill.path, skill.skillMdFile), hash);
@@ -2045,8 +2081,9 @@ async function applyProjectClone(
 
   for (const { item, skillPath, locked, computedHash: initialHash } of pending) {
     if (!(await approveFlagged([locked], flagged, options))) continue;
-    logText(`Updating ${sanitizeMetadata(item.name)}…`);
     const placement = await placementFor(item.name, item.entry.subagents, item.entry.installMode);
+    if (await keepsLocalChanges(item.name, item.entry, placement, options)) continue;
+    logText(`Updating ${sanitizeMetadata(item.name)}…`);
     const outcome = targetOutcome(await installToTargets(resolved, [locked], placement));
     if (outcome.ok) {
       // Full clone reinstall records folder hash, clearing prior `skill-file` scope.
