@@ -13,7 +13,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { runCli, runCliWithInput } from '../utils/test-utils.js';
-import { resolveSkillsToRemove } from './remove.ts';
+import { removeInstalledSkills, resolveSkillsToRemove } from './remove.ts';
 
 describe('remove command', { timeout: 30000 }, () => {
   let testDir: string;
@@ -120,6 +120,27 @@ This is a test skill.
 
     expect(runCli(['remove', 'other', '-y'], testDir).exitCode).toBe(0);
     expect(Object.keys(readProjectSkills())).toEqual(['Code Review', 'code-review']);
+  });
+
+  it('keeps a flat subagent copy tracked but drops missing and unrelated targets', async () => {
+    const names = ['present', 'missing', 'unrelated'];
+    for (const name of names) createTestSkill(name);
+    writeProjectLock(names);
+    const skills = readProjectSkills();
+    for (const name of names) skills[name].subagents = ['reviewer'];
+    writeFileSync(join(testDir, 'skills-lock.json'), JSON.stringify({ version: 2, skills }));
+
+    const dir = createAgentSkillsDir('agent/subagents/reviewer');
+    writeFileSync(join(dir, 'present.md'), '# Present');
+    createTestSkill('unrelated', undefined, createAgentSkillsDir('agent/subagents/other'));
+
+    const results = await removeInstalledSkills(names, {
+      global: false,
+      cwd: testDir,
+      targetAgents: ['universal'],
+    });
+    expect(results.map((result) => result.success)).toEqual([true, true, true]);
+    expect(readProjectSkills()).toEqual({ present: skills.present });
   });
 
   describe('with skills installed', () => {

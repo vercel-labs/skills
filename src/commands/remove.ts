@@ -37,7 +37,7 @@ import {
   removeSkillFromLocalLock,
   type LocalSkillLockEntry,
 } from '../lock/local.ts';
-import { hasSkillMd } from '../skills/discovery.ts';
+import { findSkillMdFile, hasSkillMd } from '../skills/discovery.ts';
 import { sanitizeMetadata } from '../skills/sanitize.ts';
 import { isAgentAllowed } from '../api/config.ts';
 import type { SkillsConfig } from '../api/types.ts';
@@ -48,6 +48,7 @@ import {
   listInstalledSkills,
   getCanonicalSkillsDir,
   isDirEntryOrSymlinkToDir,
+  isPathSafe,
   checkInstallNames,
   pathsOverlap,
   resolveParentSymlinks,
@@ -606,6 +607,37 @@ async function usesCanonicalEntry(agentPath: string, canonicalPath: string): Pro
   return current === canonical;
 }
 
+/** A subagent can own a separate copy even when its parent has no root install. */
+async function hasRemainingSubagentCopy(
+  name: string,
+  entry: LocalSkillLockEntry | undefined,
+  remainingAgents: AgentType[],
+  cwd: string
+): Promise<boolean> {
+  if (!Array.isArray(entry?.subagents) || !entry.subagents.length) return false;
+  const root = await realpath(cwd);
+  for (const agent of remainingAgents) {
+    if (!agents[agent].subagents) continue;
+    for (const subagent of entry.subagents) {
+      if (!subagent || typeof subagent !== 'string') continue;
+      const path = getInstallPath(name, agent, { cwd, subagent });
+      const parent = await realpath(dirname(path)).catch(() => null);
+      if (!parent || !isPathSafe(root, parent)) continue;
+      if ((await lstat(path).catch(() => null))?.isDirectory()) {
+        const file = await findSkillMdFile(path);
+        if (file && (await lstat(file).catch(() => null))?.isFile()) return true;
+      }
+      if (
+        agents[agent].supportsFlatMarkdownSkill &&
+        (await lstat(`${path}.md`).catch(() => null))?.isFile()
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 /** Remove `skills` from `targetAgents`; drop canonical copy and lock entry only if no other installed agent uses them. */
 export async function removeInstalledSkills(
   skills: string[],
@@ -626,6 +658,7 @@ export async function removeInstalledSkills(
   for (const skillName of skills) {
     try {
       const canonicalPath = getCanonicalPath(skillName, scopeOptions);
+      const projectEntry = projectLock?.[skillName];
       const sanitizedName = sanitizeName(skillName);
 
       for (const agentKey of targetAgents) {
@@ -651,7 +684,7 @@ export async function removeInstalledSkills(
               pathToCleanup,
               canonicalPath,
               cwd,
-              projectLock?.[skillName],
+              projectEntry,
               Boolean(projectLock)
             );
           } catch (err) {
@@ -687,7 +720,7 @@ export async function removeInstalledSkills(
         keptByAgents.push(agents[agentKey].displayName);
       }
 
-      // Keep the lock entry while canonicalPath survives so remaining agents stay updatable (#1718).
+      // Keep the lock while another agent uses the shared copy or a locked subagent has its own (#1718).
       const lockEntry = isGlobal
         ? await getSkillFromLock(skillName)
         : (await readLocalLock(cwd)).skills[skillName];
@@ -702,7 +735,9 @@ export async function removeInstalledSkills(
       if (options.lockfile !== false && !isStillUsed) {
         if (isGlobal) {
           await removeSkillFromLock(skillName);
-        } else {
+        } else if (
+          !(await hasRemainingSubagentCopy(skillName, projectEntry, remainingAgents, cwd))
+        ) {
           await removeSkillFromLocalLock(skillName, cwd);
         }
       }

@@ -92,6 +92,27 @@ describe('update placement', () => {
     expect(skillMd('agent/skills/alpha')).toContain('v2');
   });
 
+  it('still updates a locked subagent after removing the shared install', () => {
+    const dir = 'agent/subagents/reviewer/skills/alpha';
+    mkdirSync(join(project, 'agent/subagents/reviewer'), { recursive: true });
+    writeFileSync(join(project, 'package.json'), JSON.stringify({ dependencies: { eve: '1' } }));
+    const added = runCli(
+      ['add', pathToFileURL(repo).href, '-a', 'eve', 'universal', '--subagent', 'reviewer', '-y'],
+      project
+    );
+    expect(added.exitCode, added.stderr).toBe(0);
+    expect(skillMd(dir)).toContain('v1');
+    expect(skillMd('.agents/skills/alpha')).toContain('v1');
+
+    const removed = runCli(['remove', 'alpha', '-a', 'universal', '-y'], project);
+    expect(removed.exitCode, removed.stderr).toBe(0);
+    updateAfterNewAgent();
+
+    expect(skillMd(dir)).toContain('v2');
+    expect(existsSync(join(project, '.agents/skills/alpha'))).toBe(false);
+    expect(existsSync(join(project, 'agent/skills/alpha'))).toBe(false);
+  });
+
   it('refreshes a copied agent skill after install --copy without recording the mode', () => {
     mkdirSync(join(project, '.continue'));
     const added = runCli(
