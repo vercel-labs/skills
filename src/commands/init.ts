@@ -2,6 +2,7 @@ import { writeFileSync, existsSync, mkdirSync } from 'fs';
 import { basename, isAbsolute, join, relative, resolve, sep } from 'path';
 import { stringify as stringifyYaml } from 'yaml';
 import { diagnostics } from '../diagnostics.ts';
+import { findSkillMdFile } from '../skills/discovery.ts';
 import { DIM, RESET, TEXT } from '../ui/color.ts';
 import { verifyCliArgs } from './args.ts';
 
@@ -10,7 +11,7 @@ export function parseInitOptions(args: string[]): { name?: string } {
   return { name: positionals[0] };
 }
 
-export function runInit(args: string[], parsed = parseInitOptions(args)): void {
+export async function runInit(args: string[], parsed = parseInitOptions(args)): Promise<void> {
   const cwd = process.cwd();
   const name = parsed.name ?? '';
   const skillDir = resolve(cwd, name);
@@ -23,7 +24,7 @@ export function runInit(args: string[], parsed = parseInitOptions(args)): void {
     });
   }
 
-  const skillFile = join(skillDir, 'SKILL.md');
+  const skillFile = (await findSkillMdFile(skillDir)) ?? join(skillDir, 'SKILL.md');
   const relativeFile = relative(cwd, skillFile);
   const isInsideCwd =
     relativeFile !== '..' && !relativeFile.startsWith(`..${sep}`) && !isAbsolute(relativeFile);
