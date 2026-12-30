@@ -488,6 +488,12 @@ describe('listSkills and removeSkills', () => {
       'project:alpha:untracked',
       'project:beta:tracked',
     ]);
+    const config = { scope: 'global' } as const;
+    const configured = await api.listSkills({ cwd, config });
+    expect(configured.skills).toEqual(skills.filter(({ scope }) => scope === 'global'));
+    const overridden = await api.listSkills({ cwd, config, scope: 'all' });
+    expect(overridden.skills).toEqual(skills);
+
     expect(skills.find(({ scope, name }) => scope === 'project' && name === 'beta')?.lock).toEqual({
       sourceType: 'git',
       ref: repo.sha,
