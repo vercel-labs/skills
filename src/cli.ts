@@ -165,6 +165,7 @@ ${BOLD}Update Options:${RESET}
   -y, --yes              Skip scope prompt (auto-detect: project if in a project, else global)
   --source <source>      Only check or update skills from this lock source
   --prune                Remove verified project skills deleted upstream
+  --force                Overwrite project skills that have local changes
   --discover             Install new skills from tracked Git sources
   --bypass-audit         Skip skills.sh security audit checks
   --json                 Output check or update results as JSON (update requires -y)

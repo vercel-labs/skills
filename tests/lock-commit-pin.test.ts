@@ -156,6 +156,26 @@ describe('lock commit pin', () => {
     expect(lockEntry().commit).toBe(commit);
   });
 
+  it('keeps an edited agent copy when the Git source changes', () => {
+    publish('v1');
+    mkdirSync(join(project, '.claude'));
+    expect(cli('add', SOURCE, '-a', 'universal', 'claude-code', '--copy', '-y').exitCode).toBe(0);
+    const copy = join(project, '.claude', 'skills', 'alpha', 'SKILL.md');
+    writeFileSync(copy, `${readFileSync(copy, 'utf-8')}mine\n`);
+    const before = lockEntry();
+    publish('v2');
+
+    const update = cli('update', '-p', '-y');
+    expect(update.exitCode).toBe(0);
+    expect(update.stdout + update.stderr).toContain('Local changes would be overwritten');
+    expect(readFileSync(copy, 'utf-8')).toContain('mine');
+    expect(installedBody()).toContain('v1');
+    expect(lockEntry()).toEqual(before);
+
+    expect(cli('update', '-p', '-y', '--force').exitCode).toBe(0);
+    expect(readFileSync(copy, 'utf-8')).toContain('v2');
+  });
+
   it('pins an older lock entry without a commit on update', () => {
     const v1 = publish('v1');
     expect(add().exitCode).toBe(0);
