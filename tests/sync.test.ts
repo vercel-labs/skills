@@ -926,6 +926,40 @@ describe('sync command', () => {
       expect(JSON.parse(lock()).skills).toEqual({});
     });
 
+    it('keeps locked skills until the pnpm workspace can be read again', () => {
+      const { link, lock, original } = syncWorkspace();
+      writeJson(join(testDir, 'package.json'), { name: 'root' });
+      const workspace = join(testDir, 'pnpm-workspace.yaml');
+      writeFileSync(workspace, 'packages: [private-marker\n');
+
+      const result = sync('-r');
+      expect(installed('demo')).toBe(true);
+      expect(lock()).toBe(original);
+      expect(result.exitCode).toBe(0);
+      expect(result.stdout).toContain('SKILLS_INVALID_PNPM_WORKSPACE');
+      expect(result.stdout).not.toContain('private-marker');
+
+      writeFileSync(workspace, 'packages: packages/*\n');
+      const restore = runCli(['install', '--no-frozen-lockfile'], testDir);
+      expect(restore.exitCode).toBe(0);
+      expect(restore.stdout).toContain('SKILLS_INVALID_PNPM_WORKSPACE');
+      expect(lstatSync(link).isSymbolicLink()).toBe(true);
+      expect(lock()).toBe(original);
+
+      rmSync(workspace);
+      mkdirSync(workspace);
+      const frozen = runCli(['install', '--frozen-lockfile'], testDir);
+      expect(frozen.exitCode).toBe(1);
+      expect(frozen.stdout).toContain('SKILLS_INVALID_PNPM_WORKSPACE');
+      expect(lock()).toBe(original);
+
+      rmSync(workspace, { recursive: true });
+      writeFileSync(workspace, 'packages: []\n');
+      expect(sync('-r').exitCode).toBe(0);
+      expect(installed('demo')).toBe(false);
+      expect(JSON.parse(lock()).skills).toEqual({});
+    });
+
     it('reads dependencies only from included pnpm workspace packages', () => {
       writeJson(join(testDir, 'package.json'), { name: 'root' });
       writeFileSync(
