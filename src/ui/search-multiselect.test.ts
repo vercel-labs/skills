@@ -8,6 +8,7 @@ import {
   searchMultiselect,
   toggleAllItems,
   toggleSearchEntry,
+  visualRowsForLine,
   type SearchItem,
 } from './search-multiselect.ts';
 
@@ -187,6 +188,13 @@ describe('searchMultiselect keyboard navigation', () => {
       }
     }
   );
+
+  it('keeps a combining accent on the last cell without counting an extra row', () => {
+    const word = 'Cafe\u0301';
+    expect(visualRowsForLine(word, 4)).toBe(1);
+    expect(formatDetailLines(`${word} noir`, 4, 2)).toEqual([word, 'noir']);
+    expect(formatDetailLines('😀e\u0301\u0327 abc', 3, 2)).toEqual(['😀e\u0301\u0327', 'abc']);
+  });
 
   it('measures CJK width, wraps detail lines, and toggles Select All items', () => {
     expect(approxStringWidth('中')).toBe(2);

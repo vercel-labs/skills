@@ -1,0 +1,8 @@
+◆  Select skills to install
+│  Search: Type to filter…
+│
+│ ❯ ○ menu-review
+│
+│  Review café menus and suggest updated pricing changes.
+│  Compare weekday specials and flag duplicate menu items.
+└  ↑↓ move · space toggle · ctrl+a all · enter confirm

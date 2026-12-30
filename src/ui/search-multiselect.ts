@@ -64,7 +64,8 @@ export function approxStringWidth(plain: string): number {
   let width = 0;
   for (const ch of plain) {
     const code = ch.codePointAt(0)!;
-    if (code === 0) continue;
+    // Combining diacritics share the preceding cell, including at a wrap boundary.
+    if (code === 0 || (code >= 0x0300 && code <= 0x036f)) continue;
     const wide =
       (code >= 0x1100 && code <= 0x115f) ||
       (code >= 0x231a && code <= 0x231b) ||
@@ -133,12 +134,14 @@ export function countVisualRowsForLines(lines: string[], columns: number | undef
 }
 
 function truncateToWidth(text: string, width: number): string {
-  let truncated = '';
+  let used = 0;
+  let end = 0;
   for (const char of text) {
-    if (approxStringWidth(truncated + char) > width) break;
-    truncated += char;
+    used += approxStringWidth(char);
+    if (used > width) break;
+    end += char.length;
   }
-  return truncated;
+  return text.slice(0, end);
 }
 
 /** Wrap detail text into fixed row count so prompt height stays constant across selection changes. */
