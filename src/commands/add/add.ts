@@ -22,6 +22,7 @@ import {
   lookupGitHubRepo,
   mayHaveUnencodedRefSlash,
   parseAddSource,
+  resolveTreeRef,
   withCanonicalGitHubRepo,
 } from '../../sources/parser.ts';
 import { isMissingRefError } from '../../sources/git.ts';
@@ -294,7 +295,7 @@ export async function runAdd(args: string[], inputOptions: AddOptions = {}): Pro
 
     const spinner = jsonMode ? silentSpinner : p.spinner();
     spinner.start('Parsing source…');
-    let parsed = parseAddSource(effectiveSource);
+    let parsed = await resolveTreeRef(effectiveSource, parseAddSource(effectiveSource));
     let directDownload = parsed.type === 'download' || notionLabel !== null;
 
     const baseSource = parsed.type === 'local' ? parsed.localPath! : parsed.url;

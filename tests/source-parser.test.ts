@@ -2,17 +2,22 @@
  * Unit tests for sources/parser.ts
  *
  * These tests verify the URL parsing logic - they don't make network requests
- * or clone repositories. They ensure that given a URL string, the parser
- * correctly extracts type, url, ref (branch), and subpath.
+ * or clone repositories; the one test that runs git uses a local repository.
+ * They ensure that given a URL string, the parser correctly extracts type, url,
+ * ref (branch), and subpath.
  */
 
-import { platform } from 'os';
-import { resolve } from 'path';
+import { execFileSync } from 'child_process';
+import { mkdtempSync, rmSync } from 'fs';
+import { platform, tmpdir } from 'os';
+import { join, resolve } from 'path';
 import { describe, expect, it, vi } from 'vitest';
 import {
   hasGitHubRootFragmentRef,
   mayHaveUnencodedRefSlash,
   parseSource,
+  pickTreeRef,
+  resolveTreeRef,
 } from '../src/sources/parser.ts';
 
 const isWindows = platform() === 'win32';
@@ -283,6 +288,66 @@ describe('parseSource', () => {
         /Unsafe subpath/
       );
     });
+  });
+});
+
+describe('tree URLs whose ref contains slashes', () => {
+  const names = new Set(['bugfix', 'bugfix/ABC-123-some-fix', 'our-lib/v1.2.3', 'release/1.0']);
+
+  it('picks the longest branch or tag name at the start of the tree path', () => {
+    expect(pickTreeRef(['bugfix', 'ABC-123-some-fix', 'libs', 'skills'], names)).toEqual({
+      ref: 'bugfix/ABC-123-some-fix',
+      subpath: 'libs/skills',
+    });
+    expect(pickTreeRef(['bugfix', 'libs'], names)).toEqual({ ref: 'bugfix', subpath: 'libs' });
+    expect(pickTreeRef(['our-lib', 'v1.2.3', 'libs', 'our-lib', 'skills'], names)).toEqual({
+      ref: 'our-lib/v1.2.3',
+      subpath: 'libs/our-lib/skills',
+    });
+    expect(pickTreeRef(['release', '1.0'], names)).toEqual({ ref: 'release/1.0' });
+    expect(pickTreeRef(['missing', 'skills'], names)).toBeNull();
+  });
+
+  it('resolves the ref from the remote and keeps the first-segment guess when the remote cannot be read', async () => {
+    const repo = mkdtempSync(join(tmpdir(), 'skills-tree-ref-'));
+    try {
+      const git = (...args: string[]) =>
+        execFileSync(
+          'git',
+          [
+            '-c',
+            'commit.gpgsign=false',
+            '-c',
+            'user.name=test',
+            '-c',
+            'user.email=test@example.com',
+            ...args,
+          ],
+          { cwd: repo, stdio: 'ignore' }
+        );
+      git('init', '-q', '-b', 'main');
+      git('commit', '-q', '--allow-empty', '-m', 'init');
+      git('branch', 'bugfix/ABC-123-some-fix');
+
+      const treeUrl =
+        'https://gitlab.example.com/group/repo/-/tree/bugfix/ABC-123-some-fix/libs/skills';
+      const source = parseSource(treeUrl);
+      const missingUrl = join(repo, 'missing.git');
+      expect(await resolveTreeRef(treeUrl, { ...source, url: repo })).toEqual({
+        type: 'gitlab',
+        url: repo,
+        ref: 'bugfix/ABC-123-some-fix',
+        subpath: 'libs/skills',
+      });
+      expect(await resolveTreeRef(treeUrl, { ...source, url: missingUrl })).toEqual({
+        type: 'gitlab',
+        url: missingUrl,
+        ref: 'bugfix',
+        subpath: 'ABC-123-some-fix/libs/skills',
+      });
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
   });
 });
 

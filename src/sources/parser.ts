@@ -5,7 +5,7 @@ import type { ParsedSource } from '../types.ts';
 import { diagnostics } from '../diagnostics.ts';
 import type { GitHubRepoInfo } from './blob.ts';
 import { getGitHubHost, isGitHubHost } from './github-host.ts';
-import { isCommitSha } from './git.ts';
+import { isCommitSha, listRemoteRefNames } from './git.ts';
 
 /** A GitHub `owner/repo`: the characters GitHub allows, never a `.` or `..` repo. */
 export const GITHUB_FULL_NAME = /^[A-Za-z0-9-]+\/(?!\.\.?$)[A-Za-z0-9._-]+$/;
@@ -175,6 +175,52 @@ function treeRefAndSubpath(segments: string[]): { ref: string; subpath?: string 
     ref: ref!,
     subpath: subpathParts.length > 0 ? sanitizeSubpath(subpathParts.join('/')) : undefined,
   };
+}
+
+/** Decoded `/tree/` path segments of a GitHub or GitLab web URL, or `null` for any other input. */
+function webTreePath(input: string): string[] | null {
+  const { inputWithoutFragment } = parseFragmentRef(input);
+  const segments = splitWebUrl(inputWithoutFragment, false)?.segments ?? [];
+  const dashIndex = segments.indexOf('-');
+  const treeStart =
+    dashIndex > 0 && segments[dashIndex + 1] === 'tree'
+      ? dashIndex + 2
+      : segments[2] === 'tree'
+        ? 3
+        : -1;
+  return treeStart < 0 ? null : segments.slice(treeStart).map(decodePercentEncoded);
+}
+
+/** Split a tree path into the longest leading run of segments that names a branch or tag, and the subpath after it. */
+export function pickTreeRef(
+  segments: readonly string[],
+  refNames: ReadonlySet<string>
+): { ref: string; subpath?: string } | null {
+  for (let count = segments.length; count >= 1; count--) {
+    const ref = segments.slice(0, count).join('/');
+    if (!refNames.has(ref)) continue;
+    const subpathParts = segments.slice(count);
+    return {
+      ref,
+      ...(subpathParts.length > 0 && { subpath: sanitizeSubpath(subpathParts.join('/')) }),
+    };
+  }
+  return null;
+}
+
+/**
+ * Resolve a web tree URL whose ref may contain slashes (`/tree/feature/login/skills`) by matching
+ * the tree path against the remote's branch and tag names. Keeps the first-segment guess when the
+ * remote cannot be read or no name matches.
+ */
+export async function resolveTreeRef(input: string, source: ParsedSource): Promise<ParsedSource> {
+  if (!['github', 'gitlab', 'git'].includes(source.type)) return source;
+  const treePath = webTreePath(input);
+  // Only an ambiguous tree path, and only when the parsed ref is the first-segment guess.
+  if (!treePath || treePath.length < 2 || source.ref !== treePath[0]) return source;
+  const refNames = await listRemoteRefNames(source.url);
+  const picked = refNames && pickTreeRef(treePath, refNames);
+  return picked ? { ...source, ref: picked.ref, subpath: picked.subpath } : source;
 }
 
 /** Parse GitHub web URLs (`/owner/repo[/tree/ref[/subpath]]`); other repo pages resolve to the repo. */

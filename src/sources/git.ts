@@ -1267,6 +1267,41 @@ export function getHeadCommit(repoDir: string): Promise<string | null> {
   return revParse(repoDir, 'HEAD^{commit}');
 }
 
+/** Branch and tag names on a remote from one `git ls-remote`; `null` when the remote cannot be read. */
+export async function listRemoteRefNames(url: string): Promise<Set<string> | null> {
+  if (/^ext::/i.test(url)) return null;
+  try {
+    assertSafeGitArg(url, 'URL', url);
+  } catch {
+    return null;
+  }
+
+  const tokenAuth = resolveTokenAuth(url);
+  try {
+    const { stdout } = await execFileAsync('git', ['ls-remote', '--heads', '--tags', '--', url], {
+      encoding: 'utf8',
+      timeout: Math.min(CLONE_TIMEOUT_MS, 15_000),
+      maxBuffer: 64 * 1024 * 1024,
+      env: {
+        ...gitEnvForOtherRepo(),
+        ...tokenAuth?.env,
+        GIT_TERMINAL_PROMPT: '0',
+        GIT_ALLOW_PROTOCOL: TOP_LEVEL_GIT_PROTOCOLS,
+        LC_ALL: 'C',
+      },
+    });
+    const names = new Set<string>();
+    for (const line of stdout.split(/\r?\n/)) {
+      // Peeled tag lines (`refs/tags/x^{}`) repeat a tag name that is already listed.
+      const match = line.match(/^[0-9a-f]{40}\trefs\/(?:heads|tags)\/(.+?)(?:\^\{\})?$/i);
+      if (match) names.add(match[1]!);
+    }
+    return names;
+  } catch {
+    return null;
+  }
+}
+
 /** Resolve tip commit SHA via `git ls-remote` without cloning; returns `null` to fall back to `cloneRepo()`. */
 export async function getRemoteHeadCommit(url: string, ref?: string): Promise<string | null> {
   if (/^ext::/i.test(url)) return null;
