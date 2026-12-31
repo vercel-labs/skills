@@ -1106,6 +1106,9 @@ describe('git sources', { timeout: 30000 }, () => {
     }));
     const base = 'https://example.com/.well-known/agent-skills';
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
+      if (new URL(String(url)).pathname === '/api/search') {
+        return Response.json({ skills: [{ id: 'example.com/beta', source: 'https://example.com', name: 'beta' }] });
+      }
       if (String(url) === `${base}/index.json`) return Response.json({ skills });
       const skill = skills.find(({ name }) => String(url) === `${base}/${name}/SKILL.md`);
       return skill
@@ -1114,7 +1117,9 @@ describe('git sources', { timeout: 30000 }, () => {
     });
 
     try {
-      const result = await api.installSkills('https://example.com#@beta', {
+      const { skills: [match] } = await api.searchSkills('beta');
+      expect(match!.source).toBe('https://example.com#@beta');
+      const result = await api.installSkills(match!.source, {
         cwd,
         agents: ['universal'],
         lockfile: false,

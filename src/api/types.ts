@@ -149,7 +149,7 @@ export interface SearchResult {
 
 export interface SkillSearchHit {
   readonly name: string;
-  /** `owner/repo@skill` source string for `resolveSource` / `installSkills`. */
+  /** Install source such as `owner/repo@skill` or `https://example.com#@skill` for `resolveSource` / `installSkills`. */
   readonly source: string;
   /** `exact` matches every query term and sorts before `partial`. */
   readonly match: 'exact' | 'partial';
