@@ -1,5 +1,6 @@
 import { diagnostics } from '../diagnostics.ts';
 import { sanitizeMetadata } from '../skills/sanitize.ts';
+import { parseSource } from './parser.ts';
 
 const DEFAULT_SEARCH_API_BASE = 'https://skills.sh';
 const SEARCH_TIMEOUT_MS = 10_000;
@@ -27,6 +28,19 @@ export interface SearchSkill {
 export interface RankedSearchResult {
   skills: SearchSkill[];
   exactCount: number;
+}
+
+export function formatInstallArg(skill: SearchSkill): string {
+  const pkg = skill.source || skill.slug;
+  try {
+    const source = parseSource(pkg);
+    if (source.type === 'well-known') {
+      return `${source.url.split('#', 1)[0]}#@${encodeURIComponent(skill.name)}`;
+    }
+  } catch {
+    // A malformed search result should not prevent rendering the remaining rows.
+  }
+  return `${pkg}@${skill.name}`;
 }
 
 export function normalizeSearchOwner(value: string): string | undefined {

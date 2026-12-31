@@ -37,6 +37,31 @@ describe('searchSkills', () => {
     ]);
   });
 
+  it.each([
+    ['http://127.0.0.1:4567', 'beta', 'http://127.0.0.1:4567#@beta'],
+    ['https://example.com', 'my skill', 'https://example.com#@my%20skill'],
+    ['https://example.com#old', 'beta', 'https://example.com#@beta'],
+    ['example.com', 'beta', 'https://example.com#@beta'],
+  ])('formats well-known source %s with a #@skill fragment', async (source, name, expected) => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      Response.json({
+        skills: [{ id: `example.com/${name}`, name, source, installs: 1 }],
+      })
+    );
+
+    const { skills } = await searchSkills(name);
+
+    expect(skills).toEqual([
+      {
+        name,
+        source: expected,
+        match: 'exact',
+        installs: 1,
+        url: `https://skills.sh/example.com/${name}`,
+      },
+    ]);
+  });
+
   it('passes the cancellation signal through to the search request', async () => {
     const controller = new AbortController();
     const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_input, options) => {
