@@ -191,21 +191,21 @@ export async function openSource(
   });
   handleStates.set(handle, state);
 
-  if (options.signal?.aborted) {
+  try {
+    options.signal?.throwIfAborted();
+    if (handle.skills.length === 0) {
+      throw diagnostics.SKILLS_NO_VALID_SKILLS();
+    }
+    options.onProgress?.({
+      type: 'resolve:done',
+      source: handle.source,
+      skills: handle.skills.length,
+    });
+    return handle;
+  } catch (error) {
     await handle.dispose();
-    options.signal.throwIfAborted();
+    throw error;
   }
-  if (handle.skills.length === 0) {
-    await handle.dispose();
-    throw diagnostics.SKILLS_NO_VALID_SKILLS();
-  }
-
-  options.onProgress?.({
-    type: 'resolve:done',
-    source: handle.source,
-    skills: handle.skills.length,
-  });
-  return handle;
 }
 
 export function acquireFetchedSource(handle: SkillSource): {
