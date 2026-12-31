@@ -100,15 +100,13 @@ const moveUp = (lines: number) => `\x1b[${lines}A`;
 const moveToColumn = (column: number) => `\x1b[${column}G`;
 
 async function runSearchPrompt(initialQuery = '', owner?: string): Promise<SearchSkill | null> {
-  const controller = new AbortController();
-  const { signal } = controller;
+  let controller: AbortController | undefined;
   let results: SearchSkill[] = [];
   let selectedIndex = 0;
   // Keep one Unicode code point per element for editing and search thresholds.
   const query = [...initialQuery];
   let loading = false;
   let failure: string | undefined;
-  let queryVersion = 0;
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
   let lastRenderedRows = 0;
 
@@ -167,7 +165,7 @@ async function runSearchPrompt(initialQuery = '', owner?: string): Promise<Searc
   }
 
   function triggerSearch(): void {
-    const version = ++queryVersion;
+    controller?.abort();
     failure = undefined;
     if (debounceTimer) {
       clearTimeout(debounceTimer);
@@ -190,13 +188,15 @@ async function runSearchPrompt(initialQuery = '', owner?: string): Promise<Searc
     const debounceMs = Math.max(150, 350 - query.length * 50);
     debounceTimer = setTimeout(async () => {
       debounceTimer = null;
+      controller = new AbortController();
+      const { signal } = controller;
       try {
         const response = await searchSkills(nextQuery, owner, signal);
-        if (signal.aborted || version !== queryVersion) return;
+        if (signal.aborted) return;
         results = response.skills;
         selectedIndex = 0;
       } catch (error) {
-        if (signal.aborted || version !== queryVersion) return;
+        if (signal.aborted) return;
         failure = formatSearchFailure(error);
         results = [];
       }
@@ -211,7 +211,7 @@ async function runSearchPrompt(initialQuery = '', owner?: string): Promise<Searc
   return new Promise((resolve) => {
     function finish(selected: SearchSkill | null): void {
       if (debounceTimer) clearTimeout(debounceTimer);
-      controller.abort();
+      controller?.abort();
       stdin.removeListener('keypress', handleKeypress);
       if (stdin.isTTY) stdin.setRawMode(false);
       stdout.write(SHOW_CURSOR);
