@@ -78,7 +78,6 @@ import {
   tryBlobInstall,
   fetchRepoTree,
   getSkillFolderHashFromTree,
-  BLOB_ALLOWED_REPOS,
   type BlobInstallResult,
   type BlobSkill,
   type BlobFallback,
@@ -285,8 +284,6 @@ async function releaseTempDir(tempDir: string | null): Promise<void> {
   await cleanup(tempDir);
 }
 
-// Owners using skills.sh-hosted blob snapshots (self-hosted repos live in BLOB_ALLOWED_REPOS).
-const BLOB_ALLOWED_OWNERS = ['vercel', 'vercel-labs', 'heygen-com', 'remotion-dev'];
 
 /** Fetch `parsed` and discover skills; cleans up its temp dir on error. */
 export async function resolveSkills(
@@ -466,13 +463,10 @@ export async function resolveSkills(
       spinner.stop(`Downloaded ${downloaded.kind === 'skill-md' ? 'SKILL.md file' : 'archive'}`);
       skills = await discover(downloaded.rootDir, 'Discovering skills...');
     } else if (parsed.type === 'github' && !options.fullDepth && !options.skillPaths && !policy) {
-      // Try blob fast path for eligible GitHub repos/owners (skip with --full-depth).
+      // Try the GitHub blob fast path before falling back to a clone (skip with --full-depth).
       let attemptedBlobInstall = false;
       const ownerRepo = getOwnerRepo(parsed);
-      const owner = ownerRepo?.split('/')[0]?.toLowerCase();
-      const isSelfHostedRepo =
-        !!ownerRepo && Object.hasOwn(BLOB_ALLOWED_REPOS, ownerRepo.toLowerCase());
-      if (ownerRepo && owner && (isSelfHostedRepo || BLOB_ALLOWED_OWNERS.includes(owner))) {
+      if (ownerRepo) {
         attemptedBlobInstall = true;
         spinner.start('Fetching skills…');
         blobResult = await tryBlobInstall(ownerRepo, {
