@@ -162,6 +162,24 @@ function searchResponse(...names: string[]) {
   });
 }
 
+it('skips fallback requests when a multi-term search is superseded', async () => {
+  await withPrompt(async ({ stdin, queries }) => {
+    const pending = Promise.withResolvers<Response>();
+    vi.mocked(fetch).mockReturnValueOnce(pending.promise);
+    stdin.write('re act');
+    await vi.advanceTimersByTimeAsync(150);
+    const signal = vi.mocked(fetch).mock.calls[0]![1]?.signal;
+
+    stdin.write('s');
+    expect.soft(signal?.aborted).toBe(true);
+    pending.resolve(searchResponse());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(queries()).toEqual(['re act']);
+    await vi.advanceTimersByTimeAsync(150);
+    expect(queries()[1]).toBe('re acts');
+  });
+});
+
 it.each(['r', ''])('cannot select a late result after backspacing to "%s"', async (query) => {
   const install = mockSelection();
   await withPrompt(async ({ stdin, write, output, queries }) => {
