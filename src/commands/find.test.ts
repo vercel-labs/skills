@@ -398,7 +398,7 @@ describe('searchSkills', () => {
       'https://vercel.com#@deploy-to-vercel',
       'https://registry.example/catalog#@Review%20%2520',
     ]);
-    expect(args.map(parser.parseAddSource)).toMatchObject([
+    expect(args.map((arg) => parser.parseAddSource(arg))).toMatchObject([
       { skillFilter: 'demo' },
       { type: 'well-known', url, skillFilter: 'test' },
       { type: 'well-known', url: 'https://vercel.com', skillFilter: 'deploy-to-vercel' },
