@@ -92,7 +92,11 @@ describe('blob clone fallback output', () => {
     await mkdir(project, { recursive: true });
     await writeFile(
       join(fixture, 'skill', 'SKILL.md'),
-      '---\nname: fallback-skill\ndescription: Clone fallback fixture\n---\n'
+      `---
+name: fallback-skill
+description: Clone fallback fixture
+---
+`
     );
     vi.mocked(cloneRepo).mockResolvedValue(fixture);
     originalCwd = process.cwd();
@@ -123,7 +127,14 @@ describe('blob clone fallback output', () => {
               snapshotHash: 'hash',
               metadata: { internal: name === 'fallback-internal' },
               files: [
-                { path: 'SKILL.md', contents: `---\nname: ${name}\ndescription: Snapshot\n---\n` },
+                {
+                  path: 'SKILL.md',
+                  contents: `---
+name: ${name}
+description: Snapshot
+---
+`,
+                },
               ],
             })),
         };
@@ -157,6 +168,40 @@ describe('blob clone fallback output', () => {
       expect(cloneRepo).not.toHaveBeenCalled();
     }
   );
+
+  it('uses the blob transport for non-allowlisted public GitHub owners', async () => {
+    vi.mocked(tryBlobInstall).mockResolvedValueOnce({
+      tree: { sha: 'tree', branch: 'main', tree: [] },
+      skills: [
+        {
+          name: 'public-owner-skill',
+          description: 'Public owner fixture',
+          path: 'skills/public-owner-skill',
+          repoPath: 'skills/public-owner-skill/SKILL.md',
+          snapshotHash: 'hash',
+          files: [
+            {
+              path: 'SKILL.md',
+              contents: '---\nname: public-owner-skill\ndescription: Blob fixture\n---\n',
+            },
+          ],
+        },
+      ],
+    });
+
+    await runAdd(['t4sh/skills4sh'], {
+      yes: true,
+      agent: ['codex'],
+      global: false,
+      mode: 'copy',
+    });
+
+    expect(tryBlobInstall).toHaveBeenCalledWith('t4sh/skills4sh', expect.any(Object));
+    expect(cloneRepo).not.toHaveBeenCalled();
+    await expect(
+      readFile(join(project, '.agents', 'skills', 'public-owner-skill', 'SKILL.md'), 'utf8')
+    ).resolves.toContain('name: public-owner-skill');
+  });
 
   describe('when the fast path reports why it failed', () => {
     const report = (reason: 'rate-limited' | 'tree-unavailable') =>
