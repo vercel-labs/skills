@@ -6,29 +6,17 @@ import { diagnostics, formatError } from '../diagnostics.ts';
 import { parseCliArgs } from './args.ts';
 import {
   fetchSearchMatches,
+  formatInstallArg,
   getSearchApiBase,
   normalizeSearchOwner,
   searchRankedSkills,
   type SearchSkill,
 } from '../sources/search.ts';
 import { track } from '../utils/telemetry.ts';
-import { isRepoPrivate, parseSource } from '../sources/parser.ts';
+import { isRepoPrivate } from '../sources/parser.ts';
 import { isRunningInAgent } from '../agents/detect.ts';
 import { BOLD, CYAN, DIM, RESET, TEXT } from '../ui/color.ts';
 import { countVisualRowsForLines } from '../ui/search-multiselect.ts';
-
-function formatInstallArg(skill: SearchSkill): string {
-  const pkg = skill.source || skill.slug;
-  try {
-    const source = parseSource(pkg);
-    if (source.type === 'well-known') {
-      return `${source.url.split('#', 1)[0]}#@${encodeURIComponent(skill.name)}`;
-    }
-  } catch {
-    // A malformed search result should not prevent rendering the remaining rows.
-  }
-  return `${pkg}@${skill.name}`;
-}
 
 function formatInstalls(count: number): string {
   if (!count || count <= 0) return '';
