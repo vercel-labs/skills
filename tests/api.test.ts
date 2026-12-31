@@ -5,6 +5,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   realpathSync,
   rmSync,
   symlinkSync,
@@ -830,6 +831,27 @@ describe('git sources', { timeout: 30000 }, () => {
       await expectCode(api.installSkills(handle, options), 'SKILLS_VERIFICATION_UNSUPPORTED');
     } finally {
       await handle.dispose();
+    }
+  });
+
+  it('releases the clone when the resolve:done callback throws', async () => {
+    const repo = gitRepo(source);
+    const scratch = join(root, 'scratch');
+    mkdirSync(scratch);
+    const error = new Error('Progress handler failed');
+    try {
+      for (const key of ['TMPDIR', 'TMP', 'TEMP']) vi.stubEnv(key, scratch);
+      await expect(
+        api.resolveSource(repo.url, {
+          cwd,
+          onProgress({ type }) {
+            if (type === 'resolve:done') throw error;
+          },
+        })
+      ).rejects.toBe(error);
+      expect(readdirSync(scratch)).toEqual([]);
+    } finally {
+      vi.unstubAllEnvs();
     }
   });
 
