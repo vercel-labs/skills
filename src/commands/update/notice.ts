@@ -73,16 +73,18 @@ export async function countOutdatedSkills(
       const remaining = response.headers.get('x-ratelimit-remaining');
       if (remaining !== null && Number(remaining) < MIN_RATE_LIMIT_REMAINING) exhausted = true;
       if (!response.ok) {
-        if (response.status === 403 || response.status === 429) incomplete = true;
+        if (response.status === 403 || response.status === 429 || response.status >= 500)
+          incomplete = true;
         return null;
       }
       const result = parseRepoTree(await response.json(), ref);
-      if (result === 'truncated') {
+      if (!result || result === 'truncated') {
         incomplete = true;
         return null;
       }
       return result;
     } catch {
+      incomplete = true;
       return null;
     }
   };
