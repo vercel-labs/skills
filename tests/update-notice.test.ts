@@ -92,6 +92,32 @@ describe('getUpdateNotice', () => {
     );
   });
 
+  it.each([
+    ['HTTP 503', () => new Response(null, { status: 503 })],
+    [
+      'a network failure',
+      () => {
+        throw new TypeError('fetch failed');
+      },
+    ],
+    ['an invalid tree', () => Response.json({})],
+  ] as const)('discards updates from other repos after %s', async (_, fail) => {
+    vi.mocked(skillLock.readSkillLock).mockResolvedValue({
+      version: 3,
+      skills: {
+        a: globalEntry('a', sha('1')),
+        b: { ...globalEntry('b', sha('2')), source: 'other/repo' },
+      },
+    });
+    vi.stubEnv('SKILLS_CLONE_CONCURRENCY', '1');
+    fetchMock
+      .mockResolvedValueOnce(treeResponse({ a: sha('9') }))
+      .mockImplementationOnce(async () => fail());
+
+    expect(await getUpdateNotice(true)).toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
   it('skips partial update counts from truncated GitHub trees', async () => {
     vi.mocked(skillLock.readSkillLock).mockResolvedValue({
       version: 3,
