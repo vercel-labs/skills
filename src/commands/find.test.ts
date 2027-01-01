@@ -371,9 +371,14 @@ describe('searchSkills', () => {
 
   it('prints reusable add arguments for mixed repository and well-known results', async () => {
     const url = 'https://registry.example/catalog';
+    const shaLikeName = '0123456789abcdef0123456789abcdef01234567';
     stubSearch({
       test: [
         skill('demo', 4),
+        skill(shaLikeName),
+        skill('React Native'),
+        skill('v1.2'),
+        skill("What's Next (Beta)"),
         { id: 'test', source: url, name: 'test', installs: 2 },
         {
           id: 'vercel.com/deploy-to-vercel',
@@ -394,12 +399,20 @@ describe('searchSkills', () => {
     const args = Array.from(output.matchAll(/^(\S+) \d+ installs?$/gm), (match) => match[1]!);
     expect(args).toEqual([
       'owner/repo@demo',
+      `owner/repo#@${shaLikeName}`,
+      'owner/repo#@React%20Native',
+      'owner/repo#@v1.2',
+      'owner/repo#@What%27s%20Next%20%28Beta%29',
       'https://registry.example/catalog#@test',
       'https://vercel.com#@deploy-to-vercel',
       'https://registry.example/catalog#@Review%20%2520',
     ]);
     expect(args.map(parser.parseAddSource)).toMatchObject([
       { skillFilter: 'demo' },
+      { skillFilter: shaLikeName },
+      { skillFilter: 'React Native' },
+      { skillFilter: 'v1.2' },
+      { skillFilter: "What's Next (Beta)" },
       { type: 'well-known', url, skillFilter: 'test' },
       { type: 'well-known', url: 'https://vercel.com', skillFilter: 'deploy-to-vercel' },
       { type: 'well-known', url, skillFilter: 'Review %20' },
