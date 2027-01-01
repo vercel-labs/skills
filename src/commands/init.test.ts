@@ -45,6 +45,21 @@ describe('init command', () => {
     expect(output).toContain('https://example.com/.agents/skills/my-skill/SKILL.md');
   });
 
+  it('encodes each publishing URL segment while keeping local paths literal', () => {
+    const dir = 'docs #1/my%23skill';
+    const output = runInitInCwd([dir], testDir);
+    expect(existsSync(join(testDir, dir, 'SKILL.md'))).toBe(true);
+    expect(output).toContain(`Edit ${dir}/SKILL.md`);
+    expect(output).toContain('https://example.com/docs%20%231/my%2523skill/SKILL.md');
+
+    // Windows disallows question marks in file names.
+    if (process.platform !== 'win32') {
+      const outside = join(testDir, 'other?skill');
+      const outsideOutput = runInitInCwd([outside], join(testDir, 'docs #1'));
+      expect(outsideOutput).toContain('https://example.com/other%3Fskill/SKILL.md');
+    }
+  });
+
   it('resolves absolute paths inside and outside the working directory', () => {
     const cwd = join(testDir, 'project');
     mkdirSync(cwd);

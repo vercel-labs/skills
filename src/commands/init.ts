@@ -28,7 +28,10 @@ export function runInit(args: string[], parsed = parseInitOptions(args)): void {
   const isInsideCwd =
     relativeFile !== '..' && !relativeFile.startsWith(`..${sep}`) && !isAbsolute(relativeFile);
   const displayPath = isInsideCwd ? relativeFile.split(sep).join('/') : skillFile;
-  const exampleUrlPath = isInsideCwd ? displayPath : `${skillName}/SKILL.md`;
+  const exampleUrlPath = (isInsideCwd ? displayPath : `${skillName}/SKILL.md`)
+    .split('/')
+    .map(encodeURIComponent)
+    .join('/');
 
   if (existsSync(skillFile)) {
     console.log(`${TEXT}Skill already exists at ${DIM}${displayPath}${RESET}`);

@@ -594,6 +594,13 @@ export const commandOutputScenes: readonly PreviewScene[] = [
       }),
   },
   {
+    id: 'commands/init-publishing-url',
+    group: 'commands',
+    title: 'skills init docs#1/my-skill',
+    description: 'Keep the local path readable and encode the publishing URL.',
+    render: () => captureCli(['init', 'docs#1/my-skill']),
+  },
+  {
     id: 'commands/config-init-yml',
     group: 'commands',
     title: 'skills config init (Existing .yml)',
