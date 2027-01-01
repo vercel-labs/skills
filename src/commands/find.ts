@@ -12,22 +12,36 @@ import {
   type SearchSkill,
 } from '../sources/search.ts';
 import { track } from '../utils/telemetry.ts';
-import { isRepoPrivate, parseSource } from '../sources/parser.ts';
+import { GITHUB_FULL_NAME, isRepoPrivate, parseSource } from '../sources/parser.ts';
 import { isRunningInAgent } from '../agents/detect.ts';
 import { BOLD, CYAN, DIM, RESET, TEXT } from '../ui/color.ts';
 import { countVisualRowsForLines } from '../ui/search-multiselect.ts';
 
+// Keep the selector in one shell word, including punctuation encodeURIComponent leaves literal.
+function encodeSelector(name: string): string {
+  return encodeURIComponent(name).replace(/[!'()*]/g, (c) => '%' + c.charCodeAt(0).toString(16));
+}
+
 function formatInstallArg(skill: SearchSkill): string {
   const pkg = skill.source || skill.slug;
+  const shorthand = `${pkg}@${skill.name}`;
   try {
     const source = parseSource(pkg);
     if (source.type === 'well-known') {
-      return `${source.url.split('#', 1)[0]}#@${encodeURIComponent(skill.name)}`;
+      return `${source.url.split('#', 1)[0]}#@${encodeSelector(skill.name)}`;
+    }
+    // A name like v1.2 after @ pins a Git ref instead of selecting that skill.
+    if (
+      GITHUB_FULL_NAME.test(pkg) &&
+      (!/^[\p{L}\p{M}\p{N}._-]+$/u.test(skill.name) ||
+        parseSource(shorthand).skillFilter !== skill.name)
+    ) {
+      return `${pkg}#@${encodeSelector(skill.name)}`;
     }
   } catch {
     // A malformed search result should not prevent rendering the remaining rows.
   }
-  return `${pkg}@${skill.name}`;
+  return shorthand;
 }
 
 function formatInstalls(count: number): string {
