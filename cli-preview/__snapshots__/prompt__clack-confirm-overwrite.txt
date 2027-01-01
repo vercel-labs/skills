@@ -1,0 +1,4 @@
+│
+◆  Proceed with installation? (1 existing skill will be overwritten)
+│  ● Yes / ○ No
+└

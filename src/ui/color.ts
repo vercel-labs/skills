@@ -1,21 +1,9 @@
 import { createColors } from 'picocolors';
 
 /**
- * The single place that decides whether the CLI emits terminal escape codes.
- *
- * - `NO_COLOR` / `--no-color` disable color (https://no-color.org).
- * - `FORCE_COLOR` / `--color` / `CI` enable it.
- * - Otherwise stdout must be a TTY with `TERM != dumb`.
- *
- * This is picocolors' rule minus its "always on for win32" shortcut, which
- * would leak escapes into pipes on Windows. Import `pc` from here instead of
- * `picocolors` so every command follows it.
- *
- * Cursor/line control is separate: it only makes sense on a real terminal, so
- * it stays off in pipes even when color is forced.
- *
- * Do not write raw `\x1b[` literals elsewhere; add them here instead
- * (enforced by color.test.ts).
+ * Central ANSI color and cursor-control gate (enforced by color.test.ts; avoid raw `\x1b[` elsewhere).
+ * Follows https://no-color.org without picocolors' win32 always-on shortcut (which leaks into pipes).
+ * Cursor/line control stays disabled in pipes even when color is forced.
  */
 const env = process.env;
 const argv = process.argv;
@@ -31,9 +19,9 @@ const sgr = (code: string): string => (colorEnabled ? `\x1b[${code}m` : '');
 
 export const RESET = sgr('0');
 export const BOLD = sgr('1');
-// 256-color grays — visible on both light and dark backgrounds
-export const DIM = sgr('38;5;102'); // darker gray for secondary text
-export const TEXT = sgr('38;5;145'); // lighter gray for primary text
+// 256-color grays visible on light and dark backgrounds
+export const DIM = sgr('38;5;102');
+export const TEXT = sgr('38;5;145');
 export const CYAN = sgr('36');
 export const YELLOW = sgr('33');
 

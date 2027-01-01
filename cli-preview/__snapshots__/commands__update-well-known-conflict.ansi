@@ -1,0 +1,10 @@
+[
+  {
+    "name": "demo",
+    "scope": "project",
+    "source": "https://skills.example.com",
+    "status": "skipped",
+    "hash": null,
+    "reason": "Install directory is not empty or cannot be inspected"
+  }
+]

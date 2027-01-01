@@ -3,11 +3,7 @@ import { dirname, join, resolve } from 'path';
 
 const cloneRoots = new Set<string>();
 
-/**
- * Record a directory created by `cloneRepo()` as a trusted clone root for the
- * current process. Stored in memory (never on disk) so a local source cannot
- * forge clone provenance by shipping a marker file.
- */
+/** Track trusted `cloneRepo()` roots in memory (never on disk) so local sources cannot forge clone provenance. */
 export async function markClone(dir: string): Promise<void> {
   const realPath = await realpath(dir).catch(() => null);
   if (realPath) cloneRoots.add(realPath);

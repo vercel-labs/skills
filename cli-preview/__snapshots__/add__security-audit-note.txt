@@ -1,0 +1,24 @@
+│
+◇  Security Risk Assessments
+│                                 Gen        Socket      Snyk
+│    vercel-react-best-practices  Safe       0 alerts    Safe
+│    ci-deploy-helper             Low        1 alert     Medium
+│    untrusted-shell-macro        High       3 alerts    High
+│
+│    Review before installing:
+│
+│    ci-deploy-helper
+│      Socket · Medium · shell execution, env access
+│        Invokes a shell script that reads environment tokens during deployment.
+│      Snyk · Medium · unpinned download
+│        Downloads a remote binary without pinning a SHA-256 checksum.
+│      https://skills.sh/acme/agent-skills/ci-deploy-helper
+│
+│    untrusted-shell-macro
+│      Gen Agent Trust Hub · High · prompt injection, data exfiltration
+│        Instructs the agent to exfiltrate repository secrets via curl.
+│      Socket · High · obfuscated code, network exfiltration
+│        Contains obfuscated network payload and credential harvesting rules.
+│      Snyk · High · command injection
+│        Flagged for malicious shell command injection patterns.
+│      https://skills.sh/acme/agent-skills/untrusted-shell-macro

@@ -5,7 +5,7 @@ import { dirname, join, normalize, resolve, sep } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import type * as Tar from 'tar';
 import type { Diagnostic } from 'nostics';
-import { readZipArchive } from './archive.ts';
+import { ArchivePathTracker, readZipArchive } from './archive.ts';
 import { diagnostics, rejectedArchiveDiagnostics } from '../diagnostics.ts';
 import { parseFrontmatterAsync } from '../skills/frontmatter-fast.ts';
 
@@ -37,8 +37,9 @@ function resolveLimit(envName: string, optionValue: number | undefined, fallback
     typeof optionValue === 'number' && Number.isInteger(optionValue) && optionValue > 0
       ? optionValue
       : fallback;
-  const envValue = Number.parseInt(process.env[envName] ?? '', 10);
-  return Number.isFinite(envValue) && envValue > 0 ? envValue : defaultValue;
+  const raw = process.env[envName];
+  const parsed = raw !== undefined && /^[0-9]+$/.test(raw) ? Number(raw) : NaN;
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : defaultValue;
 }
 
 function isPathSafe(basePath: string, targetPath: string): boolean {
@@ -48,14 +49,17 @@ function isPathSafe(basePath: string, targetPath: string): boolean {
 }
 
 function validateArchivePath(entryPath: string): string | null {
-  const normalized = entryPath.replace(/\\/g, '/').replace(/^\.\//, '');
-  if (!normalized || normalized.endsWith('/')) return normalized;
-  if (normalized.startsWith('/') || /^[a-zA-Z]:\//.test(normalized)) return null;
-  if (normalized.split('/').includes('..')) return null;
-  return normalized;
+  if (!entryPath || entryPath.includes('\0')) return null;
+  const path = entryPath.replace(/\\/g, '/');
+  if (path.startsWith('/') || /^[A-Za-z]:/.test(path)) return null;
+  const parts = path.split('/');
+  if (parts.includes('..')) return null;
+  const normalized = parts.filter((part) => part && part !== '.').join('/');
+  if (/^[A-Za-z]:/.test(normalized)) return null;
+  if (!normalized) return '';
+  return path.endsWith('/') ? `${normalized}/` : normalized;
 }
 
-/** A readable archive whose contents are refused, as opposed to one that is not an archive at all. */
 function isRejectedArchive(error: unknown): error is Diagnostic {
   return rejectedArchiveDiagnostics.is(error);
 }
@@ -142,11 +146,12 @@ async function extractTar(
   extractDir: string,
   limits: DownloadLimits
 ): Promise<void> {
-  // Load `tar` lazily so non-tar commands do not pay its startup cost.
+  // Dynamic import avoids `tar` startup cost on non-tar commands.
   const tar = await import('tar');
   let extractedBytes = 0;
   let entryCount = 0;
   let validationError: Diagnostic | undefined;
+  const pathTracker = new ArchivePathTracker();
 
   await tar.x({
     strict: true,
@@ -180,12 +185,16 @@ async function extractTar(
         }
 
         const entryType = getTarEntryType(entry, tar.ReadEntry);
-        return (
-          entryType === 'File' ||
-          entryType === 'OldFile' ||
-          entryType === 'ContiguousFile' ||
-          entryType === 'Directory'
-        );
+        const isFile =
+          entryType === 'File' || entryType === 'OldFile' || entryType === 'ContiguousFile';
+        if (isFile) {
+          if (!safePath || safePath.endsWith('/')) {
+            throw diagnostics.SKILLS_ARCHIVE_UNSAFE_PATH({ path: entryPath });
+          }
+          pathTracker.addFile(safePath);
+          return true;
+        }
+        return entryType === 'Directory';
       } catch (error) {
         if (isRejectedArchive(error)) {
           validationError = error;

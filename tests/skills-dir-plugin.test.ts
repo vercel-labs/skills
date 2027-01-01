@@ -6,7 +6,15 @@
  * only the nested skill drops the plugin manifest and hooks.
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
 import { discoverSkills } from '../src/skills/discovery.ts';
@@ -61,6 +69,28 @@ describe('skills-dir plugin installs', () => {
     expect(skills[0].pluginName).toBe('my-plugin');
     expect(skills[0].pluginRoot).toBe(pluginDir);
   });
+
+  it.skipIf(process.platform === 'win32')(
+    'checks symlinks in hooks only for whole-plugin installs',
+    async () => {
+      symlinkSync('hooks.json', join(pluginDir, 'hooks', 'link.json'));
+      writeFileSync(join(projectDir, 'skills.config.yaml'), 'symlinks: reject\n');
+      const add = (agent: string) => runCli(['add', sourceRepo, '-y', '-a', agent], projectDir);
+      const rejected = add('claude-code');
+      expect(rejected.exitCode).toBe(1);
+      expect(rejected.stdout).toContain('my-skill: hooks/link.json');
+      expect(existsSync(join(projectDir, 'skills-lock.json'))).toBe(false);
+      const { installSkills } = await import('../src/index.ts');
+      await expect(
+        installSkills(sourceRepo, {
+          cwd: projectDir,
+          agents: ['claude-code'],
+          symlinks: 'reject',
+        })
+      ).rejects.toMatchObject({ code: 'SKILLS_SKILL_CONTAINS_SYMLINKS' });
+      expect(add('codex').exitCode).toBe(0);
+    }
+  );
 
   it('copies the whole plugin folder for Claude Code in copy mode', () => {
     const result = runCli(

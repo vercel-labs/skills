@@ -1,18 +1,20 @@
 import { spawn } from 'child_process';
-import { existsSync } from 'fs';
+import { existsSync, readFileSync, statSync } from 'fs';
 import { mkdir, mkdtemp, readdir, readFile, writeFile } from 'fs/promises';
-import { dirname, join, normalize, relative, resolve, sep } from 'path';
+import { delimiter, dirname, join, normalize, relative, resolve, sep } from 'path';
 import { tmpdir } from 'os';
-import { agents } from '../agents/definitions.ts';
+import { agents, getUseSupportedAgents } from '../agents/definitions.ts';
+import { isRunningInAgent } from '../agents/detect.ts';
 import { tryBlobInstall, type BlobInstallResult, type BlobSkill } from '../sources/blob.ts';
 import type { Diagnostic } from 'nostics';
 import { diagnostics, formatError } from '../diagnostics.ts';
 import { parseCliArgs } from './args.ts';
-import { cloneRepo, cleanupTempDir } from '../sources/git.ts';
+import { checkCommitPolicy, commitPolicy } from '../security/commit-policy.ts';
+import { cloneRepo, cleanupTempDir, fetchSubmodules } from '../sources/git.ts';
 import { copyDirectory, sanitizeName } from '../agents/installer.ts';
 import { getGitHubToken } from '../lock/global.ts';
 import { discoverSkills, filterSkills, getSkillDisplayName } from '../skills/discovery.ts';
-import { getOwnerRepo, parseSource } from '../sources/parser.ts';
+import { getOwnerRepo, parseAddSource } from '../sources/parser.ts';
 import type { AgentType, Skill } from '../types.ts';
 import { downloadSource } from '../sources/download.ts';
 import { confirmFlaggedSkill, findFlaggedAudits } from '../security/audit.ts';
@@ -79,12 +81,6 @@ export type AgentSpawn = (
 ) => AgentProcess;
 
 const BLOB_ALLOWED_OWNERS = ['vercel', 'vercel-labs', 'heygen-com', 'remotion-dev'];
-const USE_AGENT_COMMANDS: Partial<Record<AgentType, string>> = {
-  'claude-code': 'claude',
-  codex: 'codex',
-  'sarvam-code': 'sarvam-code',
-};
-const SUPPORTED_USE_AGENTS = Object.keys(USE_AGENT_COMMANDS) as AgentType[];
 
 const USE_OPTIONS = {
   help: { type: 'boolean', short: 'h' },
@@ -100,10 +96,51 @@ const USE_OPTIONS = {
 const defaultSpawn: AgentSpawn = (command, args) =>
   spawn(command, args, { stdio: 'inherit' }) as AgentProcess;
 
+/**
+ * npm and pnpm install CLIs on Windows as `<command>.cmd` shims, which only cmd.exe can run. It would
+ * cut the prompt at its first line break, so find the program behind the shim and start that directly.
+ */
+function resolveCommandShim(command: string): [file: string, ...args: string[]] {
+  if (process.platform !== 'win32') return [command];
+
+  const dirs = (process.env.PATH ?? '')
+    .split(delimiter)
+    .map((dir) => dir.replace(/^"|"$/g, ''))
+    .filter(Boolean);
+  const findOnPath = (file: string) =>
+    dirs
+      .map((dir) => join(dir, file))
+      .find((filePath) => {
+        try {
+          return statSync(filePath).isFile();
+        } catch {
+          return false;
+        }
+      });
+
+  // spawn finds an .exe on its own.
+  const shim = findOnPath(`${command}.exe`) ? undefined : findOnPath(`${command}.cmd`);
+  if (!shim) return [command];
+
+  let script: string;
+  try {
+    script = readFileSync(shim, 'utf-8');
+  } catch {
+    return [command];
+  }
+  const target = /"%(?:~dp0|dp0%)\\([^"]+)"\s+%\*/.exec(script)?.[1];
+  if (!target) return [command];
+
+  const program = join(dirname(shim), ...target.split(/[\\/]/));
+  if (/\.exe$/i.test(program)) return [program];
+  // Shims for Node.js scripts look for a node.exe next to them first.
+  return script.includes('\\node.exe"') ? [process.execPath, program] : [command];
+}
+
 function unsupportedAgent(agent: AgentType): Diagnostic {
   return diagnostics.SKILLS_USE_AGENT_UNSUPPORTED({
     agent: agents[agent].displayName,
-    supported: SUPPORTED_USE_AGENTS,
+    supported: getUseSupportedAgents(),
   });
 }
 
@@ -114,7 +151,7 @@ Generate a prompt for using one skill without installing it.
 
 Options:
   -s, --skill <skill>   Select the skill to use
-  -a, --agent <agent>   Start one supported agent interactively (${SUPPORTED_USE_AGENTS.join(', ')})
+  -a, --agent <agent>   Start one supported agent interactively (${getUseSupportedAgents().join(', ')})
   --full-depth          Search nested directories like skills add --full-depth
   --bypass-audit        Skip skills.sh security audit checks
   -h, --help            Show this help message
@@ -176,12 +213,7 @@ export function buildUsePrompt(input: {
   return sections.join('\n\n') + '\n';
 }
 
-/**
- * Copy or write the selected skill into a fresh OS temp directory so the prompt
- * can point the agent at a stable path for any supporting files. The temp
- * directory is intentionally left on disk after `skills use` exits so piped
- * commands (e.g. `skills use ... | claude`) can still read supporting files.
- */
+/** Materialize the skill into a temp dir left on disk after exit so piped agents (e.g. `| claude`) can read supporting files. */
 export async function materializeUseSkill(skill: UseSkill): Promise<MaterializedUseSkill> {
   const tempRoot = await mkdtemp(join(tmpdir(), 'skills-use-'));
   const skillDir = join(tempRoot, sanitizeName(skill.directoryName || skill.name));
@@ -256,7 +288,7 @@ async function resolveUseSkill(
   registerTempDir: (dir: string) => void,
   useAgent?: AgentType
 ): Promise<UseSkill | null> {
-  const parsed = parseSource(source);
+  const parsed = parseAddSource(source);
   const { skillFilter, type, url, localPath, subpath, ref } = parsed;
 
   if (skillFilter && options.skill && skillFilter.toLowerCase() !== options.skill.toLowerCase()) {
@@ -331,7 +363,8 @@ async function resolveUseSkill(
     }
     skills = await discover(localPath!, subpath);
   } else {
-    const ownerRepo = type === 'github' && !fullDepth ? getOwnerRepo(parsed) : null;
+    const policy = commitPolicy();
+    const ownerRepo = type === 'github' && !fullDepth && !policy ? getOwnerRepo(parsed) : null;
     const owner = ownerRepo?.split('/')[0]?.toLowerCase();
     if (ownerRepo && owner && BLOB_ALLOWED_OWNERS.includes(owner)) {
       blobResult = await tryBlobInstall(ownerRepo, {
@@ -348,18 +381,19 @@ async function resolveUseSkill(
     } else {
       const clonedDir = await cloneRepo(url, ref);
       registerTempDir(clonedDir);
+      if (policy) await checkCommitPolicy(clonedDir, url, policy);
+      await fetchSubmodules(clonedDir);
       skills = await discover(clonedDir, subpath);
     }
   }
 
   const selected = pickDiskSkill(skills);
 
-  // Only prompt interactively for flagged audits when launching an agent in a TTY;
-  // stdout-piped invocations stay non-interactive so they never corrupt the prompt stream.
+  // Prompt on flagged audits only when launching an agent in an interactive TTY (keep piped stdout clean).
   if (!options.bypassAudit) {
     const flagged = (await findFlaggedAudits([{ parsed, skills: [selected] }])).get(selected);
     const allowed = await confirmFlaggedSkill(flagged, {
-      prompt: Boolean(useAgent && process.stdin.isTTY),
+      prompt: Boolean(useAgent && process.stdin.isTTY && !(await isRunningInAgent())),
       message: (name) => `Use ${name} with ${agents[useAgent!].displayName} anyway?`,
       onDecline: (name) => console.error(`Skipped ${name}`),
     });
@@ -391,8 +425,6 @@ export async function runUse(
   options: UseOptions = {},
   parseErrors: Diagnostic[] = []
 ): Promise<void> {
-  // Temporary clone/download directory, cleaned up as soon as the skill is materialized
-  // into its own temp directory (or on early exit / failure).
   let cloneTempDir: string | null = null;
   const cleanupClone = async () => {
     if (!cloneTempDir) return;
@@ -415,7 +447,7 @@ export async function runUse(
     }
 
     const useAgent = options.agent?.[0] as AgentType | undefined;
-    if (useAgent && !USE_AGENT_COMMANDS[useAgent]) {
+    if (useAgent && !agents[useAgent].useCommand) {
       fail(unsupportedAgent(useAgent));
     }
 
@@ -459,11 +491,12 @@ export async function launchAgentInteractively(
   prompt: string,
   spawnImpl: AgentSpawn = defaultSpawn
 ): Promise<number> {
-  const command = USE_AGENT_COMMANDS[agent];
+  const command = agents[agent].useCommand;
   if (!command) throw unsupportedAgent(agent);
+  const [file, ...args] = resolveCommandShim(command);
 
   return new Promise<number>((resolve, reject) => {
-    const child = spawnImpl(command, [prompt], { stdio: 'inherit' });
+    const child = spawnImpl(file, [...args, prompt], { stdio: 'inherit' });
     let settled = false;
 
     child.on('error', (error: NodeJS.ErrnoException) => {

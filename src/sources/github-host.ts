@@ -4,13 +4,7 @@ const DEFAULT_GITHUB_HOST = 'github.com';
 const VALID_HOSTNAME =
   /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/i;
 
-/**
- * Return the GitHub host selected by the GitHub CLI.
- *
- * GH_HOST is expected to be a hostname, not a URL.
- * Invalid values fall back to github.com instead of being interpolated into
- * clone URLs or passed to `gh` as flags.
- */
+/** Validated `GH_HOST` hostname, falling back to `github.com` to block URL/flag injection. */
 export function getGitHubHost(): string {
   const configuredHost = process.env.GH_HOST?.trim();
   if (!configuredHost) return DEFAULT_GITHUB_HOST;
@@ -27,7 +21,7 @@ export function getGitHubHost(): string {
     ) {
       return DEFAULT_GITHUB_HOST;
     }
-    // A single trailing dot is the valid fully qualified form of a hostname.
+    // Strip valid FQDN trailing dot.
     const hostname = parsed.hostname.replace(/\.$/, '');
     return VALID_HOSTNAME.test(hostname) ? hostname : DEFAULT_GITHUB_HOST;
   } catch {
@@ -35,7 +29,6 @@ export function getGitHubHost(): string {
   }
 }
 
-/** Whether a host is GitHub.com or the configured GitHub Enterprise host. */
 export function isGitHubHost(host: string): boolean {
   const normalizedHost = host.toLowerCase().replace(/\.$/, '');
   return normalizedHost === DEFAULT_GITHUB_HOST || normalizedHost === getGitHubHost().toLowerCase();

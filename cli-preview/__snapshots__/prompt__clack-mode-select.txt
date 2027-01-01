@@ -1,0 +1,6 @@
+│
+◆  Installation method
+│  ● Symlink (Recommended) (Single source of truth in .agents/skills, easy updates)
+│  ○ Copy to all agents
+│  ↑/↓ to navigate • Enter: confirm
+└

@@ -1,0 +1,3 @@
+[90m│[0m
+[31m■[0m  [1;31m[SKILLS_COMMIT_UNVERIFIED][0m GitHub has not verified the signature on abc123456789. git.minimumAge enables git.verifiedOnly by default.
+[90m│[0m  [2m╰▶[0m [2mfix:[0m Pin a GitHub-verified commit or check your policy with `skills config get git.verifiedOnly`.

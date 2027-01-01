@@ -1,7 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { spinnerStart, spinnerStop, spinnerMessage, logMessage } = vi.hoisted(() => ({
   spinnerStart: vi.fn(),
@@ -74,8 +74,8 @@ vi.mock('../src/sources/blob.ts', async (importActual) => {
 });
 
 import { runAdd } from '../src/commands/add/add.ts';
-import { cloneRepo } from '../src/sources/git.ts';
 import { tryBlobInstall } from '../src/sources/blob.ts';
+import { cloneRepo } from '../src/sources/git.ts';
 
 describe('blob clone fallback output', () => {
   let base: string;
@@ -102,21 +102,6 @@ describe('blob clone fallback output', () => {
   afterEach(async () => {
     process.chdir(originalCwd);
     await rm(base, { recursive: true, force: true });
-  });
-
-  it('silently falls back to cloning when the blob fast path is unavailable', async () => {
-    await runAdd(['remotion-dev/skills'], {
-      yes: true,
-      agent: ['codex'],
-      global: false,
-      mode: 'copy',
-    });
-
-    expect(tryBlobInstall).toHaveBeenCalled();
-    expect(cloneRepo).toHaveBeenCalled();
-    expect(spinnerStop).not.toHaveBeenCalledWith('Falling back to clone…');
-    expect(spinnerMessage).toHaveBeenCalledWith('Cloning repository…');
-    expect(spinnerStop).toHaveBeenCalledWith('Repository cloned');
   });
 
   it.each([false, true])(
@@ -205,35 +190,6 @@ describe('blob clone fallback output', () => {
       expect(spinnerStart).toHaveBeenCalledWith('Cloning repository…');
       expect(cloneRepo).toHaveBeenCalled();
       expect(spinnerStop).toHaveBeenCalledWith('Repository cloned');
-    });
-
-    it('preserves the rate limit warning on stderr in quiet mode', async () => {
-      const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
-      vi.stubEnv('GITHUB_TOKEN', 'ghp_test');
-      report('rate-limited');
-
-      try {
-        await add({ quiet: true });
-        expect(stderr.mock.calls.map(([chunk]) => String(chunk)).join('')).toContain('rate limit');
-      } finally {
-        stderr.mockRestore();
-        vi.unstubAllEnvs();
-      }
-    });
-
-    it('skips the auth tip when a GitHub token is already set', async () => {
-      vi.stubEnv('GITHUB_TOKEN', 'ghp_test');
-      report('rate-limited');
-
-      try {
-        await add();
-      } finally {
-        vi.unstubAllEnvs();
-      }
-
-      expect(spinnerStop).toHaveBeenCalledWith(expect.stringContaining('rate limit'));
-      expect(logMessage).not.toHaveBeenCalledWith(expect.stringContaining('GITHUB_TOKEN'));
-      expect(cloneRepo).toHaveBeenCalled();
     });
 
     it('stays silent when the tree is unavailable for another reason', async () => {

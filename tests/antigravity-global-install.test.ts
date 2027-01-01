@@ -125,20 +125,32 @@ function install(
 }
 
 describe('Antigravity global install', () => {
-  it('does not read the canonical directory globally', () => {
+  it('does not read the canonical directory globally for standalone Antigravity IDE', () => {
     expect(readsCanonicalGlobally('antigravity')).toBe(false);
-    expect(readsCanonicalGlobally('antigravity-cli')).toBe(false);
+    expect(readsCanonicalGlobally('antigravity-cli')).toBe(true);
     expect(readsCanonicalGlobally('codex')).toBe(true);
     expect(readsCanonicalGlobally('github-copilot')).toBe(true);
   });
 
-  it('copies into ~/.gemini/config/skills when installed alone', () => {
-    const { root, home, result } = install(['antigravity-cli']);
+  it('copies into ~/.gemini/config/skills when Antigravity is installed alone', () => {
+    const { root, home, result } = install(['antigravity']);
     try {
       expect(result.exitCode).toBe(0);
       const target = join(home, '.gemini', 'config', 'skills', 'probe-skill');
       expect(existsSync(join(target, 'SKILL.md'))).toBe(true);
       expect(lstatSync(target).isSymbolicLink()).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('installs Antigravity CLI into ~/.agents/skills globally', () => {
+    const { root, home, result } = install(['antigravity-cli']);
+    try {
+      expect(result.exitCode).toBe(0);
+      const target = join(home, '.agents', 'skills', 'probe-skill');
+      expect(existsSync(join(target, 'SKILL.md'))).toBe(true);
+      expect(existsSync(join(home, '.gemini', 'config', 'skills', 'probe-skill'))).toBe(false);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

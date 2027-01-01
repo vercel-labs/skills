@@ -1,0 +1,23 @@
+[1mEffective config[0m
+  [38;5;102mlocal: ~/project/skills.config.yaml[0m
+  [38;5;102mglobal: ~/.config/skills/config.yaml[0m
+
+  [1mscope                 [0m  project               [32mglobal[0m
+  [1mtelemetry             [0m  false                 [32mglobal[0m
+  [1mmode                  [0m  symlink               [36mlocal[0m
+  [38;5;102mlockfile              [0m  [38;5;102mtrue[0m                  [38;5;102mdefault[0m
+  [1mgitignore             [0m  auto                  [36mlocal[0m
+  [1maudit.enabled         [0m  true                  [32mglobal[0m
+  [1maudit.exclude         [0m  acme/internal-skills  [32mglobal[0m
+  [38;5;102mfullDepth             [0m  [38;5;102mfalse[0m                 [38;5;102mdefault[0m
+  [38;5;102mincludeInternal       [0m  [38;5;102mfalse[0m                 [38;5;102mdefault[0m
+  [38;5;102mexclude               [0m  [38;5;102m[][0m                    [38;5;102mdefault[0m
+  [38;5;102mduplicates            [0m  [38;5;102mfirst[0m                 [38;5;102mdefault[0m
+  [38;5;102msymlinks              [0m  [38;5;102mfollow[0m                [38;5;102mdefault[0m
+  [38;5;102mgit.submodules        [0m  [38;5;102msame-host[0m             [38;5;102mdefault[0m
+  [38;5;102mgit.minimumAge        [0m  [38;5;102m0[0m                     [38;5;102mdefault[0m
+  [38;5;102mgit.verifiedOnly      [0m  [38;5;102mfalse[0m                 [38;5;102mdefault[0m
+  [38;5;102magents.include        [0m  [38;5;102m[][0m                    [38;5;102mdefault[0m
+  [38;5;102magents.exclude        [0m  [38;5;102m[][0m                    [38;5;102mdefault[0m
+  [1magents.default        [0m  claude-code, codex    [36mlocal[0m
+  [38;5;102mwellKnown.maxIndexSize[0m  [38;5;102m1MiB[0m                  [38;5;102mdefault[0m

@@ -1,5 +1,14 @@
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
+import {
+  copyFileSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+} from 'node:fs';
+import { findPackageJSON } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -45,6 +54,15 @@ describe('license generation', () => {
     const notices = readFileSync(join(dir, 'ThirdPartyNoticeText.txt'), 'utf-8');
     expect(notices).toContain('Package: picocolors@');
     expect(notices).toContain('License: ISC');
+
+    const prompts = realpathSync(join(dir, 'node_modules/@clack/prompts/package.json'));
+    const lines = notices.split('\n');
+    for (const name of ['@clack/core', 'sisteransi']) {
+      const { version } = JSON.parse(readFileSync(findPackageJSON(name, prompts)!, 'utf-8'));
+      expect(lines.filter((line) => line.startsWith(`Package: ${name}@`))).toEqual([
+        `Package: ${name}@${version}`,
+      ]);
+    }
   });
 
   it('fails when bundled dependencies are not installed', () => {

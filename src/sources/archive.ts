@@ -1,3 +1,4 @@
+import { isUtf8 } from 'node:buffer';
 import { crc32, inflateRawSync } from 'node:zlib';
 import { diagnostics } from '../diagnostics.ts';
 
@@ -8,6 +9,7 @@ const ZIP64_END_OF_CENTRAL_DIRECTORY = 0x06064b50;
 const ZIP64_END_OF_CENTRAL_DIRECTORY_LOCATOR = 0x07064b50;
 const ZIP_END_MIN_SIZE = 22;
 const ZIP_MAX_COMMENT_SIZE = 0xffff;
+const ZIP_HOST_UNIX = 3;
 
 const CP437_HIGH_BYTES =
   'ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■\u00a0';
@@ -15,6 +17,64 @@ const CP437_HIGH_BYTES =
 export interface ArchiveLimits {
   maxExtractedBytes: number;
   maxEntries: number;
+}
+
+const MAX_ARCHIVE_PATH_LENGTH = 4096;
+const MAX_ARCHIVE_PATH_DEPTH = 128;
+
+type PathTrieNode =
+  | { kind: 'file'; path: string }
+  | { kind: 'dir'; path: string; children: Map<string, PathTrieNode> };
+
+/** Reject duplicate, case-colliding, file/dir-colliding, and excessively deep/long archive paths in linear time. */
+export class ArchivePathTracker {
+  private readonly root = new Map<string, PathTrieNode>();
+
+  addFile(normalizedPath: string): void {
+    if (normalizedPath.length > MAX_ARCHIVE_PATH_LENGTH) {
+      throw diagnostics.SKILLS_ARCHIVE_UNSAFE_PATH({
+        path: `${normalizedPath.slice(0, 128)}... (path too long)`,
+      });
+    }
+
+    const parts = normalizedPath.split('/');
+    if (parts.length > MAX_ARCHIVE_PATH_DEPTH) {
+      throw diagnostics.SKILLS_ARCHIVE_UNSAFE_PATH({
+        path: `${parts.slice(0, 8).join('/')}/... (path too deep)`,
+      });
+    }
+
+    let children = this.root;
+    for (let i = 0; i < parts.length; i++) {
+      const key = parts[i]!.toLowerCase();
+      const isLast = i === parts.length - 1;
+      const existing = children.get(key);
+
+      if (isLast) {
+        if (existing) {
+          const detail =
+            existing.kind === 'file' && existing.path === normalizedPath
+              ? `${normalizedPath} (duplicate archive entry)`
+              : `${normalizedPath} (collides with ${existing.path})`;
+          throw diagnostics.SKILLS_ARCHIVE_UNSAFE_PATH({ path: detail });
+        }
+        children.set(key, { kind: 'file', path: normalizedPath });
+        return;
+      }
+
+      if (!existing) {
+        const next: PathTrieNode = { kind: 'dir', path: normalizedPath, children: new Map() };
+        children.set(key, next);
+        children = next.children;
+      } else if (existing.kind === 'file') {
+        throw diagnostics.SKILLS_ARCHIVE_UNSAFE_PATH({
+          path: `${normalizedPath} (collides with ${existing.path})`,
+        });
+      } else {
+        children = existing.children;
+      }
+    }
+  }
 }
 
 const invalidArchive = (reason: string) => diagnostics.SKILLS_ARCHIVE_INVALID({ reason });
@@ -133,6 +193,7 @@ function normalizeArchivePath(rawPath: string): string | null {
   if (parts.includes('..')) return null;
   const normalized = parts.filter((part) => part && part !== '.').join('/');
   if (!normalized && !path.endsWith('/')) return null;
+  if (/^[A-Za-z]:/.test(normalized)) return null;
   return path.endsWith('/') && normalized ? `${normalized}/` : normalized;
 }
 
@@ -156,8 +217,13 @@ function findExtraField(
   return null;
 }
 
-function decodeFileName(bytes: Buffer, isUtf8: boolean, unicodePathExtra: Buffer | null): string {
-  if (isUtf8) {
+function decodeFileName(
+  bytes: Buffer,
+  hasUtf8Flag: boolean,
+  hostSystem: number,
+  unicodePathExtra: Buffer | null
+): string {
+  if (hasUtf8Flag) {
     return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
   }
   // Info-ZIP Unicode Path extra field (0x7075): version 1 + CRC32 of raw name + UTF-8 bytes.
@@ -169,6 +235,8 @@ function decodeFileName(bytes: Buffer, isUtf8: boolean, unicodePathExtra: Buffer
   ) {
     return new TextDecoder('utf-8', { fatal: true }).decode(unicodePathExtra.subarray(5));
   }
+  // `ditto` and `zip` on macOS write UTF-8 names without setting the UTF-8 flag.
+  if (hostSystem === ZIP_HOST_UNIX && isUtf8(bytes)) return bytes.toString('utf-8');
   let decoded = '';
   for (const byte of bytes) {
     decoded += byte < 0x80 ? String.fromCharCode(byte) : CP437_HIGH_BYTES[byte - 0x80]!;
@@ -225,10 +293,7 @@ function readZip64EntryValues(
   return { compressedSize, uncompressedSize, localHeaderOffset };
 }
 
-/**
- * Parse and validate a ZIP archive in memory, enforcing entry count,
- * unpacked size, path safety, link rejection, header consistency, and CRC32.
- */
+/** Parse and validate a ZIP in memory (entry/size caps, path safety, no links, header/CRC32 checks). */
 export function readZipArchive(
   bytes: Uint8Array,
   limits: ArchiveLimits
@@ -252,6 +317,7 @@ export function readZipArchive(
 
   const files = new Map<string, Uint8Array>();
   const executables = new Set<string>();
+  const pathTracker = new ArchivePathTracker();
   let extractedBytes = 0;
   let offset = centralDirectory.offset;
 
@@ -261,6 +327,7 @@ export function readZipArchive(
       throw invalidArchive('Invalid zip central directory entry');
     }
 
+    const hostSystem = buffer[offset + 5]!;
     const flags = buffer.readUInt16LE(offset + 8);
     const method = buffer.readUInt16LE(offset + 10);
     const expectedChecksum = buffer.readUInt32LE(offset + 16);
@@ -289,13 +356,14 @@ export function readZipArchive(
     const rawFileName = decodeFileName(
       centralFileName,
       Boolean(flags & 0x800),
+      hostSystem,
       findExtraField(buffer, extraOffset, extraLength, 0x7075)
     );
     const fileName = normalizeArchivePath(rawFileName);
     if (fileName === null) throw diagnostics.SKILLS_ARCHIVE_UNSAFE_PATH({ path: rawFileName });
     if (flags & 0x1) throw diagnostics.SKILLS_ARCHIVE_ENCRYPTED_ENTRY();
 
-    // Reject symlinks and other non-regular/non-directory Unix file types.
+    // Reject symlinks and special Unix file types.
     const fileType = (externalAttributes >>> 16) & 0o170000;
     if (fileType !== 0 && fileType !== 0o100000 && fileType !== 0o040000) {
       throw diagnostics.SKILLS_ARCHIVE_LINK_ENTRY();
@@ -309,6 +377,8 @@ export function readZipArchive(
 
     const isDirectory = rawFileName.replace(/\\/g, '/').endsWith('/') || fileType === 0o040000;
     if (isDirectory) continue;
+
+    pathTracker.addFile(fileName);
 
     ensureRange(buffer, localHeaderOffset, 30, 'local file header');
     if (buffer.readUInt32LE(localHeaderOffset) !== ZIP_LOCAL_FILE_HEADER) {
@@ -342,7 +412,7 @@ export function readZipArchive(
     if (method === 0) {
       contents = compressed;
     } else if (method === 8) {
-      // Bound decompression output so zip bombs fail before exhausting memory.
+      // Bound inflate output against zip bombs.
       contents = inflateRawSync(compressed, { maxOutputLength: uncompressedSize + 1 });
     } else {
       throw diagnostics.SKILLS_ARCHIVE_UNSUPPORTED_COMPRESSION({ method });
@@ -353,7 +423,6 @@ export function readZipArchive(
 
     files.set(fileName, new Uint8Array(contents));
     if ((externalAttributes >>> 16) & 0o111) executables.add(fileName);
-    else executables.delete(fileName);
   }
 
   if (offset !== centralDirectory.offset + centralDirectory.size) {

@@ -1,0 +1,27 @@
+
+███████╗██╗  ██╗██╗██╗     ██╗     ███████╗
+██╔════╝██║ ██╔╝██║██║     ██║     ██╔════╝
+███████╗█████╔╝ ██║██║     ██║     ███████╗
+╚════██║██╔═██╗ ██║██║     ██║     ╚════██║
+███████║██║  ██╗██║███████╗███████╗███████║
+╚══════╝╚═╝  ╚═╝╚═╝╚══════╝╚══════╝╚══════╝
+
+The open agent skills ecosystem
+
+  skills add <package>          Add a new skill
+  skills use <package>@<skill>  Use a skill without installing
+  skills remove                 Remove installed skills
+  skills list                   List installed skills
+  skills find [query]           Search for skills
+
+  skills update                 Update installed skills
+  skills migrate                Migrate legacy agent skills to .agents/skills
+
+  skills install                Restore from skills-lock.json
+  skills init [name]            Create a new skill
+  skills sync                   Sync skills from node_modules
+  skills config                 View and edit YAML configuration
+
+try: npx skills add vercel-labs/agent-skills
+
+Discover more skills at https://skills.sh/

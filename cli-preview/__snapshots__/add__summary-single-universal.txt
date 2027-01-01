@@ -1,0 +1,6 @@
+│
+◇  Installation Summary
+│    .agents/skills
+│      vercel-react-best-practices
+│
+│    universal: Codex

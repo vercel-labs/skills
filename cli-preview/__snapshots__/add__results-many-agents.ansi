@@ -1,0 +1,12 @@
+[90m│[0m
+[32m◆[0m  [32mInstalled 4 skills[0m
+[90m│[0m    [2m.agents/skills[0m
+[90m│[0m      [32m✓[0m vercel-react-best-practices
+[90m│[0m      [32m✓[0m web-design-guidelines
+[90m│[0m      [32m✓[0m composition-patterns
+[90m│[0m      [32m✓[0m release-notes
+[90m│[0m
+[90m│[0m    [32muniversal[0m[2m (10)[0m[32m:[0m Codex, Cursor, OpenCode +7 more
+[90m│[0m    [2msymlinked:[0m Claude Code, Continue, Trae
+[90m│[0m
+[90m└[0m  [32mDone![0m[2m Review skills before use; they run with full agent permissions.[0m

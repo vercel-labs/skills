@@ -2,6 +2,7 @@ import { diagnostics } from '../diagnostics.ts';
 import { sanitizeMetadata } from '../skills/sanitize.ts';
 
 const DEFAULT_SEARCH_API_BASE = 'https://skills.sh';
+const SEARCH_TIMEOUT_MS = 10_000;
 const GITHUB_OWNER_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,38})$/i;
 
 export function getSearchApiBase(): string {
@@ -11,10 +12,7 @@ export function getSearchApiBase(): string {
   return base.slice(0, end) || DEFAULT_SEARCH_API_BASE;
 }
 
-// The search API requires every query term to match, so one extra word (e.g.
-// "next bundle analyzer") can hide an otherwise relevant skill. When a
-// multi-term query returns few results, retry with each term dropped and
-// append those partial matches after the exact ones.
+// Backfill sparse multi-term queries by dropping one term at a time and appending partial matches.
 const MIN_EXACT_RESULTS = 10;
 const MAX_FALLBACK_TERMS = 6;
 const MAX_MERGED_RESULTS = 25;
@@ -28,7 +26,6 @@ export interface SearchSkill {
 
 export interface RankedSearchResult {
   skills: SearchSkill[];
-  /** Number of leading results that matched every query term. */
   exactCount: number;
 }
 
@@ -43,19 +40,25 @@ export async function fetchSearchMatches(
   signal?: AbortSignal
 ): Promise<SearchSkill[]> {
   const params = new URLSearchParams({ q: query, ...(owner ? { owner } : {}) });
-  const response = await fetch(`${getSearchApiBase()}/api/search?${params}`, { signal });
+  const deadline = AbortSignal.timeout(SEARCH_TIMEOUT_MS);
+  const response = await fetch(`${getSearchApiBase()}/api/search?${params}`, {
+    signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
+  });
   if (!response.ok) {
     throw diagnostics.SKILLS_SEARCH_FAILED({ detail: `HTTP ${response.status}` });
   }
   const { skills } = (await response.json()) as {
-    skills: Array<{ id: string; name: string; installs: number; source: string }>;
+    skills: Array<{ id: string; name: string; installs: number; source?: string }>;
   };
-  return skills.map((skill) => ({
-    name: sanitizeMetadata(skill.name),
-    slug: sanitizeMetadata(skill.id),
-    source: sanitizeMetadata(skill.source || ''),
-    installs: skill.installs,
-  }));
+  return skills.map((skill) => {
+    const slug = sanitizeMetadata(skill.id);
+    return {
+      name: sanitizeMetadata(skill.name),
+      slug,
+      source: sanitizeMetadata(skill.source || '') || slug.split('/').slice(0, -1).join('/'),
+      installs: skill.installs,
+    };
+  });
 }
 
 export async function searchRankedSkills(

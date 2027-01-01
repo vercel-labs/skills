@@ -1,11 +1,16 @@
-import { formatList, kebabToTitle, shortenPath } from '../ui/format.ts';
+import { dirname } from 'path';
+import { formatDisplayPath, formatList, kebabToTitle } from '../ui/format.ts';
 import type { AgentType } from '../types.ts';
 import { agents } from '../agents/definitions.ts';
 import { diagnostics, formatError } from '../diagnostics.ts';
 import { verifyCliArgs } from './args.ts';
-import { listInstalledSkills, type InstalledSkill } from '../agents/installer.ts';
+import {
+  getCanonicalSkillsDir,
+  listInstalledSkills,
+  type InstalledSkill,
+} from '../agents/installer.ts';
 import { getSkillListState, type ListLockEntry } from '../skills/list-state.ts';
-import { sanitizeMetadata } from '../skills/sanitize.ts';
+import { sanitizeMetadata, stripTerminalEscapes } from '../skills/sanitize.ts';
 import { readSkillLock } from '../lock/global.ts';
 import { readLocalLock } from '../lock/local.ts';
 import type { SkillsConfig } from '../api/types.ts';
@@ -18,7 +23,6 @@ interface ListOptions {
   noConfig?: boolean;
 }
 
-/** ` (renamed from <name>)` for a skill installed under another name, else empty. */
 function renamedLabel(entry: ListLockEntry | undefined): string {
   return entry?.skillName
     ? ` ${DIM}(renamed from ${sanitizeMetadata(entry.skillName)})${RESET}`
@@ -37,7 +41,6 @@ export function parseListOptions(args: string[]): ListOptions {
   return { global, json: values.json, agent: values.agent, noConfig: values['no-config'] };
 }
 
-/** Listing is read-only, so an unusable lock only costs source info. */
 async function readLockOrWarn(
   read: () => Promise<{ skills: Record<string, ListLockEntry> }>
 ): Promise<Record<string, ListLockEntry>> {
@@ -58,7 +61,6 @@ async function readLockOrWarn(
 export async function runList(args: string[], config?: SkillsConfig): Promise<void> {
   const options = parseListOptions(args);
 
-  // Default to project (or global when configured), overridden by -g / -p
   const isGlobal = options.global ?? config?.scope === 'global';
 
   let agentFilter: AgentType[] | undefined;
@@ -85,7 +87,6 @@ export async function runList(args: string[], config?: SkillsConfig): Promise<vo
     statusOf,
   } = await getSkillListState(installedSkills, lockedSkills, cwd, agentFilter !== undefined);
 
-  // JSON output mode: structured, no ANSI, untruncated agent lists
   if (options.json) {
     const formatJsonRow = (base: object, entry: ListLockEntry | undefined, status: string) => ({
       ...base,
@@ -103,13 +104,18 @@ export async function runList(args: string[], config?: SkillsConfig): Promise<vo
           path: skill.canonicalPath,
           scope: skill.scope,
           agents: skill.agents.map((agent) => agents[agent].displayName),
+          agentIds: skill.agents,
         },
         getLockEntry(skill.name),
         statusOf(skill)
       )
     );
     const missingRows = missingSkills.map(([name, entry]) =>
-      formatJsonRow({ name, path: null, scope: scopeName, agents: [] }, entry, 'missing')
+      formatJsonRow(
+        { name, path: null, scope: scopeName, agents: [], agentIds: [] },
+        entry,
+        'missing'
+      )
     );
     console.log(JSON.stringify([...installedRows, ...missingRows], null, 2));
     return;
@@ -124,41 +130,53 @@ export async function runList(args: string[], config?: SkillsConfig): Promise<vo
     return;
   }
 
-  /** Print skills aligned to the longest name and path among them. */
+  const canonicalDir = getCanonicalSkillsDir(isGlobal, cwd);
+  const hasCanonical = installedSkills.some(
+    (skill) => dirname(skill.canonicalPath) === canonicalDir
+  );
+
   const printSkills = (skills: InstalledSkill[], indent: boolean) => {
     const prefix = indent ? '  ' : '';
-    const maxNameLength = Math.max(
-      0,
-      ...skills.map((skill) => sanitizeMetadata(skill.name).length)
-    );
-    const maxPathLength = Math.max(
-      0,
-      ...skills.map((skill) => shortenPath(skill.canonicalPath, cwd).length)
-    );
 
-    for (const skill of skills) {
+    const rows = skills.map((skill) => {
       const lockEntry = getLockEntry(skill.name);
       const agentInfo =
         skill.agents.length > 0
-          ? formatList(skill.agents.map((agent) => agents[agent].displayName))
+          ? formatList(
+              skill.agents.map((agent) => agents[agent].displayName),
+              3
+            )
           : `${YELLOW}not linked${RESET}`;
       const sourceLabel = lockEntry?.source
         ? sanitizeMetadata(lockEntry.source) + renamedLabel(lockEntry)
         : `${YELLOW}untracked${RESET}`;
-      const modifiedLabel =
-        statusOf(skill) === 'modified'
-          ? `  ${YELLOW}modified${RESET} ${DIM}(differs from the lock)${RESET}`
-          : '';
-      const paddedName = sanitizeMetadata(skill.name).padEnd(maxNameLength);
-      const paddedPath = shortenPath(skill.canonicalPath, cwd).padEnd(maxPathLength);
-      console.log(
-        `${prefix}${CYAN}${paddedName}${RESET} ${DIM}${paddedPath}${RESET}\n${prefix}  ${DIM}Agents:${RESET} ${agentInfo}  ${DIM}Source:${RESET} ${sourceLabel}${modifiedLabel}`
-      );
+      const modifiedBadge = statusOf(skill) === 'modified' ? `  ${YELLOW}modified${RESET}` : '';
+      const pathSuffix =
+        dirname(skill.canonicalPath) === canonicalDir
+          ? ''
+          : `  ${DIM}${formatDisplayPath(skill.canonicalPath, cwd)}${RESET}`;
+      const agentsPart = `${DIM}Agents:${RESET} ${agentInfo}`;
+      const sourcePart = `${DIM}Source:${RESET} ${sourceLabel}`;
+      const singleMetaLine = `${prefix}  ${agentsPart}  ${DIM}·${RESET}  ${sourcePart}`;
+      const wrapped = stripTerminalEscapes(singleMetaLine).length > 88;
+      const metaBlock = wrapped
+        ? `${prefix}  ${agentsPart}\n${prefix}  ${sourcePart}`
+        : singleMetaLine;
+      return {
+        wrapped,
+        text: `${prefix}${CYAN}${sanitizeMetadata(skill.name)}${RESET}${modifiedBadge}${pathSuffix}\n${metaBlock}`,
+      };
+    });
+    const anyWrapped = rows.some((row) => row.wrapped);
+    for (const [index, row] of rows.entries()) {
+      if (anyWrapped && index > 0) console.log();
+      console.log(row.text);
     }
     console.log();
   };
 
-  console.log(`${BOLD}${scopeLabel} Skills${RESET}\n`);
+  const dirHeader = hasCanonical ? `  ${DIM}${formatDisplayPath(canonicalDir, cwd)}${RESET}` : '';
+  console.log(`${BOLD}${scopeLabel} Skills${RESET}${dirHeader}\n`);
 
   const groupedSkills: Record<string, InstalledSkill[]> = Object.create(null);
   const ungroupedSkills: InstalledSkill[] = [];
@@ -171,7 +189,6 @@ export async function runList(args: string[], config?: SkillsConfig): Promise<vo
     }
   }
 
-  // Groups sorted alphabetically, then the ungrouped rest; a flat list when nothing is grouped.
   const sortedGroups = Object.keys(groupedSkills).sort();
   for (const group of sortedGroups) {
     console.log(`${BOLD}${kebabToTitle(group)}${RESET}`);
@@ -185,7 +202,7 @@ export async function runList(args: string[], config?: SkillsConfig): Promise<vo
   }
 
   if (missingSkills.length > 0) {
-    console.log(`${BOLD}Missing${RESET} ${DIM}(in the lock file, not on disk)${RESET}`);
+    console.log(`${BOLD}Missing${RESET} ${DIM}(not on disk)${RESET}`);
     for (const [name, entry] of missingSkills) {
       console.log(
         `  ${CYAN}${sanitizeMetadata(name)}${RESET}  ${DIM}Source:${RESET} ${sanitizeMetadata(entry.source)}${renamedLabel(entry)}`

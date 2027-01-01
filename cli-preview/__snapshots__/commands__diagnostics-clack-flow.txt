@@ -1,0 +1,19 @@
+┌   skills 
+│
+◇  Source: vercel-labs/agent-skills
+│
+▲  [SKILLS_CATEGORY_DIR_CONFLICT] Refusing to replace .claude/skills/frontend: it is a category directory with nested skills (react-perf, tailwind-audit). Installing would delete them.
+│  ╰▶ fix: Move or rename the category directory, then install again.
+│
+▲  [SKILLS_DOWNLOAD_NOT_LOCKED] Not recording alpha in the lock file: https://downloads.example.com/skills/alpha.md has a query string or credentials, which may be secret
+│  ╰▶ fix: To let `skills update` fetch it again, serve it from a URL without them.
+│
+■  [SKILLS_GIT_AUTH_FAILED] Could not access https://github.com/acme/private-skills.git.
+│    - Check the repository URL. The repository may have been renamed or deleted.
+│    - For private repos, ensure you have access
+│    - Retry with SSH: npx skills add git@github.com:acme/private-skills.git
+│    - Check access with: gh auth status -h github.com or ssh -T git@github.com
+│
+└  [SKILLS_INVALID_AGENTS] Invalid agents: claud
+   ╰▶ fix: Did you mean claude-code?
+   Valid agents: claude-code, codex, cursor

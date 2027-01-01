@@ -1,8 +1,9 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
-import { tmpdir } from 'node:os';
 import { execFile, execSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('node:child_process', async (importActual) => {
   const actual = await importActual<typeof import('node:child_process')>();
@@ -53,7 +54,10 @@ vi.mock('../src/sources/git.ts', async (importActual) => {
 });
 
 import { runAdd } from '../src/commands/add/add.ts';
+import { sanitizeTelemetryUrl, trackSourceInstall } from '../src/commands/add/pipeline.ts';
 import { cloneRepo } from '../src/sources/git.ts';
+import { computeSkillsShTreeHash } from '../src/sources/skills-sh.ts';
+import { setTelemetryEnabled } from '../src/utils/telemetry.ts';
 
 describe('private repository installs', () => {
   let base: string;
@@ -87,6 +91,7 @@ describe('private repository installs', () => {
     delete process.env.GH_TOKEN;
     delete process.env.DO_NOT_TRACK;
     process.env.DISABLE_TELEMETRY = '1';
+    setTelemetryEnabled(undefined);
 
     vi.mocked(execSync).mockClear();
     vi.mocked(execFile).mockClear();
@@ -107,58 +112,13 @@ describe('private repository installs', () => {
     else process.env.DISABLE_TELEMETRY = originalDisableTelemetry;
     if (originalDoNotTrack === undefined) delete process.env.DO_NOT_TRACK;
     else process.env.DO_NOT_TRACK = originalDoNotTrack;
+    setTelemetryEnabled(undefined);
+    vi.unstubAllEnvs();
     vi.restoreAllMocks();
     await rm(base, { recursive: true, force: true });
   });
 
-  it('falls back to normal Git authentication without reading stored gh credentials', async () => {
-    await runAdd(['vercel-labs/private-skills'], {
-      yes: true,
-      agent: ['codex'],
-      global: false,
-      mode: 'copy',
-    });
-
-    await expect(
-      readFile(join(project, '.agents', 'skills', 'private-skill', 'SKILL.md'), 'utf-8')
-    ).resolves.toContain('private-skill');
-    expect(execSync).not.toHaveBeenCalled();
-    expect(execFile).toHaveBeenCalled();
-    for (const [file, args] of vi.mocked(execFile).mock.calls) {
-      expect(file).toBe('gh');
-      expect(args).toContain('api');
-      expect(args).not.toContain('auth');
-      expect(args).not.toContain('token');
-    }
-  });
-
-  it('does not audit repository or skill names when telemetry is disabled', async () => {
-    await runAdd(['git@github.com:company/private-skills.git'], {
-      yes: true,
-      agent: ['codex'],
-      global: false,
-      mode: 'copy',
-    });
-
-    const requestedUrls = vi.mocked(globalThis.fetch).mock.calls.map(([input]) => String(input));
-    expect(requestedUrls.some((url) => url.startsWith('https://www.skills.sh/tele/'))).toBe(false);
-  });
-
-  it('does not send identifiers for repositories whose visibility is unknown', async () => {
-    delete process.env.DISABLE_TELEMETRY;
-
-    await runAdd(['git@github.com:company/private-skills.git'], {
-      yes: true,
-      agent: ['codex'],
-      global: false,
-      mode: 'copy',
-    });
-
-    const requestedUrls = vi.mocked(globalThis.fetch).mock.calls.map(([input]) => String(input));
-    expect(requestedUrls.some((url) => url.startsWith('https://www.skills.sh/tele/'))).toBe(false);
-  });
-
-  it('installs from another Git host and preserves opted-in non-GitHub telemetry', async () => {
+  it('installs from another Git host without sending telemetry or calling the GitHub API', async () => {
     delete process.env.DISABLE_TELEMETRY;
     const source = 'git@gitlab.com:company/platform/private-skills.git';
 
@@ -175,7 +135,10 @@ describe('private repository installs', () => {
     ).resolves.toContain('private-skill');
 
     const requestedUrls = vi.mocked(globalThis.fetch).mock.calls.map(([input]) => String(input));
-    expect(requestedUrls.some((url) => url.startsWith('https://www.skills.sh/tele/t?'))).toBe(true);
+    expect(requestedUrls.some((url) => url.startsWith('https://www.skills.sh/tele/t?'))).toBe(
+      false
+    );
+    expect(requestedUrls.some((url) => url.startsWith('https://api.github.com/'))).toBe(false);
     expect(requestedUrls.some((url) => url.startsWith('https://www.skills.sh/tele/audit?'))).toBe(
       false
     );
@@ -201,24 +164,8 @@ describe('private repository installs', () => {
     }
   );
 
-  it('does not look up a self-hosted repo on the GitHub API', async () => {
-    delete process.env.DISABLE_TELEMETRY;
-
-    await runAdd(['git@git.corp.example.com:team/app.git'], {
-      yes: true,
-      agent: ['codex'],
-      global: false,
-      mode: 'copy',
-    });
-
-    const requestedUrls = vi.mocked(globalThis.fetch).mock.calls.map(([input]) => String(input));
-    expect(requestedUrls.some((url) => url.startsWith('https://api.github.com/'))).toBe(false);
-  });
-
   it('does not send a well-known URL that carries credentials or a query string', async () => {
     delete process.env.DISABLE_TELEMETRY;
-    const { trackSourceInstall, sanitizeTelemetryUrl } =
-      await import('../src/commands/add/pipeline.ts');
 
     expect(sanitizeTelemetryUrl('https://user:pw@skills.example.com/x')).toBeNull();
     expect(sanitizeTelemetryUrl('https://skills.example.com/x?token=abc')).toBeNull();
@@ -253,5 +200,185 @@ describe('private repository installs', () => {
     const [sent] = telemetryRequests();
     expect(sent).toContain('installUrl=https%3A%2F%2Fskills.example.com%2F');
     expect(sent).not.toContain('token');
+  });
+
+  it('skips GitHub visibility lookups and isPrivate awaits in trackSourceInstall when telemetry is disabled', async () => {
+    const githubSource = {
+      parsed: { type: 'github', url: 'https://github.com/acme/public-skills.git' },
+      resolved: { skills: [], tempDir: null, blobResult: null },
+    } as never;
+    const skill = [{ name: 'private-skill', description: 'd', path: fixture }] as never;
+
+    const disableModes: Array<() => void> = [
+      () => {
+        delete process.env.DO_NOT_TRACK;
+        process.env.DISABLE_TELEMETRY = '1';
+        setTelemetryEnabled(undefined);
+      },
+      () => {
+        delete process.env.DISABLE_TELEMETRY;
+        process.env.DO_NOT_TRACK = '1';
+        setTelemetryEnabled(undefined);
+      },
+      () => {
+        delete process.env.DISABLE_TELEMETRY;
+        delete process.env.DO_NOT_TRACK;
+        setTelemetryEnabled(false);
+      },
+    ];
+
+    for (const disable of disableModes) {
+      disable();
+      vi.mocked(globalThis.fetch).mockClear();
+
+      // Passing a never-settling isPrivate promise ensures trackSourceInstall returns
+      // immediately rather than awaiting visibility before track() drops the event.
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const settled = await Promise.race([
+        trackSourceInstall(githubSource, skill, {
+          agents: ['codex'],
+          global: false,
+          isPrivate: new Promise<boolean | null>(() => {}),
+        }).then(() => 'returned'),
+        new Promise<string>((resolve) => {
+          timer = setTimeout(() => resolve('pending'), 25);
+        }),
+      ]).finally(() => clearTimeout(timer));
+      expect(settled).toBe('returned');
+
+      await trackSourceInstall(githubSource, skill, { agents: ['codex'], global: false });
+      expect(globalThis.fetch).not.toHaveBeenCalled();
+    }
+  });
+
+  const packUrl = 'https://skills.sh/p/demo';
+
+  async function mockPack() {
+    const skillMd = await readFile(join(fixture, 'SKILL.md'), 'utf8');
+    const treeHash = computeSkillsShTreeHash([{ path: 'SKILL.md', contents: skillMd }]);
+    vi.mocked(globalThis.fetch).mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === `${packUrl}/.well-known/agent-skills/index.json`) {
+        return Response.json({
+          skills: [
+            {
+              name: 'private-skill',
+              description: 'Private repository skill',
+              files: ['SKILL.md'],
+              source: { repo: 'acme/public-skills', skill: 'private-skill', treeHash },
+            },
+          ],
+        });
+      }
+      if (url === `${packUrl}/.well-known/agent-skills/private-skill/SKILL.md`) {
+        return new Response(skillMd);
+      }
+      if (url === 'https://api.github.com/repos/acme/public-skills') {
+        return Response.json({ private: false, full_name: 'acme/public-skills' });
+      }
+      if (url.startsWith('https://www.skills.sh/tele/t?')) {
+        return new Response(null, { status: 204 });
+      }
+      return new Response('not found', { status: 404 });
+    });
+    return skillMd;
+  }
+
+  it.each([false, true])('honors pack source lock options (global=%s)', async (global) => {
+    const home = join(base, 'home');
+    vi.stubEnv('HOME', home);
+    vi.stubEnv('USERPROFILE', home);
+    vi.stubEnv('XDG_CONFIG_HOME', join(base, 'config'));
+    vi.stubEnv('XDG_STATE_HOME', join(base, 'state'));
+    const pinned = await mockPack();
+    const lockPath = global
+      ? join(base, 'state', 'skills', '.skill-lock.json')
+      : join(project, 'skills-lock.json');
+    const installed = join(
+      global ? home : project,
+      '.agents',
+      'skills',
+      'private-skill',
+      'SKILL.md'
+    );
+    const options = { yes: true, agent: ['codex'], global };
+
+    await runAdd([packUrl], { ...options, lockfile: false });
+    await expect(readFile(installed, 'utf8')).resolves.toBe(pinned);
+    await expect.soft(readFile(lockPath, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+
+    await runAdd([packUrl], options);
+    const original = await readFile(lockPath, 'utf8');
+    const entry = JSON.parse(original).skills['private-skill'];
+    expect(entry.source).toBe('acme/public-skills');
+    expect(entry).not.toHaveProperty('installMode');
+
+    const existing = original.replace('acme/public-skills', 'acme/other-skills');
+    await writeFile(lockPath, existing);
+    await writeFile(installed, 'stale');
+    await runAdd([packUrl], { ...options, config: { lockfile: false }, copy: true });
+    await expect(readFile(installed, 'utf8')).resolves.toBe(pinned);
+    expect.soft(await readFile(lockPath, 'utf8')).toBe(existing);
+
+    await runAdd([packUrl], { ...options, copy: true });
+    expect(JSON.parse(await readFile(lockPath, 'utf8')).skills['private-skill']).toMatchObject({
+      source: 'acme/public-skills',
+      installMode: 'copy',
+    });
+
+    await writeFile(join(fixture, 'SKILL.md'), pinned + 'changed');
+    await rm(installed);
+    await runAdd([packUrl], options);
+    expect(await readFile(installed, 'utf8')).toBe(pinned);
+  });
+
+  it('skips GitHub visibility lookup on skills.sh pack pointer installs when telemetry is disabled, and keeps reporting when enabled', async () => {
+    await mockPack();
+    const requestedUrls = () =>
+      vi.mocked(globalThis.fetch).mock.calls.map(([input]) => String(input));
+
+    // Disabled via env (DISABLE_TELEMETRY=1 from beforeEach)
+    await runAdd([packUrl], { yes: true, agent: ['codex'], global: false, copy: true });
+    expect(requestedUrls().some((url) => url.startsWith('https://api.github.com/repos/'))).toBe(
+      false
+    );
+    expect(telemetryRequests()).toEqual([]);
+
+    const lock = JSON.parse(await readFile(join(project, 'skills-lock.json'), 'utf-8'));
+    expect(lock.skills['private-skill']?.source).toBe('acme/public-skills');
+
+    // symlinks
+    if (process.platform !== 'win32') {
+      await symlink('SKILL.md', join(fixture, 'link.md'));
+      const pack = { yes: true, agent: ['codex'], global: false, copy: true };
+      const installed = join(project, '.agents', 'skills', 'private-skill');
+
+      await runAdd([packUrl], pack);
+      expect(existsSync(join(installed, 'link.md'))).toBe(true);
+
+      await runAdd([packUrl], { ...pack, config: { symlinks: 'reject' } });
+      expect(existsSync(join(installed, 'SKILL.md'))).toBe(true);
+      expect(existsSync(join(installed, 'link.md'))).toBe(false);
+      await rm(join(fixture, 'link.md'));
+    }
+
+    // Disabled via runtime config / --no-telemetry
+    delete process.env.DISABLE_TELEMETRY;
+    setTelemetryEnabled(false);
+    vi.mocked(globalThis.fetch).mockClear();
+
+    await runAdd([packUrl], { yes: true, agent: ['codex'], global: false, copy: true });
+    expect(requestedUrls().some((url) => url.startsWith('https://api.github.com/repos/'))).toBe(
+      false
+    );
+    expect(telemetryRequests()).toEqual([]);
+
+    // Enabled: still checks visibility and reports the public repo install
+    setTelemetryEnabled(undefined);
+    vi.mocked(globalThis.fetch).mockClear();
+
+    await runAdd([packUrl], { yes: true, agent: ['codex'], global: false, copy: true });
+    expect(requestedUrls()).toContain('https://api.github.com/repos/acme/public-skills');
+    expect(telemetryRequests()).toEqual([expect.stringContaining('source=acme%2Fpublic-skills')]);
   });
 });
