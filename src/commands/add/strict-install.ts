@@ -1,9 +1,10 @@
 import { lstat, readdir } from 'fs/promises';
 import { join, posix } from 'path';
+import { getSkillInstallUnit } from '../../agents/installer.ts';
 import { diagnostics } from '../../diagnostics.ts';
 import { getSkillDisplayName } from '../../skills/discovery.ts';
 import { sanitizeMetadata } from '../../skills/sanitize.ts';
-import type { Skill } from '../../types.ts';
+import type { AgentType, Skill } from '../../types.ts';
 import type { ResolvedSkills } from './pipeline.ts';
 
 export function rejectDuplicateNames<T>(
@@ -28,11 +29,16 @@ export function rejectDuplicateNames<T>(
 
 export async function rejectSkillSymlinks(
   resolved: ResolvedSkills,
-  skills: Skill[]
+  skills: Skill[],
+  agents: AgentType[]
 ): Promise<void> {
   const foundLinks: string[] = [];
   for (const skill of skills) {
-    for (const linkPath of await findSymlinksInSkill(resolved, skill)) {
+    const root =
+      skill.pluginRoot && agents.some((agent) => getSkillInstallUnit(skill, agent).plugin)
+        ? skill.pluginRoot
+        : undefined;
+    for (const linkPath of await findSymlinksInSkill(resolved, skill, root)) {
       foundLinks.push(`${getSkillDisplayName(skill)}: ${sanitizeMetadata(linkPath)}`);
     }
   }
@@ -43,17 +49,18 @@ export async function rejectSkillSymlinks(
 
 export async function findSymlinksInSkill(
   resolved: ResolvedSkills,
-  skill: Skill
+  skill: Skill,
+  root = skill.path
 ): Promise<string[]> {
-  if ('repoPath' in skill && typeof skill.repoPath === 'string') {
+  if (root === skill.path && 'repoPath' in skill && typeof skill.repoPath === 'string') {
     const dir = posix.dirname(skill.repoPath);
     const prefix = dir === '.' ? '' : `${dir}/`;
     return (resolved.blobResult?.tree.tree ?? [])
       .filter((entry) => entry.mode === '120000' && entry.path.startsWith(prefix))
       .map((entry) => entry.path.slice(prefix.length));
   }
-  if (!skill.path) return [];
-  if ((await lstat(skill.path)).isSymbolicLink()) return ['.'];
+  if (!root) return [];
+  if ((await lstat(root)).isSymbolicLink()) return ['.'];
 
   const links: string[] = [];
   const walk = async (dir: string, relPrefix: string): Promise<void> => {
@@ -66,6 +73,6 @@ export async function findSymlinksInSkill(
       }
     }
   };
-  await walk(skill.path, '');
+  await walk(root, '');
   return links;
 }

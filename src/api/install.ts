@@ -216,12 +216,7 @@ export async function installSkills(
         }
       }
 
-      if (config.symlinks === 'reject') {
-        await rejectSkillSymlinks(fetched.resolved!, skills);
-      }
-
       checkInstallNames(skills.map(getSkillDisplayName), locked);
-
       const namedAgents = (options.agents ?? config.agents.default) as
         readonly AgentType[] | undefined;
       const targetCandidates = namedAgents
@@ -254,6 +249,10 @@ export async function installSkills(
 
       if (targets.length === 0) {
         throw diagnostics.SKILLS_NO_TARGET_AGENTS();
+      }
+
+      if (config.symlinks === 'reject') {
+        await rejectSkillSymlinks(fetched.resolved!, skills, targets);
       }
       options.signal?.throwIfAborted();
 
@@ -340,6 +339,7 @@ export async function installSkills(
           } else {
             await recordGlobalLock(fetched, installedSkills, {
               ...modeOption,
+              results: installResults,
               onWriteFailure: (_skill, error) => {
                 throw error;
               },

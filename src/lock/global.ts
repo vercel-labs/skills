@@ -27,6 +27,16 @@ export interface SkillLockEntry {
   wellKnownDigest?: string;
   /** Preserves copy mode on `update`. */
   installMode?: 'copy';
+  /**
+   * Per-agent install directory names when an agent installs this skill as a
+   * skills-dir plugin (e.g. `{ "claude-code": "my-plugin" }`).
+   */
+  targetNames?: Record<string, string>;
+  /**
+   * SHA-256 of the complete skills-dir plugin root folder (manifest, hooks,
+   * sibling skills, etc.) for detecting plugin updates.
+   */
+  pluginHash?: string;
 }
 
 export interface DismissedPrompts {

@@ -76,6 +76,8 @@ interface InstallOptions {
   createMissingAgentRoot?: boolean;
   /** Internal: canonical directory was already prepared for this skill in the current install pass. */
   canonicalAlreadyPrepared?: boolean;
+  /** Refresh an existing independent copy instead of replacing it with a link. */
+  keepAgentCopy?: boolean;
 }
 
 interface InstallResult {
@@ -98,6 +100,50 @@ export function isPathSafe(basePath: string, targetPath: string): boolean {
 
 export function pathsOverlap(pathA: string, pathB: string): boolean {
   return isPathSafe(pathA, pathB) || isPathSafe(pathB, pathA);
+}
+
+/** Agents that load a folder containing `.claude-plugin/plugin.json` as a skills-dir plugin. */
+const SKILLS_DIR_PLUGIN_AGENTS: ReadonlySet<AgentType> = new Set<AgentType>(['claude-code']);
+
+export function isSkillsDirPluginAgent(agentType: AgentType): boolean {
+  return SKILLS_DIR_PLUGIN_AGENTS.has(agentType);
+}
+
+export interface SkillInstallUnit {
+  /** Directory to copy or link. */
+  sourceDir: string;
+  /** Directory name to install under. */
+  name: string;
+  /** True when the whole skills-dir plugin is the unit, not one skill folder. */
+  plugin: boolean;
+}
+
+/**
+ * The unit to install for `skill` on `agentType`.
+ *
+ * A skill inside a skills-dir plugin installs the whole plugin folder under the
+ * plugin name, so `.claude-plugin/`, `hooks/` and sibling skills survive. Other
+ * agents keep installing the skill folder itself.
+ */
+export function getSkillInstallUnit(skill: Skill, agentType: AgentType): SkillInstallUnit {
+  const skillName = skill.name || basename(skill.path);
+  // Explicit `--rename` installs the selected skill folder under the chosen name
+  // instead of letting a plugin manifest override the destination.
+  if (skill.renamedFrom) {
+    return { sourceDir: skill.path, name: skillName, plugin: false };
+  }
+
+  const locked = skill.lockedTargets?.[agentType];
+  if (locked === null) {
+    return { sourceDir: skill.path, name: skillName, plugin: false };
+  }
+
+  const pluginName = locked?.trim() || skill.pluginName?.trim();
+  if (skill.pluginRoot && pluginName && SKILLS_DIR_PLUGIN_AGENTS.has(agentType)) {
+    return { sourceDir: skill.pluginRoot, name: pluginName, plugin: true };
+  }
+
+  return { sourceDir: skill.path, name: skillName, plugin: false };
 }
 
 export function shouldSkipProjectAgentDir(
@@ -426,6 +472,10 @@ async function installForAgent(
     if (readsCanonical) return canonical;
     if (skipAgentDir) return { ...canonical, ...skipped };
 
+    if (options.keepAgentCopy) {
+      await source.writeTo(agentDir);
+      return { ...canonical, path: agentDir };
+    }
     if (await createSymlink(canonicalDir, agentDir)) return { ...canonical, path: agentDir };
     await source.writeTo(agentDir);
     return { ...canonical, path: agentDir, symlinkFailed: true };
@@ -439,11 +489,12 @@ export function installSkillForAgent(
   agentType: AgentType,
   options: InstallOptions = {}
 ): Promise<InstallResult> {
+  const unit = getSkillInstallUnit(skill, agentType);
   return installForAgent(
-    skill.name || basename(skill.path),
+    unit.name,
     {
-      path: skill.path,
-      writeTo: (dir) => replaceWithSkillCopy(skill.path, dir, agentType),
+      path: unit.sourceDir,
+      writeTo: (dir) => replaceWithSkillCopy(unit.sourceDir, dir, agentType, !unit.plugin),
     },
     agentType,
     options
@@ -511,12 +562,17 @@ async function assertSkillMdCopyable(skillDir: string): Promise<void> {
   }
 }
 
+/**
+ * Replace `dest` with a copy of the skill at `src`, leaving `dest` alone when
+ * the copy would have no SKILL.md. Skills-dir plugins have no root SKILL.md.
+ */
 async function replaceWithSkillCopy(
   src: string,
   dest: string,
-  agentType?: AgentType
+  agentType?: AgentType,
+  requireSkillMd = true
 ): Promise<void> {
-  await assertSkillMdCopyable(src);
+  if (requireSkillMd) await assertSkillMdCopyable(src);
   await cleanAndCreateDirectory(dest);
   await copyDirectory(src, dest, agentType);
 }

@@ -134,6 +134,41 @@ describe('update placement', () => {
     expect(JSON.parse(readFileSync(lockPath, 'utf8')).skills.alpha.installMode).toBeUndefined();
   });
 
+  it('refreshes both plugin directories after install --copy and keeps other agents on the nested skill', () => {
+    const plugin = join(repo, 'skills/bundle');
+    mkdirSync(join(plugin, '.claude-plugin'), { recursive: true });
+    mkdirSync(join(plugin, 'skills/inner'), { recursive: true });
+    writeFileSync(join(plugin, '.claude-plugin/plugin.json'), '{"name":"bundle"}');
+    writeFileSync(
+      join(plugin, 'skills/inner/SKILL.md'),
+      '---\nname: inner\ndescription: inner\n---\n'
+    );
+    writeFileSync(join(plugin, 'hook'), 'v1');
+    publish('with plugin');
+    const added = runCli(
+      ['add', pathToFileURL(repo).href, '-s', 'inner', '-a', 'claude-code', 'universal', '-y'],
+      project
+    );
+    expect(added.exitCode, added.stderr).toBe(0);
+    const copied = runCli(['install', '--copy', '-a', 'claude-code'], project);
+    expect(copied.exitCode, copied.stderr).toBe(0);
+    const lock = () =>
+      JSON.parse(readFileSync(join(project, 'skills-lock.json'), 'utf8')).skills.inner;
+    const before = lock();
+    writeFileSync(join(plugin, 'hook'), 'v2');
+    publish('new hook');
+    const updated = runCli(['update', '-p', '-y'], project);
+    expect(updated.exitCode, updated.stderr).toBe(0);
+    for (const agent of ['.claude', '.agents']) {
+      const path = join(project, agent, 'skills/bundle');
+      expect(lstatSync(path).isDirectory()).toBe(true);
+      expect(readFileSync(join(path, 'hook'), 'utf8')).toBe('v2');
+    }
+    expect(skillMd('.agents/skills/inner')).toContain('name: inner');
+    expect(lock().pluginHash).not.toBe(before.pluginHash);
+    expect(lock().targetNames).toEqual({ 'claude-code': 'bundle' });
+  });
+
   it('refreshes independent copies for well-known --copy installs', async () => {
     let version = 'v1';
     const server = createServer((req, res) => {

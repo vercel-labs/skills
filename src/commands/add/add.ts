@@ -511,7 +511,6 @@ export async function runAdd(args: string[], inputOptions: AddOptions = {}): Pro
         return skillPath && posix.dirname(skillPath);
       });
     }
-    if (config?.symlinks === 'reject') await rejectSkillSymlinks(resolved, selectedSkills);
 
     // Run security audit only for confirmed-public GitHub repos, using upstream skill names (never local --rename aliases).
     const auditRepo = getOwnerRepo(parsed);
@@ -550,6 +549,9 @@ export async function runAdd(args: string[], inputOptions: AddOptions = {}): Pro
         onCancel,
       }
     );
+    if (config?.symlinks === 'reject') {
+      await rejectSkillSymlinks(resolved, selectedSkills, targetAgents);
+    }
     pipeline.checkInstallNames(
       selectedSkills.map(getSkillDisplayName),
       writeLockfile ? await pipeline.lockedSkillNames(installGlobally) : []
@@ -575,7 +577,8 @@ export async function runAdd(args: string[], inputOptions: AddOptions = {}): Pro
     const plan = await output.renderInstallSummary(
       selectedSkills.map((skill) => ({
         name: skill.name,
-        pluginName: skill.pluginNames?.[0],
+        pluginName: skill.pluginNames?.[0] ?? skill.pluginName,
+        skill,
       })),
       installTargets,
       installMode,
@@ -686,17 +689,31 @@ export async function runAdd(args: string[], inputOptions: AddOptions = {}): Pro
           selectedSkills.filter((skill) => successfulSkillNames.has(getSkillDisplayName(skill))),
           {
             ...lockedInstallMode,
+            results,
             onWriteFailure: pipeline.createLockWriteFailureHandler(getSkillLockPath()),
           }
         );
       } else if (!installGlobally) {
-        const installedSkills = selectedSkills.flatMap((skill) => {
-          const skillDisplayName = getSkillDisplayName(skill);
-          const hash = installedSkillHashes.get(skillDisplayName);
-          return hash !== undefined
-            ? [{ skill, hash, ...pipeline.lockedSubagents(successful, skillDisplayName) }]
-            : [];
-        });
+        const installedSkills = await Promise.all(
+          selectedSkills.flatMap((skill) => {
+            const displayName = getSkillDisplayName(skill);
+            const hash = installedSkillHashes.get(displayName);
+            if (hash === undefined) return [];
+            return [
+              pipeline
+                .lockedPluginFields(
+                  skill,
+                  results.filter((r) => r.skill === displayName)
+                )
+                .then((pluginFields) => ({
+                  skill,
+                  hash,
+                  ...pipeline.lockedSubagents(successful, displayName),
+                  ...pluginFields,
+                })),
+            ];
+          })
+        );
         await pipeline.recordProjectLock({ parsed, resolved }, installedSkills, undefined, {
           cwd,
           ...lockedInstallMode,

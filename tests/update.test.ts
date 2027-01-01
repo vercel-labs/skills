@@ -721,9 +721,15 @@ describe('Update Cleanup Unit Tests', () => {
     });
 
     it.each([
-      ['does not report an unchanged Git tree SHA as updated after an API fallback', true, 0],
-      ['reinstalls an unchanged missing skill after an API fallback', false, 1],
-    ])('%s', async (_title, onDisk, installs) => {
+      [
+        'does not report an unchanged Git tree SHA as updated after an API fallback',
+        true,
+        0,
+        false,
+      ],
+      ['reinstalls an unchanged missing skill after an API fallback', false, 1, false],
+      ['detects a removed plugin manifest despite an unchanged skill tree', true, 1, true],
+    ])('%s', async (_title, onDisk, installs, pinnedPlugin) => {
       const treeHash = 'a'.repeat(40);
       vi.mocked(skillLock.readSkillLock).mockResolvedValue({
         version: 3,
@@ -734,6 +740,10 @@ describe('Update Cleanup Unit Tests', () => {
             sourceType: 'github',
             skillPath: 'skills/skill-a/SKILL.md',
             skillFolderHash: treeHash,
+            ...(pinnedPlugin && {
+              pluginHash: 'a'.repeat(64),
+              targetNames: { 'claude-code': 'bundle' },
+            }),
             installedAt: '',
             updatedAt: '',
           },
@@ -773,6 +783,7 @@ describe('Update Cleanup Unit Tests', () => {
 
       await updateGlobalSkills({ yes: true });
 
+      if (pinnedPlugin) expect(blob.fetchRepoTree).not.toHaveBeenCalled();
       expect(git.getGitTreeHash).toHaveBeenCalledWith(
         '/tmp/private-repo',
         'skills/skill-a/SKILL.md'
