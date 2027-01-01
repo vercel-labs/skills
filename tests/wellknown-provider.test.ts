@@ -32,6 +32,38 @@ function response(body: unknown, init?: ResponseInit): Response {
   return Response.json(body, init);
 }
 
+function createTarEntry(name: string, body: Buffer, typeFlag: string, mode = 0o644): Buffer {
+  const header = Buffer.alloc(512);
+  header.write(name, 0, 100, 'utf8');
+  header.write(mode.toString(8).padStart(7, '0') + '\0', 100, 8, 'ascii');
+  header.write('0000000\0', 108, 8, 'ascii');
+  header.write('0000000\0', 116, 8, 'ascii');
+  header.write(body.length.toString(8).padStart(11, '0') + '\0', 124, 12, 'ascii');
+  header.write('00000000000\0', 136, 12, 'ascii');
+  header.fill(' ', 148, 156);
+  header[156] = typeFlag.charCodeAt(0);
+  header.write('ustar\0', 257, 6, 'ascii');
+  header.write('00', 263, 2, 'ascii');
+
+  let sum = 0;
+  for (const byte of header) sum += byte;
+  header.write(sum.toString(8).padStart(6, '0') + '\0 ', 148, 8, 'ascii');
+
+  const padding = (512 - (body.length % 512)) % 512;
+  return padding
+    ? Buffer.concat([header, body, Buffer.alloc(padding)])
+    : Buffer.concat([header, body]);
+}
+
+function createPaxRecord(key: string, value: string): Buffer {
+  const suffix = ` ${key}=${value}\n`;
+  let len = Buffer.byteLength(suffix) + 1;
+  while (Buffer.byteLength(`${len}${suffix}`) !== len) {
+    len = Buffer.byteLength(`${len}${suffix}`);
+  }
+  return Buffer.from(`${len}${suffix}`, 'utf8');
+}
+
 function createTarGz(
   files: Record<string, string> | Array<[string, string]>,
   modes: Record<string, number> = {}
@@ -479,6 +511,85 @@ describe('WellKnownProvider', () => {
       expect(skills[0]!.installName).toBe('archive-skill');
       expect(skills[0]!.files.has('SKILL.md')).toBe(true);
       expect(skills[0]!.files.has('references/README.md')).toBe(true);
+    });
+
+    it('resolves GNU LongName (L) headers for long paths in tar.gz archives', () => {
+      const prefix = 'references/' + 'a'.repeat(95) + '/';
+      const longPath1 = prefix + 'first.md';
+      const longPath2 = prefix + 'second.md';
+      const archive = new Uint8Array(
+        gzipSync(
+          Buffer.concat([
+            createTarEntry('SKILL.md', Buffer.from(INDEXED_SKILL_MD), '0'),
+            createTarEntry('././@LongLink', Buffer.from(longPath1 + '\0', 'utf8'), 'L'),
+            createTarEntry(longPath1.slice(0, 100), Buffer.from('first'), '0'),
+            createTarEntry('././@LongLink', Buffer.from(longPath2 + '\0', 'utf8'), 'L'),
+            createTarEntry(longPath2.slice(0, 100), Buffer.from('second'), '0'),
+            Buffer.alloc(1024),
+          ])
+        )
+      );
+
+      const { files } = (provider as any).extractTarGz(archive);
+      expect(files.has('SKILL.md')).toBe(true);
+      expect(new TextDecoder().decode(files.get(longPath1))).toBe('first');
+      expect(new TextDecoder().decode(files.get(longPath2))).toBe('second');
+      expect(files.has(longPath1.slice(0, 100))).toBe(false);
+    });
+
+    it('resolves PAX extended (x) headers for long and UTF-8 paths in tar.gz archives', () => {
+      const longPath = 'references/' + 'segment-'.repeat(16) + 'guide.md';
+      const utf8Path = 'references/가이드-日本語.md';
+      const archive = new Uint8Array(
+        gzipSync(
+          Buffer.concat([
+            createTarEntry('SKILL.md', Buffer.from(INDEXED_SKILL_MD), '0'),
+            createTarEntry('PaxHeaders.0/guide.md', createPaxRecord('path', longPath), 'x'),
+            createTarEntry(longPath.slice(0, 100), Buffer.from('long-body'), '0'),
+            createTarEntry('PaxHeaders.0/utf8.md', createPaxRecord('path', utf8Path), 'x'),
+            createTarEntry('references/fallback.md', Buffer.from('utf8-body'), '0'),
+            Buffer.alloc(1024),
+          ])
+        )
+      );
+
+      const { files } = (provider as any).extractTarGz(archive);
+      expect(new TextDecoder().decode(files.get(longPath))).toBe('long-body');
+      expect(new TextDecoder().decode(files.get(utf8Path))).toBe('utf8-body');
+      expect(files.has('references/fallback.md')).toBe(false);
+    });
+
+    it('rejects unsafe paths delivered via PAX or GNU LongName headers', () => {
+      const paxArchive = new Uint8Array(
+        gzipSync(
+          Buffer.concat([
+            createTarEntry('SKILL.md', Buffer.from(INDEXED_SKILL_MD), '0'),
+            createTarEntry('PaxHeaders.0/evil', createPaxRecord('path', '../escape.txt'), 'x'),
+            createTarEntry('safe.txt', Buffer.from('nope'), '0'),
+            Buffer.alloc(1024),
+          ])
+        )
+      );
+      const gnuArchive = new Uint8Array(
+        gzipSync(
+          Buffer.concat([
+            createTarEntry('SKILL.md', Buffer.from(INDEXED_SKILL_MD), '0'),
+            createTarEntry('././@LongLink', Buffer.from('../escape.txt\0', 'utf8'), 'L'),
+            createTarEntry('safe.txt', Buffer.from('nope'), '0'),
+            Buffer.alloc(1024),
+          ])
+        )
+      );
+
+      for (const archive of [paxArchive, gnuArchive]) {
+        let caught: unknown;
+        try {
+          (provider as any).extractTarGz(archive);
+        } catch (error) {
+          caught = error;
+        }
+        expect(diagnostics.SKILLS_WELLKNOWN_ARCHIVE_UNSAFE_PATH.is(caught)).toBe(true);
+      }
     });
 
     it('bounds the decompressed size of a tar.gz archive', () => {

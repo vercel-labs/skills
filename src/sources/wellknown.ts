@@ -288,10 +288,43 @@ function normalizeArchivePath(rawPath: string): string | null {
   return normalized;
 }
 
+const MAX_TAR_EXTENDED_HEADER_BYTES = 64 * 1024;
+
 function readTarString(buffer: Uint8Array, offset: number, length: number): string {
   const slice = buffer.subarray(offset, offset + length);
   const nulIndex = slice.indexOf(0);
   return decodeUtf8(nulIndex >= 0 ? slice.subarray(0, nulIndex) : slice);
+}
+
+function parsePaxPath(bytes: Uint8Array): string | undefined {
+  let path: string | undefined;
+  let cursor = 0;
+  while (cursor < bytes.length) {
+    const spaceIndex = bytes.indexOf(0x20, cursor);
+    if (spaceIndex <= cursor) {
+      throw diagnostics.SKILLS_ARCHIVE_INVALID({ reason: 'Invalid PAX extended header' });
+    }
+    const lenStr = decodeUtf8(bytes.subarray(cursor, spaceIndex));
+    if (!/^[0-9]+$/.test(lenStr)) {
+      throw diagnostics.SKILLS_ARCHIVE_INVALID({ reason: 'Invalid PAX extended header' });
+    }
+    const recordLength = Number.parseInt(lenStr, 10);
+    const recordEnd = cursor + recordLength;
+    if (
+      !Number.isSafeInteger(recordLength) ||
+      recordLength <= spaceIndex - cursor + 1 ||
+      recordEnd > bytes.length ||
+      bytes[recordEnd - 1] !== 0x0a
+    ) {
+      throw diagnostics.SKILLS_ARCHIVE_INVALID({ reason: 'Invalid PAX extended header' });
+    }
+    const record = decodeUtf8(bytes.subarray(spaceIndex + 1, recordEnd - 1));
+    if (record.startsWith('path=')) {
+      path = record.slice(5);
+    }
+    cursor = recordEnd;
+  }
+  return path;
 }
 
 function parseWellKnownSkill(
@@ -720,6 +753,8 @@ export class WellKnownProvider implements HostProvider {
     const executables = new Set<string>();
     const pathTracker = new ArchivePathTracker();
     let totalBytes = 0;
+    let pendingPaxPath: string | undefined;
+    let pendingGnuLongName: string | undefined;
 
     for (let offset = 0; offset + TAR_BLOCK_BYTES <= tar.length;) {
       const header = tar.subarray(offset, offset + TAR_BLOCK_BYTES);
@@ -730,12 +765,34 @@ export class WellKnownProvider implements HostProvider {
       const size = Number.parseInt(readTarString(header, 124, 12).trim() || '0', 8);
       const typeFlag = header[156];
       const prefix = readTarString(header, 345, 155);
-      const path = prefix ? `${prefix}/${name}` : name;
+      const ustarPath = prefix ? `${prefix}/${name}` : name;
 
       if (!Number.isFinite(size) || size < 0) {
         throw diagnostics.SKILLS_ARCHIVE_INVALID({ reason: 'Invalid tar entry size' });
       }
       offset += TAR_BLOCK_BYTES;
+
+      // GNU LongName ('L' = 0x4c) and PAX per-entry extended header ('x' = 0x78) supply the next entry's path.
+      if (typeFlag === 0x4c || typeFlag === 0x78) {
+        if (offset + size > tar.length) {
+          throw diagnostics.SKILLS_ARCHIVE_INVALID({ reason: 'Truncated tar archive' });
+        }
+        if (size > MAX_TAR_EXTENDED_HEADER_BYTES) {
+          throw diagnostics.SKILLS_ARCHIVE_INVALID({ reason: 'Tar extended header too large' });
+        }
+        if (typeFlag === 0x4c) {
+          pendingGnuLongName = readTarString(tar, offset, size);
+        } else {
+          const paxPath = parsePaxPath(tar.subarray(offset, offset + size));
+          if (paxPath !== undefined) pendingPaxPath = paxPath;
+        }
+        offset += Math.ceil(size / TAR_BLOCK_BYTES) * TAR_BLOCK_BYTES;
+        continue;
+      }
+
+      const path = pendingPaxPath ?? pendingGnuLongName ?? ustarPath;
+      pendingPaxPath = undefined;
+      pendingGnuLongName = undefined;
 
       // Reject symlinks (0x32) and hard links (0x31).
       if (typeFlag === 0x32 || typeFlag === 0x31) {
