@@ -3,6 +3,12 @@ Install with npx skills add <source>
 owner/repo@demo 4 installs
 └ https://skills.sh/owner/repo/demo
 
+owner/repo#@React%20Native 3 installs
+└ https://skills.sh/owner/repo/react-native
+
+owner/repo#@v1.2 2 installs
+└ https://skills.sh/owner/repo/v1.2
+
 https://registry.example/catalog#@test 2 installs
 └ https://skills.sh/test
 
