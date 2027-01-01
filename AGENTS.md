@@ -202,7 +202,7 @@ SKILLS_E2E_PACKAGE=skills@latest pnpm test:e2e  # test a published version inste
 SKILLS_E2E_KEEP=1 pnpm test:e2e                 # keep the scratch dir for debugging
 
 # Run specific test file(s)
-pnpm test tests/sanitize-name.test.ts
+pnpm test tests/sanitize-terminal.test.ts
 pnpm test tests/skill-matching.test.ts tests/source-parser.test.ts
 
 # Type check
@@ -222,8 +222,8 @@ pnpm cli:preview:images --out .cli-preview-out/preview
 pnpm cli:preview:compare .cli-preview-out/before .cli-preview-out/after
 
 # Validate and sync agent metadata/docs
-pnpm run -C scripts validate-agents.ts
-pnpm run -C scripts sync-agents.ts
+node scripts/validate-agents.ts
+node scripts/sync-agents.ts
 ```
 
 ## CLI Preview Snapshots & PR Screenshots
@@ -316,8 +316,8 @@ Before adding a new agent, consider recommending that the upstream agent support
 If a dedicated agent entry is still needed:
 
 1. Add the agent spec to `AGENT_SPECS` in `src/agents/definitions.ts`
-2. Run `pnpm run -C scripts validate-agents.ts` to validate
-3. Run `pnpm run -C scripts sync-agents.ts` to update README.md, generated docs, and package keywords
+2. Run `node scripts/validate-agents.ts` to validate
+3. Run `node scripts/sync-agents.ts` to update README.md, generated docs, and package keywords
 
 ### Agent Definition Rules
 
