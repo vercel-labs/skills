@@ -159,7 +159,7 @@ const baseDiagnostics = defineDiagnostics({
         const source = SAFE_UNQUOTED_ARG.test(p.source) ? p.source : '<source>';
         const first = p.names[0];
         const example = first && SAFE_UNQUOTED_ARG.test(first) ? first : '<skill>';
-        return `Examples:\n  skills use ${source}@${example}\n  skills use ${source} --skill ${example}`;
+        return `Example:\n  skills use ${source} --skill ${example}`;
       },
     },
     SKILLS_INSTALL_NAME_COLLISION: {
