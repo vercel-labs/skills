@@ -37,6 +37,24 @@ describe('searchSkills', () => {
     ]);
   });
 
+  it('links domain IDs under /site/ and leaves dotted repository names alone', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      Response.json({
+        skills: [
+          { id: 'docs.example.com/testing', name: 'testing-tools' },
+          { id: 'owner/repo.js/testing', name: 'testing' },
+        ],
+      })
+    );
+
+    const { skills } = await searchSkills('testing');
+
+    expect(skills.map((skill) => skill.url)).toEqual([
+      'https://skills.sh/site/docs.example.com/testing',
+      'https://skills.sh/owner/repo.js/testing',
+    ]);
+  });
+
   it('passes the cancellation signal through to the search request', async () => {
     const controller = new AbortController();
     const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_input, options) => {

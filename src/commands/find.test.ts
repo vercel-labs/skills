@@ -369,12 +369,12 @@ describe('searchSkills', () => {
     ]);
   });
 
-  it('prints reusable add arguments for mixed repository and well-known results', async () => {
+  it('prints reusable add arguments and page links for repository and well-known results', async () => {
     const url = 'https://registry.example/catalog';
     stubSearch({
       test: [
         skill('demo', 4),
-        { id: 'test', source: url, name: 'test', installs: 2 },
+        { id: 'registry.example/test', source: url, name: 'test', installs: 2 },
         {
           id: 'vercel.com/deploy-to-vercel',
           source: 'vercel.com',
@@ -385,12 +385,16 @@ describe('searchSkills', () => {
       ],
     });
     vi.stubEnv('DISABLE_TELEMETRY', '1');
-    vi.stubEnv('SKILLS_API_URL', 'https://skills.sh');
+    vi.stubEnv('SKILLS_API_URL', 'https://search.example/prefix/');
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
 
     await runFind(['test']);
 
     const output = stripVTControlCharacters(log.mock.calls.flat().join('\n'));
+    expect(output).toContain('https://search.example/prefix/owner/repo/demo');
+    expect(output).toContain('https://search.example/prefix/site/registry.example/test');
+    expect(output).toContain('https://search.example/prefix/site/vercel.com/deploy-to-vercel');
+    expect(output).toContain('https://search.example/prefix/review');
     const args = Array.from(output.matchAll(/^(\S+) \d+ installs?$/gm), (match) => match[1]!);
     expect(args).toEqual([
       'owner/repo@demo',

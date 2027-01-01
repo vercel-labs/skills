@@ -1,5 +1,10 @@
 import { diagnostics } from '../diagnostics.ts';
-import { fetchSearchMatches, normalizeSearchOwner, searchRankedSkills } from '../sources/search.ts';
+import {
+  fetchSearchMatches,
+  getSearchSkillUrl,
+  normalizeSearchOwner,
+  searchRankedSkills,
+} from '../sources/search.ts';
 import type { SearchOptions, SearchResult } from './types.ts';
 
 function invalidOptionError(option: string, expected: string) {
@@ -38,7 +43,7 @@ export async function searchSkills(
             source: `${skill.source}@${skill.name}`,
             match: index < exactCount ? ('exact' as const) : ('partial' as const),
             ...(typeof skill.installs === 'number' && { installs: skill.installs }),
-            ...(skill.slug && { url: `https://skills.sh/${skill.slug}` }),
+            ...(skill.slug && { url: getSearchSkillUrl(skill.slug) }),
           })
         )
       ),

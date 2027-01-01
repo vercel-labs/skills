@@ -4,10 +4,10 @@ owner/repo@demo 4 installs
 └ https://skills.sh/owner/repo/demo
 
 https://registry.example/catalog#@test 2 installs
-└ https://skills.sh/test
+└ https://skills.sh/site/registry.example/test
 
 https://vercel.com#@deploy-to-vercel 1 install
-└ https://skills.sh/vercel.com/deploy-to-vercel
+└ https://skills.sh/site/vercel.com/deploy-to-vercel
 
 acme/team-skills@testing 1.2K installs
 └ https://skills.sh/acme/team-skills/testing

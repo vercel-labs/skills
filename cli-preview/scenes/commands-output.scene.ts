@@ -200,7 +200,12 @@ export const commandOutputScenes: readonly PreviewScene[] = [
           Response.json({
             skills: [
               { id: 'owner/repo/demo', source: 'owner/repo', name: 'demo', installs: 4 },
-              { id: 'test', source: 'https://registry.example/catalog', name: 'test', installs: 2 },
+              {
+                id: 'registry.example/test',
+                source: 'https://registry.example/catalog',
+                name: 'test',
+                installs: 2,
+              },
               {
                 id: 'vercel.com/deploy-to-vercel',
                 source: 'vercel.com',

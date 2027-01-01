@@ -1,5 +1,6 @@
 import { diagnostics } from '../diagnostics.ts';
 import { sanitizeMetadata } from '../skills/sanitize.ts';
+import { isBareDomain } from './parser.ts';
 
 const DEFAULT_SEARCH_API_BASE = 'https://skills.sh';
 const SEARCH_TIMEOUT_MS = 10_000;
@@ -10,6 +11,13 @@ export function getSearchApiBase(): string {
   let end = base.length;
   while (end > 0 && base.charCodeAt(end - 1) === 47) end--;
   return base.slice(0, end) || DEFAULT_SEARCH_API_BASE;
+}
+
+// The search index uses domain/skill for site pages and owner/repo/skill for GitHub.
+export function getSearchSkillUrl(slug: string, base = DEFAULT_SEARCH_API_BASE): string {
+  const [host, name, extra] = slug.split('/', 3);
+  const site = host && name && extra === undefined && isBareDomain(host);
+  return `${base}/${site ? 'site/' : ''}${slug}`;
 }
 
 // Backfill sparse multi-term queries by dropping one term at a time and appending partial matches.

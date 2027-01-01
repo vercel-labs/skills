@@ -419,7 +419,7 @@ function isWellKnownUrl(input: string): boolean {
   );
 }
 
-function isBareDomain(input: string): boolean {
+export function isBareDomain(input: string): boolean {
   return (
     !/\.git$/i.test(input) &&
     /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.(?:[a-z]{2,}|xn--[a-z0-9-]{2,})(?::\d+)?$/i.test(

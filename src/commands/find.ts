@@ -7,6 +7,7 @@ import { parseCliArgs } from './args.ts';
 import {
   fetchSearchMatches,
   getSearchApiBase,
+  getSearchSkillUrl,
   normalizeSearchOwner,
   searchRankedSkills,
   type SearchSkill,
@@ -315,7 +316,7 @@ export async function runFind(
       const installs = formatInstalls(skill.installs);
       const badge = installs ? ` ${CYAN}${installs}${RESET}` : '';
       console.log(
-        `${TEXT}${formatInstallArg(skill)}${RESET}${badge}\n${DIM}└ ${searchApiBase}/${skill.slug}${RESET}\n`
+        `${TEXT}${formatInstallArg(skill)}${RESET}${badge}\n${DIM}└ ${getSearchSkillUrl(skill.slug, searchApiBase)}${RESET}\n`
       );
     }
     return;
