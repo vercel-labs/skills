@@ -277,6 +277,17 @@ endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\node_
       expect(supportDir).toBeTruthy();
     });
 
+    it('suggests a command that works for a local source with multiple skills', () => {
+      writeSkill(join(testDir, 'alpha'), 'alpha', 'Alpha.');
+      writeSkill(join(testDir, 'beta'), 'beta', 'Beta.');
+
+      const result = runCli(['use', '.'], testDir);
+
+      expect(result.stderr).toContain('skills use . --skill alpha');
+      expect(result.stderr).not.toContain('.@alpha');
+      expect(runCli(['use', '.', '--skill', 'alpha'], testDir).stdout).toContain('Alpha.');
+    });
+
     it('omits the temp directory section for a skill with only SKILL.md', () => {
       writeSkill(join(testDir, 'single'), 'single-skill', 'Only instructions.');
 

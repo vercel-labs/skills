@@ -1319,9 +1319,7 @@ describe('git clone fallbacks', () => {
       source: 'owner/repo$(id)',
       names: ['evil;id', 'other'],
     });
-    expect(unsafeUse.fix).toBe(
-      'Examples:\n  skills use <source>@<skill>\n  skills use <source> --skill <skill>'
-    );
+    expect(unsafeUse.fix).toBe('Example:\n  skills use <source> --skill <skill>');
   });
 
   describe('env-var token auth', () => {
