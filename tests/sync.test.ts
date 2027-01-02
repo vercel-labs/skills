@@ -475,6 +475,50 @@ describe('sync command', () => {
       writePackageJson(dir, { name, version: '1.0.0', skills });
     }
 
+    it('installs devSkills from the project only, alongside shared skills', () => {
+      writePackageJson(testDir, {
+        skills: ['npm:shared'],
+        devSkills: ['npm:local'],
+        dependencies: { pack: '*' },
+      });
+      writePackageJson(join(testDir, 'node_modules', 'pack'), {
+        name: 'pack',
+        skills: ['npm:published'],
+        devSkills: ['npm:private-tool'],
+      });
+
+      for (const name of ['shared', 'local', 'published', 'private-tool']) {
+        writeSkill(join(createPackage(name), 'skills', name), name);
+      }
+
+      expect(sync().exitCode).toBe(0);
+      expect(Object.keys(readLock().skills).sort()).toEqual(['local', 'published', 'shared']);
+      expect(installed('local')).toBe(true);
+      expect(installed('private-tool')).toBe(false);
+
+      const before = readLock();
+      rmSync(join(testDir, 'node_modules', 'local'), { recursive: true });
+      const result = sync('--frozen-lockfile');
+      expect(readLock()).toEqual(before);
+      expect(result.exitCode).toBe(0);
+      expect(result.stdout).toContain('cannot resolve "npm:local"');
+      expect(installed('shared')).toBe(true);
+    });
+
+    it('rejects invalid devSkills before removing previously synced skills', () => {
+      writePackageJson(testDir, { devSkills: ['npm:local'] });
+      writeSkill(join(createPackage('local'), 'skills', 'local'), 'local');
+      expect(sync().exitCode).toBe(0);
+      expect(installed('local')).toBe(true);
+
+      writePackageJson(testDir, { devSkills: 'npm:local' });
+      const result = sync();
+      expect(result.exitCode).toBe(1);
+      expect(result.stdout).toContain('devSkills');
+      expect(installed('local')).toBe(true);
+      expect(readLock().skills.local).toBeDefined();
+    });
+
     it('follows npm: chains and stops at cycles', () => {
       declareProject(['pack-a'], undefined);
       createPack(join(testDir, 'node_modules', 'pack-a'), 'pack-a', ['npm:pack-b']);
@@ -538,7 +582,7 @@ describe('sync command', () => {
     const readLock = () => JSON.parse(readFileSync(join(testDir, 'skills-lock.json'), 'utf-8'));
 
     /** A local git repository with one skills/<name> folder per name; returns its file:// URL. */
-    function createSkillsRepo(dirName: string, names: string[]): string {
+    function createSkillsRepo(dirName: string, names: string[], tag?: string): string {
       const repo = join(testDir, '..', `${testDir.split(/[\\/]/).pop()}-${dirName}`);
       for (const name of names) writeSkill(join(repo, 'skills', name), name);
       const git = (...args: string[]) =>
@@ -549,6 +593,8 @@ describe('sync command', () => {
       git('init', '-q');
       git('add', '.');
       git('commit', '-q', '-m', 'skills');
+
+      if (tag) git('tag', tag);
       return pathToFileURL(repo).href;
     }
 
@@ -577,6 +623,149 @@ describe('sync command', () => {
           recursive: true,
           force: true,
         });
+      }
+    });
+
+    it('rejects conflicting refs across fields and workspaces before cleanup', () => {
+      const source = createSkillsRepo('repo', ['remote-a', 'remote-b'], 'v1');
+      const pinned = { source, skills: ['remote-a'], ref: 'v1' };
+      const latest = { source, skills: ['Remote A'] };
+      const writeRoot = (fields: object) =>
+        writeFileSync(join(testDir, 'package.json'), JSON.stringify(fields));
+
+      writeRoot({ skills: [pinned], devSkills: [{ source, skills: ['remote-b'] }] });
+      expect(sync().exitCode).toBe(0);
+      const before = readLock();
+      expect(Object.keys(before.skills).sort()).toEqual(['remote-a', 'remote-b']);
+
+      const expectConflict = (...flags: string[]) => {
+        const result = sync(...flags);
+        expect(result.exitCode).toBe(1);
+        expect(result.stdout).toContain('different refs');
+        expect(readLock()).toEqual(before);
+        expect(existsSync(join(canonical('remote-b'), 'SKILL.md'))).toBe(true);
+      };
+
+      writeRoot({ skills: [pinned, latest] });
+      expectConflict();
+      writeRoot({ skills: [pinned], devSkills: [latest] });
+      expectConflict();
+
+      writeSkill(join(createPackage('local'), 'skills', 'remote-a'), 'remote-a');
+      writeRoot({ skills: [pinned], devSkills: ['npm:local', latest] });
+      expectConflict();
+
+      const app = join(testDir, 'packages', 'app');
+      mkdirSync(app, { recursive: true });
+      writeFileSync(join(app, 'package.json'), JSON.stringify({ name: 'app', skills: [pinned] }));
+      writeRoot({ workspaces: ['packages/*'], devSkills: [latest] });
+      expectConflict('--recursive');
+      expect(sync('--recursive', '--exclude', 'app').exitCode).toBe(0);
+      expect(Object.keys(readLock().skills)).toEqual(['remote-a']);
+
+      writeFileSync(
+        join(app, 'package.json'),
+        JSON.stringify({ name: 'app', skills: [{ source, ref: 'v1' }] })
+      );
+      writeRoot({ workspaces: ['packages/*'], devSkills: [{ source }] });
+      const separate = () => sync('--recursive', '--include', '.#remote-a', 'app#remote-b');
+      expect(separate().exitCode).toBe(0);
+      const filtered = readLock();
+      const file = join(canonical('remote-b'), 'SKILL.md');
+      const edited = skillMd('remote-b') + 'local edit';
+      writeFileSync(file, edited);
+      expect(separate().exitCode).toBe(0);
+      expect(readFileSync(file, 'utf8')).toBe(edited);
+      expect(readLock()).toEqual(filtered);
+      for (const mode of ['--no-frozen-lockfile', '--frozen-lockfile']) {
+        const unfiltered = sync('--recursive', mode);
+        expect(unfiltered.exitCode).toBe(1);
+        expect(unfiltered.stdout).toContain('different refs');
+        expect(readLock()).toEqual(filtered);
+      }
+      expect(Object.keys(readLock().skills).sort()).toEqual(['remote-a', 'remote-b']);
+    });
+
+    it('preserves local edits when devSkills adds a skill from the same ref', () => {
+      const source = createSkillsRepo('repo', ['alpha', 'beta']);
+      const skills = [{ source, skills: ['alpha'] }];
+      declareProject([], skills);
+      expect(sync().exitCode).toBe(0);
+      const file = join(canonical('alpha'), 'SKILL.md');
+      const edited = skillMd('alpha') + 'local edit';
+      writeFileSync(file, edited);
+
+      const devSkills = [{ source, skills: ['alpha', 'beta'] }];
+      writeFileSync(join(testDir, 'package.json'), JSON.stringify({ skills, devSkills }));
+      expect(sync().exitCode).toBe(0);
+      expect(readFileSync(file, 'utf8')).toBe(edited);
+      expect(existsSync(join(canonical('beta'), 'SKILL.md'))).toBe(true);
+    });
+
+    it('keeps cached skills scoped to their Git subpath when changing refs', () => {
+      const repo = createSkillsRepo('repo', ['alpha', 'beta'], 'v1');
+      execFileSync('git', ['tag', 'v2'], { cwd: new URL(repo) });
+      const url = 'https://gitlab.com/test-owner/test-pack';
+      const env = {
+        GIT_CONFIG_COUNT: '1',
+        GIT_CONFIG_KEY_0: 'url.' + repo + '.insteadOf',
+        GIT_CONFIG_VALUE_0: url + '.git',
+        GIT_ALLOW_PROTOCOL: 'file',
+      };
+      const install = (ref: string) => {
+        declareProject(
+          [],
+          [url + '/-/tree/v1/skills/alpha', url + '/-/tree/' + ref + '/skills/beta']
+        );
+        return runCli(['sync', '-y', '-a', 'universal'], testDir, env);
+      };
+      expect(install('v1').exitCode).toBe(0);
+      const moved = install('v2');
+      expect(moved.exitCode, moved.stdout).toBe(0);
+      expect(readLock().skills.alpha.ref).toBe('v1');
+      expect(readLock().skills.beta.ref).toBe('v2');
+    });
+
+    it('restores each locked commit when checking a whole pack against another ref', () => {
+      const source = createSkillsRepo('repo', ['alpha', 'beta', 'gamma'], 'v1');
+      const gamma = { source, ref: 'v1', skills: ['gamma'] };
+      const alpha = { source, skills: ['alpha'] };
+      declareProject([], [alpha, gamma]);
+      expect(sync().exitCode).toBe(0);
+      const original = readFileSync(join(canonical('alpha'), 'SKILL.md'), 'utf8');
+
+      const repo = new URL(source);
+      for (const name of ['alpha', 'beta']) {
+        writeFileSync(new URL(`${source}/skills/${name}/SKILL.md`), skillMd(name) + 'changed');
+      }
+      rmSync(new URL(`${source}/skills/gamma`), { recursive: true });
+      execFileSync(
+        'git',
+        ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qam', 'update'],
+        { cwd: repo }
+      );
+      declareProject([], [alpha, { source, skills: ['beta'] }, gamma]);
+      expect(sync().exitCode).toBe(0);
+      const lock = readLock();
+      rmSync(join(testDir, '.agents'), { recursive: true });
+
+      declarePack([gamma]);
+      declareProject(['my-pack'], [source]);
+      expect(sync('--frozen-lockfile').exitCode).toBe(0);
+      expect(readFileSync(join(canonical('alpha'), 'SKILL.md'), 'utf8')).toBe(original);
+      expect(readFileSync(join(canonical('beta'), 'SKILL.md'), 'utf8')).toContain('changed');
+      expect(existsSync(join(canonical('gamma'), 'SKILL.md'))).toBe(true);
+      expect(readLock()).toEqual(lock);
+
+      const edited = original + 'local edit';
+      writeFileSync(join(canonical('alpha'), 'SKILL.md'), edited);
+      for (const flag of ['--frozen-lockfile', '--no-frozen-lockfile']) {
+        rmSync(canonical('beta'), { recursive: true });
+        const result = sync(flag);
+        expect(result.exitCode, result.stdout).toBe(0);
+        expect(readFileSync(join(canonical('alpha'), 'SKILL.md'), 'utf8')).toBe(edited);
+        expect(existsSync(join(canonical('beta'), 'SKILL.md'))).toBe(true);
+        expect(readLock()).toEqual(lock);
       }
     });
 

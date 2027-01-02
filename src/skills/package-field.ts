@@ -36,16 +36,20 @@ function isSkillsFieldEntry(value: unknown): value is SkillsFieldEntry {
   return hasValidSkills && hasValidRef;
 }
 
-export function parseSkillsField(entries: unknown[], declarer: string): ParsedSkillsField {
+export function parseSkillsField(
+  entries: unknown[],
+  declarer: string,
+  field: 'skills' | 'devSkills' = 'skills'
+): ParsedSkillsField {
   const result: ParsedSkillsField = { npm: [], remote: [], errors: [] };
 
   for (const rawEntry of entries) {
     if (!isSkillsFieldEntry(rawEntry)) {
+      const entry = JSON.stringify(rawEntry);
       result.errors.push(
-        diagnostics.SKILLS_PACKAGE_SKILLS_INVALID_ENTRY({
-          declarer,
-          entry: JSON.stringify(rawEntry),
-        })
+        field === 'devSkills'
+          ? diagnostics.SKILLS_PACKAGE_DEV_SKILLS_INVALID_ENTRY({ entry })
+          : diagnostics.SKILLS_PACKAGE_SKILLS_INVALID_ENTRY({ declarer, entry })
       );
       continue;
     }
