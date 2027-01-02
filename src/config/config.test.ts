@@ -1,7 +1,15 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'fs';
 import type { Diagnostic } from 'nostics';
 import { tmpdir } from 'os';
-import { join } from 'path';
+import { join, posix, win32 } from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { diagnostics } from '../diagnostics.ts';
 import {
@@ -9,12 +17,15 @@ import {
   getEffectiveConfigValue,
   getGlobalConfigPath,
   getLocalConfigPath,
+  initConfigFile,
   isAuditExcluded,
   loadConfigLayers,
+  readConfigFile,
   setConfigValue,
   unsetConfigValue,
 } from './index.ts';
 import { applyRuntimeConfig, loadCliConfig } from './cli.ts';
+import { isPathInsideDir } from './loader.ts';
 import { loadConfig } from '../api/load-config.ts';
 import { setCommitPolicy } from '../security/commit-policy.ts';
 import { getSubmodulesPolicy, setSubmodulesPolicy } from '../sources/git.ts';
@@ -675,6 +686,104 @@ describe('config system', () => {
       expect(loaded.config.lockfile).toBe(false);
       expect(loaded.config.fullDepth).toBe(true);
       expect(loaded.config.duplicates).toBe('error');
+    });
+  });
+
+  describe('local symlink containment', () => {
+    it('evaluates containment across POSIX paths, ..-prefixed names, and Windows drives', () => {
+      expect(isPathInsideDir('/project', '/project', posix)).toBe(true);
+      expect(isPathInsideDir('/project/..config/skills.config.yaml', '/project', posix)).toBe(true);
+      expect(isPathInsideDir('/project/../outside/skills.config.yaml', '/project', posix)).toBe(
+        false
+      );
+      expect(isPathInsideDir('/project-other/skills.config.yaml', '/project', posix)).toBe(false);
+
+      expect(isPathInsideDir('C:\\project', 'C:\\project', win32)).toBe(true);
+      expect(
+        isPathInsideDir('C:\\project\\..config\\skills.config.yaml', 'C:\\project', win32)
+      ).toBe(true);
+      expect(
+        isPathInsideDir('C:\\project\\..\\outside\\skills.config.yaml', 'C:\\project', win32)
+      ).toBe(false);
+      expect(isPathInsideDir('D:\\outside\\skills.config.yaml', 'C:\\project', win32)).toBe(false);
+      expect(isPathInsideDir('\\\\server\\share\\skills.config.yaml', 'C:\\project', win32)).toBe(
+        false
+      );
+    });
+
+    it('allows in-project ..-prefixed directories and rejects escaping or dangling local symlinks', async () => {
+      const dirLinkType = process.platform === 'win32' ? 'junction' : 'dir';
+      const dotDotDir = join(cwd, '..config');
+      const dotDotConfig = join(dotDotDir, 'skills.config.yaml');
+      mkdirSync(dotDotDir, { recursive: true });
+      writeFileSync(dotDotConfig, 'mode: copy\n');
+
+      const parsedDirect = await readConfigFile(dotDotConfig, 'local', cwd);
+      expect(parsedDirect.config.mode).toBe('copy');
+
+      const inProjectDirLink = join(cwd, 'linked-config');
+      symlinkSync(dotDotDir, inProjectDirLink, dirLinkType);
+      const parsedViaLink = await readConfigFile(
+        join(inProjectDirLink, 'skills.config.yaml'),
+        'local',
+        cwd
+      );
+      expect(parsedViaLink.config.mode).toBe('copy');
+
+      const outsideDir = join(root, 'outside');
+      mkdirSync(outsideDir, { recursive: true });
+      writeFileSync(join(outsideDir, 'skills.config.yaml'), 'mode: symlink\n');
+
+      const escapedDirLink = join(cwd, 'escaped');
+      symlinkSync(outsideDir, escapedDirLink, dirLinkType);
+      await expect(
+        readConfigFile(join(escapedDirLink, 'skills.config.yaml'), 'local', cwd)
+      ).rejects.toSatisfy((error: unknown) => diagnostics.SKILLS_CONFIG_PARSE_ERROR.is(error));
+
+      const danglingLocalPath = getLocalConfigPath(cwd);
+      symlinkSync(join(outsideDir, 'missing-target'), danglingLocalPath, dirLinkType);
+      await expect(
+        setConfigValue(danglingLocalPath, 'mode', ['copy'], { scope: 'local' })
+      ).rejects.toSatisfy((error: unknown) => diagnostics.SKILLS_CONFIG_PARSE_ERROR.is(error));
+      await expect(initConfigFile(danglingLocalPath, { scope: 'local' })).rejects.toSatisfy(
+        (error: unknown) => diagnostics.SKILLS_CONFIG_PARSE_ERROR.is(error)
+      );
+      rmSync(danglingLocalPath, { force: true });
+
+      const probePath = join(cwd, 'probe-file-symlink.yaml');
+      let canCreateFileSymlink = true;
+      try {
+        symlinkSync(dotDotConfig, probePath);
+        rmSync(probePath, { force: true });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'EPERM') {
+          canCreateFileSymlink = false;
+        } else {
+          throw error;
+        }
+      }
+
+      if (canCreateFileSymlink) {
+        const localPath = getLocalConfigPath(cwd);
+        symlinkSync(dotDotConfig, localPath);
+        const loaded = await loadConfigLayers({ cwd, processEnv: env, onWarning: () => {} });
+        expect(loaded.config.mode).toBe('copy');
+        await setConfigValue(localPath, 'mode', ['symlink'], { scope: 'local' });
+        expect(readFileSync(dotDotConfig, 'utf-8')).toContain('mode: symlink');
+        rmSync(localPath, { force: true });
+
+        symlinkSync(join(outsideDir, 'skills.config.yaml'), localPath);
+        await expect(loadConfigLayers({ cwd, processEnv: env })).rejects.toSatisfy(
+          (error: unknown) => diagnostics.SKILLS_CONFIG_PARSE_ERROR.is(error)
+        );
+        await expect(
+          setConfigValue(localPath, 'mode', ['copy'], { scope: 'local' })
+        ).rejects.toSatisfy((error: unknown) => diagnostics.SKILLS_CONFIG_PARSE_ERROR.is(error));
+        await expect(initConfigFile(localPath, { scope: 'local', force: true })).rejects.toSatisfy(
+          (error: unknown) => diagnostics.SKILLS_CONFIG_PARSE_ERROR.is(error)
+        );
+        rmSync(localPath, { force: true });
+      }
     });
   });
 });

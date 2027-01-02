@@ -1,6 +1,6 @@
 import { readFile, realpath, stat } from 'fs/promises';
 import { existsSync } from 'fs';
-import { relative, resolve, sep } from 'path';
+import path, { resolve } from 'path';
 import type { Diagnostic } from 'nostics';
 import type {
   AgentsConfig,
@@ -27,9 +27,16 @@ import {
 const MAX_CONFIG_BYTES = 256 * 1024;
 const MAX_YAML_ALIASES = 50;
 
-function isPathInsideDir(targetPath: string, baseDir: string): boolean {
-  const rel = relative(baseDir, targetPath);
-  return rel === '' || (!rel.startsWith('..') && !rel.includes(`${sep}..${sep}`) && rel !== '..');
+export function isPathInsideDir(
+  targetPath: string,
+  baseDir: string,
+  pathImpl: Pick<typeof path, 'relative' | 'isAbsolute' | 'sep'> = path
+): boolean {
+  const rel = pathImpl.relative(baseDir, targetPath);
+  return (
+    rel === '' ||
+    (!pathImpl.isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${pathImpl.sep}`))
+  );
 }
 
 function isTruthyEnv(value: string | undefined): boolean {
