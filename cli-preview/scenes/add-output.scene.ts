@@ -11,7 +11,7 @@ import type { InstallTarget } from '../../src/commands/add/targets.ts';
 import { diagnostics, formatError } from '../../src/diagnostics.ts';
 import { buildSecurityLines, type AuditResponse } from '../../src/security/audit.ts';
 import { pc } from '../../src/ui/color.ts';
-import { agentDetectedNote, p, securityNote } from '../../src/ui/prompts.ts';
+import { agentDetectedNote, diagnosticDetail, p, securityNote } from '../../src/ui/prompts.ts';
 import { captureConsole, normalizeOutput, withIsolatedWorkspace } from '../harness.ts';
 import type { PreviewScene } from '../types.ts';
 
@@ -422,6 +422,92 @@ export const addOutputScenes: readonly PreviewScene[] = [
         );
 
         securityNote(lines.join('\n'), 'Security Risk Assessments');
+      }),
+  },
+  {
+    id: 'add/minimum-commit-age',
+    group: 'add',
+    title: 'Minimum Commit Age',
+    description: 'An opt-in minimum age blocks a recent Git revision.',
+    columns: 100,
+    render: () =>
+      captureConsole(() => {
+        p.log.error(
+          formatError(
+            diagnostics.SKILLS_COMMIT_AGE_BLOCKED({
+              commit: 'abc123456789',
+              minutes: 1440,
+              eligible: '2026-12-23T12:00:00.000Z',
+            })
+          )
+        );
+      }),
+  },
+  {
+    id: 'add/commit-verification',
+    group: 'add',
+    title: 'Unverified Commit',
+    description: 'The default minimum age policy requires GitHub verification.',
+    columns: 100,
+    render: () =>
+      captureConsole(() => {
+        p.log.error(
+          formatError(
+            diagnostics.SKILLS_COMMIT_UNVERIFIED({
+              commit: 'abc123456789',
+              implicitVerification: true,
+            })
+          )
+        );
+      }),
+  },
+  {
+    id: 'add/duplicate-names-rejected',
+    group: 'add',
+    title: 'Duplicate Skill Names Rejected',
+    description: 'Config `duplicates: error` stops an install when several folders share a name.',
+    columns: 100,
+    render: () =>
+      captureConsole(() => {
+        p.log.error(
+          formatError(
+            diagnostics.SKILLS_DUPLICATE_SKILL_NAME({ skills: ['twin: skills/a, skills/b'] })
+          )
+        );
+      }),
+  },
+  {
+    id: 'add/symlinks-rejected',
+    group: 'add',
+    title: 'Skill Symlinks Rejected',
+    description: 'Config `symlinks: reject` stops an install when a skill contains a symlink.',
+    columns: 100,
+    render: () =>
+      captureConsole(() => {
+        p.log.error(
+          formatError(diagnostics.SKILLS_SKILL_CONTAINS_SYMLINKS({ links: ['notes: alias.md'] }))
+        );
+      }),
+  },
+  {
+    id: 'add/git-not-found',
+    group: 'add',
+    title: 'Git Not Found',
+    description: 'Clone failure when Git is missing from PATH.',
+    columns: 100,
+    render: () =>
+      captureConsole(() => {
+        const error = diagnostics.SKILLS_GIT_CLONE_FAILED({
+          url: 'https://example.org/demo.git',
+          detail: 'Error: spawn git ENOENT',
+        });
+        p.log.error(pc.red('Failed to clone repository'));
+        diagnosticDetail(
+          formatError(error)
+            .split('\n')
+            .map((line) => pc.dim(line))
+            .join('\n')
+        );
       }),
   },
   {

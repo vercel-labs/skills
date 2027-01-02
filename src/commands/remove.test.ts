@@ -215,6 +215,26 @@ This is a test skill.
       expect(existsSync(join(skillsDir, 'skill-three'))).toBe(true);
     });
 
+    it('reports names that are not installed, removes the others, and exits 1', () => {
+      const partial = runCli(['remove', 'skill-one', 'skil-two', '-y'], testDir);
+
+      expect(partial.exitCode).toBe(1);
+      expect(partial.stdout).toContain('No matching skills found for: skil-two');
+      expect(partial.stdout).toContain('Removed 1 skill');
+      expect(existsSync(join(skillsDir, 'skill-one'))).toBe(false);
+      expect(existsSync(join(skillsDir, 'skill-two'))).toBe(true);
+
+      const none = runCli(['remove', 'skil-two', '-y'], testDir);
+      expect(none.exitCode).toBe(1);
+      expect(none.stdout).toContain('No matching skills found for: skil-two');
+
+      const emptyProject = join(testDir, 'empty');
+      mkdirSync(emptyProject);
+      const empty = runCli(['remove', 'skil-two', '-y'], emptyProject);
+      expect(empty.exitCode).toBe(1);
+      expect(empty.stdout).toContain('No matching skills found for: skil-two');
+    });
+
     it('fails in JSON for missing -y, missing skill names, or --quiet with --json', () => {
       for (const [args, expected] of [
         [

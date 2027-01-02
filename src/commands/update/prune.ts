@@ -1,6 +1,6 @@
 import { lstatSync, readFileSync, readdirSync, type Stats } from 'fs';
 import { lstat, realpath } from 'fs/promises';
-import { dirname, isAbsolute, join, sep } from 'path';
+import { basename, dirname, isAbsolute, join, sep } from 'path';
 import {
   getAgentIds,
   getAgentSkillsDirMap,
@@ -16,6 +16,7 @@ import {
 } from '../../sources/git.ts';
 import { getCanonicalPath, getInstallPath } from '../../agents/installer.ts';
 import {
+  computeSkillFileHash,
   computeSkillFolderHash,
   readLocalLock,
   type LocalSkillLockEntry,
@@ -33,6 +34,7 @@ const PRUNE_LOCK_FIELDS = [
   'skillPath',
   'skillName',
   'computedHash',
+  'computedHashScope',
   'commit',
 ] as const;
 
@@ -57,12 +59,31 @@ function tryRealpath(targetPath: string): Promise<string | null> {
 }
 
 /** Compare raw bytes and file modes (lock hashes normalize line endings and omit some files). */
-function matchesInstalledCopy(referenceDir: string, installedDir: string): boolean {
+function matchesInstalledCopy(
+  referenceDir: string,
+  installedDir: string,
+  skillFileName?: string
+): boolean {
   if (fileMode(lstatSync(referenceDir)) !== fileMode(lstatSync(installedDir))) return false;
+  const installedEntries = readdirSync(installedDir, { withFileTypes: true });
+  if (skillFileName) {
+    if (installedEntries.length !== 1 || installedEntries[0]!.name !== skillFileName) {
+      return false;
+    }
+    const sourcePath = join(referenceDir, skillFileName);
+    const installedPath = join(installedDir, skillFileName);
+    const sourceStats = lstatSync(sourcePath);
+    const installedStats = lstatSync(installedPath);
+    return (
+      sourceStats.isFile() &&
+      installedStats.isFile() &&
+      fileMode(sourceStats) === fileMode(installedStats) &&
+      readFileSync(sourcePath).equals(readFileSync(installedPath))
+    );
+  }
   const sourceEntries = readdirSync(referenceDir, { withFileTypes: true }).filter(
     (entry) => !isExcluded(entry.name, entry.isDirectory())
   );
-  const installedEntries = readdirSync(installedDir, { withFileTypes: true });
   if (sourceEntries.length !== installedEntries.length) return false;
   const installedNames = new Set(installedEntries.map((entry) => entry.name));
 
@@ -147,11 +168,19 @@ export async function pruneSkipReason(
     if (headCommit !== entry.commit.toLowerCase()) {
       return 'the original installed commit cannot be verified';
     }
+    const realOriginalCheckout = await realpath(originalCheckout);
     const referenceDir = join(originalCheckout, dirname(entry.skillPath));
+    const skillFileName =
+      entry.computedHashScope === 'skill-file' ? basename(entry.skillPath) : undefined;
+    const referenceFile = skillFileName ? join(referenceDir, skillFileName) : undefined;
     const isReferenceValid =
-      isWithin(await realpath(originalCheckout), await realpath(referenceDir)) &&
+      isWithin(realOriginalCheckout, await realpath(referenceDir)) &&
       (await lstat(referenceDir)).isDirectory() &&
-      (await computeSkillFolderHash(referenceDir)) === entry.computedHash;
+      (referenceFile
+        ? (await lstat(referenceFile)).isFile() &&
+          isWithin(realOriginalCheckout, await realpath(referenceFile)) &&
+          (await computeSkillFileHash(referenceDir, skillFileName)) === entry.computedHash
+        : (await computeSkillFolderHash(referenceDir)) === entry.computedHash);
     if (!isReferenceValid) return 'the original installed contents cannot be verified';
 
     const cwd = await realpath(process.cwd());
@@ -217,7 +246,7 @@ export async function pruneSkipReason(
         continue;
       }
       if (!inspected.stats.isDirectory()) return 'an install path is not a directory';
-      if (!matchesInstalledCopy(referenceDir, installPath)) {
+      if (!matchesInstalledCopy(referenceDir, installPath, skillFileName)) {
         return 'it has local changes or cannot be verified';
       }
     }

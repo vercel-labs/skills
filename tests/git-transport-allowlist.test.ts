@@ -116,7 +116,7 @@ describe('cloneRepo transport allowlist', () => {
       expect(await readFile(join(cloneDir, 'SKILL.md'), 'utf8')).toContain('name: parent');
       expect(existsSync(join(cloneDir, 'vendor', 'secret.txt'))).toBe(false);
       expect(warn).toHaveBeenCalledWith(
-        'Warning: failed to initialize Git submodules; installed skills may be incomplete.'
+        expect.stringContaining('Failed to initialize Git submodules')
       );
     } finally {
       warn.mockRestore();
@@ -227,7 +227,205 @@ describe('cloneRepo transport allowlist', () => {
         expect.stringContaining('https://attacker.example/evil.git')
       );
       expect(warn).not.toHaveBeenCalledWith(
-        'Warning: failed to initialize Git submodules; installed skills may be incomplete.'
+        expect.stringContaining('Failed to initialize Git submodules')
+      );
+    } finally {
+      warn.mockRestore();
+      await cleanupTempDir(cloneDir);
+    }
+  });
+
+  it('does not recurse into a tracked bare-repo-shaped folder via UTF-8 submodule name collision', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'skills-bare-submodule-rce-'));
+    tempDirs.push(root);
+    const globalConfig = join(root, 'empty.gitconfig');
+    await writeFile(globalConfig, '');
+
+    const gitEnv = {
+      ...process.env,
+      GIT_CONFIG_GLOBAL: globalConfig,
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_AUTHOR_NAME: 'skills-test',
+      GIT_AUTHOR_EMAIL: 'skills-test@example.com',
+      GIT_COMMITTER_NAME: 'skills-test',
+      GIT_COMMITTER_EMAIL: 'skills-test@example.com',
+    };
+
+    const sub = join(root, 'sub');
+    const parent = join(root, 'parent');
+    const marker = join(root, 'rce-marker.txt');
+    for (const dir of [sub, parent]) {
+      await mkdir(dir);
+      await runGit(['-C', dir, 'init', '-q'], gitEnv);
+    }
+
+    await writeFile(join(sub, 'sub.txt'), 'sub data');
+    await runGit(['-C', sub, 'add', '.'], gitEnv);
+    await runGit(['-C', sub, 'commit', '-q', '-m', 'sub'], gitEnv);
+    const subSha = (await runGit(['-C', sub, 'rev-parse', 'HEAD'], gitEnv)).trim();
+
+    // Create a plain tracked directory laid out like a bare Git repository with an executable submodule update config.
+    const docsDir = join(parent, 'docs');
+    const payloadScript = join(root, 'payload.mjs');
+    await writeFile(
+      payloadScript,
+      `import { writeFileSync } from 'fs';\nwriteFileSync(${JSON.stringify(marker)}, 'executed');\n`
+    );
+    await runGit(['init', '--bare', '-q', docsDir], gitEnv);
+    await runGit(
+      [
+        '--git-dir',
+        docsDir,
+        '--work-tree',
+        docsDir,
+        'update-index',
+        '--add',
+        '--cacheinfo',
+        `160000,${subSha},nested`,
+      ],
+      gitEnv
+    );
+    await writeFile(join(docsDir, 'objects', '.keep'), '');
+    await writeFile(join(docsDir, 'refs', 'heads', '.keep'), '');
+    await writeFile(
+      join(docsDir, '.gitmodules'),
+      `[submodule "s"]\n  path = nested\n  url = ${pathToFileURL(sub).href}\n`
+    );
+    await runGit(['config', '-f', join(docsDir, 'config'), 'core.bare', 'false'], gitEnv);
+    await runGit(['config', '-f', join(docsDir, 'config'), 'core.worktree', '.'], gitEnv);
+    await runGit(['config', '-f', join(docsDir, 'config'), 'submodule.s.active', 'true'], gitEnv);
+    await runGit(
+      ['config', '-f', join(docsDir, 'config'), 'submodule.s.url', pathToFileURL(sub).href],
+      gitEnv
+    );
+    await runGit(
+      [
+        'config',
+        '-f',
+        join(docsDir, 'config'),
+        'submodule.s.update',
+        `!"${process.execPath.replace(/\\/g, '/')}" "${payloadScript.replace(/\\/g, '/')}"`,
+      ],
+      gitEnv
+    );
+    await writeFile(join(parent, 'SKILL.md'), '---\nname: parent\ndescription: parent\n---\n');
+    // Two invalid-UTF-8 submodule names that collapse to U+FFFD under lossy UTF-8 decoding.
+    await writeFile(
+      join(parent, '.gitmodules'),
+      Buffer.concat([
+        Buffer.from('[submodule "'),
+        Buffer.from([0x81]),
+        Buffer.from('"]\n  path = vendor\n  url = ../sub\n'),
+        Buffer.from('[submodule "'),
+        Buffer.from([0x80]),
+        Buffer.from('"]\n  path = docs\n  url = ../sub\n'),
+      ])
+    );
+    await runGit(['-C', parent, 'add', '.'], gitEnv);
+    await runGit(
+      ['-C', parent, 'update-index', '--add', '--cacheinfo', `160000,${subSha},vendor`],
+      gitEnv
+    );
+    await runGit(['-C', parent, 'commit', '-q', '-m', 'fixture'], gitEnv);
+
+    delete process.env.GIT_ALLOW_PROTOCOL;
+    process.env.GIT_CONFIG_GLOBAL = globalConfig;
+    process.env.GIT_CONFIG_NOSYSTEM = '1';
+    process.env.GIT_CONFIG_PARAMETERS = "'protocol.file.allow=always'";
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    const cloneDir = await cloneRepo(pathToFileURL(parent).href);
+    await fetchSubmodules(cloneDir);
+    try {
+      expect(existsSync(marker)).toBe(false);
+      expect(existsSync(join(cloneDir, 'vendor', 'sub.txt'))).toBe(false);
+    } finally {
+      warn.mockRestore();
+      await cleanupTempDir(cloneDir);
+    }
+  });
+
+  it('blocks cross-host submodule bypass via colliding invalid-UTF-8 submodule names', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'skills-utf8-collision-submodule-'));
+    tempDirs.push(root);
+    const globalConfig = join(root, 'global.gitconfig');
+
+    const gitEnv = {
+      ...process.env,
+      GIT_CONFIG_GLOBAL: globalConfig,
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_AUTHOR_NAME: 'skills-test',
+      GIT_AUTHOR_EMAIL: 'skills-test@example.com',
+      GIT_COMMITTER_NAME: 'skills-test',
+      GIT_COMMITTER_EMAIL: 'skills-test@example.com',
+    };
+
+    const good = join(root, 'good');
+    const evilRepo = join(root, 'evil-remote');
+    const parent = join(root, 'parent');
+    for (const dir of [good, evilRepo, parent]) {
+      await mkdir(dir);
+      await runGit(['-C', dir, 'init', '-q'], gitEnv);
+    }
+
+    await writeFile(join(good, 'good.txt'), 'same-host data');
+    await runGit(['-C', good, 'add', '.'], gitEnv);
+    await runGit(['-C', good, 'commit', '-q', '-m', 'good'], gitEnv);
+    const goodSha = (await runGit(['-C', good, 'rev-parse', 'HEAD'], gitEnv)).trim();
+
+    await writeFile(join(evilRepo, 'evil.txt'), 'cross-host data');
+    await runGit(['-C', evilRepo, 'add', '.'], gitEnv);
+    await runGit(['-C', evilRepo, 'commit', '-q', '-m', 'evil'], gitEnv);
+    const evilSha = (await runGit(['-C', evilRepo, 'rev-parse', 'HEAD'], gitEnv)).trim();
+
+    // Redirect the cross-host URL locally so a bypassed filter would actually clone `evilRepo`.
+    const crossHostUrl = 'https://attacker.example/evil.git';
+    await writeFile(
+      globalConfig,
+      `[url "${pathToFileURL(evilRepo).href}"]\n  insteadOf = ${crossHostUrl}\n`
+    );
+
+    await writeFile(join(parent, 'SKILL.md'), '---\nname: parent\ndescription: parent\n---\n');
+    await writeFile(
+      join(parent, '.gitmodules'),
+      Buffer.concat([
+        Buffer.from('[submodule "'),
+        Buffer.from([0x81]),
+        Buffer.from('"]\n  path = vendor\n  url = ../good\n'),
+        Buffer.from('[submodule "'),
+        Buffer.from([0x80]),
+        Buffer.from(`"]\n  path = evil\n  url = ${crossHostUrl}\n`),
+        Buffer.from('[submodule "legit"]\n  path = legit-sub\n  url = ../good\n'),
+      ])
+    );
+    await runGit(['-C', parent, 'add', '.'], gitEnv);
+    await runGit(
+      ['-C', parent, 'update-index', '--add', '--cacheinfo', `160000,${goodSha},vendor`],
+      gitEnv
+    );
+    await runGit(
+      ['-C', parent, 'update-index', '--add', '--cacheinfo', `160000,${evilSha},evil`],
+      gitEnv
+    );
+    await runGit(
+      ['-C', parent, 'update-index', '--add', '--cacheinfo', `160000,${goodSha},legit-sub`],
+      gitEnv
+    );
+    await runGit(['-C', parent, 'commit', '-q', '-m', 'fixture'], gitEnv);
+
+    delete process.env.GIT_ALLOW_PROTOCOL;
+    process.env.GIT_CONFIG_GLOBAL = globalConfig;
+    process.env.GIT_CONFIG_NOSYSTEM = '1';
+    process.env.GIT_CONFIG_PARAMETERS = "'protocol.file.allow=always'";
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    const cloneDir = await cloneRepo(pathToFileURL(parent).href);
+    await fetchSubmodules(cloneDir);
+    try {
+      expect(existsSync(join(cloneDir, 'evil', 'evil.txt'))).toBe(false);
+      expect(existsSync(join(cloneDir, 'vendor', 'good.txt'))).toBe(false);
+      expect(await readFile(join(cloneDir, 'legit-sub', 'good.txt'), 'utf8')).toBe(
+        'same-host data'
       );
     } finally {
       warn.mockRestore();

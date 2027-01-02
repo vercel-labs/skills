@@ -7,6 +7,8 @@ import { getOwnerRepo, parseOwnerRepo, isRepoPrivate } from '../../sources/parse
 import { stripTerminalEscapes } from '../../skills/sanitize.ts';
 import type { Diagnostic } from 'nostics';
 import { diagnostics, warn, withWarnings } from '../../diagnostics.ts';
+import type { GitConfig } from '../../api/types.ts';
+import { checkCommitPolicy, commitPolicy } from '../../security/commit-policy.ts';
 import {
   cloneRepo,
   cleanupTempDir,
@@ -15,7 +17,6 @@ import {
   getHeadCommit,
   listCloneLinks,
   listMappedSubmodulePaths,
-  type SubmodulesPolicy,
 } from '../../sources/git.ts';
 import {
   discoverSkills,
@@ -298,14 +299,16 @@ export async function resolveSkills(
     reportRateLimit?: boolean;
     selectBlobSkills?: (candidates: Skill[]) => Skill[];
     includeDuplicateNames?: boolean;
-    submodules?: SubmodulesPolicy;
+    git?: GitConfig;
     sharedClone?: () => Promise<string>;
+    checkPolicy?: typeof checkCommitPolicy;
     /** Locked SKILL.md paths to read directly instead of walking the repository. */
     skillPaths?: string[];
   },
   spinner: Spinner
 ): Promise<ResolvedSkills> {
   const { includeInternal, selectBlobSkills } = options;
+  const policy = commitPolicy(options.git);
   let skills: Skill[];
   let blobResult: BlobInstallResult | null = null;
   let blobFallback: BlobFallback | undefined;
@@ -428,10 +431,10 @@ export async function resolveSkills(
     if (spinnerAlreadyStarted) spinner.message('Cloning repository…');
     else spinner.start('Cloning repository…');
     const cloneOptions =
-      parsed.subpath || options.submodules
+      parsed.subpath || options.git?.submodules
         ? {
             ...(parsed.subpath && { subpath: parsed.subpath }),
-            ...(options.submodules && { submodules: options.submodules }),
+            ...(options.git?.submodules && { submodules: options.git?.submodules }),
           }
         : undefined;
     tempDir = options.sharedClone
@@ -439,7 +442,9 @@ export async function resolveSkills(
       : cloneOptions
         ? await cloneRepo(parsed.url, parsed.ref, cloneOptions)
         : await cloneRepo(parsed.url, parsed.ref);
-    commit = (await getHeadCommit(tempDir)) ?? undefined;
+    commit = policy
+      ? await (options.checkPolicy ?? checkCommitPolicy)(tempDir, parsed.url, policy)
+      : ((await getHeadCommit(tempDir)) ?? undefined);
     spinner.stop('Repository cloned');
     spinner.start('Discovering skills…');
     return options.sharedClone
@@ -460,7 +465,7 @@ export async function resolveSkills(
       downloads = [{ url: parsed.url, rootDir: downloaded.rootDir }];
       spinner.stop(`Downloaded ${downloaded.kind === 'skill-md' ? 'SKILL.md file' : 'archive'}`);
       skills = await discover(downloaded.rootDir, 'Discovering skills...');
-    } else if (parsed.type === 'github' && !options.fullDepth && !options.skillPaths) {
+    } else if (parsed.type === 'github' && !options.fullDepth && !options.skillPaths && !policy) {
       // Try blob fast path for eligible GitHub repos/owners (skip with --full-depth).
       let attemptedBlobInstall = false;
       const ownerRepo = getOwnerRepo(parsed);
@@ -653,7 +658,7 @@ export async function installToTargets(
     if (isWellKnownSourceSkill(skill)) {
       return installWellKnownSkillForAgent(skill.wellKnown, agent, installOptions);
     }
-    if (resolved.blobResult && 'files' in skill) {
+    if ('files' in skill) {
       const blobSkill = skill as BlobSkill;
       return installBlobSkillForAgent(
         {
@@ -825,6 +830,27 @@ function getSkillRepoPath(resolved: ResolvedSkills, skill: Skill): string | unde
   return resolved.tempDir ? relativeSkillPath(resolved.tempDir, skill) : undefined;
 }
 
+/** Reduce a cloned root-level skill to `SKILL.md` when its blob install locked only that file. */
+export function withLockedScope(
+  resolved: ResolvedSkills,
+  skill: Skill,
+  entry: LocalSkillLockEntry | undefined
+): Skill {
+  const contents = skill.rawContent;
+  const isCloneRoot = skill.path === resolved.tempDir;
+  if (entry?.computedHashScope !== 'skill-file' || !isCloneRoot || !contents) return skill;
+
+  const path = skill.skillMdFile ?? 'SKILL.md';
+  const blobSkill: BlobSkill = {
+    ...skill,
+    files: [{ path, contents }],
+    executables: new Set(),
+    snapshotHash: hashSkillFiles([{ path, content: contents }]),
+    repoPath: path,
+  };
+  return blobSkill;
+}
+
 /** Source-relative SKILL.md path for matching a locked `skillPath` across repos, downloads, and local roots. */
 export function getSkillSourcePath(resolved: ResolvedSkills, skill: Skill): string | undefined {
   if (resolved.downloads) {
@@ -928,7 +954,7 @@ export interface SourceRequest {
   fullDepth?: boolean;
   includeInternal?: boolean;
   includeDuplicateNames?: boolean;
-  submodules?: SubmodulesPolicy;
+  git?: GitConfig;
   maxIndexBytes?: number;
   /** Locked SKILL.md paths to read directly instead of walking the repository. */
   skillPaths?: string[];
@@ -975,12 +1001,13 @@ export async function fetchSource(
     fullDepth,
     includeInternal = skills.length > 0,
     includeDuplicateNames,
-    submodules,
+    git,
     maxIndexBytes,
     skillPaths,
   }: SourceRequest,
   sharedClone?: () => Promise<string>,
-  reportRateLimit = false
+  reportRateLimit = false,
+  checkPolicy?: typeof checkCommitPolicy
 ): Promise<FetchedSource> {
   try {
     const resolved =
@@ -993,8 +1020,9 @@ export async function fetchSource(
           fullDepth,
           requestedSkills: skills,
           includeDuplicateNames,
-          submodules,
+          git,
           sharedClone,
+          checkPolicy,
           reportRateLimit,
           skillPaths,
         },
@@ -1018,7 +1046,7 @@ export async function fetchSources(requests: SourceRequest[]): Promise<FetchedSo
     request.parsed.type === 'github' ||
     request.parsed.type === 'gitlab' ||
     request.parsed.type === 'git'
-      ? `${request.parsed.url}\n${request.parsed.ref ?? ''}\n${request.submodules ?? ''}`
+      ? `${request.parsed.url}\n${request.parsed.ref ?? ''}\n${request.git?.submodules ?? ''}`
       : null;
 
   for (const request of requests) {
@@ -1027,6 +1055,7 @@ export async function fetchSources(requests: SourceRequest[]): Promise<FetchedSo
   }
 
   const sharedClones = new Map<string, Promise<string>>();
+  const sharedPolicyChecks = new Map<string, Promise<string>>();
   const resolvedSharedDirs = new Set<string>();
 
   spinner.start(`Downloading ${requests.length} ${label}…`);
@@ -1038,9 +1067,9 @@ export async function fetchSources(requests: SourceRequest[]): Promise<FetchedSo
         ? () => {
             let pending = sharedClones.get(key);
             if (!pending) {
-              const clonePromise = request.submodules
+              const clonePromise = request.git?.submodules
                 ? cloneRepo(request.parsed.url, request.parsed.ref, {
-                    submodules: request.submodules,
+                    submodules: request.git?.submodules,
                   })
                 : cloneRepo(request.parsed.url, request.parsed.ref);
               pending = clonePromise.then((dir) => {
@@ -1052,7 +1081,18 @@ export async function fetchSources(requests: SourceRequest[]): Promise<FetchedSo
             return pending;
           }
         : undefined;
-    const result = await fetchSource(request, sharedClone, true);
+    const checkPolicy: typeof checkCommitPolicy | undefined = sharedClone
+      ? (dir, url, policy) => {
+          const policyKey = `${dir}\n${policy.minimumAge ?? ''}\n${policy.verifiedOnly ?? ''}`;
+          let pending = sharedPolicyChecks.get(policyKey);
+          if (!pending) {
+            pending = checkCommitPolicy(dir, url, policy);
+            sharedPolicyChecks.set(policyKey, pending);
+          }
+          return pending;
+        }
+      : undefined;
+    const result = await fetchSource(request, sharedClone, true, checkPolicy);
     spinner.message(`Downloaded ${++done} of ${requests.length} ${label}…`);
     return result;
   });
@@ -1180,6 +1220,7 @@ export async function installFromSource(
     resolveVia?: ResolveVia;
     select?: (skills: Skill[], resolved: ResolvedSkills) => Promise<Skill[]>;
     frozenLock?: LocalSkillLockFile;
+    /** Place into agent directories as copies for this run (never written to the lock). */
     installMode?: 'copy';
     /** Skip the built-in lock write and return `lockEntries` for the caller to batch. */
     recordLock?: boolean;
@@ -1234,13 +1275,10 @@ export async function installFromSource(
         result.lockEntries = buildProjectLockEntries(
           fetched,
           outcome.installed,
-          options.resolveVia,
-          {
-            installMode,
-          }
+          options.resolveVia
         );
       } else {
-        await recordProjectLock(fetched, outcome.installed, options.resolveVia, { installMode });
+        await recordProjectLock(fetched, outcome.installed, options.resolveVia);
       }
     }
   } catch (error) {
@@ -1292,7 +1330,7 @@ export function buildProjectLockEntries(
         getSkillRepoPath(resolved, skill),
         hash,
         resolved.commit,
-        resolved.blobResult !== null
+        'files' in skill
       );
     }
     const via = resolveVia?.(skill.name);

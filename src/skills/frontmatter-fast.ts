@@ -1,4 +1,4 @@
-const FRONTMATTER_RE = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/;
+const FRONTMATTER_RE = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)([\s\S]*)$/;
 const SIMPLE_KEY_NAME_RE = /^[A-Za-z_][A-Za-z0-9_.-]*$/;
 const UNSUPPORTED_LINE_TERMINATOR_RE = /[\r\u0085\u2028\u2029]/;
 const MAX_FAST_LINE_LENGTH = 8192;
@@ -8,6 +8,19 @@ const YAML_KEYWORD_RE = /^(?:true|false|null|~|yes|no|on|off)$/i;
 const YAML_NUMBER_LIKE_RE = /^[+-]?(?:\d|\.\d|0x|0o|\.inf|\.nan)/i;
 
 const BAIL = Symbol('bail');
+
+function trimTrailingAsciiSpaces(value: string): string {
+  let end = value.length;
+  while (end > 0 && value.charCodeAt(end - 1) === 32) end--;
+  return end === value.length ? value : value.slice(0, end);
+}
+
+function isAsciiSpacesOnly(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    if (value.charCodeAt(i) !== 32) return false;
+  }
+  return true;
+}
 
 /** Offset of opening `---` after optional BOM, blank lines, and HTML comments (linear scan, no ReDoS). */
 export function frontmatterOffset(raw: string): number {
@@ -34,7 +47,7 @@ function parseSimpleKeyValue(content: string): { key: string; rawVal: string | u
   if (colonIndex <= 0) return null;
 
   const key = content.slice(0, colonIndex);
-  if (!SIMPLE_KEY_NAME_RE.test(key)) return null;
+  if (!SIMPLE_KEY_NAME_RE.test(key) || YAML_KEYWORD_RE.test(key)) return null;
 
   const afterColon = colonIndex + 1;
   if (afterColon === content.length) {
@@ -54,7 +67,7 @@ function parseSimpleKeyValue(content: string): { key: string; rawVal: string | u
 }
 
 function parseSimpleScalar(raw: string): string | boolean | typeof BAIL {
-  const val = raw.trimEnd();
+  const val = trimTrailingAsciiSpaces(raw);
   if (val.length === 0) return BAIL;
 
   const first = val[0]!;
@@ -104,7 +117,7 @@ export function tryFastParseSimpleYaml(body: string): Record<string, unknown> | 
     if (line.length > MAX_FAST_LINE_LENGTH || UNSUPPORTED_LINE_TERMINATOR_RE.test(line)) {
       return null;
     }
-    if (line.trim() === '') continue;
+    if (isAsciiSpacesOnly(line)) continue;
 
     let indent = 0;
     while (indent < line.length && line[indent] === ' ') indent++;
@@ -122,7 +135,7 @@ export function tryFastParseSimpleYaml(body: string): Record<string, unknown> | 
       const { key, rawVal } = parsedLine;
       if (UNSAFE_KEYS.has(key) || Object.prototype.hasOwnProperty.call(result, key)) return null;
 
-      if (rawVal === undefined || rawVal.trim() === '') {
+      if (rawVal === undefined || isAsciiSpacesOnly(rawVal)) {
         currentMap = {};
         result[key] = currentMap;
       } else {

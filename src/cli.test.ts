@@ -10,7 +10,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, onTestFinished } from 'vitest';
-import { createTestHomeEnvironment, runCli } from './utils/test-utils.ts';
+import { createTestHomeEnvironment, hasLogo, runCli } from './utils/test-utils.ts';
 
 describe('skills CLI', () => {
   describe('subcommand --help', () => {
@@ -44,6 +44,35 @@ describe('skills CLI', () => {
         expect(result.stderr).toContain(`Unknown option: ${expectedFlag}`);
       });
     }
+  });
+});
+
+describe('find logo', () => {
+  it('shows the logo only above the interactive picker', () => {
+    const preload = (source: string) => ({
+      NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent(source)}`,
+    });
+    const terminal = `
+      import { PassThrough } from 'node:stream';
+      const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode() {} });
+      Object.defineProperty(process, 'stdin', { value: stdin });
+      globalThis.fetch = async () => Response.json({ skills: [
+        { id: 'owner/repo/demo', name: 'demo', source: 'owner/repo', installs: 1 },
+      ] });
+    `;
+
+    const query = runCli(['find', 'demo'], undefined, preload(terminal));
+    expect(query.exitCode, query.stderr).toBe(0);
+    expect(query.stdout).toMatch(/^Install with npx skills add/);
+
+    const piped = runCli(['find']);
+    expect(piped.exitCode, piped.stderr).toBe(0);
+    expect(piped.stdout).toMatch(/^Tip: if running in a coding agent/);
+
+    const picker = runCli(['find'], undefined, preload(`${terminal}stdin.write('\\x03');`));
+    expect(picker.exitCode, picker.stderr).toBe(0);
+    expect(hasLogo(picker.stdout)).toBe(true);
+    expect(picker.stdout).toContain('Search cancelled');
   });
 });
 

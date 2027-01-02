@@ -4,6 +4,7 @@ import {
   fetchGitHubRepoInfo,
   isRepoPrivate,
   lookupGitHubRepo,
+  parseAddSource,
   parseSource,
   withGitHubRepoInfoCache,
 } from './parser.js';
@@ -14,6 +15,19 @@ describe('source-parser', () => {
   });
 
   describe('Existing GitHub Support', () => {
+    it('preserves the pinned GitHub host when expanding prefixed shorthand', () => {
+      vi.stubEnv('GH_HOST', 'github.example.com');
+
+      const source = 'github:acme/agent-skills/skills/review#release%2Fv1';
+      expect(parseSource(source).url).toBe('https://github.example.com/acme/agent-skills.git');
+      expect(parseSource(source, { githubHost: 'github.com' })).toEqual({
+        type: 'github',
+        url: 'https://github.com/acme/agent-skills.git',
+        ref: 'release/v1',
+        subpath: 'skills/review',
+      });
+    });
+
     it('parses explicit GitHub Enterprise tree URLs', () => {
       vi.stubEnv('GH_HOST', 'github.example.com');
 
@@ -98,6 +112,14 @@ describe('source-parser', () => {
   });
 
   describe('Bare Domain Well-Known Discovery', () => {
+    it('selects a skill from a bare domain just like its HTTPS URL', () => {
+      expect(parseAddSource('skills.example.com:8443#@code%20review')).toEqual({
+        type: 'well-known',
+        url: 'https://skills.example.com:8443',
+        skillFilter: 'code review',
+      });
+    });
+
     it.each([
       'openagreements.org',
       'skills.example.com',

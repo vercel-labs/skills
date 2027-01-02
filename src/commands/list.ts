@@ -104,13 +104,18 @@ export async function runList(args: string[], config?: SkillsConfig): Promise<vo
           path: skill.canonicalPath,
           scope: skill.scope,
           agents: skill.agents.map((agent) => agents[agent].displayName),
+          agentIds: skill.agents,
         },
         getLockEntry(skill.name),
         statusOf(skill)
       )
     );
     const missingRows = missingSkills.map(([name, entry]) =>
-      formatJsonRow({ name, path: null, scope: scopeName, agents: [] }, entry, 'missing')
+      formatJsonRow(
+        { name, path: null, scope: scopeName, agents: [], agentIds: [] },
+        entry,
+        'missing'
+      )
     );
     console.log(JSON.stringify([...installedRows, ...missingRows], null, 2));
     return;

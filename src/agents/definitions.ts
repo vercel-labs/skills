@@ -182,6 +182,12 @@ export function isAstrBotInstalled(
 
 export const EVE_SUBAGENTS_DIR = join('agent', 'subagents');
 
+function isEveProjectInstalled(cwd: string): boolean {
+  return (
+    existsSync(join(cwd, 'agent')) && packageJsonHasDependency(join(cwd, 'package.json'), 'eve')
+  );
+}
+
 /** Sorted Eve subagent names under `agent/subagents/` (empty when absent). */
 export function getEveSubagents(cwd: string = process.cwd()): string[] {
   const dir = join(cwd, EVE_SUBAGENTS_DIR);
@@ -462,8 +468,8 @@ const AGENT_SPECS: Record<AgentType, AgentSpec> = {
       formatInstallPrompt: (subject) =>
         `Detected an eve project. Install ${subject} for your eve agent to use?`,
     },
-    detect: ({ cwd }) =>
-      existsSync(join(cwd, 'agent')) && packageJsonHasDependency(join(cwd, 'package.json'), 'eve'),
+    detect: ({ cwd }) => isEveProjectInstalled(cwd),
+    detectProject: (cwd) => isEveProjectInstalled(cwd),
   },
   firebender: {
     displayName: 'Firebender',

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { gunzipSync } from 'node:zlib';
-import { readZipArchive } from './archive.ts';
+import { ArchivePathTracker, readZipArchive } from './archive.ts';
 import { getSkillsShPackPath } from './skills-sh.ts';
 import { diagnostics } from '../diagnostics.ts';
 import { parseFrontmatter } from '../skills/frontmatter.ts';
@@ -283,8 +283,9 @@ function normalizeArchivePath(rawPath: string): string | null {
   if (!rawPath || /^[\\/]|^[A-Za-z]:|[\\\0]/.test(rawPath)) return null;
   const parts = rawPath.split('/');
   if (parts.includes('..')) return null;
-  const normalized = parts.filter((part) => part && part !== '.');
-  return normalized.length > 0 ? normalized.join('/') : null;
+  const normalized = parts.filter((part) => part && part !== '.').join('/');
+  if (!normalized || /^[A-Za-z]:/.test(normalized)) return null;
+  return normalized;
 }
 
 function readTarString(buffer: Uint8Array, offset: number, length: number): string {
@@ -717,6 +718,7 @@ export class WellKnownProvider implements HostProvider {
 
     const files = new Map<string, WellKnownFileContent>();
     const executables = new Set<string>();
+    const pathTracker = new ArchivePathTracker();
     let totalBytes = 0;
 
     for (let offset = 0; offset + TAR_BLOCK_BYTES <= tar.length;) {
@@ -746,6 +748,7 @@ export class WellKnownProvider implements HostProvider {
         }
         const normalizedPath = normalizeArchivePath(path);
         if (!normalizedPath) throw diagnostics.SKILLS_WELLKNOWN_ARCHIVE_UNSAFE_PATH({ path });
+        pathTracker.addFile(normalizedPath);
 
         totalBytes += size;
         if (totalBytes > MAX_ARCHIVE_UNPACKED_BYTES) {
@@ -757,7 +760,6 @@ export class WellKnownProvider implements HostProvider {
 
         files.set(normalizedPath, new Uint8Array(tar.subarray(offset, offset + size)));
         if (mode & 0o111) executables.add(normalizedPath);
-        else executables.delete(normalizedPath);
       }
 
       offset += Math.ceil(size / TAR_BLOCK_BYTES) * TAR_BLOCK_BYTES;

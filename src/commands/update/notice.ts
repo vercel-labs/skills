@@ -1,4 +1,4 @@
-import { getSkillFolderHashFromTree, type RepoTree, type TreeEntry } from '../../sources/blob.ts';
+import { getSkillFolderHashFromTree, parseRepoTree, type RepoTree } from '../../sources/blob.ts';
 import { isCI } from '../../utils/ci.ts';
 import { httpConcurrency, mapConcurrent } from '../../utils/concurrency.ts';
 import { getGitHubHost } from '../../sources/github-host.ts';
@@ -61,7 +61,7 @@ export async function countOutdatedSkills(
   let incomplete = false;
 
   const fetchTree = async (repo: string, ref: string): Promise<RepoTree | null> => {
-    if (exhausted || signal.aborted) {
+    if (exhausted || incomplete || signal.aborted) {
       incomplete = true;
       return null;
     }
@@ -76,9 +76,12 @@ export async function countOutdatedSkills(
         if (response.status === 403 || response.status === 429) incomplete = true;
         return null;
       }
-      const { sha, tree } = (await response.json()) as { sha?: unknown; tree?: unknown };
-      if (typeof sha !== 'string' || !Array.isArray(tree)) return null;
-      return { sha, branch: ref, tree: tree as TreeEntry[] };
+      const result = parseRepoTree(await response.json(), ref);
+      if (result === 'truncated') {
+        incomplete = true;
+        return null;
+      }
+      return result;
     } catch {
       return null;
     }

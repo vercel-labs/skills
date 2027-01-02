@@ -17,7 +17,11 @@ export const CONTAINER_SKIP_DIRS: ReadonlySet<string> = new Set([
   '.git',
   '__pycache__',
 ]);
-const SKIP_DIRS = new Set([...CONTAINER_SKIP_DIRS, 'dist', 'build']);
+export const FALLBACK_SKIP_DIRS: ReadonlySet<string> = new Set([
+  ...CONTAINER_SKIP_DIRS,
+  'dist',
+  'build',
+]);
 const STANDARD_SKILL_DIRS = ['skills', 'skills/.curated', 'skills/.experimental', 'skills/.system'];
 
 function normalizeSkillName(name: string): string {
@@ -197,7 +201,7 @@ async function findSkillDirs(
 
     const subDirResults = await Promise.all(
       entries
-        .filter((entry) => entry.isDirectory() && !SKIP_DIRS.has(entry.name))
+        .filter((entry) => entry.isDirectory() && !FALLBACK_SKIP_DIRS.has(entry.name))
         .map((entry) =>
           findSkillDirs(join(dir, entry.name), resolveContainedSkillMd, depth + 1, maxDepth)
         )

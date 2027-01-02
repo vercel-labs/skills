@@ -1,0 +1,5 @@
+[90m│[0m
+[31m■[0m  [31mFailed to clone repository[0m
+[90m│[0m
+[90m│[0m  [1;2;31m[SKILLS_GIT_CLONE_FAILED][0m[2m Failed to clone https://example.org/demo.git: Git was not found.[0m
+[90m│[0m  [2mInstall Git or add it to your PATH, then run `git --version` to verify.[0m

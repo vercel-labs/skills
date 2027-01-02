@@ -51,10 +51,18 @@ describe('parseCliArgs', () => {
 describe('command option parsers reject unknown options', () => {
   it('parses valid install and init options', () => {
     expect(
-      parseInstallOptions(['-a', 'claude-code', '--dry-run', '--frozen-lockfile', '--force'])
+      parseInstallOptions([
+        '-a',
+        'claude-code',
+        '--copy',
+        '--dry-run',
+        '--frozen-lockfile',
+        '--force',
+      ])
     ).toEqual({
       options: {
         agent: ['claude-code'],
+        copy: true,
         dryRun: true,
         frozenLockfile: true,
         force: true,

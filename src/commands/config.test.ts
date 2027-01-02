@@ -186,6 +186,33 @@ describe('skills config CLI & integration', () => {
     expect(existsSync(join(projectDir, '.agents', 'skills', 'demo-skill', 'SKILL.md'))).toBe(true);
   });
 
+  it('runs `config edit` with a quoted $EDITOR path and arguments without evaluating the target path', () => {
+    const editorDir = join(root, 'my editor');
+    const specialProjectDir = join(root, 'my $(echo pwned) project');
+    mkdirSync(editorDir, { recursive: true });
+    mkdirSync(specialProjectDir, { recursive: true });
+    const script = join(editorDir, 'edit.mjs');
+    writeFileSync(
+      script,
+      `import { writeFileSync } from 'fs';
+const [flag, file] = process.argv.slice(2);
+writeFileSync(file, flag === '--wait' ? 'mode: copy\\n' : 'mode: symlink\\n');
+`
+    );
+
+    const edited = runCli(['config', 'edit'], specialProjectDir, {
+      HOME: homeDir,
+      USERPROFILE: homeDir,
+      XDG_CONFIG_HOME: join(homeDir, '.config'),
+      VISUAL: '',
+      EDITOR: `"${process.execPath}" "${script}" --wait`,
+    });
+    expect(edited.exitCode).toBe(0);
+    expect(readFileSync(join(specialProjectDir, 'skills.config.yaml'), 'utf-8')).toBe(
+      'mode: copy\n'
+    );
+  });
+
   it('applies global scope: global to `skills add` and `skills list`, overridden by -p', () => {
     mkdirSync(join(homeDir, '.config', 'skills'), { recursive: true });
     mkdirSync(join(homeDir, '.claude'), { recursive: true });

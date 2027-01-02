@@ -6,15 +6,18 @@ import { runFind } from '../../src/commands/find.ts';
 const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode() {} });
 Object.defineProperty(process, 'stdin', { value: stdin });
 
-const skills = Array.from({ length: 10 }, (_, i) => {
-  const name = `demo${i + 1}`;
+const narrow = process.argv[2] !== undefined;
+if (narrow) Object.defineProperty(process.stdout, 'columns', { value: Number(process.argv[2]) });
+
+const skills = Array.from({ length: narrow ? 2 : 10 }, (_, i) => {
+  const name = narrow ? `demo-${i + 1}-accessible-forms-and-buttons-guide` : `demo${i + 1}`;
   return { id: `acme/skills/${name}`, name, source: 'acme/skills', installs: 100 - i };
 });
 
 globalThis.fetch = async () => {
   // Let the prompt render the response before navigating, independent of its debounce.
   setImmediate(() => {
-    stdin.write('\x1b[B'.repeat(8));
+    stdin.write('\x1b[B'.repeat(narrow ? 1 : 8));
     console.log = () => {}; // Omit the cancellation message from the captured frame.
     stdin.emit('keypress', '', { name: 'escape' });
   });

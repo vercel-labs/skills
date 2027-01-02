@@ -1,18 +1,35 @@
-import { existsSync, mkdirSync, readFileSync, rmSync } from 'fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
-import { basename, join } from 'path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { runCliOutput, stripLogo } from '../utils/test-utils.ts';
+import { basename, join, parse } from 'path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { diagnostics } from '../diagnostics.ts';
+import { runCliOutput, stripAnsi, stripLogo } from '../utils/test-utils.ts';
+import { runInit } from './init.ts';
+
+function runInitInCwd(args: string[], cwd: string): string {
+  const lines: string[] = [];
+  const cwdSpy = vi.spyOn(process, 'cwd').mockReturnValue(cwd);
+  const logSpy = vi.spyOn(console, 'log').mockImplementation((...parts: unknown[]) => {
+    lines.push(parts.map(String).join(' '));
+  });
+  try {
+    runInit(args);
+  } finally {
+    cwdSpy.mockRestore();
+    logSpy.mockRestore();
+  }
+  return stripAnsi(lines.join('\n'));
+}
 
 describe('init command', () => {
   let testDir: string;
 
   beforeEach(() => {
-    testDir = join(tmpdir(), `skills-test-${Date.now()}`);
-    mkdirSync(testDir, { recursive: true });
+    testDir = mkdtempSync(join(tmpdir(), 'skills-test-'));
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     if (existsSync(testDir)) {
       rmSync(testDir, { recursive: true, force: true });
     }
@@ -26,6 +43,42 @@ describe('init command', () => {
     expect(content).toContain('name: my-skill\n');
     expect(content).toContain('# my-skill\n');
     expect(output).toContain('https://example.com/.agents/skills/my-skill/SKILL.md');
+  });
+
+  it('resolves absolute paths inside and outside the working directory', () => {
+    const cwd = join(testDir, 'project');
+    mkdirSync(cwd);
+
+    const inside = join(cwd, 'my-skill');
+    const insideOutput = runInitInCwd([inside], cwd);
+    expect(readFileSync(join(inside, 'SKILL.md'), 'utf-8')).toContain('name: my-skill\n');
+    expect(insideOutput).toContain('Edit my-skill/SKILL.md');
+    expect(insideOutput).toContain('https://example.com/my-skill/SKILL.md');
+
+    const outside = join(testDir, 'outside');
+    const outsideFile = join(outside, 'SKILL.md');
+    const outsideOutput = runInitInCwd([outside], cwd);
+    expect(readFileSync(outsideFile, 'utf-8')).toContain('name: outside\n');
+    expect(outsideOutput).toContain(`Edit ${outsideFile}`);
+    expect(outsideOutput).toContain('https://example.com/outside/SKILL.md');
+    expect(runInitInCwd([outside], cwd)).toContain(`Skill already exists at ${outsideFile}`);
+  });
+
+  it('rejects root paths that have no skill directory name', () => {
+    const root = parse(testDir).root;
+    for (const [args, cwd] of [
+      [['/'], testDir],
+      [[root], testDir],
+      [[], root],
+    ] as const) {
+      let caught: unknown;
+      try {
+        runInitInCwd([...args], cwd);
+      } catch (error) {
+        caught = error;
+      }
+      expect(diagnostics.SKILLS_INVALID_OPTION_VALUE.is(caught)).toBe(true);
+    }
   });
 
   it('uses the current directory name for an explicit dot', () => {

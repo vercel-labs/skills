@@ -22,7 +22,7 @@ const CLI_ENTRY = join(REPO_ROOT, 'src', 'cli.ts');
  * prefixes, dot-relative paths, agent dirs, or `node_modules` without touching ANSI escapes.
  */
 const WINDOWS_PATH_PATTERN =
-  /(?:~\/project|~|\.\.?|\.agents|\.claude|\.cursor|\.windsurf|\.roo|\.kilocode|node_modules)(?:\\[^\s,)'"`\x1b]+)+/g;
+  /(?:~\/project|~|\.\.?|\.agents|\.claude|\.cursor|\.windsurf|\.roo|\.kilocode|\.trae|node_modules)(?:\\[^\s,)'"`\x1b]+)+/g;
 
 export type PromptKeyName =
   'up' | 'down' | 'left' | 'right' | 'space' | 'return' | 'escape' | 'backspace' | 'tab';
@@ -187,7 +187,10 @@ export async function captureConsole(
  * Execute the real `src/cli.ts` entrypoint in a clean, agent-free environment
  * with `FORCE_COLOR=1` and capture its exact ANSI output.
  */
-export function captureCli(args: string[], options: { columns?: number } = {}): string {
+export function captureCli(
+  args: string[],
+  options: { columns?: number; env?: Record<string, string> } = {}
+): string {
   const columns = options.columns ?? DEFAULT_COLUMNS;
   const env: NodeJS.ProcessEnv = {};
   for (const key of CLI_ENV_PASSTHROUGH) {
@@ -199,6 +202,7 @@ export function captureCli(args: string[], options: { columns?: number } = {}): 
   env.TERM = 'xterm-256color';
   env.WT_SESSION = '1';
   env.COLUMNS = String(columns);
+  Object.assign(env, options.env);
 
   const scratch = mkdtempSync(join(tmpdir(), 'skills-cli-preview-'));
   try {
@@ -461,7 +465,7 @@ export function normalizeOutput(
 export async function runScene(scene: PreviewScene): Promise<SceneCapture> {
   const columns = scene.columns ?? DEFAULT_COLUMNS;
   const raw = await scene.render();
-  const ansi = normalizeOutput(resolveTerminalFrame(raw));
+  const ansi = normalizeOutput(resolveTerminalFrame(raw, scene.wrap ? columns : undefined));
   const text = stripAnsi(ansi);
   return {
     meta: {

@@ -15,6 +15,7 @@ import { track } from '../utils/telemetry.ts';
 import { isRepoPrivate, parseSource } from '../sources/parser.ts';
 import { isRunningInAgent } from '../agents/detect.ts';
 import { BOLD, CYAN, DIM, RESET, TEXT } from '../ui/color.ts';
+import { countVisualRowsForLines } from '../ui/search-multiselect.ts';
 
 function formatInstallArg(skill: SearchSkill): string {
   const pkg = skill.source || skill.slug;
@@ -78,11 +79,18 @@ export function searchSkillsAPI(
   signal?: AbortSignal
 ): Promise<SearchSkill[]> {
   if (signal?.aborted) return Promise.resolve([]);
-  return fetchSearchMatches(query, owner, signal).catch(() => []);
+  return fetchSearchMatches(query, owner, signal);
 }
 
 export function searchSkills(query: string, owner?: string, signal?: AbortSignal) {
   return searchRankedSkills(query, (term) => searchSkillsAPI(term, owner, signal));
+}
+
+function formatSearchFailure(error: unknown): string {
+  if (diagnostics.SKILLS_SEARCH_FAILED.is(error)) return formatError(error);
+  // Avoid printing response bodies from JSON parse errors or proxy pages.
+  const detail = error instanceof SyntaxError ? 'Invalid search response' : 'Search request failed';
+  return formatError(diagnostics.SKILLS_SEARCH_FAILED({ detail, cause: error }));
 }
 
 const HIDE_CURSOR = '\x1b[?25l';
@@ -99,9 +107,10 @@ async function runSearchPrompt(initialQuery = '', owner?: string): Promise<Searc
   // Keep one Unicode code point per element for editing and search thresholds.
   const query = [...initialQuery];
   let loading = false;
+  let failure: string | undefined;
   let queryVersion = 0;
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
-  let lastRenderedLines = 0;
+  let lastRenderedRows = 0;
 
   const { stdin, stdout } = process;
   if (stdin.isTTY) stdin.setRawMode(true);
@@ -110,8 +119,8 @@ async function runSearchPrompt(initialQuery = '', owner?: string): Promise<Searc
   stdout.write(HIDE_CURSOR);
 
   function render(): void {
-    if (lastRenderedLines > 0) {
-      stdout.write(moveUp(lastRenderedLines) + moveToColumn(1));
+    if (lastRenderedRows > 0) {
+      stdout.write(moveUp(lastRenderedRows) + moveToColumn(1));
     }
     stdout.write(CLEAR_DOWN);
 
@@ -119,6 +128,8 @@ async function runSearchPrompt(initialQuery = '', owner?: string): Promise<Searc
 
     if (query.length < 2) {
       lines.push(`${DIM}Start typing to search (min 2 chars)${RESET}`);
+    } else if (failure) {
+      lines.push(failure);
     } else if (results.length === 0) {
       lines.push(`${DIM}${loading ? 'Searching…' : 'No skills found'}${RESET}`);
     } else {
@@ -152,11 +163,12 @@ async function runSearchPrompt(initialQuery = '', owner?: string): Promise<Searc
 
     lines.push('', `${DIM}↑↓ navigate · enter select · esc cancel${RESET}`);
     stdout.write(lines.join('\n') + '\n');
-    lastRenderedLines = lines.length;
+    lastRenderedRows = countVisualRowsForLines(lines, stdout.columns);
   }
 
   function triggerSearch(): void {
     const version = ++queryVersion;
+    failure = undefined;
     if (debounceTimer) {
       clearTimeout(debounceTimer);
       debounceTimer = null;
@@ -183,8 +195,9 @@ async function runSearchPrompt(initialQuery = '', owner?: string): Promise<Searc
         if (signal.aborted || version !== queryVersion) return;
         results = response.skills;
         selectedIndex = 0;
-      } catch {
+      } catch (error) {
         if (signal.aborted || version !== queryVersion) return;
+        failure = formatSearchFailure(error);
         results = [];
       }
       loading = false;
@@ -214,7 +227,7 @@ async function runSearchPrompt(initialQuery = '', owner?: string): Promise<Searc
         return;
       }
       if (key.name === 'return') {
-        finish(results[selectedIndex] || null);
+        if (!loading) finish(results[selectedIndex] || null);
         return;
       }
       if (key.name === 'up' || (key.ctrl && key.name === 'p')) {
@@ -272,7 +285,15 @@ export async function runFind(
   }
 
   if (query) {
-    const { skills: results, exactCount } = await searchSkills(query, owner);
+    let response;
+    try {
+      response = await searchSkills(query, owner);
+    } catch (error) {
+      console.error(formatSearchFailure(error));
+      process.exitCode = 1;
+      return;
+    }
+    const { skills: results, exactCount } = response;
     track({ event: 'find', query, resultCount: String(results.length) });
 
     if (results.length === 0) {

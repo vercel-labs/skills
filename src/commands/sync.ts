@@ -71,6 +71,8 @@ export interface SyncOptions {
   exclude?: string[];
   remote?: boolean;
   recursive?: boolean;
+  /** Direct dependency skill names and their source packages, supplied only by install. */
+  lockedDependencies?: ReadonlyMap<string, string>;
   frozenLockfile?: boolean;
   gitignore?: GitignoreMode;
   noTelemetry?: boolean;
@@ -392,7 +394,17 @@ function findInstalledPackage(from: string, packageName: string): string | undef
   }
 }
 
-async function findWorkspacePackages(cwd: string, pkg: PackageJson): Promise<string[]> {
+function dependencyNames(pkg: PackageJson): Set<string> {
+  return new Set(
+    DEPENDENCY_FIELDS.flatMap((field) => Object.keys((pkg[field] as Record<string, string>) ?? {}))
+  );
+}
+
+async function* findWorkspacePackages(
+  cwd: string,
+  pkg: PackageJson,
+  invalid: Map<string, Diagnostic>
+) {
   const patterns = [
     ...(Array.isArray(pkg.workspaces) ? pkg.workspaces : (pkg.workspaces?.packages ?? [])),
   ];
@@ -407,25 +419,37 @@ async function findWorkspacePackages(cwd: string, pkg: PackageJson): Promise<str
     // no pnpm workspace
   }
 
-  const negated = patterns.filter((entry) => entry.startsWith('!')).map((entry) => entry.slice(1));
-  const included = patterns.filter((entry) => !entry.startsWith('!'));
+  // Match both kinds of workspace globs against the manifest, so e.g. !**/test/**
+  // also excludes the package at test/package.json itself.
+  const included: string[] = [];
+  const excluded: string[] = [];
+  for (const pattern of patterns) {
+    if (pattern.startsWith('!')) excluded.push(posix.join(pattern.slice(1), 'package.json'));
+    else included.push(posix.join(pattern, 'package.json'));
+  }
+
   const dirs = new Set<string>();
-  for await (const file of glob(
-    included.map((pattern) => posix.join(pattern, 'package.json')),
-    { cwd, exclude: (filePath) => basename(filePath) === 'node_modules' }
-  )) {
-    const dir = dirname(file).split(sep).join('/');
-    if (dir !== '.' && !negated.some((pattern) => posix.matchesGlob(dir, pattern))) {
+  for await (const file of glob(included, {
+    cwd,
+    exclude: (filePath) => basename(filePath) === 'node_modules',
+  })) {
+    const manifest = file.split(sep).join('/');
+    const dir = posix.dirname(manifest);
+    if (dir !== '.' && !excluded.some((pattern) => posix.matchesGlob(manifest, pattern))) {
       dirs.add(join(cwd, dir));
     }
   }
-  return [...dirs].sort();
+  for (const dir of [...dirs].sort()) {
+    const workspace = await readPackageJsonOrRecord(dir, invalid);
+    if (workspace)
+      yield { name: workspace.name ?? toRelPosix(cwd, dir), dir, pkg: workspace, depth: 1 };
+  }
 }
 
 /** Discover skills in direct dependencies and transitive `npm:` targets declared in `package.json` `skills` fields. */
 async function discoverNodeModuleSkills(
   cwd: string,
-  recursive: boolean
+  { recursive, lockedDependencies, frozenLockfile }: SyncOptions
 ): Promise<{
   skills: PackageSkill[];
   remote: FieldRemoteRequest[];
@@ -461,25 +485,14 @@ async function discoverNodeModuleSkills(
 
   const projects = [{ name: '.', dir: cwd, pkg: rootPkg, depth: 0 }];
   if (recursive) {
-    for (const dir of await findWorkspacePackages(cwd, rootPkg)) {
-      const workspacePkg = await readPackageJsonOrRecord(dir, invalidManifests);
-      if (workspacePkg) {
-        projects.push({
-          name: workspacePkg.name ?? toRelPosix(cwd, dir),
-          dir,
-          pkg: workspacePkg,
-          depth: 1,
-        });
-      }
+    for await (const project of findWorkspacePackages(cwd, rootPkg, invalidManifests)) {
+      projects.push(project);
     }
   }
 
   const declarers: Array<{ name: string; dir: string; depth: number }> = [];
   for (const project of projects) {
-    const depNames = DEPENDENCY_FIELDS.flatMap((field) =>
-      Object.keys((project.pkg[field] as Record<string, string>) ?? {})
-    );
-    const installedPackages = [...new Set(depNames)].flatMap((name) => {
+    const installedPackages = [...dependencyNames(project.pkg)].flatMap((name) => {
       const dir = findInstalledPackage(project.dir, name);
       return dir ? [{ name, dir }] : [];
     });
@@ -569,6 +582,44 @@ async function discoverNodeModuleSkills(
       );
       await addUniqueSkills(matching.map((skill) => ({ ...skill, via: declarer.name })));
       declarers.push({ name: request.package, dir: targetDir, depth: declarer.depth + 1 });
+    }
+  }
+
+  // A lock written by sync -r may include dependencies declared only in workspaces.
+  const missing = lockedDependencies && new Map(lockedDependencies);
+  if (missing) {
+    for (const skill of skills) missing.delete(skill.name);
+  }
+  if (missing?.size) {
+    const sources = new Set(missing.values());
+    const unresolved = new Map<string, string>();
+    const scanned = new Set<string>();
+    for await (const project of findWorkspacePackages(cwd, rootPkg, invalidManifests)) {
+      for (const name of dependencyNames(project.pkg)) {
+        if (!sources.has(name)) continue;
+        const dir = findInstalledPackage(project.dir, name);
+        if (!dir) {
+          unresolved.set(name, project.name);
+          continue;
+        }
+        const realDir = await realpath(dir).catch(() => dir);
+        if (scanned.has(realDir)) continue;
+        scanned.add(realDir);
+        const found = await discoverPackageSkills(dir, name, project.depth, invalidManifests);
+        await addUniqueSkills(found.filter((skill) => missing.get(skill.name) === name));
+      }
+    }
+
+    // Another workspace may provide a dependency missing here. Only report unresolved skills.
+    if (unresolved.size || invalidManifests.size) {
+      for (const skill of skills) missing.delete(skill.name);
+      for (const pkg of new Set(missing.values())) {
+        const declarer = unresolved.get(pkg);
+        if (declarer !== undefined) {
+          errors.push(diagnostics.SKILLS_PACKAGE_SKILLS_UNRESOLVED_NPM({ declarer, pkg }));
+        }
+      }
+      if (frozenLockfile && missing.size) errors.push(...invalidManifests.values());
     }
   }
 
@@ -735,12 +786,15 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
 
   const spinner = p.spinner();
   spinner.start('Scanning node_modules for skills…');
-  const discovery = await discoverNodeModuleSkills(cwd, options.recursive ?? false);
+  const discovery = await discoverNodeModuleSkills(cwd, options);
 
   if (discovery.errors.length > 0) {
     spinner.stop(pc.red('Could not discover skills from package.json'));
     for (const error of discovery.errors) p.log.error(formatError(error));
-    p.outro(pc.red('Fix the package.json error and run sync again.'));
+    const hint = options.lockedDependencies
+      ? 'Check package.json and install any missing dependencies, then retry `skills install`.'
+      : 'Fix the package.json error and run sync again.';
+    p.outro(pc.red(hint));
     process.exitCode = 1;
     return;
   }
@@ -1030,6 +1084,15 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
       );
     }
     if (winners.length > 1) {
+      // Skipping every workspace copy would bypass the frozen checks on toInstall.
+      if (
+        frozen &&
+        options.lockedDependencies &&
+        winners.some((skill) => skill.depth > 0 && !skill.via)
+      ) {
+        failOnFrozenLock([`${name} is provided by multiple workspace copies`]);
+        return;
+      }
       const packageList = winners.map((skill) => skill.packageName).join(', ');
       for (const conflicted of winners) {
         warnSkippedSkill(
@@ -1111,7 +1174,7 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
   for (const cached of cachedToInstall) {
     const agentNames = formatList(cached.agents.map((agent) => agents[agent].displayName));
     summaryLines.push(
-      `${pc.cyan(cached.skill.name)} ${pc.dim(`← ${cached.source} (cached), link to ${agentNames}`)}`
+      `${pc.cyan(cached.skill.name)} ${pc.dim(`← ${cached.source} (cached), ${useCopyMode ? 'copy' : 'link'} to ${agentNames}`)}`
     );
   }
 
@@ -1140,7 +1203,7 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
     for (const cached of cachedToInstall) {
       plannedSkillNames.add(sanitizeName(cached.skill.name));
       for (const agent of cached.agents) {
-        await recordPlannedDest(installPathFor(cached.skill.name, agent), false);
+        await recordPlannedDest(installPathFor(cached.skill.name, agent), useCopyMode);
       }
     }
 
@@ -1333,7 +1396,7 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
       await runAgentsByBaseDir(missingAgents, async (agent) => {
         const result = await installSkillForAgent(skill, agent, {
           cwd,
-          mode: 'symlink',
+          mode: useCopyMode ? 'copy' : 'symlink',
           createMissingAgentRoot: true,
         });
         recordInstallResult(skill.name, source, agent, result);
@@ -1467,7 +1530,7 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
       continue;
     }
     const label = pipeline.getProjectLockSource(request.parsed);
-    const select = async (skills: Skill[]): Promise<Skill[]> => {
+    const select = async (skills: Skill[], resolved: pipeline.ResolvedSkills): Promise<Skill[]> => {
       const selected: Skill[] = [];
       for (const found of skills) {
         const baseName = sanitizeName(found.name);
@@ -1481,12 +1544,8 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
         );
         const skill = renamedMatch ? pipeline.renameSkill(found, renamedMatch[0]) : found;
         const sanitizedName = sanitizeName(skill.name);
-        const blocked = await blockedReason(
-          sanitizedName,
-          targetAgents,
-          findLockEntry(localLock, sanitizedName),
-          cwd
-        );
+        const lockEntry = findLockEntry(localLock, sanitizedName);
+        const blocked = await blockedReason(sanitizedName, targetAgents, lockEntry, cwd);
         const staleConflict = skippedStale.has(sanitizedName)
           ? 'ownership changed while waiting for confirmation'
           : null;
@@ -1498,7 +1557,7 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
           p.log.warn(`Skipped ${pc.cyan(sanitizedName)} from ${label}: ${skipReason}`);
         } else {
           claimedSkillNames.add(sanitizedName);
-          selected.push(skill);
+          selected.push(pipeline.withLockedScope(resolved, skill, lockEntry));
         }
       }
       return selected;
@@ -1508,6 +1567,7 @@ export async function runSync(_args: string[], options: SyncOptions = {}): Promi
       skills,
       agents: targetAgents,
       resolveVia: () => request.via,
+      ...(useCopyMode && { installMode: 'copy' as const }),
       ...(frozen && { frozenLock: localLock }),
       select,
     });

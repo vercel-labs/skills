@@ -306,6 +306,8 @@ async function createSymlink(target: string, linkPath: string): Promise<boolean>
 }
 
 const UNSAFE_NAME_ERROR = 'Invalid skill name: potential path traversal detected';
+const SOURCE_CONTAINS_TARGET_ERROR =
+  'The skill source contains the install directory, so it cannot be copied there. Install it globally or from another directory.';
 
 function installFailure(path: string, mode: InstallMode, error: unknown): InstallResult {
   const message =
@@ -369,19 +371,38 @@ async function installForAgent(
   const skipped = { skipped: true, skipReason: 'missing-agent-project-directory' } as const;
 
   try {
+    // A root skill cannot be copied into its own project (`skills add .`).
+    const writeDir = installMode === 'copy' ? agentDir : canonicalDir;
+    if (
+      source.path &&
+      resolve(source.path) !== resolve(writeDir) &&
+      isPathSafe(source.path, writeDir)
+    ) {
+      return installFailure(writeDir, installMode, SOURCE_CONTAINS_TARGET_ERROR);
+    }
+
     // Guard against wiping source when agentDir overlaps source (e.g. OpenClaw `skills/` with `skills add ./skills --all`).
     if (source.path && pathsOverlap(source.path, agentDir)) {
       return { success: true, path: agentDir, mode: installMode, skipped: true };
     }
 
-    // Skip creating unused non-universal agent dirs in project installs; re-check after canonical write (Eve writes inside it).
-    const skipsAgentDir = () =>
-      shouldSkipProjectAgentDir(agentType, isGlobal, cwd, options.createMissingAgentRoot ?? false);
+    // Skip creating unused non-universal agent dirs in project installs.
+    const skipAgentDir = shouldSkipProjectAgentDir(
+      agentType,
+      isGlobal,
+      cwd,
+      options.createMissingAgentRoot ?? false
+    );
 
     if (installMode === 'copy') {
-      if (skipsAgentDir()) return { success: true, path: agentDir, mode: 'copy', ...skipped };
+      if (skipAgentDir) return { success: true, path: agentDir, mode: 'copy', ...skipped };
       await source.writeTo(agentDir);
       return { success: true, path: agentDir, mode: 'copy' };
+    }
+
+    // Own-canonical agents write their canonical copy inside the agent project dir itself.
+    if (agents[agentType].ownsCanonicalDir && installMode === 'symlink' && skipAgentDir) {
+      return { success: true, path: agentDir, mode, ...skipped };
     }
 
     const sourceIsCanonical = !!source.path && resolve(source.path) === resolve(canonicalDir);
@@ -394,7 +415,7 @@ async function installForAgent(
     const skipCanonicalWrite = sourceIsCanonical || options.canonicalAlreadyPrepared === true;
     // Check all targets before writing so a category refusal leaves disk untouched (#1723).
     if (!skipCanonicalWrite) await assertNotCategoryDir(canonicalDir);
-    if (!readsCanonical && !skipsAgentDir()) await assertNotCategoryDir(agentDir);
+    if (!readsCanonical && !skipAgentDir) await assertNotCategoryDir(agentDir);
 
     if (!skipCanonicalWrite) {
       const linked =
@@ -403,7 +424,7 @@ async function installForAgent(
     }
 
     if (readsCanonical) return canonical;
-    if (skipsAgentDir()) return { ...canonical, ...skipped };
+    if (skipAgentDir) return { ...canonical, ...skipped };
 
     if (await createSymlink(canonicalDir, agentDir)) return { ...canonical, path: agentDir };
     await source.writeTo(agentDir);
@@ -828,7 +849,7 @@ export async function listInstalledSkills(
     const key = `${global ? 'g' : 'p'}:${path}`;
     const existing = scopeMap.get(key);
     if (existing) {
-      if (options.includeDetails) existing.agentTypes?.push(agent);
+      if (options.includeDetails || !onlyIfPresent) existing.agentTypes?.push(agent);
     } else if (!onlyIfPresent || existsSync(path)) {
       addScope({ global, path, agentTypes: [agent] });
     }
@@ -1045,6 +1066,7 @@ export async function listInstalledSkills(
             getAgentBaseDir(agent, scope.global, cwd) === scope.path
         );
       if (scopeReaders?.length === 0) return null;
+      const detectedReaders = scope.agentTypes?.filter((agent) => agentsToCheckSet.has(agent));
 
       const realScopePath = await resolveDirPath(scope.path);
       const entries = await readResolvedDirEntries(realScopePath);
@@ -1073,7 +1095,7 @@ export async function listInstalledSkills(
             return {
               skillDir,
               skill,
-              installedAgents: [scope.agentTypes[0]!],
+              installedAgents: detectedReaders?.length ? detectedReaders : [scope.agentTypes[0]!],
               readers: scope.agentTypes,
               symlinked: entry.isSymbolicLink() || !!linkedSkillsDir,
             };

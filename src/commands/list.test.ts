@@ -19,8 +19,13 @@ describe('list command', () => {
     }
   });
 
-  function createTestSkill(root: string, name: string, description: string): string {
-    const skillDir = join(root, '.agents', 'skills', name);
+  function createTestSkill(
+    root: string,
+    name: string,
+    description: string,
+    dir = '.agents'
+  ): string {
+    const skillDir = join(root, dir, 'skills', name);
     mkdirSync(skillDir, { recursive: true });
     writeFileSync(
       join(skillDir, 'SKILL.md'),
@@ -64,6 +69,29 @@ description: ${description}
         );
       });
 
+      it('lists reusable agent IDs alongside display names in JSON', () => {
+        createTestSkill(testDir, 'demo', 'Demo skill', '.claude');
+        const env = { HOME: join(testDir, 'home') };
+        const rows = JSON.parse(runCli(['list', '--json'], testDir, env).stdout);
+        expect(rows).toContainEqual(
+          expect.objectContaining({
+            name: 'handmade-skill',
+            agents: [],
+            agentIds: [],
+          })
+        );
+        expect(rows).toContainEqual(
+          expect.objectContaining({
+            name: 'gone-skill',
+            status: 'missing',
+            agents: [],
+            agentIds: [],
+          })
+        );
+        const demo = rows.find((row: { name: string }) => row.name === 'demo');
+        expect(demo).toMatchObject({ agents: ['Claude Code'], agentIds: ['claude-code'] });
+      });
+
       it('labels untracked skills and lists missing ones', () => {
         const { stdout } = runCli(['list'], testDir);
 
@@ -102,6 +130,26 @@ description: ${description}
       expect(result.exitCode).toBe(0);
       expect(result.stdout).toContain('Constructor');
       expect(result.stdout).toContain('beta');
+    });
+
+    it('lists every detected agent sharing a skill directory', () => {
+      const testHome = join(testDir, 'home');
+      mkdirSync(join(testHome, '.trae'), { recursive: true });
+      mkdirSync(join(testHome, '.trae-cn'), { recursive: true });
+      const skillDir = join(testDir, '.trae', 'skills', 'shared-skill');
+      mkdirSync(skillDir, { recursive: true });
+      writeFileSync(
+        join(skillDir, 'SKILL.md'),
+        '---\nname: shared-skill\ndescription: Shared skill\n---\n'
+      );
+
+      for (const filter of [[], ['-a', 'trae', 'trae-cn']]) {
+        const result = runCli(['list', '--json', ...filter], testDir, { HOME: testHome });
+        expect(result.exitCode).toBe(0);
+        expect(JSON.parse(result.stdout)).toMatchObject([
+          { name: 'shared-skill', agents: ['Trae', 'Trae CN'] },
+        ]);
+      }
     });
 
     it('should show error for invalid agent filter', () => {

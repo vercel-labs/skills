@@ -19,6 +19,28 @@ describe('parseFrontmatter', () => {
     expect(await parseFrontmatterAsync(raw)).toEqual(expected);
   });
 
+  it('tolerates trailing spaces or tabs after the opening delimiter', async () => {
+    for (const raw of [
+      '--- \nname: my-skill\ndescription: A skill.\n---\n# Body\n',
+      '---\t\r\nname: my-skill\r\ndescription: A skill.\r\n---\r\n# Body\r\n',
+    ]) {
+      const expected = {
+        data: { name: 'my-skill', description: 'A skill.' },
+        content: raw.endsWith('\r\n') ? '# Body\r\n' : '# Body\n',
+      };
+      expect(parseFrontmatter(raw)).toEqual(expected);
+      expect(await parseFrontmatterAsync(raw)).toEqual(expected);
+    }
+    for (const raw of [
+      '----\nname: my-skill\n---\n',
+      '---js\nname: my-skill\n---\n',
+      '--- foo\nname: my-skill\n---\n',
+    ]) {
+      expect(parseFrontmatter(raw)).toEqual({ data: {}, content: raw });
+      expect(await parseFrontmatterAsync(raw)).toEqual({ data: {}, content: raw });
+    }
+  });
+
   it('rejects indented or same-line delimiters and unclosed comments in linear time', async () => {
     for (const raw of [
       '  ---\nname: indented\n---\n',
@@ -67,10 +89,47 @@ describe('parseFrontmatter', () => {
     ['arrays', 'name: example\ntags:\n  - a\n  - b'],
     ['flow collections', 'name: example\nmetadata: { internal: true }'],
     ['empty mapping key', 'name:\ndescription: ok'],
+    ['unquoted null key', 'null: foo\ndescription: ok'],
   ])('falls back to full yaml parser for %s', async (_label, yamlBody) => {
     expect(tryFastParseSimpleYaml(yamlBody)).toBeNull();
     const raw = `---\n${yamlBody}\n---\n# Body\n`;
     expect(await parseFrontmatterAsync(raw)).toEqual(parseFrontmatter(raw));
+  });
+
+  it('preserves YAML 1.2 parity for non-ASCII Unicode whitespace and keyword keys', async () => {
+    const { parse: parseYaml } = await import('yaml');
+    const validCases = [
+      'flag: true\u00A0',
+      'desc: hello\u3000',
+      'val: a\uFEFF',
+      'val: a\x0B',
+      'null: foo',
+      'Null: bar',
+      'NULL: baz',
+      'True: yes',
+      'False: no',
+      'metadata:\n  null: bar',
+    ];
+    for (const yamlBody of validCases) {
+      const raw = `---\n${yamlBody}\n---\n# Body\n`;
+      const expected = {
+        data: parseYaml(yamlBody) as Record<string, unknown>,
+        content: '# Body\n',
+      };
+      expect(parseFrontmatter(raw)).toEqual(expected);
+      expect(await parseFrontmatterAsync(raw)).toEqual(expected);
+    }
+
+    for (const invalidBody of [
+      'name: "hello"\u00A0',
+      'key: \u00A0\n  sub: val',
+      'null: foo\nNull: bar',
+      'true: a\nTrue: b',
+    ]) {
+      const raw = `---\n${invalidBody}\n---\n# Body\n`;
+      expect(() => parseFrontmatter(raw)).toThrow();
+      await expect(parseFrontmatterAsync(raw)).rejects.toThrow();
+    }
   });
 
   it.each([
@@ -94,6 +153,20 @@ describe('parseFrontmatter', () => {
 });
 
 describe('setFrontmatterName', () => {
+  it('renames a skill whose closing delimiter has trailing whitespace', async () => {
+    const raw = '---\r\nname: alpha\r\ndescription: d\r\n---  \t\r\n# Body\r\n';
+    const renamed = setFrontmatterName(raw, 'beta');
+    expect(renamed).toBe(raw.replace('alpha', 'beta'));
+    const expected = { data: { name: 'beta', description: 'd' }, content: '# Body\r\n' };
+    expect(parseFrontmatter(renamed)).toEqual(expected);
+    expect(await parseFrontmatterAsync(renamed)).toEqual(expected);
+  });
+
+  it('renames a skill whose opening delimiter has trailing whitespace', () => {
+    const raw = '--- \t\r\nname: alpha\r\ndescription: d\r\n---\r\n# Body\r\n';
+    expect(setFrontmatterName(raw, 'beta')).toBe(raw.replace('alpha', 'beta'));
+  });
+
   it('updates a quoted name key without touching comments, nested names or the body', () => {
     const raw =
       '---\r\n"name": alpha # original\r\nmetadata:\r\n  name: nested\r\n---\r\n# Body\r\n';

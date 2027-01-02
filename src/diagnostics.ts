@@ -4,9 +4,37 @@ import { ansiFormatter } from 'nostics/formatters/ansi';
 import { sanitizeMetadata } from './skills/sanitize.ts';
 import { pc } from './ui/color.ts';
 
+const verificationHint = (implicit?: boolean) =>
+  implicit ? ' git.minimumAge enables git.verifiedOnly by default.' : '';
+
 // Empty fixes omit the fix line.
 const availableSkills = (names: string[]) =>
   names.length > 0 ? ['Available skills:', ...names.map((name) => `  - ${name}`)].join('\n') : '';
+
+/** Strict cross-shell safe allowlists for unquoted copy-paste command hints. */
+const SAFE_SSH_USER = /^[A-Za-z0-9_][A-Za-z0-9._+-]*$/;
+const SAFE_SSH_HOST = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+const SAFE_SSH_PATH = /^[A-Za-z0-9._+-][A-Za-z0-9._/+-]*$/;
+const SAFE_UNQUOTED_ARG = /^[A-Za-z0-9._/][A-Za-z0-9._/:@+-]*$/;
+
+/** `user@host:2222/path` is scp-like syntax, which has no port: Git reads `2222` as part of the path. */
+const sshPortHint = (url: string) => {
+  const match = url.match(/^([^@\s/:]+)@([^@\s/:[\]]+):([1-9]\d{0,4})\/([\s\S]+)$/);
+  if (!match) return '';
+  const [, user, host, port, path] = match;
+  const portNumber = Number(port);
+  if (portNumber < 1 || portNumber > 65535) return '';
+  if (!SAFE_SSH_USER.test(user!) || !SAFE_SSH_HOST.test(host!) || !SAFE_SSH_PATH.test(path!)) {
+    return (
+      `If ${port} is an SSH port: user@host:path URLs cannot set a port, so Git used port 22. ` +
+      'Use the ssh://user@host:port/path URL form.'
+    );
+  }
+  return (
+    `If ${port} is an SSH port: ${user}@${host}:path URLs cannot set a port, so Git used port 22 ` +
+    `and the path "${port}/${path}". Use: npx skills add ssh://${user}@${host}:${port}/${path}`
+  );
+};
 
 const editDistance = (a: string, b: string) => {
   let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
@@ -128,8 +156,10 @@ const baseDiagnostics = defineDiagnostics({
           ...p.names.map((name) => `  - ${name}`),
         ].join('\n'),
       fix: (p: { source: string; names: string[] }) => {
-        const example = p.names[0] ?? '<skill>';
-        return `Examples:\n  skills use ${p.source}@${example}\n  skills use ${p.source} --skill ${example}`;
+        const source = SAFE_UNQUOTED_ARG.test(p.source) ? p.source : '<source>';
+        const first = p.names[0];
+        const example = first && SAFE_UNQUOTED_ARG.test(first) ? first : '<skill>';
+        return `Examples:\n  skills use ${source}@${example}\n  skills use ${source} --skill ${example}`;
       },
     },
     SKILLS_INSTALL_NAME_COLLISION: {
@@ -255,6 +285,10 @@ const baseDiagnostics = defineDiagnostics({
         url: p.url,
       }),
     },
+    SKILLS_UNVERIFIED_COMMIT_AGE: {
+      why: 'git.verifiedOnly is false. The committer can backdate a commit to bypass git.minimumAge.',
+      fix: 'Unset git.verifiedOnly to require GitHub verification.',
+    },
     SKILLS_AUDIT_BLOCKED: {
       why: (p: { skills: string[]; url: string }) =>
         `Blocked due to critical security audit findings on skills.sh: ${p.skills.map(sanitizeMetadata).join(', ')}`,
@@ -314,6 +348,9 @@ const baseDiagnostics = defineDiagnostics({
         `Skipping Git submodule on a different host than the repository: ${p.url}`,
       fix: 'Run `skills config set -g git.submodules all` if you trust this repository',
       data: (p: { url: string }) => ({ url: p.url }),
+    },
+    SKILLS_SUBMODULE_FETCH_FAILED: {
+      why: 'Failed to initialize Git submodules; installed skills may be incomplete',
     },
     SKILLS_SKILL_MD_NOT_COPYABLE: {
       why: (p: { reason: string }) => `${p.reason}, so the installed skill would have no SKILL.md`,
@@ -487,6 +524,34 @@ const baseDiagnostics = defineDiagnostics({
   },
 });
 
+export const commitPolicyDiagnostics = defineDiagnostics({
+  codes: {
+    SKILLS_COMMIT_METADATA_UNAVAILABLE: {
+      why: 'Could not read the checked-out Git commit and its date.',
+    },
+    SKILLS_VERIFICATION_UNSUPPORTED: {
+      why: (p: { commit: string; implicitVerification?: boolean }) =>
+        `Cannot verify ${p.commit} on this Git host.${verificationHint(p.implicitVerification)}`,
+      fix: 'Use a GitHub source or configure GH_HOST for GitHub Enterprise.',
+    },
+    SKILLS_VERIFICATION_UNAVAILABLE: {
+      why: (p: { commit: string }) =>
+        `Could not obtain the required GitHub verification data for ${p.commit}.`,
+      fix: 'Check GitHub access and rate limits, then retry.',
+    },
+    SKILLS_COMMIT_UNVERIFIED: {
+      why: (p: { commit: string; implicitVerification?: boolean }) =>
+        `GitHub has not verified the signature on ${p.commit}.${verificationHint(p.implicitVerification)}`,
+      fix: 'Pin a GitHub-verified commit or check your policy with `skills config get git.verifiedOnly`.',
+    },
+    SKILLS_COMMIT_AGE_BLOCKED: {
+      why: (p: { commit: string; minutes: number; eligible?: string }) =>
+        `Commit ${p.commit} requires a wait of ${p.minutes} minutes.${p.eligible ? ` Eligible at ${p.eligible}.` : ''}`,
+      fix: 'Wait or pin an older eligible commit.',
+    },
+  },
+});
+
 /** Git clone failures. Raised by `git.ts`, matched as a group with `.is()`. */
 export const gitCloneDiagnostics = defineDiagnostics({
   codes: {
@@ -503,26 +568,61 @@ export const gitCloneDiagnostics = defineDiagnostics({
         `      - For HTTPS: gh auth status (if using GitHub CLI)`,
     },
     SKILLS_GIT_AUTH_FAILED: {
-      why: (p: { url: string; sshUrl?: string; host: string }) =>
-        `Could not access ${p.url}.\n` +
-        `  - Check the repository URL. The repository may have been renamed or deleted.\n` +
-        `  - For private repos, ensure you have access\n` +
-        (p.sshUrl
-          ? `  - Retry with SSH: npx skills add ${p.sshUrl}\n` +
-            `  - Check access with: gh auth status -h ${p.host} or ssh -T git@${p.host}`
-          : `  - For SSH: Check your keys with 'ssh -T git@github.com'\n` +
-            `  - For HTTPS: Run 'gh auth login' or configure git credentials`),
+      why: (p: { url: string; sshUrl?: string; host: string }) => {
+        const safeHost = SAFE_SSH_HOST.test(p.host) ? p.host : null;
+        const safeSshUrl = p.sshUrl && SAFE_UNQUOTED_ARG.test(p.sshUrl) ? p.sshUrl : null;
+        const lines = [
+          `Could not access ${p.url}.`,
+          '  - Check the repository URL. The repository may have been renamed or deleted.',
+          '  - For private repos, ensure you have access',
+        ];
+        if (p.sshUrl) {
+          if (safeSshUrl) lines.push(`  - Retry with SSH: npx skills add ${safeSshUrl}`);
+          if (safeHost) {
+            lines.push(
+              `  - Check access with: gh auth status -h ${safeHost} or ssh -T git@${safeHost}`
+            );
+          }
+        } else {
+          lines.push(
+            safeHost
+              ? `  - For SSH: Check your keys with 'ssh -T git@${safeHost}'`
+              : '  - For SSH: Check your SSH keys'
+          );
+          lines.push(
+            safeHost === 'github.com'
+              ? "  - For HTTPS: Run 'gh auth login' or configure git credentials"
+              : safeHost
+                ? `  - For HTTPS: Configure git credentials for ${safeHost}`
+                : '  - For HTTPS: Configure git credentials'
+          );
+        }
+        return lines.join('\n');
+      },
+      fix: (p: { url: string }) => sshPortHint(p.url),
     },
     SKILLS_GIT_SAML_SSO_BLOCKED: {
-      why: (p: { url: string; sshUrl: string; host: string }) =>
-        `GitHub blocked HTTPS access to ${p.url} because the organization enforces SAML SSO.\n` +
-        `  skills tried your existing git credentials and available fallbacks, but none succeeded.\n` +
-        `  - Re-authorize your GitHub credentials/app for that org's SSO policy\n` +
-        `  - Or rerun with SSH: npx skills add ${p.sshUrl}\n` +
-        `  - Verify access with: gh auth status -h ${p.host} or ssh -T git@${p.host}`,
+      why: (p: { url: string; sshUrl: string; host: string }) => {
+        const safeSshUrl = SAFE_UNQUOTED_ARG.test(p.sshUrl) ? p.sshUrl : null;
+        const safeHost = SAFE_SSH_HOST.test(p.host) ? p.host : null;
+        return [
+          `GitHub blocked HTTPS access to ${p.url} because the organization enforces SAML SSO.`,
+          '  skills tried your existing git credentials and available fallbacks, but none succeeded.',
+          "  - Re-authorize your GitHub credentials/app for that org's SSO policy",
+          ...(safeSshUrl ? [`  - Or rerun with SSH: npx skills add ${safeSshUrl}`] : []),
+          ...(safeHost
+            ? [`  - Verify access with: gh auth status -h ${safeHost} or ssh -T git@${safeHost}`]
+            : []),
+        ].join('\n');
+      },
     },
     SKILLS_GIT_CLONE_FAILED: {
-      why: (p: { url: string; detail: string }) => `Failed to clone ${p.url}: ${p.detail}`,
+      why: (p: { url: string; detail: string }) =>
+        /^(?:Error: )?spawn git ENOENT(?:\r?\n|$)/.test(p.detail)
+          ? `Failed to clone ${p.url}: Git was not found.\n` +
+            'Install Git or add it to your PATH, then run `git --version` to verify.'
+          : `Failed to clone ${p.url}: ${p.detail}`,
+      fix: (p: { url: string }) => sshPortHint(p.url),
     },
   },
 });
@@ -642,6 +742,7 @@ function mergeCatalogs<const R extends readonly Catalog[]>(
 /** Merged catalog of all user-facing error and warning diagnostics. */
 export const diagnostics = mergeCatalogs(
   baseDiagnostics,
+  commitPolicyDiagnostics,
   gitCloneDiagnostics,
   rejectedArchiveDiagnostics,
   configDiagnostics

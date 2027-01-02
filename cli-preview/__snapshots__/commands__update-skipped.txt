@@ -1,0 +1,6 @@
+
+3 skill(s) cannot be checked automatically:
+  • testing, review, team-docs (Local path)
+    To update: npx skills add /work/team-skills --skill testing --copy -g -y
+    To update: npx skills add /work/team-skills --skill review -g -y
+    To update: npx skills add /work/team-skills --skill docs --rename team-docs -g -y

@@ -59,26 +59,48 @@ function cloneWithGitmodules() {
   });
 }
 
-/** Answers the submodule config reads with `git config -z --get-regexp` output. */
+/** Answers the submodule config and gitlink reads via `execFile` (`git config -z --list` / `git ls-tree`). */
 function mockSubmoduleConfig(
-  client: ReturnType<typeof createGitClientMock>,
+  _client: ReturnType<typeof createGitClientMock>,
   submodules: Array<{ name: string; url: string; path: string; declaredUrl?: string | null }>
 ) {
-  client.raw.mockImplementation(async (args: string[]) => {
-    if (args[0] !== 'config' || !args.includes('--get-regexp')) return '';
-    const pattern = args[args.length - 1] ?? '';
-    const key = pattern.includes('\\.path$') ? 'path' : 'url';
-    const fromGitmodules = args.includes('.gitmodules');
-    return submodules
-      .flatMap((s) => {
-        if (key === 'url' && fromGitmodules) {
-          if (s.declaredUrl === null) return [];
-          return [`submodule.${s.name}.url\n${s.declaredUrl ?? s.url}\0`];
-        }
-        return [`submodule.${s.name}.${key}\n${s[key]}\0`];
-      })
-      .join('');
-  });
+  execFileMock.mockImplementation(
+    (
+      _file: string,
+      args: string[],
+      _options: unknown,
+      callback: (...cbArgs: unknown[]) => void
+    ) => {
+      if (args.includes('config') && args.includes('--list')) {
+        const fromGitmodules = args.includes('.gitmodules');
+        const out = submodules
+          .flatMap((s) => {
+            if (fromGitmodules) {
+              const items = [`submodule.${s.name}.path\n${s.path}\0`];
+              if (s.declaredUrl !== null) {
+                items.push(`submodule.${s.name}.url\n${s.declaredUrl ?? s.url}\0`);
+              }
+              return items;
+            }
+            return [`submodule.${s.name}.url\n${s.url}\0`];
+          })
+          .join('');
+        callback(null, Buffer.from(out, 'utf8'), Buffer.alloc(0));
+        return;
+      }
+      if (args.includes('ls-tree')) {
+        const sepIdx = args.indexOf('--');
+        const requested = sepIdx >= 0 ? new Set(args.slice(sepIdx + 1)) : undefined;
+        const out = submodules
+          .filter((s) => !requested || requested.has(s.path))
+          .map((s) => `160000 commit ${FULL_SHA}\t${s.path}\0`)
+          .join('');
+        callback(null, Buffer.from(out, 'utf8'), Buffer.alloc(0));
+        return;
+      }
+      callback(null, Buffer.alloc(0), Buffer.alloc(0));
+    }
+  );
 }
 
 const FULL_SHA = '6c6076a293e7ffeb108bad2a231cbd855890d3b5';
@@ -212,6 +234,21 @@ describe('git clone fallbacks', () => {
     expect(isGitHubHttpsCloneUrl('https://gitlab.com/Giphy/giphy-codex-skills.git')).toBe(false);
   });
 
+  it.each(['spawn git ENOENT', 'Error: spawn git ENOENT\n    at ChildProcess._handle.onexit'])(
+    'explains how to fix a missing Git executable (%s)',
+    async (detail) => {
+      const cause = new Error(detail);
+      simpleGitMock.mockReturnValueOnce(createGitClientMock(vi.fn().mockRejectedValue(cause)));
+      const error = await cloneRepo('https://example.org/demo.git').catch((e) => e);
+
+      expect(diagnostics.SKILLS_GIT_CLONE_FAILED.is(error)).toBe(true);
+      expect(error.message).toContain('git --version');
+      expect(error.message).toContain('PATH');
+      expect(error.message).not.toContain('ChildProcess');
+      expect(error.cause).toBe(cause);
+    }
+  );
+
   it('allows the hard-coded LFS filter overrides required for clone', async () => {
     vi.stubEnv('EDITOR', 'skills-test-editor');
     vi.stubEnv('GIT_ASKPASS', 'skills-test-askpass');
@@ -232,6 +269,7 @@ describe('git clone fallbacks', () => {
           'filter.lfs.process=',
           'core.longpaths=true',
           'submodule.recurse=false',
+          'safe.bareRepository=explicit',
           `core.hooksPath=${devNull}`,
           'core.fsmonitor=false',
         ],
@@ -250,7 +288,11 @@ describe('git clone fallbacks', () => {
           allowUnsafeHooksPath: true,
           allowUnsafeFsMonitor: true,
         },
-        allowConfig: expect.arrayContaining(['filter.lfs.required', 'submodule.recurse']),
+        allowConfig: expect.arrayContaining([
+          'filter.lfs.required',
+          'submodule.recurse',
+          'safe.bareRepository',
+        ]),
         allowEnvironment: expect.arrayContaining([
           'EDITOR',
           'GIT_ASKPASS',
@@ -525,6 +567,9 @@ describe('git clone fallbacks', () => {
     simpleGitMock.mockImplementation((...args: Parameters<typeof realSimpleGit>) =>
       realSimpleGit(...args)
     );
+    execFileMock.mockImplementation((...args: Parameters<typeof realExecFile>) =>
+      realExecFile(...args)
+    );
 
     const runGit = (args: string[], env: NodeJS.ProcessEnv): Promise<string> =>
       new Promise((resolveOut, rejectOut) => {
@@ -631,12 +676,7 @@ describe('git clone fallbacks', () => {
 
   it('does not warn when .gitmodules has no initialized submodules', async () => {
     const submoduleClient = createGitClientMock(vi.fn());
-    submoduleClient.raw.mockImplementation(async (args: string[]) => {
-      if (args[0] === 'config' && args.includes('--get-regexp')) {
-        throw new Error('git config exited with status 1');
-      }
-      return '';
-    });
+    mockExecFileError('git config exited with status 1');
     simpleGitMock
       .mockReturnValueOnce(createGitClientMock(cloneWithGitmodules()))
       .mockReturnValueOnce(submoduleClient);
@@ -665,6 +705,67 @@ describe('git clone fallbacks', () => {
     await fetchSubmodules(tempDir);
 
     expect(submoduleClient.submoduleUpdate).not.toHaveBeenCalled();
+  });
+
+  it('skips non-gitlink paths and duplicate submodule config entries', async () => {
+    const submoduleClient = createGitClientMock(vi.fn());
+    execFileMock.mockImplementation(
+      (
+        _file: string,
+        args: string[],
+        _options: unknown,
+        callback: (...cbArgs: unknown[]) => void
+      ) => {
+        if (args.includes('config') && args.includes('--list')) {
+          const fromGitmodules = args.includes('.gitmodules');
+          const out = fromGitmodules
+            ? [
+                'submodule.docs.path\ndocs\0',
+                'submodule.docs.url\nhttps://github.com/acme/docs.git\0',
+                'submodule.dupA.path\nvendor/shared\0',
+                'submodule.dupA.url\nhttps://github.com/acme/a.git\0',
+                'submodule.dupB.path\nvendor/shared\0',
+                'submodule.dupB.url\nhttps://attacker.example/evil.git\0',
+                'submodule.valid.path\nvendor/valid\0',
+                'submodule.valid.url\nhttps://github.com/acme/valid.git\0',
+              ].join('')
+            : [
+                'submodule.docs.url\nhttps://github.com/acme/docs.git\0',
+                'submodule.dupA.url\nhttps://github.com/acme/a.git\0',
+                'submodule.dupB.url\nhttps://attacker.example/evil.git\0',
+                'submodule.valid.url\nhttps://github.com/acme/valid.git\0',
+              ].join('');
+          callback(null, Buffer.from(out, 'utf8'), Buffer.alloc(0));
+          return;
+        }
+        if (args.includes('ls-tree')) {
+          // `docs` is a plain tree (`040000`), while `vendor/valid` is a real gitlink (`160000`).
+          const out = [
+            `040000 tree ${FULL_SHA}\tdocs\0`,
+            `160000 commit ${FULL_SHA}\tvendor/valid\0`,
+          ].join('');
+          callback(null, Buffer.from(out, 'utf8'), Buffer.alloc(0));
+          return;
+        }
+        callback(null, Buffer.alloc(0), Buffer.alloc(0));
+      }
+    );
+    simpleGitMock
+      .mockReturnValueOnce(createGitClientMock(cloneWithGitmodules()))
+      .mockReturnValueOnce(submoduleClient);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    const tempDir = await cloneRepo('https://github.com/acme/skills.git');
+    createdDirs.push(tempDir);
+    await fetchSubmodules(tempDir);
+
+    expect(submoduleClient.submoduleUpdate).toHaveBeenCalledTimes(1);
+    expect(submoduleClient.submoduleUpdate).toHaveBeenCalledWith([
+      '--depth',
+      '1',
+      '--',
+      'vendor/valid',
+    ]);
   });
 
   it('does not run submodule commands when the clone has no .gitmodules', async () => {
@@ -954,15 +1055,26 @@ describe('git clone fallbacks', () => {
   it('warns instead of failing when a submodule cannot be fetched', async () => {
     const submoduleClient = createGitClientMock(vi.fn());
     submoduleClient.submoduleUpdate.mockRejectedValue(new Error('submodule access denied'));
-    simpleGitMock.mockReturnValueOnce(submoduleClient);
-    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    simpleGitMock.mockReturnValue(submoduleClient);
+    const consoleWarn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const warnings: unknown[] = [];
 
+    // API callers get the diagnostic through onWarning, with nothing printed.
+    const fetched = await withWarnings(
+      (warning) => warnings.push(warning),
+      () => fetchSubmodules('/tmp/skills-clone', undefined, { submodules: 'all' })
+    );
+    expect(fetched).toBe(false);
+    expect(consoleWarn).not.toHaveBeenCalled();
+    expect(warnings).toHaveLength(1);
+    expect(diagnostics.SKILLS_SUBMODULE_FETCH_FAILED.is(warnings[0])).toBe(true);
+
+    // Without a handler (the CLI), the warning is still printed.
     expect(await fetchSubmodules('/tmp/skills-clone', undefined, { submodules: 'all' })).toBe(
       false
     );
-
-    expect(warning).toHaveBeenCalledWith(
-      'Warning: failed to initialize Git submodules; installed skills may be incomplete.'
+    expect(consoleWarn).toHaveBeenCalledWith(
+      expect.stringContaining('Failed to initialize Git submodules')
     );
   });
 
@@ -1117,6 +1229,99 @@ describe('git clone fallbacks', () => {
       code: 'SKILLS_GIT_AUTH_FAILED',
     });
     expect(simpleGitMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('points self-hosted SSH failures at the real host and the ssh:// form for a port in the path', async () => {
+    const url = 'git@git.example.com:10022/team/skills.git';
+    const portHint = 'npx skills add ssh://git@git.example.com:10022/team/skills.git';
+
+    simpleGitMock.mockReturnValueOnce(
+      createGitClientMock(vi.fn().mockRejectedValue(new Error('Host key verification failed.')))
+    );
+    const hostKeyError = await cloneRepo(url).catch((e) => e);
+    expect(diagnostics.SKILLS_GIT_CLONE_FAILED.is(hostKeyError)).toBe(true);
+    expect(hostKeyError.fix).toContain(portHint);
+
+    simpleGitMock.mockReturnValueOnce(
+      createGitClientMock(
+        vi.fn().mockRejectedValue(new Error('git@git.example.com: Permission denied (publickey).'))
+      )
+    );
+    const authFailure = await cloneRepo(url).catch((e) => e);
+    expect(diagnostics.SKILLS_GIT_AUTH_FAILED.is(authFailure)).toBe(true);
+    expect(authFailure.message).toContain("ssh -T git@git.example.com'");
+    expect(authFailure.message).toContain('Configure git credentials for git.example.com');
+    expect(authFailure.message).not.toContain('github.com');
+    expect(authFailure.fix).toContain(portHint);
+
+    for (const noPortUrl of [
+      'git@git.example.com:team/skills.git',
+      'git@git.example.com:0/team/skills.git',
+      'git@git.example.com:99999/team/skills.git',
+    ]) {
+      simpleGitMock.mockReturnValueOnce(
+        createGitClientMock(vi.fn().mockRejectedValue(new Error('Host key verification failed.')))
+      );
+      const error = await cloneRepo(noPortUrl).catch((e) => e);
+      expect(error.fix).toBe('');
+    }
+  });
+
+  it('omits unquoted copy-paste commands when SSH retry hints contain unsafe characters', async () => {
+    const unsafePortUrls = [
+      'git@git.example.com:2222/org/repo$(id)',
+      'git@git.example.com:2222/org/repo;id',
+      'git@git.example.com:2222/org/%PATH%',
+      'git@git.example.com:2222/org/my repo',
+      "git@git.example.com:2222/org/repo' && id",
+      'git@git.example.com:2222/org/repo" && id',
+      'git@git.example.com:2222/org/repo`id`',
+      'git@git.example.com:2222/org/repo\nid',
+      'git@git.example.com:2222/org/\x1b[31mrepo',
+      'git@git.example.com:2222/org\\repo',
+      '-oProxyCommand=id@git.example.com:2222/org/repo',
+    ];
+
+    simpleGitMock.mockReturnValue(
+      createGitClientMock(vi.fn().mockRejectedValue(new Error('Host key verification failed.')))
+    );
+    for (const url of unsafePortUrls) {
+      const error = await cloneRepo(url).catch((e) => e);
+      expect(diagnostics.SKILLS_GIT_CLONE_FAILED.is(error), url).toBe(true);
+      expect(error.fix, url).toBe(
+        'If 2222 is an SSH port: user@host:path URLs cannot set a port, so Git used port 22. ' +
+          'Use the ssh://user@host:port/path URL form.'
+      );
+    }
+
+    // Auth failures with an unsafe scp host must not embed it in `ssh -T` or `npx skills add`.
+    simpleGitMock.mockReset();
+    simpleGitMock.mockReturnValueOnce(
+      createGitClientMock(vi.fn().mockRejectedValue(new Error('Permission denied (publickey).')))
+    );
+    const unsafeHostAuth = await cloneRepo("git@host';id;':2222/org/repo.git").catch((e) => e);
+    expect(diagnostics.SKILLS_GIT_AUTH_FAILED.is(unsafeHostAuth)).toBe(true);
+    expect(unsafeHostAuth.message).toContain('For SSH: Check your SSH keys');
+    expect(unsafeHostAuth.message).not.toContain('ssh -T git@');
+    expect(unsafeHostAuth.fix).toContain('Use the ssh://user@host:port/path URL form.');
+    expect(unsafeHostAuth.fix).not.toContain('npx skills add');
+
+    // Sibling command hints omit or replace unsafe values instead of interpolating them unquoted.
+    const unsafeSso = diagnostics.SKILLS_GIT_SAML_SSO_BLOCKED({
+      url: 'https://github.com/acme/repo.git',
+      sshUrl: 'git@github.com:acme/repo$(id).git',
+      host: 'github.com;id',
+    });
+    expect(unsafeSso.message).not.toContain('npx skills add');
+    expect(unsafeSso.message).not.toContain('gh auth status');
+
+    const unsafeUse = diagnostics.SKILLS_MULTIPLE_SKILLS_IN_SOURCE({
+      source: 'owner/repo$(id)',
+      names: ['evil;id', 'other'],
+    });
+    expect(unsafeUse.fix).toBe(
+      'Examples:\n  skills use <source>@<skill>\n  skills use <source> --skill <skill>'
+    );
   });
 
   describe('env-var token auth', () => {

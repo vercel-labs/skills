@@ -13,7 +13,7 @@ import { httpConcurrency, mapConcurrent } from '../utils/concurrency.ts';
 import { DEFAULT_SKILL_CONTAINER_DEPTH } from '../utils/constants.ts';
 import { hashSkillFiles, isExcludedPath } from '../skills/hash.ts';
 import { SKILLS_SH_CONFIG_FILE, parseSkillsShPaths } from './skills-sh.ts';
-import { CONTAINER_SKIP_DIRS, isInternalSkill } from '../skills/discovery.ts';
+import { CONTAINER_SKIP_DIRS, FALLBACK_SKIP_DIRS, isInternalSkill } from '../skills/discovery.ts';
 
 export interface SkillSnapshotFile {
   path: string;
@@ -268,24 +268,53 @@ export function fetchRepoInfo(
   );
 }
 
+export function parseRepoTree(data: unknown, branch: string): RepoTree | 'truncated' | null {
+  const { sha, tree, truncated } = (data ?? {}) as Partial<RepoTree> & { truncated?: boolean };
+  // A truncated response confirms the branch exists. Do not try another branch.
+  if (truncated) return 'truncated';
+  return typeof sha === 'string' && Array.isArray(tree) ? { sha, branch, tree } : null;
+}
+
 /** Fetch recursive GitHub repo tree, trying ref -> HEAD -> main -> master. */
-export function fetchRepoTree(
+export async function fetchRepoTree(
   ownerRepo: string,
   ref?: string,
   getToken?: () => string | null,
   host: string = getGitHubHost()
 ): Promise<RepoTree | null> {
   const branches = ref ? [ref] : ['HEAD', 'main', 'master'];
-  const targets: ApiTarget<RepoTree>[] = branches.map((branch) => [
+  const targets: ApiTarget<RepoTree | 'truncated'>[] = branches.map((branch) => [
     `repos/${ownerRepo}/git/trees/${encodeURIComponent(branch)}?recursive=1`,
-    (data) => {
-      const { sha, tree } = (data ?? {}) as { sha?: unknown; tree?: unknown };
-      return typeof sha === 'string' && Array.isArray(tree)
-        ? { sha, branch, tree: tree as TreeEntry[] }
-        : null;
-    },
+    (data) => parseRepoTree(data, branch),
   ]);
-  return fetchFirstGitHubApi(ownerRepo, targets, host, getToken);
+  const result = await fetchFirstGitHubApi(ownerRepo, targets, host, getToken);
+  return result === 'truncated' ? null : result;
+}
+
+export function fetchCommitVerification(
+  ownerRepo: string,
+  sha: string,
+  host: string,
+  getToken: () => string | null
+) {
+  const parse = (data: unknown) => {
+    const result = data as {
+      sha?: unknown;
+      verification?: { verified?: unknown; verified_at?: unknown };
+    } | null;
+    const record = result?.verification;
+    if (result?.sha !== sha || typeof record?.verified !== 'boolean') return null;
+    return {
+      verified: record.verified,
+      time: typeof record.verified_at === 'string' ? Date.parse(record.verified_at) : NaN,
+    };
+  };
+  return fetchFirstGitHubApi(
+    ownerRepo,
+    [[`repos/${ownerRepo}/git/commits/${sha}`, parse]],
+    host,
+    getToken
+  );
 }
 
 /** Tip commit of `tree.branch` if it still matches `tree.sha`, else `null`. */
@@ -367,6 +396,37 @@ async function parseTreeSkillFrontmatter(content: string): Promise<TreeSkillFron
   }
 }
 
+function fetchBlobContent(
+  ownerRepo: string,
+  blobSha: string,
+  getToken?: () => string | null,
+  host: string = getGitHubHost()
+): Promise<string | null> {
+  return fetchFirstGitHubApi(
+    ownerRepo,
+    [[`repos/${ownerRepo}/git/blobs/${blobSha}`, parseBlobContent]],
+    host,
+    getToken
+  );
+}
+
+/**
+ * Read one file of a fetched tree at the same commit: anonymously from
+ * raw.githubusercontent.com when its Git blob SHA matches, else from the blob API.
+ */
+export async function fetchTreeFile(
+  ownerRepo: string,
+  branch: string,
+  { path, blobSha }: { path: string; blobSha: string },
+  getToken?: () => string | null,
+  host: string = getGitHubHost()
+): Promise<string | null> {
+  if (!GIT_BLOB_SHA_RE.test(blobSha)) return null;
+  const raw = host === 'github.com' ? await fetchRawContent(ownerRepo, branch, path) : null;
+  if (raw !== null && gitBlobSha(raw) === blobSha.toLowerCase()) return raw;
+  return fetchBlobContent(ownerRepo, blobSha, getToken, host);
+}
+
 /**
  * Read a SKILL.md's frontmatter by its blob SHA from a fetched tree, so it is the
  * file at the same commit as the tree. Uses the same lazy authentication as
@@ -379,12 +439,7 @@ export async function fetchTreeSkillFrontmatter(
   host: string = getGitHubHost()
 ): Promise<TreeSkillFrontmatter | null> {
   if (!GIT_BLOB_SHA_RE.test(blobSha)) return null;
-  const content = await fetchFirstGitHubApi(
-    ownerRepo,
-    [[`repos/${ownerRepo}/git/blobs/${blobSha}`, parseBlobContent]],
-    host,
-    getToken
-  );
+  const content = await fetchBlobContent(ownerRepo, blobSha, getToken, host);
   if (content === null) return null;
   return parseTreeSkillFrontmatter(content);
 }
@@ -586,7 +641,7 @@ export function findSkillMdPaths(
   if (filteredPaths.length === 0) return [];
 
   const found = new Set<string>();
-  const lowerSkillMdSet = new Set(filteredPaths.map((path) => path.toLowerCase()));
+  const skillFolders = new Set(filteredPaths.map(getSkillFolderPath));
   const extraPrefixes = new Set(
     extraContainers.map((dir) => `${dir}/`).filter((prefix) => !PRIORITY_PREFIXES.includes(prefix))
   );
@@ -617,7 +672,7 @@ export function findSkillMdPaths(
         const skillDirs = parts.slice(0, -1);
         const hasAncestorSkill = skillDirs.slice(0, -1).some((_, index) => {
           const ancestorPath = skillDirs.slice(0, index + 1).join('/');
-          return lowerSkillMdSet.has(`${fullPrefix}${ancestorPath}/skill.md`.toLowerCase());
+          return skillFolders.has(fullPrefix + ancestorPath);
         });
         if (skillDirs.every((dir) => !CONTAINER_SKIP_DIRS.has(dir)) && !hasAncestorSkill) {
           found.add(skillMdPath);
@@ -627,8 +682,11 @@ export function findSkillMdPaths(
   }
 
   if (found.size > 0) return [...found];
-  // Fallback: SKILL.md up to depth 5.
-  return filteredPaths.filter((path) => path.split('/').length <= 6);
+  // Match the on-disk fallback walk from the selected directory.
+  return filteredPaths.filter((path) => {
+    const parts = path.slice(subpathPrefix.length).split('/');
+    return parts.length <= 6 && !parts.some((part) => FALLBACK_SKIP_DIRS.has(part));
+  });
 }
 
 async function fetchRawContent(

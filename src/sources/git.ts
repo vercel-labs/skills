@@ -1,11 +1,12 @@
 import { simpleGit } from 'simple-git';
 import { parseEnv } from '@simple-git/argv-parser';
 import { join, normalize, resolve, sep } from 'path';
-import { existsSync } from 'fs';
+import { existsSync, realpathSync } from 'fs';
 import { mkdtemp, mkdir, rm } from 'fs/promises';
 import { tmpdir } from 'os';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
+import { isUtf8 } from 'buffer';
 import { diagnostics, warn } from '../diagnostics.ts';
 import { sanitizeMetadata } from '../skills/sanitize.ts';
 import { getGitHubHost, isGitHubHost } from './github-host.ts';
@@ -31,6 +32,7 @@ const GIT_CONFIG_OVERRIDES = [
   'filter.lfs.process=',
   'core.longpaths=true',
   'submodule.recurse=false',
+  'safe.bareRepository=explicit',
   ...NO_REPO_EXECUTABLES,
 ] as const;
 
@@ -53,26 +55,39 @@ async function resetTempDir(dir: string): Promise<void> {
   await mkdir(dir, { recursive: true });
 }
 
+function execGitInRepoBuffer(
+  repoDir: string,
+  args: string[],
+  extraEnv?: NodeJS.ProcessEnv
+): Promise<Buffer> {
+  return new Promise<Buffer>((resolve, reject) => {
+    execFile(
+      'git',
+      [...SAFE_GIT_CONFIG_ARGS, '-C', repoDir, ...args],
+      {
+        encoding: 'buffer',
+        timeout: CLONE_TIMEOUT_MS,
+        env: {
+          ...gitEnvForOtherRepo(),
+          GIT_OPTIONAL_LOCKS: '0',
+          LC_ALL: 'C',
+          ...extraEnv,
+        },
+      },
+      (error, stdout) => {
+        if (error) reject(error);
+        else resolve(Buffer.isBuffer(stdout) ? stdout : Buffer.from(stdout));
+      }
+    );
+  });
+}
+
 function execGitInRepo(
   repoDir: string,
   args: string[],
   extraEnv?: NodeJS.ProcessEnv
 ): Promise<string> {
-  return new Promise<string>((resolve, reject) => {
-    execFile(
-      'git',
-      ['-C', repoDir, ...args],
-      {
-        encoding: 'utf8',
-        timeout: CLONE_TIMEOUT_MS,
-        env: { ...gitEnvForOtherRepo(), GIT_OPTIONAL_LOCKS: '0', ...extraEnv },
-      },
-      (error, stdout) => {
-        if (error) reject(error);
-        else resolve(stdout);
-      }
-    );
-  });
+  return execGitInRepoBuffer(repoDir, args, extraEnv).then((stdout) => stdout.toString('utf8'));
 }
 
 /** True for a 40-char commit SHA (used as fallback after `--branch` fails). */
@@ -271,6 +286,7 @@ function createGitClient(extraEnv?: NodeJS.ProcessEnv) {
     allowConfig: [
       'filter.lfs.required',
       'submodule.recurse',
+      'safe.bareRepository',
       ...parsedEnv.config.write.map(({ key }) => key).filter((key) => !key.includes('*')),
     ],
     // Forward sanitized caller env vars past simple-git v4's env allowlist.
@@ -518,34 +534,140 @@ export function isSameHostSubmoduleUrl(submoduleUrl: string, repoHost: string | 
 
 type GitClient = ReturnType<typeof createGitClient>;
 
-/** Read `submodule.*.<field>` via `git config -z` (exit 1 -> empty map). */
-async function readSubmoduleConfig(
-  git: GitClient,
-  sourceArgs: string[],
-  field: 'url' | 'path'
-): Promise<Map<string, string>> {
-  let output: string;
-  try {
-    output = await git.raw([
-      'config',
-      ...sourceArgs,
-      '-z',
-      '--get-regexp',
-      `^submodule\\..*\\.${field}$`,
-    ]);
-  } catch {
-    return new Map();
+const SUBMODULE_PREFIX = Buffer.from('submodule.');
+const GITLINK_PREFIX = Buffer.from('160000 ');
+
+interface SubmoduleConfigEntry {
+  name: string | null;
+  value: string | null;
+  duplicate: boolean;
+}
+
+interface SubmoduleConfigMap {
+  entries: Map<string, SubmoduleConfigEntry>;
+  ambiguousValues: Set<string>;
+}
+
+function* splitBufferNul(output: Buffer): Generator<Buffer> {
+  let offset = 0;
+  while (offset < output.length) {
+    const nul = output.indexOf(0x00, offset);
+    const end = nul === -1 ? output.length : nul;
+    yield output.subarray(offset, end);
+    offset = nul === -1 ? output.length : nul + 1;
   }
-  const suffix = `.${field}`;
-  const values = new Map<string, string>();
-  for (const entry of output.split('\0')) {
-    const newline = entry.indexOf('\n');
+}
+
+/** Parse NUL-delimited `git config -z --list` bytes for `submodule.<name>.<field>`, preserving exact raw bytes. */
+function parseSubmoduleConfigBuffer(output: Buffer, field: 'url' | 'path'): SubmoduleConfigMap {
+  const suffix = Buffer.from(`.${field}`);
+  const entries = new Map<string, SubmoduleConfigEntry>();
+  const seenValues = new Set<string>();
+  const ambiguousValues = new Set<string>();
+
+  for (const record of splitBufferNul(output)) {
+    const newline = record.indexOf(0x0a);
     if (newline < 0) continue;
-    const key = entry.slice(0, newline);
-    if (!key.startsWith('submodule.') || !key.endsWith(suffix)) continue;
-    values.set(key.slice('submodule.'.length, -suffix.length), entry.slice(newline + 1));
+
+    const keyBuf = record.subarray(0, newline);
+    if (
+      keyBuf.length <= SUBMODULE_PREFIX.length + suffix.length ||
+      !keyBuf.subarray(0, SUBMODULE_PREFIX.length).equals(SUBMODULE_PREFIX) ||
+      !keyBuf.subarray(keyBuf.length - suffix.length).equals(suffix)
+    ) {
+      continue;
+    }
+
+    const nameBuf = keyBuf.subarray(SUBMODULE_PREFIX.length, keyBuf.length - suffix.length);
+    const valueBuf = record.subarray(newline + 1);
+    const nameHex = nameBuf.toString('hex');
+    const name = isUtf8(nameBuf) ? nameBuf.toString('utf8') : null;
+    const value = isUtf8(valueBuf) ? valueBuf.toString('utf8') : null;
+
+    const existing = entries.get(nameHex);
+    if (existing) {
+      existing.duplicate = true;
+      if (existing.value !== null) ambiguousValues.add(existing.value);
+      if (value !== null) ambiguousValues.add(value);
+      continue;
+    }
+
+    if (value !== null) {
+      if (name === null || seenValues.has(value)) {
+        ambiguousValues.add(value);
+      } else {
+        seenValues.add(value);
+      }
+    }
+
+    entries.set(nameHex, { name, value, duplicate: false });
   }
-  return values;
+
+  return { entries, ambiguousValues };
+}
+
+/** Read raw NUL-delimited `git config -z --list` output (empty buffer on error). */
+function readGitConfigListBuffer(
+  repoDir: string,
+  sourceArgs: string[],
+  extraEnv?: NodeJS.ProcessEnv
+): Promise<Buffer> {
+  return execGitInRepoBuffer(repoDir, ['config', ...sourceArgs, '-z', '--list'], extraEnv).catch(
+    () => Buffer.alloc(0)
+  );
+}
+
+function isSafeSubmodulePath(path: string): boolean {
+  if (!path || path.startsWith('/') || path.includes('\\') || /[\u0000-\u001f\u007f]/.test(path)) {
+    return false;
+  }
+  return path.split('/').every((segment) => segment !== '' && segment !== '.' && segment !== '..');
+}
+
+/** Return the subset of `candidatePaths` that are actual `160000` gitlink entries in `HEAD`. */
+async function listGitlinkPaths(
+  repoDir: string,
+  candidatePaths: string[],
+  extraEnv?: NodeJS.ProcessEnv
+): Promise<Set<string>> {
+  const gitlinks = new Set<string>();
+  for (let start = 0; start < candidatePaths.length; start += SUBMODULE_PATH_BATCH) {
+    const batch = candidatePaths.slice(start, start + SUBMODULE_PATH_BATCH);
+    const output = await execGitInRepoBuffer(
+      repoDir,
+      ['--literal-pathspecs', 'ls-tree', '-d', '-z', '--full-tree', 'HEAD', '--', ...batch],
+      extraEnv
+    );
+    for (const record of splitBufferNul(output)) {
+      if (
+        record.length <= GITLINK_PREFIX.length ||
+        !record.subarray(0, GITLINK_PREFIX.length).equals(GITLINK_PREFIX)
+      ) {
+        continue;
+      }
+      const tab = record.indexOf(0x09);
+      if (tab < 0) continue;
+      const pathBuf = record.subarray(tab + 1);
+      if (isUtf8(pathBuf)) {
+        gitlinks.add(pathBuf.toString('utf8'));
+      }
+    }
+  }
+  return gitlinks;
+}
+
+/** Resolve an initialized submodule directory inside `parentDir`, rejecting missing `.git` or symlink escape. */
+function resolveContainedSubmoduleDir(parentDir: string, subPath: string): string | null {
+  try {
+    const realParent = realpathSync(parentDir);
+    const parentPrefix = realParent.endsWith(sep) ? realParent : realParent + sep;
+    const candidate = resolve(realParent, subPath);
+    if (!existsSync(join(candidate, '.git'))) return null;
+    const realCandidate = realpathSync(candidate);
+    return realCandidate.startsWith(parentPrefix) ? realCandidate : null;
+  } catch {
+    return null;
+  }
 }
 
 /** Init submodules on `repoHost` recursively; deregister and warn on cross-host URLs to protect SSH/Git credentials. */
@@ -554,7 +676,8 @@ async function updateSameHostSubmodules(
   repoDir: string,
   repoHost: string | null,
   depth: number,
-  requestedPaths?: string[]
+  requestedPaths?: string[],
+  extraEnv?: NodeJS.ProcessEnv
 ): Promise<void> {
   if (depth > MAX_SUBMODULE_DEPTH || !existsSync(join(repoDir, '.gitmodules'))) return;
 
@@ -572,30 +695,64 @@ async function updateSameHostSubmodules(
   } else {
     await git.raw(['submodule', 'init']);
   }
-  const urls = await readSubmoduleConfig(git, ['--local'], 'url');
-  if (urls.size === 0) return;
+  const localConfig = await readGitConfigListBuffer(repoDir, ['--local'], extraEnv);
+  const urls = parseSubmoduleConfigBuffer(localConfig, 'url');
+  if (urls.entries.size === 0) return;
 
-  const paths = await readSubmoduleConfig(git, ['-f', '.gitmodules'], 'path');
+  const gitmodulesConfig = await readGitConfigListBuffer(repoDir, ['-f', '.gitmodules'], extraEnv);
+  const paths = parseSubmoduleConfigBuffer(gitmodulesConfig, 'path');
+  const declaredUrls = parseSubmoduleConfigBuffer(gitmodulesConfig, 'url');
   const requestedSet = requestedPaths ? new Set(requestedPaths) : undefined;
-  let declaredUrls: Map<string, string> | undefined;
+
+  const eligibleByName = new Map<string, string>();
+  for (const [nameHex, urlEntry] of urls.entries) {
+    const pathEntry = paths.entries.get(nameHex);
+    const declaredUrlEntry = declaredUrls.entries.get(nameHex);
+    const path = pathEntry && !pathEntry.duplicate ? pathEntry.value : null;
+    if (requestedSet && (!path || !requestedSet.has(path))) continue;
+    if (
+      urlEntry.name !== null &&
+      !urlEntry.duplicate &&
+      urlEntry.value !== null &&
+      path !== null &&
+      !paths.ambiguousValues.has(path) &&
+      isSafeSubmodulePath(path) &&
+      (!declaredUrlEntry || (!declaredUrlEntry.duplicate && declaredUrlEntry.value !== null)) &&
+      isSameHostSubmoduleUrl(urlEntry.value, repoHost)
+    ) {
+      eligibleByName.set(nameHex, path);
+    }
+  }
+  const gitlinkPaths =
+    eligibleByName.size > 0
+      ? await listGitlinkPaths(repoDir, [...eligibleByName.values()], extraEnv)
+      : new Set<string>();
 
   const allowedPaths: string[] = [];
-  for (const [name, url] of urls) {
-    const path = paths.get(name);
+  for (const [nameHex, urlEntry] of urls.entries) {
+    const pathEntry = paths.entries.get(nameHex);
+    const path = pathEntry && !pathEntry.duplicate ? pathEntry.value : null;
     if (requestedSet && (!path || !requestedSet.has(path))) {
       continue;
     }
-    if (path && isSameHostSubmoduleUrl(url, repoHost)) {
-      allowedPaths.push(path);
+    const eligiblePath = eligibleByName.get(nameHex);
+    if (eligiblePath !== undefined && gitlinkPaths.has(eligiblePath)) {
+      allowedPaths.push(eligiblePath);
       continue;
     }
-    await git.raw(['config', '--local', '--remove-section', `submodule.${name}`]);
-    await git.raw(['config', '--local', `submodule.${name}.active`, 'false']);
-    if (path) {
-      declaredUrls ??= await readSubmoduleConfig(git, ['-f', '.gitmodules'], 'url');
+    if (urlEntry.name !== null) {
+      await git.raw(['config', '--local', '--remove-section', `submodule.${urlEntry.name}`]);
+      await git.raw(['config', '--local', `submodule.${urlEntry.name}.active`, 'false']);
+    }
+    if (
+      path !== null &&
+      urlEntry.value !== null &&
+      !isSameHostSubmoduleUrl(urlEntry.value, repoHost)
+    ) {
+      const declaredUrl = declaredUrls.entries.get(nameHex)?.value;
       warn(
         diagnostics.SKILLS_SUBMODULE_OTHER_HOST({
-          url: formatSubmoduleWarningUrl(declaredUrls.get(name) ?? url),
+          url: formatSubmoduleWarningUrl(declaredUrl ?? urlEntry.value),
         })
       );
     }
@@ -611,11 +768,10 @@ async function updateSameHostSubmodules(
     ]);
   }
 
-  const repoPrefix = resolve(repoDir) + sep;
   for (const path of allowedPaths) {
-    const submoduleDir = resolve(repoDir, path);
-    if (!submoduleDir.startsWith(repoPrefix)) continue;
-    await updateSameHostSubmodules(git, submoduleDir, repoHost, depth + 1);
+    const submoduleDir = resolveContainedSubmoduleDir(repoDir, path);
+    if (!submoduleDir) continue;
+    await updateSameHostSubmodules(git, submoduleDir, repoHost, depth + 1, undefined, extraEnv);
   }
 }
 
@@ -684,7 +840,7 @@ async function tryGhClone(repo: GitHubRepoInfo, tempDir: string, ref?: string): 
 }
 
 function authError(url: string, repo: GitHubRepoInfo | null, message: string, cause: unknown) {
-  const host = repo?.sshUrl.match(/^git@([^:]+):/)?.[1] || 'github.com';
+  const host = repo?.sshUrl.match(/^git@([^:]+):/)?.[1] || gitRemoteHost(url) || 'github.com';
   if (repo && isGitHubSsoAuthError(message)) {
     return diagnostics.SKILLS_GIT_SAML_SSO_BLOCKED({ url, sshUrl: repo.sshUrl, host, cause });
   }
@@ -761,7 +917,17 @@ async function trySparseClone(
       // Check ancestors without `-r` so large sibling subtrees are never walked.
       const { stdout: ancestorTree } = await execFileAsync(
         'git',
-        ['-C', tempDir, '--literal-pathspecs', 'ls-tree', '-z', 'HEAD', '--', ...ancestors],
+        [
+          ...SAFE_GIT_CONFIG_ARGS,
+          '-C',
+          tempDir,
+          '--literal-pathspecs',
+          'ls-tree',
+          '-z',
+          'HEAD',
+          '--',
+          ...ancestors,
+        ],
         lsTreeOpts
       );
       hasSymlink = ancestorTree.split('\0').some((entry) => {
@@ -772,7 +938,18 @@ async function trySparseClone(
     if (!hasSymlink) {
       const { stdout: subpathTree } = await execFileAsync(
         'git',
-        ['-C', tempDir, '--literal-pathspecs', 'ls-tree', '-r', '-z', 'HEAD', '--', subpath],
+        [
+          ...SAFE_GIT_CONFIG_ARGS,
+          '-C',
+          tempDir,
+          '--literal-pathspecs',
+          'ls-tree',
+          '-r',
+          '-z',
+          'HEAD',
+          '--',
+          subpath,
+        ],
         lsTreeOpts
       );
       hasSymlink = subpathTree.split('\0').some((entry) => entry.startsWith('120000 '));
@@ -956,11 +1133,12 @@ export async function getGitTreeHash(repoDir: string, skillPath: string): Promis
     // Without a gitlink, keep the plain rev-parse result (for example a symlinked skill folder).
     if (!gitlink) return revParse(repoDir, `${revision}:${folder}`);
 
-    repoDir = join(repoDir, gitlink.path);
-    // An uninitialized submodule must not resolve Git commands against the parent checkout.
-    if (!existsSync(join(repoDir, '.git')) || (await getHeadCommit(repoDir)) !== gitlink.sha) {
+    const nextRepoDir = resolveContainedSubmoduleDir(repoDir, gitlink.path);
+    // An uninitialized or symlink-escaping submodule must not resolve Git commands against the parent checkout.
+    if (!nextRepoDir || (await getHeadCommit(nextRepoDir)) !== gitlink.sha) {
       return null;
     }
+    repoDir = nextRepoDir;
     revision = gitlink.sha;
     parts.splice(0, gitlink.path.split('/').length);
   }
@@ -1021,13 +1199,11 @@ export async function fetchSubmodules(
       ctx?.repoUrl ??
       (await git.raw(['config', '--local', '--get', 'remote.origin.url']).catch(() => '')).trim();
     const repoHost = effectiveUrl ? gitRemoteHost(effectiveUrl) : null;
-    await updateSameHostSubmodules(git, repoDir, repoHost, 0, paths);
+    await updateSameHostSubmodules(git, repoDir, repoHost, 0, paths, extraEnv);
     return true;
   } catch {
     if (warnOnFailure) {
-      console.warn(
-        'Warning: failed to initialize Git submodules; installed skills may be incomplete.'
-      );
+      warn(diagnostics.SKILLS_SUBMODULE_FETCH_FAILED());
     }
     return false;
   }
@@ -1074,6 +1250,16 @@ export async function listMappedSubmodulePaths(repoDir: string): Promise<string[
   } catch {
     return [];
   }
+}
+
+export async function getHeadMetadata(repoDir: string) {
+  const output = await execGitInRepo(repoDir, ['log', '-1', '--format=%H %ct', 'HEAD']).catch(
+    () => ''
+  );
+  const match = /^([0-9a-f]{40}) ([0-9]+)$/.exec(output.trim());
+  if (!match) return null;
+  const time = Number(match[2]) * 1000;
+  return Number.isSafeInteger(time) ? { sha: match[1]!, time } : null;
 }
 
 /** The commit checked out in a cloned repository, or null when it cannot be read. */

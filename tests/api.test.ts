@@ -130,6 +130,17 @@ describe('diagnostics', () => {
   });
 });
 
+describe('detectAgents', () => {
+  it('freezes the result and the list of allowed agents', async () => {
+    mkdirSync(join(root, 'home', '.cursor'));
+    const result = await api.detectAgents({ cwd, config: { agents: { include: ['cursor'] } } });
+
+    expect(result.agents.map((agent) => agent.id)).toEqual(['cursor']);
+    expect(Object.isFrozen(result)).toBe(true);
+    expect(Object.isFrozen(result.agents)).toBe(true);
+  });
+});
+
 describe('installSkills', () => {
   it('honors cancellation in install:start before writing to the project', async () => {
     const reason = new Error('Install cancelled');
@@ -506,6 +517,13 @@ describe('listSkills and removeSkills', () => {
     const alpha = skills.find(({ name }) => name === 'alpha')!;
     expect(alpha.agents).toEqual(['trae']);
     expect(alpha.targets.map(({ agent }) => agent).sort()).toEqual(['trae', 'trae-cn']);
+
+    mkdirSync(join(process.env.HOME!, '.trae'));
+    mkdirSync(join(process.env.HOME!, '.trae-cn'));
+    const both = await api.listSkills({ cwd, scope: 'project', agents: ['trae', 'trae-cn'] });
+    const shared = both.skills.find(({ name }) => name === 'alpha')!;
+    expect(shared.agents).toEqual(['trae', 'trae-cn']);
+    expect(shared.targets.map(({ agent }) => agent).sort()).toEqual(['trae', 'trae-cn']);
   });
 
   it('reports both targets when the shared skills directory links to a physical agent copy', async () => {
@@ -800,6 +818,18 @@ describe('git sources', { timeout: 30000 }, () => {
     } finally {
       vi.restoreAllMocks();
       vi.unstubAllEnvs();
+    }
+  });
+
+  it('enforces Git verification on direct sources and previously opened handles', async () => {
+    const repo = gitRepo(source);
+    const handle = await api.resolveSource(repo.url, { cwd });
+    try {
+      const options = { cwd, agents: ['universal'], git: { minimumAge: 60 } };
+      await expectCode(api.installSkills(repo.url, options), 'SKILLS_VERIFICATION_UNSUPPORTED');
+      await expectCode(api.installSkills(handle, options), 'SKILLS_VERIFICATION_UNSUPPORTED');
+    } finally {
+      await handle.dispose();
     }
   });
 

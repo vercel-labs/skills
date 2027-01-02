@@ -1,0 +1,3 @@
+Fetching 1 source…
+Checking skills from source: https://skills.example.com/pack
+  ✗ Failed to check skills from https://skills.example.com/pack

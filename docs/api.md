@@ -123,6 +123,8 @@ const loaded = await loadConfig({ cwd, onWarning: (w) => console.warn(w.message)
 await installSkills('vercel-labs/agent-skills', { cwd, config: { ...loaded.config, ...config }, mode: 'copy' });
 ```
 
+For [Git commit age and verification](commands.md#git-commit-age-and-verification), pass `git: { minimumAge: 10080 }` to require a seven-day wait and GitHub verification. Set `verifiedOnly: true` alone to require verification without a wait. Explicitly setting `verifiedOnly: false` with a positive age uses the committer date alone and reports a warning through `onWarning`. Pass the policy to `resolveSource` when opening handles so the CLI can fetch a Git checkout instead of a snapshot.
+
 `config.agents` caps allowed targets; call options can narrow it, never widen it. `installSkills` reports disallowed named agents as `SKILLS_AGENT_NOT_ALLOWED` in `result.failed` and installs into the remaining targets, throwing `SKILLS_NO_TARGET_AGENTS` if none remain. `detectAgents` returns allowed agents only. `removeSkills` modifies allowed agents only and throws `SKILLS_AGENT_NOT_ALLOWED` for a disallowed one. `listSkills` reads everything on disk.
 
 `SkillsConfig` matches the YAML schema of `./skills.config.yaml` and `~/.config/skills/config.yaml`. Operational functions (`installSkills`, `detectAgents`, `resolveSource`, `listSkills`, `removeSkills`, `searchSkills`) ignore YAML files on disk; call `loadConfig()` and merge `loaded.config` when needed.
@@ -166,7 +168,7 @@ Per-skill failures in `result.failed` carry the same `code` and `message`. Fetch
 | `SKILLS_GIT_AUTH_FAILED`, `SKILLS_GIT_SAML_SSO_BLOCKED` | Access denied or repository does not exist |
 | `SKILLS_GIT_CLONE_FAILED` | Other clone failure (including missing ref) |
 | `SKILLS_SOURCE_FETCH_FAILED` | Fetch failed without a more specific code |
-| `SKILLS_SEARCH_FAILED` | `searchSkills` failed to reach skills.sh or got an error response |
+| `SKILLS_SEARCH_FAILED` | `searchSkills` failed to reach skills.sh, timed out or got an error response |
 | `SKILLS_SOURCE_DISPOSED` | `SkillSource` used after `dispose()` |
 | `SKILLS_NO_VALID_SKILLS` | Source contains no valid skills |
 | `SKILLS_NO_MATCHING_SKILLS` | Requested skill name not found in source |
@@ -186,7 +188,7 @@ Per-skill failures in `result.failed` carry the same `code` and `message`. Fetch
 
 Codes are permanent. Minor releases may add new codes, so include a fallback branch for unknown codes.
 
-`onWarning` receives diagnostics too: `SKILLS_SKILL_SKIPPED` (invalid `SKILL.md`), `SKILLS_BROKEN_SYMLINK`, `SKILLS_SYMLINK_OUTSIDE_SKILL`, and `SKILLS_SYMLINK_CYCLE` (unsafe symlink skipped; `data.path` holds the file path, which may lie inside a temporary clone), plus `SKILLS_SUBMODULE_OTHER_HOST` (cross-host submodule skipped; `data.url` holds its URL).
+`onWarning` receives diagnostics too: `SKILLS_SKILL_SKIPPED` (invalid `SKILL.md`), `SKILLS_BROKEN_SYMLINK`, `SKILLS_SYMLINK_OUTSIDE_SKILL`, and `SKILLS_SYMLINK_CYCLE` (unsafe symlink skipped; `data.path` holds the file path, which may lie inside a temporary clone), plus `SKILLS_SUBMODULE_OTHER_HOST` (cross-host submodule skipped; `data.url` holds its URL) and `SKILLS_SUBMODULE_FETCH_FAILED` (submodules could not be initialized, so skills may be incomplete).
 
 ## Stability
 

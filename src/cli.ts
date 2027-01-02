@@ -148,6 +148,7 @@ ${BOLD}Find Options:${RESET}
   --owner <owner>         Search only repositories from a GitHub owner
 
 ${BOLD}Updates:${RESET}
+  check [skills...]       Check for updates and local changes without installing
   update [skills...]      Update skills to latest versions (alias: upgrade)
   migrate                 Copy legacy agent skills into .agents/skills
 
@@ -166,7 +167,7 @@ ${BOLD}Update Options:${RESET}
   --prune                Remove verified project skills deleted upstream
   --discover             Install new skills from tracked Git sources
   --bypass-audit         Skip skills.sh security audit checks
-  --json                 Output update results as JSON (requires -y; not for check)
+  --json                 Output check or update results as JSON (update requires -y)
 
 ${BOLD}Project:${RESET}
   install                 Restore skills from skills-lock.json (alias: i)
@@ -177,6 +178,7 @@ ${BOLD}Project:${RESET}
 
 ${BOLD}Install Options:${RESET}
   -a, --agent <agents>   Link to these agents (default: last selected, else detected)
+  --copy                 Copy skills into agent directories instead of linking them
   --dry-run              Show what would be restored without installing anything
   --frozen-lockfile      Fail instead of changing skills-lock.json (default in CI)
   --no-frozen-lockfile   Allow skills-lock.json to change in CI
@@ -367,7 +369,7 @@ async function runCommand(command: string, restArgs: string[], inAgent: boolean)
       ]);
       const parsedFind = parseFindOptions(restArgs);
       const loaded = parsedFind.errors.length === 0 ? await loadCliConfig(restArgs) : undefined;
-      if (loaded && !inAgent) {
+      if (loaded && !parsedFind.query && process.stdin.isTTY && !inAgent) {
         showLogo();
         console.log();
       }

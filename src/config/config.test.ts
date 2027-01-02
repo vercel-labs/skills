@@ -16,6 +16,7 @@ import {
 } from './index.ts';
 import { applyRuntimeConfig, loadCliConfig } from './cli.ts';
 import { loadConfig } from '../api/load-config.ts';
+import { setCommitPolicy } from '../security/commit-policy.ts';
 import { getSubmodulesPolicy, setSubmodulesPolicy } from '../sources/git.ts';
 import {
   DEFAULT_MAX_INDEX_BYTES,
@@ -46,6 +47,7 @@ describe('config system', () => {
 
   afterEach(() => {
     setSubmodulesPolicy(undefined);
+    setCommitPolicy(undefined);
     vi.unstubAllEnvs();
     setWellKnownMaxIndexBytes(undefined);
     rmSync(root, { recursive: true, force: true });
@@ -337,6 +339,19 @@ describe('config system', () => {
       expect(warnings.some((w) => diagnostics.SKILLS_CONFIG_INVALID_AGENTS.is(w))).toBe(true);
     });
 
+    it('reports the line and column of a YAML syntax error when reading or editing', async () => {
+      const path = getLocalConfigPath(cwd);
+      const content = '# Team defaults\nmode: copy\nlockfile: true\nmode: symlink\n';
+      writeFileSync(path, content);
+
+      const expected = 'skills.config.yaml:4:1: Map keys must be unique';
+      await expect(loadConfigLayers({ cwd, processEnv: env })).rejects.toThrow(expected);
+      await expect(setConfigValue(path, 'mode', ['auto'], { scope: 'local' })).rejects.toThrow(
+        expected
+      );
+      expect(readFileSync(path, 'utf-8')).toBe(content);
+    });
+
     it('warns and ignores invalid exclude values', async () => {
       writeFileSync(getLocalConfigPath(cwd), 'exclude: "not-an-array"\n');
       const warnings1: Diagnostic<unknown>[] = [];
@@ -402,6 +417,32 @@ describe('config system', () => {
       expect(afterUnset).not.toContain('windsurf');
     });
 
+    it('edits nested keys of an empty section and rejects a section that is not a mapping', async () => {
+      const configPath = getLocalConfigPath(cwd);
+      const emptySection = 'mode: copy\nagents:\n#   include: [codex]\n';
+      writeFileSync(configPath, emptySection);
+
+      expect(await unsetConfigValue(configPath, 'agents.default')).toBe(false);
+      expect(readFileSync(configPath, 'utf-8')).toBe(emptySection);
+
+      await setConfigValue(configPath, 'agents.default', ['claude-code'], { scope: 'local' });
+      const loaded = await loadConfigLayers({ cwd, processEnv: env, onWarning: () => {} });
+      expect(loaded.config).toEqual({ mode: 'copy', agents: { default: ['claude-code'] } });
+      expect(readFileSync(configPath, 'utf-8')).toContain('#   include: [codex]');
+
+      for (const section of ['agents: codex\n', 'agents: [codex]\n']) {
+        writeFileSync(configPath, section);
+        const isParseError = (error: unknown) => diagnostics.SKILLS_CONFIG_PARSE_ERROR.is(error);
+        await expect(
+          setConfigValue(configPath, 'agents.default', ['claude-code'], { scope: 'local' })
+        ).rejects.toSatisfy(isParseError);
+        await expect(unsetConfigValue(configPath, 'agents.default')).rejects.toSatisfy(
+          isParseError
+        );
+        expect(readFileSync(configPath, 'utf-8')).toBe(section);
+      }
+    });
+
     it('sets and unsets exclude in both local and global config while preserving glob syntax', async () => {
       const localPath = getLocalConfigPath(cwd);
       const globalPath = getGlobalConfigPath(env);
@@ -432,6 +473,26 @@ describe('config system', () => {
 
       const loaded = await loadConfigLayers({ cwd, processEnv: env, onWarning: () => {} });
       expect(loaded.config.audit).toEqual({ enabled: false, exclude: ['acme/skills'] });
+    });
+
+    it('keeps the Git age policy global and distinguishes omitted verification from false', async () => {
+      const path = getGlobalConfigPath(env);
+      const global = { scope: 'global' } as const;
+      const load = async () =>
+        (await loadConfigLayers({ cwd, processEnv: env, onWarning: () => {} })).config;
+      expect(getEffectiveConfigValue(await load(), 'git.verifiedOnly')).toBe(false);
+      await setConfigValue(path, 'git.minimumAge', ['60'], global);
+      writeFileSync(getLocalConfigPath(cwd), 'git:\n  verifiedOnly: false\n  minimumAge: 0\n');
+      expect(getEffectiveConfigValue(await load(), 'git.verifiedOnly')).toBe(true);
+      await setConfigValue(path, 'git.verifiedOnly', ['false'], global);
+      expect((await load()).git).toEqual({ minimumAge: 60, verifiedOnly: false });
+      await unsetConfigValue(path, 'git.verifiedOnly', 'global');
+      expect(getEffectiveConfigValue(await load(), 'git.verifiedOnly')).toBe(true);
+      for (const value of ['-1', '1.5', '1d', '9007199254740992']) {
+        await expect(setConfigValue(path, 'git.minimumAge', [value], global)).rejects.toThrow(
+          /git.minimumAge/
+        );
+      }
     });
 
     it('sets, unsets, and validates global-only git.submodules', async () => {

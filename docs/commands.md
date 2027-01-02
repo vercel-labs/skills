@@ -39,6 +39,32 @@ npx skills add git@github.com:vercel-labs/agent-skills.git
 npx skills add ./my-local-skills
 ```
 
+### Git commit age and verification
+
+To wait seven days before accepting a Git commit, set a minimum age in whole minutes.
+This also requires GitHub to have verified the commit signature at least seven days ago.
+
+```sh
+npx skills config set -g git.minimumAge 10080
+npx skills config get git.verifiedOnly  # true
+```
+
+Both settings belong in global config (`~/.config/skills/config.yaml`). A project's
+`skills.config.yaml` cannot change them.
+
+| `git.minimumAge` | `git.verifiedOnly` | Git checkout requirement |
+| --- | --- | --- |
+| Omitted or zero | Omitted or false | No age or signature check |
+| Omitted or zero | true | GitHub must verify the signature |
+| Positive | Omitted or true | Both the committer date and GitHub's verification date must meet the minimum age |
+| Positive | false | Check only the committer date and warn that it can be backdated |
+
+Verification uses the exact checked-out SHA. If GitHub cannot verify it, the CLI blocks that source. Check GitHub access and rate limits if the verification record is unavailable. Other Git hosts without GitHub verification are unsupported in this mode. To use the weaker date-only check, explicitly set `git.verifiedOnly` to `false`. Run `npx skills config unset -g git.verifiedOnly` to restore the default.
+
+The policy applies to Git sources in `add`, `use`, `install`, `sync` and `update`, including pinned commits. It uses a clone instead of GitHub snapshots. If the checkout is too new, wait until the reported time or pin an older eligible SHA. Read-only `skills check` still reports updates. Local paths, npm packages, direct downloads and well-known catalogs are outside this check.
+
+The dates apply to the repository commit, including changes unrelated to a skill. [GitHub verification records](https://docs.github.com/en/authentication/managing-commit-signature-verification/about-commit-signature-verification) can be reused across forks. They establish when GitHub verified a signature. They cannot establish when a skill became public or whether it is safe.
+
 ### Private Repositories
 
 Public and private repositories use the same command; `skills` uses your configured Git authentication:
@@ -154,6 +180,8 @@ npx skills ls -a claude-code -a cursor
 
 `skills list` checks project skills against `skills-lock.json`: hash mismatches show `modified`, skills absent from the lock show `untracked`, and locked skills absent on disk appear under `Missing`. With `--json`, each entry carries `status`: `tracked`, `modified`, `untracked`, or `missing`.
 
+In `skills list --json`, `agentIds` lists IDs accepted by `-a` in the same order as the display names in `agents`, for example `{"agents":["Claude Code"],"agentIds":["claude-code"]}`.
+
 ## `skills find`
 
 Search [skills.sh](https://skills.sh) via interactive picker, keyword, or GitHub owner:
@@ -172,7 +200,40 @@ Check installed skills for upstream updates and local changes without modifying 
 npx skills check
 ```
 
-For changed HTTPS GitHub.com project skills with known commits, `skills check` prints a repository diff link. It reports project skills diverging from `skills-lock.json` (`has local changes`) and exits with code `1` on updates, local changes, or uncheckable sources for CI gating.
+For changed HTTPS GitHub.com project skills with known commits, `skills check` prints a repository diff link. It reports project skills diverging from `skills-lock.json` (`has local changes`). The command exits with code `1` if it finds an update, a missing installation, a local change, or a failed source check.
+
+`skills check --json` is read-only and needs no `-y`. It respects skill names, `-g`, `-p`, and `--source`. Progress goes to stderr. Stdout contains one JSON array with one entry per selected skill (matching `skills update --json`):
+
+```json
+[
+  {
+    "name": "alpha",
+    "scope": "project",
+    "source": "owner/repo",
+    "status": "outdated",
+    "hash": "abc123...",
+    "latestHash": "def456...",
+    "modified": true
+  }
+]
+```
+
+Each entry includes `name`, `scope` (`global` or `project`), `source` (`null` if the URL contains user info, a query, or a fragment), `status` (`up_to_date`, `outdated`, `missing`, `modified`, `skipped`, or `failed`), and `hash` (the locked hash, or `null` for `skipped` and `failed`).
+
+- `outdated` adds `latestHash` when known and `compareUrl` for HTTPS GitHub.com project skills with known commits.
+- `missing` applies to Git sources, direct downloads, and well-known skills. The source still matches the lock, but no installation remains under the locked name. An independent agent copy counts as installed. If the source also changed, `status` is `outdated`.
+- `modified: true` is added whenever a project skill differs from `skills-lock.json` (with `status: "modified"` when only locally edited, or alongside `outdated`, `skipped`, or `failed` without emitting duplicate rows).
+- `skipped` adds `reason`; `failed` adds `error` (and `code` on command-level failures such as an invalid lock file, appended without discarding already-checked scopes).
+
+```sh
+npx skills check --json | jq -e '
+  if any(.[]; .status == "failed") then
+    error("Could not check all skills")
+  else
+    map(select(.status == "outdated")) | length
+  end
+'
+```
 
 ## `skills update`
 
@@ -199,9 +260,10 @@ npx skills update -p -y --prune
 | `[skills...]` | Update named skills only |
 
 - `--discover` runs `add` discovery on tracked Git sources at their recorded refs, skipping internal skills, ambiguous names, and existing paths, using the same target selection as `update`. Positional skill names restrict scanning to their tracked sources. It skips direct downloads; well-known sources keep showing their install suggestion.
-- Direct downloads refetch and reinstall on hash mismatch or a missing folder.
+- Direct downloads and well-known skills reinstall when the source changes or the installation is missing. Renamed skills keep their installed name. When a well-known source is unchanged, `update` restores a missing skill only into absent or empty directories. If a target still contains files or cannot be inspected, `update` skips the skill and reports why.
+- Skills installed from a local path have no upstream to check. `update` and `check` list them as skipped with the `npx skills add` command that reinstalls them.
 - Public GitHub updates check [skills.sh](https://skills.sh) security audits before reinstalling. Medium-or-higher risk, Socket alerts, or warn/fail results print details and review links and prompt before installing (with `-y` or no TTY, `skills` warns and installs). Skip with `--bypass-audit`, `DO_NOT_TRACK=1`, or `DISABLE_TELEMETRY=1`.
-- `--json` prints one entry per selected skill on stdout and sends progress to stderr: `name`, `scope` (`global` or `project`), `source`, `status` (`updated`, `up_to_date`, `failed`, or `skipped`), and `hash` (the lock hash after the run for `updated` and `up_to_date`, else `null`). `failed` entries add `error`; `skipped` entries add `reason` (such as `Deleted upstream` or `No skill path recorded`). Without `-y` it prints a `failed` entry instead of prompting. The exit code is `1` when any skill fails. `skills check` does not accept `--json`.
+- `--json` prints one entry per selected skill on stdout and sends progress to stderr: `name`, `scope` (`global` or `project`), `source`, `status` (`updated`, `up_to_date`, `failed`, or `skipped`), and `hash` (the lock hash after the run for `updated` and `up_to_date`, else `null`). `failed` entries add `error`; `skipped` entries add `reason` (such as `Deleted upstream`, `Local path`, or `No skill path recorded`). Without `-y` it prints a `failed` entry instead of prompting. The exit code is `1` when any skill fails. For a read-only report without `-y`, use `skills check --json`.
 - `--prune` deletes project skills removed upstream when the original Git commit is available and every installed copy matches it byte-for-byte. Modified, unverifiable, and global skills (whose lock has no comparable installed-content hash) stay intact with a reason. `skills check` stays read-only.
 
 ## `skills init`
@@ -237,6 +299,8 @@ npx skills rm my-skill
 | `--json` | Print results as one JSON array (requires skill names or `--all`, and `-y`) |
 
 `--all` and `--skill '*'` remove lock-tracked skills only (`skills-lock.json` for project, global lock with `-g`). They skip untracked folders (such as handwritten skills); remove one by name (`npx skills remove my-skill`).
+
+Names that match no installed or locked skill are reported and make the exit code `1`; the other named skills are still removed.
 
 With `--json`, stdout holds one array and progress goes to stderr. Each entry has `name` and `status`:
 
@@ -297,7 +361,7 @@ Sync tracks its entries in `skills-lock.json`, prunes removed ones, and preserve
 | `-a, --agent <agents...>` | Select agent directories |
 | `-y, --yes` | Skip confirmation prompts |
 | `--dry-run` | Show the plan without modifying files |
-| `--copy` | Copy packaged skills instead of linking |
+| `--copy` | Copy synced skills into agent directories instead of linking |
 | `--no-cleanup` | Keep skills no longer provided by dependencies |
 | `--no-remote` | Skip installing and removing remote skills |
 | `--include <patterns...>` | Include by package or `package#skill` pattern |
@@ -313,6 +377,8 @@ Sync tracks its entries in `skills-lock.json`, prunes removed ones, and preserve
 In `--gitignore auto` mode (default), sync maintains a `# skills:start` / `# skills:end` block in `.gitignore` when inside a Git repo or when `.gitignore` exists, skipping paths inside already-ignored target folders (such as `.agents/skills/` or `.claude/skills/`). Sync prunes stale entries while keeping active entries for other agents so teammates do not conflict. Pass `--gitignore` / `--gitignore always` to manage `.gitignore` outside Git, or `--no-gitignore` / `--gitignore never` to disable it. Set the default in `skills.config.yaml` via `gitignore: auto | always | false` (`always` also updates `.gitignore` on project `skills add`). Under `--frozen-lockfile`, `auto` mode leaves `.gitignore` unchanged.
 
 With `--frozen-lockfile` (default when `CI` or `GITHUB_ACTIONS` is set; override with `--no-frozen-lockfile`), sync installs only what `skills-lock.json` records and exits with code `1` without changes if a packaged skill is missing from the lock, its content or version differs, a locked skill is no longer provided, or a remote entry resolves to different content.
+
+Even with a frozen lockfile, `sync` can ask `Proceed with sync?` in CI. If stdin reaches EOF at that prompt, the command can exit with code `0` without installing any skills. For unattended runs, review the planned changes first, then use `npx skills sync --frozen-lockfile --yes`.
 
 Frozen sync fetches each remote skill at its locked `commit` so upstream changes do not break it. Older entries without `commit` (such as v1 locks) fetch the latest commit on `ref`. To backfill `commit`, run `skills update -p` once on `skills` >= 1.9.0, review the lock diff (`commit` added and `computedHash` updated if upstream moved), and verify frozen sync in a clean checkout on a release containing the frozen-sync commit fix (1.9.0 ignores `commit` during frozen sync). Non-frozen sync leaves already-installed remote skills untouched and does not backfill `commit`.
 
@@ -330,11 +396,12 @@ npx skills install
 
 To mix authored skills with installed ones in `.agents/skills/`, add external skills with `skills add <owner/repo> --gitignore` so Git ignores only the installed copies. Commit your authored skills, `.gitignore`, and `skills-lock.json`, then run `skills install` after cloning to restore the ignored skills.
 
-Restore never prompts. Target agent precedence: `--agent` > last `skills add` selection > detected agents > `.agents/skills/` only. Entries with `installMode: "copy"` copy into each agent directory instead of linking.
+Restore never prompts. Target agent precedence: `--agent` > last `skills add` selection > detected agents > `.agents/skills/` only. Install mode precedence: `--copy` > `config.mode` (`copy` or `symlink`) > each entry's `installMode: "copy"` > symlinks. `--copy` and `config.mode` apply to that run only (replacing symlinks to `.agents/skills/` and syncing `node_modules` / `package.json` skills in copy mode) without mutating `skills-lock.json`.
 
 | Option | Description |
 | --- | --- |
 | `-a, --agent <agents...>` | Link to named agents (use `'*'` for all) |
+| `--copy` | Copy skills into agent directories for this run without changing `skills-lock.json` |
 | `--dry-run` | Show restore plan without installing |
 | `--frozen-lockfile` | Fail instead of modifying `skills-lock.json` (default in CI) |
 | `--no-frozen-lockfile` | Allow `skills-lock.json` updates in CI |
@@ -403,5 +470,7 @@ npx skills config edit [--local | -g]
 npx skills config path [--local | -g]
 npx skills config validate [--local | -g]
 ```
+
+Set `duplicates` to `error` to make `skills add` fail when several folders declare the name of a selected skill, and `symlinks` to `reject` to make it fail when a selected skill contains a symlink. Both fail before anything is written; `--list` still works.
 
 Pass `--no-config` (or set `SKILLS_NO_CONFIG=1`) to ignore config files for one run, or set `SKILLS_CONFIG=<path>` to load a single YAML file.

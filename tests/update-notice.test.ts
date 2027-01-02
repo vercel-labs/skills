@@ -92,6 +92,17 @@ describe('getUpdateNotice', () => {
     );
   });
 
+  it('skips partial update counts from truncated GitHub trees', async () => {
+    vi.mocked(skillLock.readSkillLock).mockResolvedValue({
+      version: 3,
+      skills: { a: globalEntry('a', sha('1')), b: globalEntry('b', sha('2')) },
+    });
+    const partial = await treeResponse({ a: sha('9') }).json();
+    fetchMock.mockResolvedValue(Response.json({ ...partial, truncated: true }));
+
+    expect(await getUpdateNotice(true)).toBeNull();
+  });
+
   it('compares project skills against the tree at their locked commit', async () => {
     const entry = (name: string) => ({
       source: 'owner/repo',
@@ -116,7 +127,11 @@ describe('getUpdateNotice', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
-  it('stops near the rate limit and prints nothing rather than a partial count', async () => {
+  it.each([
+    ['low remaining quota', treeResponse({ a: sha('9'), b: sha('9') }, '3')],
+    ['HTTP 403', new Response(null, { status: 403 })],
+    ['HTTP 429', new Response(null, { status: 429 })],
+  ] as const)('stops checking other repos and skips the notice on %s', async (_, response) => {
     vi.mocked(skillLock.readSkillLock).mockResolvedValue({
       version: 3,
       skills: {
@@ -126,7 +141,7 @@ describe('getUpdateNotice', () => {
     });
     // One request at a time, so the low rate limit is seen before the second repo
     vi.stubEnv('SKILLS_CLONE_CONCURRENCY', '1');
-    fetchMock.mockResolvedValue(treeResponse({ a: sha('9'), b: sha('9') }, '3'));
+    fetchMock.mockResolvedValue(response);
 
     expect(await getUpdateNotice(true)).toBeNull();
     expect(fetchMock).toHaveBeenCalledTimes(1);

@@ -360,7 +360,7 @@ const BLANK_CELL: ScreenCell = { char: ' ', width: 1, style: {} };
  * line/screen erases, DEC private modes, and OSC sequences) into the final visible
  * terminal frame with canonical SGR ANSI escapes preserved.
  */
-export function resolveTerminalFrame(raw: string): string {
+export function resolveTerminalFrame(raw: string, columns = Infinity): string {
   const rows: ScreenCell[][] = [[]];
   let row = 0;
   let col = 0;
@@ -372,8 +372,12 @@ export function resolveTerminalFrame(raw: string): string {
   };
 
   const writeChar = (ch: string): void => {
-    const line = ensureRow(row);
     const width = charCellWidth(ch);
+    if (width > 0 && col + width > columns) {
+      row++;
+      col = 0;
+    }
+    const line = ensureRow(row);
     if (width === 0) {
       if (col > 0 && line[col - 1]) {
         line[col - 1] = { ...line[col - 1]!, char: line[col - 1]!.char + ch };
