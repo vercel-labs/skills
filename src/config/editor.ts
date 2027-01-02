@@ -1,7 +1,7 @@
 import { randomBytes } from 'crypto';
 import { existsSync } from 'fs';
-import { mkdir, readFile, realpath, rename, rm, writeFile } from 'fs/promises';
-import { dirname, join, relative, resolve, sep } from 'path';
+import { lstat, mkdir, readFile, realpath, rename, rm, writeFile } from 'fs/promises';
+import { dirname, join, resolve } from 'path';
 import { isMap, isScalar, LineCounter, parseDocument, type Document } from 'yaml';
 import { agents as agentConfigs } from '../agents/definitions.ts';
 import { diagnostics } from '../diagnostics.ts';
@@ -9,6 +9,7 @@ import { withFileLock } from '../lock/file.ts';
 import { splitExcludePatterns } from '../skills/discovery.ts';
 import { stripTerminalEscapes } from '../skills/sanitize.ts';
 import { WELLKNOWN_MAX_INDEX_EXPECTED, parseWellKnownMaxIndexBytes } from '../sources/wellknown.ts';
+import { isPathInsideDir } from './loader.ts';
 import { CONFIG_SCHEMA_URL } from './paths.ts';
 import { CONFIG_KEY_PATHS, isGlobalOnlyKeyPath, type ConfigKeyPath } from './schema.ts';
 
@@ -193,19 +194,20 @@ async function resolveSafeWriteTarget(
   filePath: string,
   scope: 'local' | 'global'
 ): Promise<string> {
-  if (!existsSync(filePath)) return filePath;
-  const target = await realpath(filePath).catch(() => filePath);
+  const linkStat = await lstat(filePath).catch(() => null);
+  if (!linkStat) return filePath;
   if (scope === 'local') {
     const baseDir = await realpath(dirname(filePath)).catch(() => resolve(dirname(filePath)));
-    const rel = relative(baseDir, target);
-    if (rel.startsWith('..') || rel.includes(`${sep}..${sep}`) || rel === '..') {
+    const target = await realpath(filePath).catch(() => null);
+    if (!target || !isPathInsideDir(target, baseDir)) {
       throw diagnostics.SKILLS_CONFIG_PARSE_ERROR({
         path: filePath,
         detail: 'local config symlink points outside the project directory',
       });
     }
+    return target;
   }
-  return target;
+  return realpath(filePath).catch(() => filePath);
 }
 
 async function withConfigLock<T>(
